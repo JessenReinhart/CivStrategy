@@ -1,8 +1,9 @@
 
 import Phaser from 'phaser';
 import { MainScene } from '../MainScene';
-import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction } from '../../types';
+import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats } from '../../types';
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES } from '../../constants';
+import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
@@ -28,6 +29,7 @@ export class EconomySystem {
         resource: 'wood' | 'food' | 'gold';
         amount: number;
     }>();
+    private workforceModel = new HouseholdWorkforceModel();
 
     constructor(scene: MainScene) {
         this.scene = scene;
@@ -560,6 +562,76 @@ export class EconomySystem {
         return value && value.perTick > 0 ? { resource: value.resource, perTick: value.perTick } : undefined;
     }
 
+    /**
+     * Recompute the workforce and household demographic breakdown using current
+     * settlement population, military forces, buildings, and food supply.
+     */
+    public refreshWorkforceStats(): WorkforceStats {
+        const buildings = this.getPlayerBuildingsForWorkforce();
+        const jobDemands = this.workforceModel.deriveBuildingJobDemands(buildings);
+        const militaryPersonnel = this.countPlayerMilitaryUnits();
+        const foodDemand = (this.scene.population ?? 0) * 1;
+
+        return this.workforceModel.calculate({
+            population: this.scene.population ?? 0,
+            maxPopulation: this.scene.maxPopulation ?? 0,
+            militaryPersonnel,
+            happiness: this.scene.happiness ?? 50,
+            foodStock: this.scene.resources?.food ?? 0,
+            foodDemand,
+            jobDemands,
+            currentAge: this.scene.currentAge,
+        });
+    }
+
+    /**
+     * Get the latest calculated workforce statistics, computing fresh if uninitialized.
+     */
+    public getWorkforceStats(): WorkforceStats {
+        return this.refreshWorkforceStats();
+    }
+
+    /**
+     * Get the underlying HouseholdWorkforceModel instance.
+     */
+    public getWorkforceModel(): HouseholdWorkforceModel {
+        return this.workforceModel;
+    }
+
+    private countPlayerMilitaryUnits(): number {
+        if (!this.scene.units?.getChildren) return 0;
+        let count = 0;
+        const children = this.scene.units.getChildren();
+        for (let i = 0; i < children.length; i++) {
+            const u = children[i] as Phaser.GameObjects.GameObject;
+            if (!u.active) continue;
+            const owner = u.getData('owner');
+            if (owner !== 0) continue;
+            const type = (u.getData('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
+            if (type && type !== 'Villager' && type !== 'Animal') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private getPlayerBuildingsForWorkforce(): { type: BuildingType; owner?: number; active?: boolean }[] {
+        if (!this.scene.buildings?.getChildren) return [];
+        const list: { type: BuildingType; owner?: number; active?: boolean }[] = [];
+        const children = this.scene.buildings.getChildren();
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.GameObject;
+            if (!b.active) continue;
+            const owner = b.getData('owner');
+            if (owner !== 0) continue;
+            const def = b.getData('def') as BuildingDef | undefined;
+            if (def?.type) {
+                list.push({ type: def.type, owner: 0, active: true });
+            }
+        }
+        return list;
+    }
+
     public updateStats() {
         const remainingTreaty = Math.max(0, this.scene.treatyLength - this.scene.gameTime);
         const selB = this.scene.inputManager?.selectedBuilding as Phaser.GameObjects.Image | null;
@@ -598,6 +670,7 @@ export class EconomySystem {
             playerTerritoryPercent: this.scene.playerTerritoryPercent,
             victoryType: this.scene.victoryType,
             mapSeed: this.scene.mapSeed,
+            workforce: this.getWorkforceStats(),
         };
 
         // Selected building info for UI display
