@@ -588,7 +588,7 @@ export class EconomySystem {
      * Get the latest calculated workforce statistics, computing fresh if uninitialized.
      */
     public getWorkforceStats(): WorkforceStats {
-        return this.workforceModel.getLastSnapshot() ?? this.refreshWorkforceStats();
+        return this.refreshWorkforceStats();
     }
 
     /**
