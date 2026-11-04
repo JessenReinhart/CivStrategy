@@ -30,3 +30,17 @@ triaging after the Phase 8 architecture migration settles the working tree.
    cycles are the exact target of Phase 8's remaining "systems take `GameContext`
    instead of `MainScene`" migration. Do not manually break these until that
    migration lands, or the registry getters will become stale.
+
+## False positive triage
+
+- **Unresolved imports (2 → 0):** both were `scripts/pixel-builder.ts:1`
+  (`import { createCanvas, encodePNG } from "./png"`). `pixel-builder.ts` was an
+  obsolete, unreachable prototype whose import target `./png` never existed; the
+  real encoder is `scripts/png-encode.ts` (`encodePNG` only). The file has been
+  deleted. Unused-files count drops 11 → 10.
+- **Dev dependency in production (1):** `tailwindcss` is a false positive. It is
+  build-time tooling only — consumed via `postcss.config.js` (`tailwindcss: {}`) and
+  `tailwind.config.js` (`import('tailwindcss').Config`), feeding the `@tailwind`
+  directives in `src/tailwind.css` during the Vite/PostCSS build. No runtime source
+  imports `tailwindcss` directly, so it stays in `devDependencies` intentionally;
+  it must NOT be moved to `dependencies`.
