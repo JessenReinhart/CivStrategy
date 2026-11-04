@@ -8,28 +8,32 @@ triaging after the Phase 8 architecture migration settles the working tree.
 
 | Category | Count |
 |---|---|
-| Unused files | 11 |
-| Unused exports | 46 |
-| Unused class members | 70 |
-| Unresolved imports | 2 |
+| Unused files | 10 |
+| Unused exports | 48 |
+| Unused class members | 78 |
+| Unresolved imports | 0 |
 | Dev dependencies in production | 1 |
 | Circular dependencies | 20 |
-| **Total issues** | **150** (1 suppressed, 0 stale suppressions) |
+| **Total issues** | **157** (1 suppressed, 0 stale suppressions) |
 
 ## Triage guidance
 
-1. **Unused files / exports (57):** delete or re-export only after confirming
+1. **Unused files / exports (58):** delete or re-export only after confirming
    they are not referenced dynamically (Phaser `scene.X` access is dynamic via
    string keys and will NOT be visible to static dead-code analysis).
-2. **Unused class members (70):** review against public API surface before
-   removal; many are `public` by the god-class mediator legacy that Phase 8 is
-   in the middle of unwinding.
-3. **Unresolved imports (2) + dev-dep-in-production (1):** fix first — these
-   are correctness/bundle-shape risks, not cosmetic.
+2. **Unused class members (78):** review against public API surface before
+   removal; many are `public` by the god-class mediator legacy. The Phase 8
+   `GameContext` boundary now exists (`game/runtime/GameContext.ts`) and runtime
+   services/bridges are decoupled, but the 24 system constructors still take
+   `MainScene` — unwinding those call sites in a later iteration exposes more
+   deletable members.
+3. **Unresolved imports (0) + dev-dep-in-production (1):** the unresolved imports
+   are fixed; `tailwindcss` is documented as an intentional build-time-only
+   devDependency (see False positive triage below).
 4. **Circular dependencies (20):** the `game/systems/* -> game/MainScene.ts`
    cycles are the exact target of Phase 8's remaining "systems take `GameContext`
    instead of `MainScene`" migration. Do not manually break these until that
-   migration lands, or the registry getters will become stale.
+   migration fully lands, or the registry getters will become stale.
 
 ## False positive triage
 

@@ -12,14 +12,12 @@ Exit gate: systems take `GameContext`, not `MainScene`.
 
 Current state:
 
-- `MainScene.ts` still owns all 24 runtime system fields directly.
-- `SystemRegistry`, `EntityRegistryService`, `GameStateService`,
-  `SimulationContext` / `SimulationServices`, `WorldContext` / `WorldServices`,
-  `ProgressionContext` / `ProgressionServices`, and the three `*RuntimeHost`
-  adapters exist, but there is **no unified `GameContext`**.
-- `createSimulationServices(scene: MainScene)` is an explicit temporary adapter
-  (`game/runtime/SimulationServices.ts`) and is the single simulation-boundary
-  adapter.
+- Unified `GameContext` interface and `DefaultGameContext` are created (`game/runtime/GameContext.ts`).
+- `SimulationServices`, `WorldServices`, and `ProgressionServices` constructors are decoupled from `MainScene` and accept `GameContext | MainScene`.
+- The three `*RuntimeHost` bridges (`MainSceneSimulationBridge`, `MainSceneWorldBridge`, `MainSceneProgressionBridge`) consume `GameContext`.
+- `DominanceControl.ts` now operates against `DominanceTarget = MainScene | GameContext`.
+- `MainScene.ts` instantiates and exposes `public gameContext!: GameContext<MainScene>`.
+- Remaining Phase 8 step: migrate individual system constructors (24 systems) from `MainScene` to `GameContext` and replace their `this.scene.*` call sites with context accessors.
 
 Work:
 
