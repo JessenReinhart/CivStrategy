@@ -1,4 +1,5 @@
 import type { MainScene } from '../MainScene';
+import type { GameContext, GameSceneAccessor } from './GameContext';
 
 /** Capabilities consumed by the world coordinator. */
 export interface WorldServices {
@@ -12,24 +13,55 @@ export interface WorldServices {
   readonly fogOfWar: { update(): void } | null;
 }
 
+export type WorldSceneView = {
+  stressTestConfig?: unknown;
+  infiniteMapSystem?: WorldServices['infiniteMap'];
+  minimapSystem?: WorldServices['minimap'];
+  fogOfWar?: WorldServices['fogOfWar'];
+  gameContext?: GameContext;
+  gameState?: unknown;
+  events?: unknown;
+};
+
+function normalizeWorldContext(
+  contextOrScene: GameContext | MainScene | WorldSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): GameContext {
+  const raw = contextOrScene as WorldSceneView | undefined;
+  return ('state' in (contextOrScene as GameContext) && (contextOrScene as GameContext).state
+    ? (contextOrScene as GameContext)
+    : (((raw as MainScene)?.gameContext as GameContext) ?? ({
+        state: (raw as MainScene)?.gameState as GameContext['state'],
+        entities: ((raw as any)?.entities ?? raw) as GameContext['entities'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        systems: ((raw as any)?.systems ?? raw) as GameContext['systems'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        events: (raw?.events ?? raw) as GameContext['events'],
+        scene: raw as unknown as GameSceneAccessor,
+      } as GameContext)));
+}
+
 /**
- * Temporary scene adapter. This is the only place the world boundary
- * knows how the legacy MainScene-owned systems are assembled.
- *
- * Keep behavior decisions here while the scene is still the source of truth.
- * The runtime should coordinate work, not infer scene-specific modes.
+ * Builds world services from the authoritative GameContext.
+ * Decoupled from MainScene per Phase 8 GameContext migration.
  */
-export function createWorldServices(scene: MainScene): WorldServices {
-  const isStress = () => !!scene.stressTestConfig;
+export function createWorldServices(
+  contextOrScene: GameContext | MainScene | WorldSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): WorldServices {
+  const context = normalizeWorldContext(contextOrScene);
+  const { systems, scene } = context;
+  const legacyScene = scene as WorldSceneView;
+  const isStress = () => !!legacyScene.stressTestConfig;
+
   return {
     get infiniteMap() {
-      return isStress() ? null : scene.infiniteMapSystem;
+      const system = systems.infiniteMapSystem ?? legacyScene.infiniteMapSystem ?? null;
+      return isStress() ? null : system;
     },
     get minimap() {
-      return isStress() ? null : scene.minimapSystem;
+      const system = systems.minimapSystem ?? legacyScene.minimapSystem ?? null;
+      return isStress() ? null : system;
     },
     get fogOfWar() {
-      return isStress() ? null : scene.fogOfWar;
+      const system = systems.fogOfWar ?? legacyScene.fogOfWar ?? null;
+      return isStress() ? null : system;
     },
   };
 }
