@@ -27,6 +27,18 @@ export enum AmbientRole {
   FARMER = 'farmer',
 }
 
+/**
+ * Statistical occupation buckets for the workforce model. These describe the
+ * aggregate distribution of working-age population, not individual citizens.
+ */
+export enum Occupation {
+  FARMER = 'farmer',
+  LABORER = 'laborer',
+  ARTISAN = 'artisan',
+  MERCHANT = 'merchant',
+  SPECIALIST = 'specialist',
+}
+
 export enum MapSize {
   SMALL = 'Small',
   MEDIUM = 'Medium',
@@ -158,6 +170,34 @@ export interface GameStats {
   playerTerritoryPercent?: number;
   aiTaunt?: { senderName: string; message: string; personality: string } | null;
   mapSeed?: number;
+  workforce?: WorkforceStats;
+}
+
+/**
+ * Aggregate statistical breakdown of population into households, workforce,
+ * and occupations. Exposes understandable trade-offs without micromanagement.
+ */
+export interface WorkforceStats {
+  /** Statistical households derived from population and housing. */
+  households: number;
+  /** Total working-age segment of the population. */
+  workingAgePopulation: number;
+  /** Dependents (children, elderly) unable to work or fight. */
+  dependents: number;
+  /** Total military manpower currently mobilized into soldiers. */
+  militaryPersonnel: number;
+  /** Working-age people available for civilian work (workingAge - military). */
+  availableWorkforce: number;
+  /** Total workforce assigned to civilian production or tasks. */
+  employedWorkforce: number;
+  /** Available workforce not currently utilized. */
+  unemployedWorkforce: number;
+  /** Unfilled worker demand when available workforce is insufficient. */
+  laborShortfall: number;
+  /** Migration / growth attraction pressure based on happiness, housing, food. */
+  migrationPressure: number;
+  /** Distribution of active workers across statistical occupations. */
+  occupationDistribution: Record<Occupation, number>;
 }
 
 export interface BuildingCost {
