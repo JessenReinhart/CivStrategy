@@ -1,4 +1,6 @@
+import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
+import type { GameContext, GameSceneAccessor } from './GameContext';
 
 /** Capabilities consumed by the simulation coordinator. */
 export interface SimulationServices {
@@ -29,25 +31,61 @@ export interface SimulationServices {
   };
 }
 
+export type SimulationSceneView = {
+  stressTestConfig?: unknown;
+  updateUnitSpatialHash?(): void;
+  units?: Phaser.GameObjects.Group;
+  villagerSystem?: SimulationServices['villagers'];
+  animalSystem?: SimulationServices['animals'];
+  liquidCombat?: SimulationServices['liquidCombat'];
+  unitSystem?: SimulationServices['units'];
+  squadSystem?: SimulationServices['squads'];
+  gameContext?: GameContext;
+  gameState?: unknown;
+  events?: unknown;
+};
+
+function normalizeSimulationContext(
+  contextOrScene: GameContext | MainScene | SimulationSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): GameContext {
+  const raw = contextOrScene as SimulationSceneView | undefined;
+  return ('state' in (contextOrScene as GameContext) && (contextOrScene as GameContext).state
+    ? (contextOrScene as GameContext)
+    : (((raw as MainScene)?.gameContext as GameContext) ?? ({
+        state: (raw as MainScene)?.gameState as GameContext['state'],
+        entities: ((raw as any)?.entities ?? raw) as GameContext['entities'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        systems: ((raw as any)?.systems ?? raw) as GameContext['systems'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        events: (raw?.events ?? raw) as GameContext['events'],
+        scene: raw as unknown as GameSceneAccessor,
+      } as GameContext)));
+}
+
 /**
- * Temporary scene adapter. This is the only place the simulation boundary
- * knows how the legacy MainScene-owned systems are assembled.
- *
- * Keep behavior decisions here while the scene is still the source of truth.
- * The runtime should coordinate work, not infer scene-specific modes.
+ * Builds simulation services from the authoritative GameContext.
+ * Decoupled from MainScene per Phase 8 GameContext migration.
  */
-export function createSimulationServices(scene: MainScene): SimulationServices {
+export function createSimulationServices(
+  contextOrScene: GameContext | MainScene | SimulationSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): SimulationServices {
+  const context = normalizeSimulationContext(contextOrScene);
+  const { entities, systems, scene } = context;
+  const legacyScene = scene as SimulationSceneView;
+
   return {
     spatial: {
       get shouldUpdate() {
-        return !scene.stressTestConfig || scene.units.getLength() < 2000;
+        const unitsGroup = entities.units ?? legacyScene.units;
+        const unitCount = unitsGroup ? unitsGroup.getLength() : 0;
+        return !legacyScene.stressTestConfig || unitCount < 2000;
       },
-      updateUnitSpatialHash: () => scene.updateUnitSpatialHash(),
+      updateUnitSpatialHash: () => {
+        legacyScene.updateUnitSpatialHash?.();
+      },
     },
-    villagers: scene.villagerSystem,
-    animals: scene.animalSystem,
-    liquidCombat: scene.liquidCombat,
-    units: scene.unitSystem,
-    squads: scene.squadSystem,
+    villagers: systems.villagerSystem ?? legacyScene.villagerSystem!,
+    animals: systems.animalSystem ?? legacyScene.animalSystem!,
+    liquidCombat: systems.liquidCombat ?? legacyScene.liquidCombat!,
+    units: systems.unitSystem ?? legacyScene.unitSystem!,
+    squads: systems.squadSystem ?? legacyScene.squadSystem!,
   };
 }

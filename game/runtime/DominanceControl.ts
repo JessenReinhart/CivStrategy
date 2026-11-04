@@ -4,7 +4,8 @@ import {
   DOMINANCE_MIN_BUILDINGS,
   MAP_PRESETS,
 } from '../../constants';
-import { BuildingType, GameResult, MapMode, VictoryType } from '../../types';
+import { BuildingType, GameResult, MapMode, MapPreset, VictoryType } from '../../types';
+import type { GameContext } from './GameContext';
 import type { MainScene } from '../MainScene';
 
 const DOMINANCE_SAMPLE_SIZE = 128;
@@ -22,9 +23,28 @@ type BuildingDefinition = {
   territoryRadius?: number;
 };
 
-function resetDominance(scene: MainScene): void {
-  scene.dominanceProgress = 0;
-  scene.playerTerritoryPercent = 0;
+export type DominanceTarget = MainScene | GameContext;
+
+function resetDominance(target: DominanceTarget): void {
+  const asContext = target as Partial<GameContext>;
+  if (asContext.state) {
+    asContext.state.setDominanceProgress(0);
+    asContext.state.setPlayerTerritoryPercent(0);
+  }
+  if ('dominanceProgress' in target) {
+    (target as { dominanceProgress: number }).dominanceProgress = 0;
+  }
+  if ('playerTerritoryPercent' in target) {
+    (target as { playerTerritoryPercent: number }).playerTerritoryPercent = 0;
+  }
+  if (asContext.scene && typeof asContext.scene === 'object') {
+    if ('dominanceProgress' in asContext.scene) {
+      (asContext.scene as { dominanceProgress: number }).dominanceProgress = 0;
+    }
+    if ('playerTerritoryPercent' in asContext.scene) {
+      (asContext.scene as { playerTerritoryPercent: number }).playerTerritoryPercent = 0;
+    }
+  }
 }
 
 function getBuildingInfluenceRadius(building: InfluenceBuilding): number {
@@ -37,19 +57,37 @@ function getBuildingInfluenceRadius(building: InfluenceBuilding): number {
  * than building counts. Overlapping structures therefore cannot multiply the
  * same patch of control, and water never inflates the controllable denominator.
  */
-export function checkSpatialDominance(scene: MainScene): void {
-  if (scene.gameResult !== GameResult.PLAYING) return;
+export function checkSpatialDominance(target: DominanceTarget): void {
+  const asContext = target as Partial<GameContext>;
+  const snapshot = asContext.state?.getSnapshot();
+  const sceneAccessor = asContext.scene as Record<string, unknown> | undefined;
 
-  if (scene.mapMode === MapMode.INFINITE) {
-    resetDominance(scene);
+  const gameResult =
+    snapshot?.gameResult ??
+    (target as { gameResult?: GameResult }).gameResult ??
+    (sceneAccessor?.gameResult as GameResult | undefined);
+
+  if (gameResult !== GameResult.PLAYING) return;
+
+  const mapMode =
+    snapshot?.mapMode ??
+    (target as { mapMode?: MapMode }).mapMode ??
+    (sceneAccessor?.mapMode as MapMode | undefined);
+
+  if (mapMode === MapMode.INFINITE) {
+    resetDominance(target);
     return;
   }
 
   // Progression can be exercised by lightweight bridge hosts before world groups
   // exist. An incomplete world must never be able to advance a victory state.
-  const buildingGroup = scene.buildings;
+  const buildingGroup =
+    asContext.entities?.buildings ??
+    (target as { buildings?: Phaser.GameObjects.Group | null }).buildings ??
+    (sceneAccessor?.buildings as Phaser.GameObjects.Group | null | undefined);
+
   if (!buildingGroup) {
-    resetDominance(scene);
+    resetDominance(target);
     return;
   }
 
@@ -60,7 +98,7 @@ export function checkSpatialDominance(scene: MainScene): void {
   });
 
   if (buildings.length === 0) {
-    resetDominance(scene);
+    resetDominance(target);
     return;
   }
 
@@ -71,55 +109,81 @@ export function checkSpatialDominance(scene: MainScene): void {
     const def = building.getData('def') as BuildingDefinition | undefined;
     return owner === 0 && def?.type !== BuildingType.TOWN_CENTER;
   }).length;
+
   if (playerExpansionBuildingCount < DOMINANCE_MIN_BUILDINGS) {
-    resetDominance(scene);
+    resetDominance(target);
     return;
   }
 
-  const cols = Math.max(1, Math.ceil(scene.mapWidth / DOMINANCE_SAMPLE_SIZE));
-  const rows = Math.max(1, Math.ceil(scene.mapHeight / DOMINANCE_SAMPLE_SIZE));
-  const sampleCount = cols * rows;
-  const land = new Uint8Array(sampleCount);
-  const ownerBySample = new Int8Array(sampleCount);
-  ownerBySample.fill(-1);
-  const nearestDistanceSq = new Float64Array(sampleCount);
-  nearestDistanceSq.fill(Number.POSITIVE_INFINITY);
+  const mapWidth =
+    snapshot?.mapWidth ??
+    (target as { mapWidth?: number }).mapWidth ??
+    (sceneAccessor?.mapWidth as number | undefined) ??
+    0;
+  const mapHeight =
+    snapshot?.mapHeight ??
+    (target as { mapHeight?: number }).mapHeight ??
+    (sceneAccessor?.mapHeight as number | undefined) ??
+    0;
 
-  const waterLevel = MAP_PRESETS[scene.mapPreset].waterLevel;
+  const cols = Math.max(1, Math.ceil(mapWidth / DOMINANCE_SAMPLE_SIZE));
+  const rows = Math.max(1, Math.ceil(mapHeight / DOMINANCE_SAMPLE_SIZE));
+  const sampleCount = cols * rows;
+
+  const land = new Uint8Array(sampleCount);
   let landSamples = 0;
 
+  const mapPreset =
+    snapshot?.mapPreset ??
+    (target as { mapPreset?: MapPreset }).mapPreset ??
+    (sceneAccessor?.mapPreset as MapPreset | undefined) ??
+    MapPreset.STANDARD;
+  const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
+
+  const terrainSystem =
+    asContext.systems?.terrainSystem ??
+    (target as { terrainSystem?: { getHeightAt(x: number, y: number): number } }).terrainSystem ??
+    (sceneAccessor?.terrainSystem as { getHeightAt(x: number, y: number): number } | undefined);
+
   for (let gy = 0; gy < rows; gy++) {
-    const y = Math.min(scene.mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+    const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
     for (let gx = 0; gx < cols; gx++) {
-      const x = Math.min(scene.mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+      const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+      if (terrainSystem && terrainSystem.getHeightAt(x, y) < waterLevel) continue;
       const index = gy * cols + gx;
-      if (scene.terrainSystem.getHeightAt(x, y) < waterLevel) continue;
       land[index] = 1;
       landSamples++;
     }
   }
 
   if (landSamples === 0) {
-    resetDominance(scene);
+    resetDominance(target);
     return;
   }
 
-  for (const building of buildings) {
+  const ownerBySample = new Int8Array(sampleCount);
+  ownerBySample.fill(-1);
+  const nearestDistanceSq = new Float64Array(sampleCount);
+  nearestDistanceSq.fill(Number.POSITIVE_INFINITY);
+
+  for (let bIndex = 0; bIndex < buildings.length; bIndex++) {
+    const building = buildings[bIndex];
     const owner = building.getData('owner') as 0 | 1;
     const radius = getBuildingInfluenceRadius(building);
     const radiusSq = radius * radius;
-    const minGX = Math.max(0, Math.floor((building.x - radius) / DOMINANCE_SAMPLE_SIZE));
-    const maxGX = Math.min(cols - 1, Math.floor((building.x + radius) / DOMINANCE_SAMPLE_SIZE));
-    const minGY = Math.max(0, Math.floor((building.y - radius) / DOMINANCE_SAMPLE_SIZE));
-    const maxGY = Math.min(rows - 1, Math.floor((building.y + radius) / DOMINANCE_SAMPLE_SIZE));
 
-    for (let gy = minGY; gy <= maxGY; gy++) {
-      const y = Math.min(scene.mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
-      for (let gx = minGX; gx <= maxGX; gx++) {
+    const minCol = Math.max(0, Math.floor((building.x - radius) / DOMINANCE_SAMPLE_SIZE));
+    const maxCol = Math.min(cols - 1, Math.floor((building.x + radius) / DOMINANCE_SAMPLE_SIZE));
+    const minRow = Math.max(0, Math.floor((building.y - radius) / DOMINANCE_SAMPLE_SIZE));
+    const maxRow = Math.min(rows - 1, Math.floor((building.y + radius) / DOMINANCE_SAMPLE_SIZE));
+
+    for (let gy = minRow; gy <= maxRow; gy++) {
+      const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+      for (let gx = minCol; gx <= maxCol; gx++) {
         const index = gy * cols + gx;
         if (!land[index]) continue;
 
-        const x = Math.min(scene.mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+        const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
         const dx = x - building.x;
         const dy = y - building.y;
         const distanceSq = dx * dx + dy * dy;
@@ -144,22 +208,78 @@ export function checkSpatialDominance(scene: MainScene): void {
     if (land[index] && ownerBySample[index] === 0) playerControlledSamples++;
   }
 
-  scene.playerTerritoryPercent = playerControlledSamples / landSamples;
+  const playerTerritoryPercent = playerControlledSamples / landSamples;
+  if (asContext.state) {
+    asContext.state.setPlayerTerritoryPercent(playerTerritoryPercent);
+  }
+  if ('playerTerritoryPercent' in target) {
+    (target as { playerTerritoryPercent: number }).playerTerritoryPercent = playerTerritoryPercent;
+  }
+  if (sceneAccessor && 'playerTerritoryPercent' in sceneAccessor) {
+    sceneAccessor.playerTerritoryPercent = playerTerritoryPercent;
+  }
 
-  if (scene.playerTerritoryPercent < DOMINANCE_CONTROL_THRESHOLD) {
-    scene.dominanceProgress = 0;
+  if (playerTerritoryPercent < DOMINANCE_CONTROL_THRESHOLD) {
+    if (asContext.state) {
+      asContext.state.setDominanceProgress(0);
+    }
+    if ('dominanceProgress' in target) {
+      (target as { dominanceProgress: number }).dominanceProgress = 0;
+    }
+    if (sceneAccessor && 'dominanceProgress' in sceneAccessor) {
+      sceneAccessor.dominanceProgress = 0;
+    }
     return;
   }
 
-  scene.dominanceProgress += 1000;
-  if (scene.dominanceProgress >= DOMINANCE_HOLD_TIME_MS) {
-    scene.victoryType = VictoryType.DOMINANCE;
-    scene.gameResult = GameResult.WON;
-    scene.feedbackSystem.addNotification('🏆 Dominance Victory! You control the realm!', 'success', 30000);
+  const currentDominance =
+    snapshot?.dominanceProgress ??
+    (target as { dominanceProgress?: number }).dominanceProgress ??
+    (sceneAccessor?.dominanceProgress as number | undefined) ??
+    0;
+  const newDominance = currentDominance + 1000;
+
+  if (asContext.state) {
+    asContext.state.setDominanceProgress(newDominance);
+  }
+  if ('dominanceProgress' in target) {
+    (target as { dominanceProgress: number }).dominanceProgress = newDominance;
+  }
+  if (sceneAccessor && 'dominanceProgress' in sceneAccessor) {
+    sceneAccessor.dominanceProgress = newDominance;
+  }
+
+  const feedbackSystem =
+    asContext.systems?.feedbackSystem ??
+    (target as { feedbackSystem?: { addNotification(text: string, type?: string, duration?: number): void } }).feedbackSystem ??
+    (sceneAccessor?.feedbackSystem as { addNotification(text: string, type?: string, duration?: number): void } | undefined);
+
+  const notifyFn =
+    (target as { notify?: (text: string, type?: string, duration?: number) => void }).notify ??
+    (sceneAccessor?.notify as ((text: string, type?: string, duration?: number) => void) | undefined);
+
+  if (newDominance >= DOMINANCE_HOLD_TIME_MS) {
+    if (asContext.state) {
+      asContext.state.setVictoryType(VictoryType.DOMINANCE);
+      asContext.state.setGameResult(GameResult.WON);
+    }
+    if ('victoryType' in target) {
+      (target as { victoryType: VictoryType }).victoryType = VictoryType.DOMINANCE;
+    }
+    if ('gameResult' in target) {
+      (target as { gameResult: GameResult }).gameResult = GameResult.WON;
+    }
+    if (sceneAccessor) {
+      if ('victoryType' in sceneAccessor) sceneAccessor.victoryType = VictoryType.DOMINANCE;
+      if ('gameResult' in sceneAccessor) sceneAccessor.gameResult = GameResult.WON;
+    }
+    feedbackSystem?.addNotification('🏆 Dominance Victory! You control the realm!', 'success', 30000);
+    notifyFn?.('🏆 Dominance Victory! You control the realm!', 'success', 30000);
   } else if (
-    scene.dominanceProgress >= DOMINANCE_HOLD_TIME_MS * 0.5 &&
-    scene.dominanceProgress < DOMINANCE_HOLD_TIME_MS * 0.5 + 1000
+    newDominance >= DOMINANCE_HOLD_TIME_MS * 0.5 &&
+    newDominance < DOMINANCE_HOLD_TIME_MS * 0.5 + 1000
   ) {
-    scene.feedbackSystem.addNotification('⚠️ Dominance: 30 seconds until victory!', 'warning', 5000);
+    feedbackSystem?.addNotification('⚠️ Dominance: 30 seconds until victory!', 'warning', 5000);
+    notifyFn?.('⚠️ Dominance: 30 seconds until victory!', 'warning', 5000);
   }
 }

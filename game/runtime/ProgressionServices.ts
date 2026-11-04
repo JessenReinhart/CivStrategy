@@ -1,6 +1,7 @@
 import type { MainScene } from '../MainScene';
 import { GameResult } from '../../types';
 import type { Age } from '../../types';
+import type { GameContext, GameSceneAccessor } from './GameContext';
 import { checkSpatialDominance } from './DominanceControl';
 
 /** Capabilities consumed by the progression coordinator. */
@@ -39,12 +40,13 @@ export interface ProgressionServices {
     change(): void;
   };
 
-  /** Periodic world maintenance work that runs inside the 1s window. */
+  /** World-level cadence operations (respawn/garrison). */
   readonly world: {
     respawnGoldMines(now: number): void;
     fireGarrison(): void;
   };
 
+  /** Save cadence. */
   readonly autoSave: {
     save(): void;
   };
@@ -57,63 +59,100 @@ export interface ProgressionServices {
   };
 }
 
+export type ProgressionSceneView = {
+  stressTestConfig?: unknown;
+  gameResult?: GameResult;
+  isAdvancing?: boolean;
+  nextAge?: Age | null;
+  seasonTimer?: number;
+  economySystem?: { tickEconomy(): void; assignJobs(): void; tickPopulation(): void };
+  researchManager?: { tick(dt: number): void };
+  checkWinLose?(): void;
+  advanceSeason?(): void;
+  respawnGoldMines?(now: number): void;
+  fireGarrison?(): void;
+  saveGame?(): void;
+  advanceAgeProgress?(dt: number): void;
+  gameContext?: GameContext;
+  gameState?: unknown;
+  events?: unknown;
+};
+
+function normalizeProgressionContext(
+  contextOrScene: GameContext | MainScene | ProgressionSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): GameContext {
+  const raw = contextOrScene as ProgressionSceneView | undefined;
+  return ('state' in (contextOrScene as GameContext) && (contextOrScene as GameContext).state
+    ? (contextOrScene as GameContext)
+    : (((raw as MainScene)?.gameContext as GameContext) ?? ({
+        state: (raw as MainScene)?.gameState as GameContext['state'],
+        entities: ((raw as any)?.entities ?? raw) as GameContext['entities'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        systems: ((raw as any)?.systems ?? raw) as GameContext['systems'], // eslint-disable-line @typescript-eslint/no-explicit-any
+        events: (raw?.events ?? raw) as GameContext['events'],
+        scene: raw as unknown as GameSceneAccessor,
+      } as GameContext)));
+}
+
 /**
- * Temporary scene adapter. This is the only place the progression boundary
- * knows how the legacy MainScene-owned systems and episode state are read.
- *
- * Keep behavior decisions here while the scene is still the source of truth.
- * The runtime should coordinate cadence and ordering, not scene-specific modes.
+ * Builds progression services from the authoritative GameContext.
+ * Decoupled from MainScene per Phase 8 GameContext migration.
  */
-export function createProgressionServices(scene: MainScene): ProgressionServices {
+export function createProgressionServices(
+  contextOrScene: GameContext | MainScene | ProgressionSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
+): ProgressionServices {
+  const context = normalizeProgressionContext(contextOrScene);
+  const { systems, scene } = context;
+  const legacyScene = scene as ProgressionSceneView;
+
   return {
     get isStressMode() {
-      return !!scene.stressTestConfig;
+      return !!legacyScene.stressTestConfig;
     },
     session: {
       get isPlaying() {
-        return scene.gameResult === GameResult.PLAYING;
+        return legacyScene.gameResult === GameResult.PLAYING;
       },
     },
     economy: {
-      tick: () => scene.economySystem.tickEconomy(),
-      assignJobs: () => scene.economySystem.assignJobs(),
+      tick: () => (systems.economySystem ?? legacyScene.economySystem)!.tickEconomy(),
+      assignJobs: () => (systems.economySystem ?? legacyScene.economySystem)!.assignJobs(),
     },
     research: {
-      tick: (dt) => scene.researchManager.tick(dt),
+      tick: (dt) => (systems.researchManager ?? legacyScene.researchManager)!.tick(dt),
     },
     population: {
-      tick: () => scene.economySystem.tickPopulation(),
+      tick: () => (systems.economySystem ?? legacyScene.economySystem)!.tickPopulation(),
     },
     victory: {
       check: () => {
-        scene.checkWinLose();
-        checkSpatialDominance(scene);
+        legacyScene.checkWinLose?.();
+        checkSpatialDominance(context);
       },
     },
     season: {
       get elapsed() {
-        return scene.seasonTimer;
+        return legacyScene.seasonTimer ?? 0;
       },
       setElapsed: (ms) => {
-        scene.seasonTimer = ms;
+        if (legacyScene.seasonTimer !== undefined) legacyScene.seasonTimer = ms;
       },
-      change: () => scene.advanceSeason(),
+      change: () => legacyScene.advanceSeason?.(),
     },
     world: {
-      respawnGoldMines: (now) => scene.respawnGoldMines(now),
-      fireGarrison: () => scene.fireGarrison(),
+      respawnGoldMines: (now) => legacyScene.respawnGoldMines?.(now),
+      fireGarrison: () => legacyScene.fireGarrison?.(),
     },
     autoSave: {
-      save: () => scene.saveGame(),
+      save: () => legacyScene.saveGame?.(),
     },
     age: {
       get isAdvancing() {
-        return scene.isAdvancing;
+        return legacyScene.isAdvancing ?? false;
       },
       get nextAge() {
-        return scene.nextAge;
+        return legacyScene.nextAge ?? null;
       },
-      progress: (dt) => scene.advanceAgeProgress(dt),
+      progress: (dt) => legacyScene.advanceAgeProgress?.(dt),
     },
   };
 }

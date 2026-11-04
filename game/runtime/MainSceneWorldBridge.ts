@@ -1,4 +1,5 @@
 import type { MainScene } from '../MainScene';
+import type { GameContext } from './GameContext';
 import { WorldRuntime } from './WorldRuntime';
 import { WorldRuntimeHost } from './WorldRuntimeHost';
 import { createWorldServices } from './WorldServices';
@@ -10,12 +11,16 @@ import { createWorldServices } from './WorldServices';
  * about the bridge when we perform the final wiring step.
  */
 export function createMainSceneWorldBridge(
-  scene: MainScene,
+  contextOrScene: GameContext | MainScene,
   profile: (label: string, work: () => void) => void,
 ): WorldRuntimeHost {
+  const context =
+    (contextOrScene as MainScene).gameContext ??
+    (contextOrScene as GameContext);
+
   return new WorldRuntimeHost(
     new WorldRuntime(),
-    createWorldServices(scene),
+    createWorldServices(context),
     profile,
   );
 }

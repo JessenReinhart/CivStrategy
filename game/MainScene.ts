@@ -49,6 +49,8 @@ import { SpatialHash } from './utils/SpatialHash';
 import { GameStateService } from './runtime/GameStateService';
 import { EntityRegistryService } from './runtime/EntityRegistryService';
 import { SystemRegistry } from './runtime/SystemRegistry';
+import { DefaultGameContext } from './runtime/GameContext';
+import type { GameContext } from './runtime/GameContext';
 import { Pathfinder } from './systems/Pathfinder';
 import { EntityFactory } from './systems/EntityFactory';
 import { EconomySystem } from './systems/EconomySystem';
@@ -87,6 +89,7 @@ export class MainScene extends Phaser.Scene {
 
   // Game State
   public gameState!: GameStateService;
+  public gameContext!: GameContext<MainScene>;
   // Phase 8 (A1): group/hash and system ownership lives in dedicated registries,
   // exposed back through delegating accessors below to keep the legacy API.
   private _entities: EntityRegistryService | null = null;
@@ -98,6 +101,16 @@ export class MainScene extends Phaser.Scene {
 
   private get systems(): SystemRegistry {
     return (this._systems ??= new SystemRegistry());
+  }
+
+  public getGameContext(): GameContext<MainScene> {
+    return (this.gameContext ??= new DefaultGameContext<MainScene>({
+      state: this.gameState,
+      entities: this.entities,
+      systems: this.systems,
+      events: this.events,
+      scene: this,
+    }));
   }
   // Phase 8 (A1): resources are owned by GameStateService. The accessor keeps
   // the legacy `scene.resources` read/write API; `_resources` is only the
@@ -1536,9 +1549,10 @@ export class MainScene extends Phaser.Scene {
       // Normal game: no pending load, ready immediately after setup
       this.isReady = true;
     }
+    const gameContext = this.getGameContext();
     // Simulation pipeline adapter — constructed after WorldBootstrap so all
     // systems exist; profile callback keeps the scene's timing accumulation.
-    this.simulationHost = createMainSceneSimulationBridge(this, (label, work) => {
+    this.simulationHost = createMainSceneSimulationBridge(gameContext, (label, work) => {
       const start = this.profileStart(label);
       work();
       this.profileEnd(label, start);
@@ -1547,7 +1561,7 @@ export class MainScene extends Phaser.Scene {
     // World pipeline adapter — constructed after the simulation host so all
     // world/environment systems exist; profile callback keeps the scene's
     // timing accumulation.
-    this.worldHost = createMainSceneWorldBridge(this, (label, work) => {
+    this.worldHost = createMainSceneWorldBridge(gameContext, (label, work) => {
       const start = this.profileStart(label);
       work();
       this.profileEnd(label, start);
@@ -1556,7 +1570,7 @@ export class MainScene extends Phaser.Scene {
     // window, 8s population cadence, garrison fire interval, auto-save, and
     // per-frame age advancement. Constructed after all systems exist so the
     // services adapter can delegate to them.
-    this.progressionHost = createMainSceneProgressionBridge(this);
+    this.progressionHost = createMainSceneProgressionBridge(gameContext);
 
     // Lifecycle teardown: remove every tracked global handler, close the
     // AudioContext, detach the clash listener, and drop the minimap window

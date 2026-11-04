@@ -423,18 +423,18 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
     pendingSave = loadFromLocalStorage();
   }
 
-  internal.simulationHost = createMainSceneSimulationBridge(scene, (label, work) => {
+  internal.simulationHost = createMainSceneSimulationBridge(scene.getGameContext(), (label, work) => {
     const started = internal.profileStart(label);
     work();
     internal.profileEnd(label, started);
   });
   scene.proceduralSound.startAmbientWind();
-  internal.worldHost = createMainSceneWorldBridge(scene, (label, work) => {
+  internal.worldHost = createMainSceneWorldBridge(scene.getGameContext(), (label, work) => {
     const started = internal.profileStart(label);
     work();
     internal.profileEnd(label, started);
   });
-  internal.progressionHost = createMainSceneProgressionBridge(scene);
+  internal.progressionHost = createMainSceneProgressionBridge(scene.getGameContext());
 
   report(0.97, 'Finalizing simulation', 'Connecting runtime systems');
   await yieldToBrowser();
