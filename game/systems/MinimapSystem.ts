@@ -1,12 +1,14 @@
 
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { MapMode, UnitType } from '../../types';
 import { UNIT_VISION } from '../../constants';
 import { toCartesian, toIso } from '../utils/iso';
 
 export class MinimapSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private renderTexture: Phaser.GameObjects.RenderTexture;
     private staticTexture: Phaser.GameObjects.RenderTexture;
 
@@ -38,42 +40,42 @@ export class MinimapSystem {
     private fogBrush: Phaser.GameObjects.Graphics;
     private isDragging = false;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
 
         // 1. Create Render Textures
-        this.renderTexture = this.scene.add.renderTexture(0, 0, this.mapSize, this.mapSize);
+        this.renderTexture = this.context.scene.add.renderTexture(0, 0, this.mapSize, this.mapSize);
         this.renderTexture.setOrigin(0, 0).setScrollFactor(0).setDepth(20000);
 
         // Static layer for trees, background, resources (cached)
-        this.staticTexture = this.scene.make.renderTexture({ width: this.mapSize, height: this.mapSize }, false);
+        this.staticTexture = this.context.scene.make.renderTexture({ width: this.mapSize, height: this.mapSize }, false);
         this.staticTexture.setOrigin(0, 0);
 
         // Fog Layer
-        this.fogRT = this.scene.add.renderTexture(0, 0, this.mapSize, this.mapSize);
+        this.fogRT = this.context.scene.add.renderTexture(0, 0, this.mapSize, this.mapSize);
         this.fogRT.setOrigin(0, 0).setScrollFactor(0).setDepth(20002); // Above map, below viewport/border
         this.fogRT.setAlpha(1.0); // Full black
 
         // 2. Create Reusable 'Brushes'
-        this.unitDot = this.scene.make.graphics({});
+        this.unitDot = this.context.scene.make.graphics({});
         this.unitDot.setVisible(false);
 
-        this.buildingRect = this.scene.make.graphics({});
+        this.buildingRect = this.context.scene.make.graphics({});
         this.buildingRect.setVisible(false);
 
         // The viewport outline is a cheap live overlay. Keep it separate from the
         // throttled minimap RenderTexture so camera pan/zoom is represented every frame.
-        this.viewportGraphics = this.scene.add.graphics();
+        this.viewportGraphics = this.context.scene.add.graphics();
         this.viewportGraphics.setScrollFactor(0).setDepth(20003);
 
-        this.fogBrush = this.scene.make.graphics({});
+        this.fogBrush = this.context.scene.make.graphics({});
         this.fogBrush.setVisible(false);
 
-        this.territoryGraphics = this.scene.make.graphics({});
+        this.territoryGraphics = this.context.scene.make.graphics({});
         this.territoryGraphics.setVisible(false);
 
         // 3. Circular Mask
-        this.maskGraphics = this.scene.make.graphics({});
+        this.maskGraphics = this.context.scene.make.graphics({});
         this.maskGraphics.fillStyle(0xffffff);
         this.maskGraphics.fillCircle(this.mapSize / 2, this.mapSize / 2, this.mapSize / 2);
         this.maskGraphics.setScrollFactor(0).setVisible(false);
@@ -84,7 +86,7 @@ export class MinimapSystem {
         this.viewportGraphics.setMask(mask);
 
         // 4. Border
-        this.borderGraphics = this.scene.add.graphics();
+        this.borderGraphics = this.context.scene.add.graphics();
         this.borderGraphics.setScrollFactor(0).setDepth(20004); // Top most
 
         // Initial Layout
@@ -99,10 +101,10 @@ export class MinimapSystem {
     }
 
     private updateLayout() {
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
         const zoom = cam.zoom;
-        const w = this.scene.scale.width;
-        const h = this.scene.scale.height;
+        const w = this.context.scene.scale.width;
+        const h = this.context.scene.scale.height;
 
         if (zoom === this.cachedZoom && w === this.cachedWidth && h === this.cachedHeight) return;
 
@@ -141,14 +143,14 @@ export class MinimapSystem {
         // Draw Fertile Zones
         this.buildingRect.clear();
         this.buildingRect.fillStyle(0x451a03, 0.5);
-        for (const zone of this.scene.fertileZones) {
+        for (const zone of this.context.scene.fertileZones) {
             const pos = this.worldToMini(zone.x, zone.y, scalar);
             if (this.isInBounds(pos)) {
                 const r = zone.radius * scalar;
                 this.buildingRect.fillCircle(pos.x, pos.y, r);
             }
         }
-        if (this.scene.fertileZones.length > 0) {
+        if (this.context.scene.fertileZones.length > 0) {
             this.staticTexture.draw(this.buildingRect, 0, 0);
         }
 
@@ -157,7 +159,7 @@ export class MinimapSystem {
         this.unitDot.fillStyle(0x022c22, 0.8);
 
         // Batch all tree drawings into the Graphics object first
-        const trees = this.scene.trees.getChildren();
+        const trees = this.context.entities.getTrees().getChildren();
         let treesDrawn = 0;
         for (const t of trees) {
             const tree = t as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -190,7 +192,7 @@ export class MinimapSystem {
 
         // R10: Automatically trigger refreshStaticLayer on tree chop or infinite scroll
         let chopped = 0;
-        const trees = this.scene.trees.getChildren();
+        const trees = this.context.entities.getTrees().getChildren();
         for (let i = 0; i < trees.length; i++) {
             const tr = trees[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             if (tr?.getData && tr.getData('isChopped')) chopped++;
@@ -200,8 +202,8 @@ export class MinimapSystem {
             this.dirtyStatic = true;
         }
 
-        if (this.scene.mapMode === MapMode.INFINITE) {
-            const cam = this.scene.cameras.main;
+        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
+            const cam = this.context.scene.cameras.main;
             if (Math.abs(cam.scrollX - this.lastScrollX) > 60 || Math.abs(cam.scrollY - this.lastScrollY) > 60) {
                 this.lastScrollX = cam.scrollX;
                 this.lastScrollY = cam.scrollY;
@@ -227,7 +229,7 @@ export class MinimapSystem {
         this.drawTerritory(scalar);
 
         // 3. Draw Buildings (batched into one Graphics draw call, R9)
-        const buildings = this.scene.buildings.getChildren();
+        const buildings = this.context.entities.getBuildings().getChildren();
         this.buildingRect.clear();
         let buildingsDrawn = 0;
         for (const b of buildings) {
@@ -249,7 +251,7 @@ export class MinimapSystem {
         }
 
         // 4. Draw Units (batched by owner for performance)
-        const units = this.scene.units.getChildren();
+        const units = this.context.entities.getUnits().getChildren();
         this.unitDot.clear();
         for (const u of units) {
             const unit = u as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -272,10 +274,10 @@ export class MinimapSystem {
     }
 
     private drawTerritory(scalar: number) {
-        const buildings = this.scene.buildings.getChildren();
+        const buildings = this.context.entities.getBuildings().getChildren();
         const GRID_CELLS = 16;
-        const cellWorldX = (this.scene.mapMode === MapMode.FIXED ? this.scene.mapWidth : 4096) / GRID_CELLS;
-        const cellWorldY = (this.scene.mapMode === MapMode.FIXED ? this.scene.mapHeight : 4096) / GRID_CELLS;
+        const cellWorldX = (this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapWidth : 4096) / GRID_CELLS;
+        const cellWorldY = (this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapHeight : 4096) / GRID_CELLS;
 
         // R8: One-pass 256-cell territory grid assignment O(buildings + 256) instead of O(256 * buildings)
         const playerCounts = new Int16Array(GRID_CELLS * GRID_CELLS);
@@ -329,7 +331,7 @@ export class MinimapSystem {
     }
 
     private updateFog(scalar: number) {
-        if (!this.scene.isFowEnabled) {
+        if (!this.context.state.getSnapshot().isFowEnabled) {
             this.fogRT.setVisible(false);
             return;
         }
@@ -341,7 +343,7 @@ export class MinimapSystem {
         this.fogBrush.clear();
         this.fogBrush.fillStyle(0xffffff, 1);
 
-        const units = this.scene.units.getChildren();
+        const units = this.context.entities.getUnits().getChildren();
         for (const u of units) {
             const unit = u as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             // Only friendly units reveal fog
@@ -357,7 +359,7 @@ export class MinimapSystem {
             }
         }
 
-        const buildings = this.scene.buildings.getChildren();
+        const buildings = this.context.entities.getBuildings().getChildren();
         for (const b of buildings) {
             const build = b as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             if (build.getData('owner') !== 0) continue;
@@ -376,7 +378,7 @@ export class MinimapSystem {
     }
 
     private drawViewport(scalar: number) {
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
         const tl = cam.getWorldPoint(0, 0);
         const tr = cam.getWorldPoint(cam.width, 0);
         const bl = cam.getWorldPoint(0, cam.height);
@@ -405,8 +407,8 @@ export class MinimapSystem {
 
     public getWorldFromMinimap(miniX: number, miniY: number): { x: number, y: number } {
         this.updateScale();
-        if (this.scene.mapMode === MapMode.INFINITE) {
-            const cam = this.scene.cameras.main;
+        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
+            const cam = this.context.scene.cameras.main;
             const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
             const dx = miniX - this.mapSize / 2;
             const dy = miniY - this.mapSize / 2;
@@ -418,8 +420,8 @@ export class MinimapSystem {
 
     private updateScale(): void {
         // R11: independent X/Y scaling so non-square maps keep their aspect ratio.
-        const worldW = this.scene.mapMode === MapMode.FIXED ? this.scene.mapWidth : 4096;
-        const worldH = this.scene.mapMode === MapMode.FIXED ? this.scene.mapHeight : 4096;
+        const worldW = this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapWidth : 4096;
+        const worldH = this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapHeight : 4096;
         this.scaleX = this.mapSize / Math.max(1, worldW);
         this.scaleY = this.mapSize / Math.max(1, worldH);
     }
@@ -430,8 +432,8 @@ export class MinimapSystem {
     }
 
     private worldToMini(x: number, y: number, scalar?: number) {
-        if (this.scene.mapMode === MapMode.INFINITE) {
-            const cam = this.scene.cameras.main;
+        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
+            const cam = this.context.scene.cameras.main;
             const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
             const dx = x - center.x;
             const dy = y - center.y;
@@ -446,14 +448,14 @@ export class MinimapSystem {
     // --- Click-to-move input handling ---
 
     private setupInput() {
-        this.scene.input.on('pointerdown', this.onPointerDown, this);
-        this.scene.input.on('pointermove', this.onPointerMove, this);
-        this.scene.input.on('pointerup', this.onPointerUp, this);
+        this.context.scene.input.on('pointerdown', this.onPointerDown, this);
+        this.context.scene.input.on('pointermove', this.onPointerMove, this);
+        this.context.scene.input.on('pointerup', this.onPointerUp, this);
     }
 
     /** Public check: is this pointer on the minimap circle? */
     public isPointerOnMinimap(pointer: Phaser.Input.Pointer): boolean {
-        const h = this.scene.scale.height;
+        const h = this.context.scene.scale.height;
         const centerX = this.padding + this.mapSize / 2;
         const centerY = h - this.mapSize / 2 - this.padding;
         const dx = pointer.x - centerX;
@@ -465,7 +467,7 @@ export class MinimapSystem {
     private screenToMinimap(screenX: number, screenY: number): { x: number; y: number } {
         return {
             x: screenX - this.padding,
-            y: screenY - (this.scene.scale.height - this.mapSize - this.padding),
+            y: screenY - (this.context.scene.scale.height - this.mapSize - this.padding),
         };
     }
 
@@ -490,13 +492,13 @@ export class MinimapSystem {
         const mini = this.screenToMinimap(screenX, screenY);
         const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
         const iso = toIso(worldPos.x, worldPos.y);
-        this.scene.cameras.main.centerOn(iso.x, iso.y);
+        this.context.scene.cameras.main.centerOn(iso.x, iso.y);
     }
 
     public destroy() {
-        this.scene.input.off('pointerdown', this.onPointerDown, this);
-        this.scene.input.off('pointermove', this.onPointerMove, this);
-        this.scene.input.off('pointerup', this.onPointerUp, this);
+        this.context.scene.input.off('pointerdown', this.onPointerDown, this);
+        this.context.scene.input.off('pointermove', this.onPointerMove, this);
+        this.context.scene.input.off('pointerup', this.onPointerUp, this);
         if (this.fogRT) this.fogRT.destroy();
         if (this.fogBrush) this.fogBrush.destroy();
         if (this.renderTexture) this.renderTexture.destroy();

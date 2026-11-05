@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { Season } from '../../types';
 
 const TILT_SHIFT_CONTRAST = 1.0;
@@ -7,7 +9,7 @@ const TILT_SHIFT_MAX_BLUR = 2.0;
 const TILT_SHIFT_EPSILON = 0.0001;
 
 export class AtmosphericSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     public clouds: Phaser.GameObjects.Sprite[] = [];
 
     private bloomEffect: Phaser.FX.Bloom | null = null;
@@ -37,8 +39,8 @@ export class AtmosphericSystem {
     // Track whether seasonal tint needs redraw to avoid full-screen Graphics clear/fill every frame
     private seasonalTintDirty: boolean = true;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
         this.createCloudTexture();
         this.createClouds();
         this.setupBloom();
@@ -52,16 +54,16 @@ export class AtmosphericSystem {
     private prevViewH = Number.NaN;
 
     private createSeasonalTint() {
-        this.seasonalTint = this.scene.add.graphics();
+        this.seasonalTint = this.context.scene.add.graphics();
         this.seasonalTint.setDepth(8930);
-        this.scene.worldLayer?.add(this.seasonalTint);
-        this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+        this.context.scene.worldLayer?.add(this.seasonalTint);
+        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             this.seasonalTint?.destroy();
         });
     }
     private createCloudTexture() {
         const size = 128;
-        const canvas = this.scene.textures.createCanvas(this.cloudTextureKey, size, size);
+        const canvas = this.context.scene.textures.createCanvas(this.cloudTextureKey, size, size);
         if (!canvas) return;
 
         const ctx = canvas.context;
@@ -91,8 +93,8 @@ export class AtmosphericSystem {
             const x = Phaser.Math.Between(bounds.left, bounds.right);
             const y = Phaser.Math.Between(bounds.top, bounds.bottom);
 
-            const cloud = this.scene.add.sprite(x, y, this.cloudTextureKey);
-            if (this.scene.worldLayer) this.scene.worldLayer.add(cloud);
+            const cloud = this.context.scene.add.sprite(x, y, this.cloudTextureKey);
+            if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(cloud);
             cloud.setDepth(15000 + i); // Stagger depth slightly so they layer
             cloud.setAlpha(Phaser.Math.FloatBetween(0.008, 0.018));
             cloud.setScale(
@@ -124,7 +126,7 @@ export class AtmosphericSystem {
     private setupBloom() {
       // Low bloom + no tiltShift — both grey midtones / kill contrast.
       // Color punch lives in ground/terrain/water, not PostFX.
-      const target = this.scene.worldLayer ? this.scene.worldLayer.postFX : this.scene.cameras.main.postFX;
+      const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras.main.postFX;
 
       this.bloomEffect = target.addBloom(0xffffff, 1, 1, 0.12, 0.04);
       this.tiltShiftEffect = null; // drop DOF blur — greys edges
@@ -162,20 +164,20 @@ export class AtmosphericSystem {
         try {
             if (enabled) {
                 if (!this.tiltShiftEffect) {
-                    const target = this.scene.cameras?.main?.postFX;
+                    const target = this.context.scene.cameras?.main?.postFX;
                     if (target && typeof target.addTiltShift === 'function') {
                         this.tiltShiftEffect = target.addTiltShift(0.5, 1, TILT_SHIFT_CONTRAST, 1, 1, 1);
                         this.tiltShiftController = target as unknown as Phaser.FX.Controller;
                         this.lastTiltShiftZoom = null;
                         this.lastTiltShiftUserBlur = Number.NaN;
-                        if (this.scene.cameras?.main) {
-                            this.updateTiltShift(this.scene.cameras.main, true);
+                        if (this.context.scene.cameras?.main) {
+                            this.updateTiltShift(this.context.scene.cameras.main, true);
                         }
                     }
                 }
             } else {
                 if (this.tiltShiftEffect) {
-                    const target = this.tiltShiftController ?? this.scene.cameras?.main?.postFX;
+                    const target = this.tiltShiftController ?? this.context.scene.cameras?.main?.postFX;
                     (target as unknown as { remove: (controller: Phaser.FX.Controller) => void }).remove(this.tiltShiftEffect as unknown as Phaser.FX.Controller);
                     this.tiltShiftEffect.destroy();
                     this.tiltShiftEffect = null;
@@ -192,7 +194,7 @@ export class AtmosphericSystem {
     public setTiltShiftBlur(blur: number): void {
         this.userTiltShiftBlur = blur;
         if (this.tiltShiftEffect) {
-            this.updateTiltShift(this.scene.cameras.main);
+            this.updateTiltShift(this.context.scene.cameras.main);
         }
     }
 
@@ -208,9 +210,9 @@ export class AtmosphericSystem {
     public setPostFXEnabled(enabled: boolean): void {
         this.postFXEnabled = enabled;
         if (!enabled) {
-            const target = this.scene.worldLayer
-                ? this.scene.worldLayer.postFX
-                : this.scene.cameras.main.postFX;
+            const target = this.context.scene.worldLayer
+                ? this.context.scene.worldLayer.postFX
+                : this.context.scene.cameras.main.postFX;
             if (this.bloomEffect) {
                 target.remove(this.bloomEffect);
                 this.bloomEffect.destroy();
@@ -222,7 +224,7 @@ export class AtmosphericSystem {
                 this.vignetteEffect = null;
             }
             if (this.tiltShiftEffect) {
-                const tiltTarget = this.tiltShiftController ?? this.scene.cameras?.main?.postFX ?? target;
+                const tiltTarget = this.tiltShiftController ?? this.context.scene.cameras?.main?.postFX ?? target;
                 (tiltTarget as unknown as { remove: (controller: Phaser.FX.Controller) => void }).remove(this.tiltShiftEffect as unknown as Phaser.FX.Controller);
                 this.tiltShiftEffect.destroy();
                 this.tiltShiftEffect = null;
@@ -245,14 +247,14 @@ export class AtmosphericSystem {
             }
             if (this.tiltShiftEnabled && !this.tiltShiftEffect) {
                 try {
-                    const target = this.scene.cameras?.main?.postFX;
+                    const target = this.context.scene.cameras?.main?.postFX;
                     if (target && typeof target.addTiltShift === 'function') {
                         this.tiltShiftEffect = target.addTiltShift(0.5, 1, TILT_SHIFT_CONTRAST, 1, 1, 1);
                         this.tiltShiftController = target as unknown as Phaser.FX.Controller;
                         this.lastTiltShiftZoom = null;
                         this.lastTiltShiftUserBlur = Number.NaN;
-                        if (this.scene.cameras?.main) {
-                            this.updateTiltShift(this.scene.cameras.main, true);
+                        if (this.context.scene.cameras?.main) {
+                            this.updateTiltShift(this.context.scene.cameras.main, true);
                         }
                     }
                 } catch (err) {
@@ -305,7 +307,7 @@ export class AtmosphericSystem {
     }
 
     public update(time: number, delta: number) {
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
         const viewRect = cam.worldView;
 
         // Track camera position for seasonal tint redraw using scalars (R33)
@@ -338,7 +340,7 @@ export class AtmosphericSystem {
         }
 
         if (this.postFXEnabled && this.tiltShiftEnabled && this.tiltShiftEffect) {
-            this.updateTiltShift(this.scene.cameras.main);
+            this.updateTiltShift(this.context.scene.cameras.main);
         }
 
         // Smoothly interpolate seasonal tint, only redraw when changed
@@ -439,7 +441,7 @@ export class AtmosphericSystem {
      * Safe to call after scene shutdown; no-ops when already torn down.
      */
     public destroy(): void {
-        const target = this.scene?.cameras?.main?.postFX;
+        const target = this.context.scene?.cameras?.main?.postFX;
         if (target) {
             if (this.bloomEffect) target.remove(this.bloomEffect);
             if (this.vignetteEffect) target.remove(this.vignetteEffect);

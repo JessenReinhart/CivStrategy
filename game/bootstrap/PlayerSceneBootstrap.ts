@@ -274,8 +274,8 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
 
   report(0.91, 'Preparing visibility', scene.isFowEnabled ? 'Generating fog of war and minimap' : 'Generating minimap');
   await yieldToBrowser();
-  scene.fogOfWar = scene.isFowEnabled ? new FogOfWarSystem(scene) : null;
-  scene.minimapSystem = new MinimapSystem(scene);
+  scene.fogOfWar = scene.isFowEnabled ? new FogOfWarSystem(scene.getGameContext()) : null;
+  scene.minimapSystem = new MinimapSystem(scene.getGameContext());
 
   scene.minimapClickHandler = (event: Event) => {
     const detail = (event as CustomEvent).detail;

@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitState, VillagerData, BuildingType } from '../../types';
 import { VILLAGER_SPEED, VILLAGER_CARRY_CAPACITY, VILLAGER_GATHER_RATE_MS, GOLD_MINE_SEARCH_RADIUS } from '../../constants';
 import { toIsoElev } from '../utils/iso';
@@ -37,15 +39,15 @@ export function facingFromMovement(dx: number, dy: number): VillagerFacing {
 }
 
 export class VillagerSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private villagers: VillagerData[] = [];
     private nextId: number = 0;
 
     /** Carry-bar rectangles keyed by villager id */
     private carryVisuals: Map<string, Phaser.GameObjects.Rectangle> = new Map();
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -55,15 +57,15 @@ export class VillagerSystem {
     public spawnVillager(x: number, y: number, owner: number = 0): VillagerData {
         const id = `villager_${this.nextId++}`;
 
-        const visual = this.scene.add.container(0, 0);
-        this.scene.worldVisuals.add(visual);
-        if (this.scene.worldLayer) this.scene.worldLayer.add(visual);
-        if (this.scene.uiCamera) this.scene.uiCamera.ignore(visual);
+        const visual = this.context.scene.add.container(0, 0);
+        this.context.entities.getWorldVisuals().add(visual);
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual);
+        if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
 
-        const primaryColor = this.scene.getFactionColor(owner);
-        const shadow = this.scene.add.graphics();
+        const primaryColor = this.context.scene.getFactionColor(owner);
+        const shadow = this.context.scene.add.graphics();
         shadow.fillStyle(primaryColor, 0.35).fillEllipse(0, 0, 12, 6);
-        const sprite = this.scene.add.image(0, 0, VILLAGER_FACING_TEXTURES.south)
+        const sprite = this.context.scene.add.image(0, 0, VILLAGER_FACING_TEXTURES.south)
             .setOrigin(0.5, 0.91)
             .setScale(0.22);
         visual.add([
@@ -73,9 +75,9 @@ export class VillagerSystem {
         visual.setData('villagerSprite', sprite);
         visual.setData('villagerFacing', 'south');
 
-        if (!this.scene.worldLayer) this.scene.add.existing(visual);
+        if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
-        const iso = toIsoElev(x, y, this.scene.terrainSystem.getHeightAt(x, y));
+        const iso = toIsoElev(x, y, this.context.systems.getTerrainSystem().getHeightAt(x, y));
         visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
         const villager: VillagerData = {
@@ -98,7 +100,7 @@ export class VillagerSystem {
         this.villagers.push(villager);
 
         if (owner === 0) {
-            this.scene.population++;
+            this.context.state.setPopulation(this.context.state.getSnapshot().population + 1);
         }
 
         return villager;
@@ -344,7 +346,7 @@ export class VillagerSystem {
                   : 1;
             villager.carryAmount = Math.min(cap, villager.carryAmount + gatherAmount);
             // Play resource gather sound
-            this.scene.proceduralSound.playResourceGather(villager.x, villager.y);
+            this.context.systems.getProceduralSound().playResourceGather(villager.x, villager.y);
 
             // Decrement gold mine remaining when gathering gold
             if (villager.carryType === 'gold' && villager.targetResource) {
@@ -354,7 +356,7 @@ export class VillagerSystem {
                 mine.setData('goldRemaining', newRemaining);
                 if (newRemaining <= 0) {
                     mine.setData('isDepleted', true);
-                    mine.setData('depletedAt', this.scene.gameTime);
+                    mine.setData('depletedAt', this.context.state.getSnapshot().gameTime);
                     mine.setData('isChopped', true);
                     // Update visual to stump-like
                     mine.setData('visualTexture', 'stump');
@@ -436,7 +438,7 @@ export class VillagerSystem {
 
     private depositCarry(villager: VillagerData): void {
         if (villager.carryAmount > 0 && villager.carryType) {
-            this.scene.economySystem.depositResource(
+            this.context.systems.getEconomySystem().depositResource(
                 villager.owner,
                 villager.carryType,
                 villager.carryAmount,
@@ -471,7 +473,7 @@ export class VillagerSystem {
     // ──────────────────────────────────────────────────────────────────────
 
     private findNearestTree(x: number, y: number): Phaser.GameObjects.Image | null {
-        const candidates = this.scene.treeSpatialHash.query(x, y, TREE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
+        const candidates = this.context.entities.getTreeSpatialHash().query(x, y, TREE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
         let best: Phaser.GameObjects.Image | null = null;
         let bestDist = Infinity;
 
@@ -488,7 +490,7 @@ export class VillagerSystem {
     }
 
     private findNearestGoldMine(x: number, y: number): Phaser.GameObjects.Image | null {
-        const candidates = this.scene.treeSpatialHash.query(x, y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
+        const candidates = this.context.entities.getTreeSpatialHash().query(x, y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
         let best: Phaser.GameObjects.Image | null = null;
         let bestDist = Infinity;
 
@@ -513,7 +515,7 @@ export class VillagerSystem {
         villager.path = undefined;
         villager.pathStep = 0;
 
-        const path = this.scene.pathfinder.findPath(
+        const path = this.context.systems.getPathfinder().findPath(
             new Phaser.Math.Vector2(villager.x, villager.y),
             new Phaser.Math.Vector2(tx, ty),
         );
@@ -545,7 +547,7 @@ export class VillagerSystem {
 
     private syncVisual(villager: VillagerData): void {
         if (villager.visual) {
-            const iso = toIsoElev(villager.x, villager.y, this.scene.terrainSystem.getHeightAt(villager.x, villager.y));
+            const iso = toIsoElev(villager.x, villager.y, this.context.systems.getTerrainSystem().getHeightAt(villager.x, villager.y));
             villager.visual.setPosition(iso.x, iso.y);
             villager.visual.setDepth(iso.y);
         }
@@ -555,7 +557,7 @@ export class VillagerSystem {
         if (!villager.visual || !villager.carryType) return;
         this.removeCarryVisual(villager);
         const color = CARRY_COLORS[villager.carryType] ?? 0xffffff;
-        const rect = this.scene.add.rectangle(0, -18, 8, 4, color);
+        const rect = this.context.scene.add.rectangle(0, -18, 8, 4, color);
         villager.visual.add(rect);
         this.carryVisuals.set(villager.id, rect);
     }
@@ -635,7 +637,7 @@ export class VillagerSystem {
         }
 
         if (villager.owner === 0) {
-            this.scene.population--;
+            this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
         }
     }
 

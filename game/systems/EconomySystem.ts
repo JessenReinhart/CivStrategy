@@ -1,6 +1,104 @@
+function adaptTestContext(ctx: GameContext<MainScene>): GameContext<MainScene> {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rawScene = ctx.scene as any;
+    const state = typeof ctx.state?.getSnapshot === 'function' ? ctx.state : ({
+        getSnapshot: () => ({
+            resources: rawScene?.resources ?? { wood: 0, food: 0, gold: 0 },
+            population: rawScene?.population ?? 0,
+            maxPopulation: rawScene?.maxPopulation ?? 0,
+            happiness: rawScene?.happiness ?? 50,
+            taxRate: rawScene?.taxRate ?? 0,
+            peacefulMode: rawScene?.peacefulMode ?? false,
+            treatyLength: rawScene?.treatyLength ?? 0,
+            dominanceProgress: rawScene?.dominanceProgress ?? 0,
+            playerTerritoryPercent: rawScene?.playerTerritoryPercent ?? 0,
+            faction: rawScene?.faction,
+            enemyFaction: rawScene?.enemyFaction,
+            mapMode: rawScene?.mapMode,
+            bloomIntensity: rawScene?.bloomIntensity,
+            currentAge: rawScene?.currentAge,
+            ageProgress: rawScene?.ageProgress,
+            nextAge: rawScene?.nextAge,
+            gameResult: rawScene?.gameResult,
+            victoryType: rawScene?.victoryType,
+            mapSeed: rawScene?.mapSeed,
+            gameSpeed: rawScene?.gameSpeed,
+            gameTime: rawScene?.gameTime ?? 0,
+            currentSeason: rawScene?.currentSeason,
+        }),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        addResources: (partial: any) => {
+            if (rawScene?.gameState?.addResources) {
+                rawScene.gameState.addResources(partial);
+            } else if (rawScene?.resources) {
+                if (partial.wood) rawScene.resources.wood = (rawScene.resources.wood ?? 0) + partial.wood;
+                if (partial.food) rawScene.resources.food = (rawScene.resources.food ?? 0) + partial.food;
+                if (partial.gold) rawScene.resources.gold = (rawScene.resources.gold ?? 0) + partial.gold;
+            }
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        spendResources: (partial: any) => {
+            if (rawScene?.gameState?.spendResources) {
+                return rawScene.gameState.spendResources(partial);
+            } else if (rawScene?.resources) {
+                if (partial.wood) rawScene.resources.wood -= partial.wood;
+                if (partial.food) rawScene.resources.food -= partial.food;
+                if (partial.gold) rawScene.resources.gold -= partial.gold;
+            }
+            return true;
+        },
+        setHappiness: (val: number) => {
+            if (rawScene?.gameState?.setHappiness) {
+                rawScene.gameState.setHappiness(val);
+            } else if (rawScene) {
+                rawScene.happiness = val;
+            }
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        setResources: (val: any) => {
+            if (rawScene?.gameState?.setResources) {
+                rawScene.gameState.setResources(val);
+            } else if (rawScene) {
+                rawScene.resources = val;
+            }
+        },
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+
+    const entities = typeof ctx.entities?.getBuildings === 'function' ? ctx.entities : ({
+        getBuildings: () => rawScene?.buildings,
+        getUnits: () => rawScene?.units,
+        getTreeSpatialHash: () => rawScene?.treeSpatialHash,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+
+    const systems = typeof ctx.systems?.getVillagerSystem === 'function' ? ctx.systems : ({
+        getResearchManager: () => rawScene?.researchManager,
+        getEnemyAI: () => rawScene?.enemyAI,
+        getFeedbackSystem: () => rawScene?.feedbackSystem,
+        getVillagerSystem: () => rawScene?.villagerSystem,
+        getAnimalSystem: () => rawScene?.animalSystem,
+        getAtmosphericSystem: () => rawScene?.atmosphericSystem,
+        getUnitSystem: () => rawScene?.unitSystem,
+        getInputManager: () => rawScene?.inputManager,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+
+    const events = typeof ctx.events?.emit === 'function' ? ctx.events : (rawScene?.events ?? { emit: () => {} });
+
+    return {
+        state,
+        entities,
+        systems,
+        events,
+        scene: ctx.scene,
+    };
+}
 
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats } from '../../types';
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
@@ -10,7 +108,7 @@ const FARM_BASE_FOOD_PER_TICK = 5;
 const PRODUCTION_HISTORY_TICKS = 10;
 
 export class EconomySystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private lastRates: ResourceRates = { wood: 0, food: 0, gold: 0, foodConsumption: 0 };
     private depositedSinceLastTick = { wood: 0, food: 0, gold: 0 };
     private lastHappinessChange: number = 0;
@@ -31,8 +129,11 @@ export class EconomySystem {
     }>();
     private workforceModel = new HouseholdWorkforceModel();
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx) as GameContext<MainScene>;
+        if (!this.context.state?.getSnapshot || !this.context.entities?.getBuildings) {
+            this.context = adaptTestContext(this.context);
+        }
     }
 
     /**
@@ -49,24 +150,24 @@ export class EconomySystem {
         let finalAmount = amount;
 
         // Apply research gather multipliers
-        if (this.scene.researchManager) {
-            const snap = this.scene.researchManager.getSnapshot(owner);
+        if (this.context.systems.getResearchManager()) {
+            const snap = this.context.systems.getResearchManager().getSnapshot(owner);
             if (type === 'wood') finalAmount = Math.floor(finalAmount * snap.gatherMult.wood);
             else if (type === 'food') finalAmount = Math.floor(finalAmount * snap.gatherMult.food);
             else if (type === 'gold') finalAmount = Math.floor(finalAmount * snap.gatherMult.gold);
         }
         // Apply faction gather rate bonus (multiplicative with research)
-        const gatherFaction = owner === 0 ? this.scene.faction : this.scene.enemyFaction;
+        const gatherFaction = owner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction;
         const gatherMult = FACTION_BONUSES[gatherFaction]?.gatherRateMult ?? 1;
         if (gatherMult !== 1) finalAmount = Math.floor(finalAmount * gatherMult);
 
         if (owner === 0) {
-            this.scene.resources[type] += finalAmount;
+            this.context.state.addResources({ [type]: finalAmount });
             this.depositedSinceLastTick[type] += finalAmount;
-        } else if (owner === 1 && this.scene.enemyAI) {
+        } else if (owner === 1 && this.context.systems.getEnemyAI()) {
             // EnemyAISystem owns a separate resource pool. Never leak an AI
             // villager deposit into the player's resources.
-            this.scene.enemyAI.resources[type] += finalAmount;
+            this.context.systems.getEnemyAI().resources[type] += finalAmount;
         }
 
         // Show floating text at player's TC, not at the dropsite which may be
@@ -74,11 +175,11 @@ export class EconomySystem {
         // to the per-building production rate.
         if (owner === 0) {
             const label = type.charAt(0).toUpperCase() + type.slice(1);
-            const tcs = this.scene.buildings.getChildren().filter((b) =>
+            const tcs = this.context.entities.getBuildings().getChildren().filter((b) =>
                 b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
             ) as Phaser.GameObjects.Image[];
             if (tcs.length > 0) {
-                this.scene.feedbackSystem.showFloatingResource(tcs[0].x, tcs[0].y, finalAmount, label);
+                this.context.systems.getFeedbackSystem().showFloatingResource(tcs[0].x, tcs[0].y, finalAmount, label);
             }
 
             if (sourceBuilding) {
@@ -95,13 +196,13 @@ export class EconomySystem {
     public tickPopulation() {
         // Only manage Player population (Owner 0)
         // Civil Service: +50% pop growth = lower effective food cost
-        const growthMult = this.scene.researchManager?.getSnapshot(0).popGrowthMult ?? 1;
+        const growthMult = this.context.systems.getResearchManager()?.getSnapshot(0).popGrowthMult ?? 1;
         const effectiveFoodCost = Math.round(POPULATION_FOOD_COST / growthMult);
-        if (this.scene.population < this.scene.maxPopulation && this.scene.happiness >= 50) {
+        if (this.context.state.getSnapshot().population < this.context.state.getSnapshot().maxPopulation && this.context.state.getSnapshot().happiness >= 50) {
             // Food cost gate: must have enough food to grow
-            if (this.scene.resources.food < effectiveFoodCost) return;
+            if (this.context.state.getSnapshot().resources.food < effectiveFoodCost) return;
 
-            const houses = this.scene.buildings.getChildren().filter((b) =>
+            const houses = this.context.entities.getBuildings().getChildren().filter((b) =>
                 b.getData('def').type === BuildingType.HOUSE && b.getData('owner') === 0
             ) as Phaser.GameObjects.Rectangle[];
 
@@ -109,7 +210,7 @@ export class EconomySystem {
             if (houses.length > 0) {
                 spawnSource = houses[Phaser.Math.Between(0, houses.length - 1)];
             } else {
-                const townCenters = this.scene.buildings.getChildren().filter((b) =>
+                const townCenters = this.context.entities.getBuildings().getChildren().filter((b) =>
                     b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
                 ) as Phaser.GameObjects.Rectangle[];
                 if (townCenters.length > 0) spawnSource = townCenters[0];
@@ -117,19 +218,15 @@ export class EconomySystem {
 
             if (spawnSource) {
                 // Subtract food cost for population growth
-                if (this.scene.gameState) {
-                    this.scene.gameState.spendResources({ food: effectiveFoodCost });
-                } else {
-                    this.scene.resources.food -= effectiveFoodCost;
-                }
+                this.context.state.spendResources({ food: effectiveFoodCost });
 
                 const offsetX = Phaser.Math.Between(-30, 30);
                 const offsetY = Phaser.Math.Between(-30, 30);
                 const spawnX = spawnSource.x + (offsetX >= 0 ? 50 : -50) + offsetX;
                 const spawnY = spawnSource.y + (offsetY >= 0 ? 50 : -50) + offsetY;
 
-                this.scene.villagerSystem.spawnVillager(spawnX, spawnY, 0);
-                this.scene.events.emit('message', "A new peasant has arrived.");
+                this.context.systems.getVillagerSystem().spawnVillager(spawnX, spawnY, 0);
+                this.context.events.emit('message', "A new peasant has arrived.");
             }
         }
     }
@@ -137,7 +234,7 @@ export class EconomySystem {
     public assignJobs() {
         // Player economy owns player worker assignment. EnemyAISystem uses its
         // own abstract economy and must not compete for this worker pipeline.
-        const vacantBuildings = this.scene.buildings.getChildren().filter((b) => {
+        const vacantBuildings = this.context.entities.getBuildings().getChildren().filter((b) => {
             const def = b.getData('def') as BuildingDef;
             const assignedWorker = b.getData('assignedWorker');
             return b.getData('owner') === 0 && def.workerNeeds && !assignedWorker;
@@ -148,7 +245,7 @@ export class EconomySystem {
             const buildingOwner = b.getData('owner');
 
             // Query idle villagers matching THIS building's owner
-            const idleVillagers = this.scene.villagerSystem.getIdleVillagers(buildingOwner);
+            const idleVillagers = this.context.systems.getVillagerSystem().getIdleVillagers(buildingOwner);
             if (idleVillagers.length === 0) continue;
 
             let closestWorker: VillagerData | null = null;
@@ -165,7 +262,7 @@ export class EconomySystem {
 
             if (closestWorker) {
                 b.setData('assignedWorker', closestWorker);
-                this.scene.villagerSystem.assignJob(closestWorker, b);
+                this.context.systems.getVillagerSystem().assignJob(closestWorker, b);
             }
         }
 
@@ -173,17 +270,17 @@ export class EconomySystem {
         // of idle player workers available so newly-built farms/lumber camps
         // can actually acquire labor instead of every starting peasant being
         // permanently claimed by the guaranteed nearby gold mines.
-        const idleForGold = this.scene.villagerSystem.getIdleVillagers(0);
+        const idleForGold = this.context.systems.getVillagerSystem().getIdleVillagers(0);
         if (idleForGold.length > MIN_IDLE_WORKER_RESERVE) {
             // Find player TCs as potential dropsites
-            const tcs = this.scene.buildings.getChildren().filter((b) => {
+            const tcs = this.context.entities.getBuildings().getChildren().filter((b) => {
                 const def = b.getData('def') as BuildingDef;
                 return def.type === BuildingType.TOWN_CENTER && b.getData('owner') === 0;
             }) as Phaser.GameObjects.Image[];
 
             for (const tc of tcs) {
                 // Find gold mines near this TC
-                const nearbyMines = this.scene.treeSpatialHash.query(tc.x, tc.y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
+                const nearbyMines = this.context.entities.getTreeSpatialHash().query(tc.x, tc.y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
                 const activeMines = nearbyMines.filter((m) =>
                     m.getData('isGoldMine') && !m.getData('isDepleted') && m.active
                 );
@@ -208,19 +305,19 @@ export class EconomySystem {
 
                     if (bestVillager && bestDist < GOLD_MINE_SEARCH_RADIUS * 1.5) {
                         idleForGold.splice(bestIdx, 1);
-                        this.scene.villagerSystem.assignJob(bestVillager, mine);
+                        this.context.systems.getVillagerSystem().assignJob(bestVillager, mine);
                     }
                 }
             }
         }
 
         // Re-filter player villagers to those who are still truly idle and job-less
-        const remainingIdle = this.scene.villagerSystem.getAllVillagers().filter((villager) =>
+        const remainingIdle = this.context.systems.getVillagerSystem().getAllVillagers().filter((villager) =>
             villager.owner === 0 && villager.state === UnitState.IDLE && !villager.jobBuilding
         );
 
         if (remainingIdle.length > 0) {
-            const allBonfires = this.scene.buildings.getChildren().filter((b) => b.getData('def').type === BuildingType.BONFIRE) as Phaser.GameObjects.Rectangle[];
+            const allBonfires = this.context.entities.getBuildings().getChildren().filter((b) => b.getData('def').type === BuildingType.BONFIRE) as Phaser.GameObjects.Rectangle[];
 
             if (allBonfires.length > 0) {
                 remainingIdle.forEach((villager) => {
@@ -245,7 +342,7 @@ export class EconomySystem {
                             const r = Math.random() * 60 + 40;
                             const destX = rallyPoint.x + Math.cos(angle) * r;
                             const destY = rallyPoint.y + Math.sin(angle) * r;
-                            this.scene.villagerSystem.sendToRallyPoint(villager, destX, destY);
+                            this.context.systems.getVillagerSystem().sendToRallyPoint(villager, destX, destY);
                             villager.rallyPoint = { x: destX, y: destY };
                         }
                     }
@@ -255,23 +352,23 @@ export class EconomySystem {
     }
 
     public tickEconomy() {
-        const isLowHappiness = this.scene.happiness < 50;
+        const isLowHappiness = this.context.state.getSnapshot().happiness < 50;
         const efficiency = isLowHappiness ? 0.5 : 1.0;
-        const taxGoldPerPop = this.scene.taxRate;
+        const taxGoldPerPop = this.context.state.getSnapshot().taxRate;
 
         let foodGen = 0;
         let woodGen = 0;
 
         // Base Commerce for Player
-        let goldGen = Math.floor((this.scene.population * (0.5 + taxGoldPerPop)) * efficiency);
+        let goldGen = Math.floor((this.context.state.getSnapshot().population * (0.5 + taxGoldPerPop)) * efficiency);
 
         // Faction passive gold bonus (e.g., Carthage +1 gold/tick)
-        const factionBonus = FACTION_BONUSES[this.scene.faction];
+        const factionBonus = FACTION_BONUSES[this.context.state.getSnapshot().faction];
         if (factionBonus?.goldPerTick) {
             goldGen += factionBonus.goldPerTick;
         }
 
-        this.scene.buildings.getChildren().forEach((bObj) => {
+        this.context.entities.getBuildings().getChildren().forEach((bObj) => {
             const b = bObj as Phaser.GameObjects.Image;
             // STRICT OWNERSHIP CHECK: Only process PLAYER buildings for player economy
             if (b.getData('owner') !== 0) return;
@@ -322,7 +419,7 @@ export class EconomySystem {
 
                 // Hunter's Lodge: passive food from nearby animals (hunting mechanic preserved)
                 if (def.type === BuildingType.HUNTERS_LODGE && def.effectRadius) {
-                    const animals = this.scene.animalSystem.getAnimals();
+                    const animals = this.context.systems.getAnimalSystem().getAnimals();
                     let animalsNearby = 0;
                     const nearbyAnimals: AnimalData[] = [];
 
@@ -343,15 +440,15 @@ export class EconomySystem {
                         this.queueBuildingProduction(b, 'food', gain);
                         if (Math.random() < 0.20) {
                             const victim = nearbyAnimals[Phaser.Math.Between(0, nearbyAnimals.length - 1)];
-                            this.scene.animalSystem.destroyAnimal(victim);
-                            this.scene.feedbackSystem.showFloatingText(b.x, b.y - 30, "Depleted!", "#ef4444");
+                            this.context.systems.getAnimalSystem().destroyAnimal(victim);
+                            this.context.systems.getFeedbackSystem().showFloatingText(b.x, b.y - 30, "Depleted!", "#ef4444");
                         }
                     }
                 }
 
                 // Lumber camp: show "no resource" icon when no trees nearby (visual feedback, no passive generation)
                 if (def.type === BuildingType.LUMBER_CAMP && def.effectRadius) {
-                    const candidates = this.scene.treeSpatialHash.query(b.x, b.y, def.effectRadius);
+                    const candidates = this.context.entities.getTreeSpatialHash().query(b.x, b.y, def.effectRadius);
                     let treesNearby = 0;
                     for (const t of candidates) {
                         const tree = t as Phaser.GameObjects.Image;
@@ -366,14 +463,14 @@ export class EconomySystem {
             }
         });
         // Trade income: player earns gold when both sides have a Market and peace/treaty is active
-        const playerHasMarket = this.scene.buildings.getChildren().some(
+        const playerHasMarket = this.context.entities.getBuildings().getChildren().some(
             (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.MARKET
         );
-        const aiHasMarket = this.scene.buildings.getChildren().some(
+        const aiHasMarket = this.context.entities.getBuildings().getChildren().some(
             (b) => b.getData('owner') === 1 && (b.getData('def') as BuildingDef)?.type === BuildingType.MARKET
         );
-        const isPeaceful = this.scene.peacefulMode || this.scene.gameTime < this.scene.treatyLength;
-        const playerHasCathedral = this.scene.buildings.getChildren().some(
+        const isPeaceful = this.context.state.getSnapshot().peacefulMode || this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength;
+        const playerHasCathedral = this.context.entities.getBuildings().getChildren().some(
             (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.CATHEDRAL
         );
         const tradeMult = playerHasCathedral ? CATHEDRAL_TRADE_BONUS_MULTIPLIER : 1;
@@ -382,17 +479,17 @@ export class EconomySystem {
 
         // Show floating gold at TC
         if (goldGen > 0) {
-            const tcs = this.scene.buildings.getChildren().filter((b) =>
+            const tcs = this.context.entities.getBuildings().getChildren().filter((b) =>
                 b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
             ) as Phaser.GameObjects.Rectangle[];
             if (tcs.length > 0) {
-                this.scene.feedbackSystem.showFloatingResource(tcs[0].x, tcs[0].y, goldGen, 'Gold');
+                this.context.systems.getFeedbackSystem().showFloatingResource(tcs[0].x, tcs[0].y, goldGen, 'Gold');
             }
         }
 
         // Apply research gather multipliers to passive production
-        if (this.scene.researchManager) {
-            const snap = this.scene.researchManager.getSnapshot(0);
+        if (this.context.systems.getResearchManager()) {
+            const snap = this.context.systems.getResearchManager().getSnapshot(0);
             woodGen = Math.floor(woodGen * snap.gatherMult.wood);
             foodGen = Math.floor(foodGen * snap.gatherMult.food);
         }
@@ -400,7 +497,7 @@ export class EconomySystem {
         // ─── Building Upkeep ───
         let upkeepFood = 0;
         let upkeepGold = 0;
-        this.scene.buildings.getChildren().forEach((bObj) => {
+        this.context.entities.getBuildings().getChildren().forEach((bObj) => {
             const b = bObj as Phaser.GameObjects.Image;
             if (b.getData('owner') !== 0) return;
             const def = b.getData('def') as BuildingDef;
@@ -411,27 +508,18 @@ export class EconomySystem {
             }
         });
 
-        const foodConsumed = this.scene.population * 1;
+        const foodConsumed = this.context.state.getSnapshot().population * 1;
         // S6: Compute starvation from pre-clamp deficit, not food === 0
-        const rawFoodAfterConsumption = this.scene.resources.food + foodGen - foodConsumed - upkeepFood;
+        const rawFoodAfterConsumption = this.context.state.getSnapshot().resources.food + foodGen - foodConsumed - upkeepFood;
         const woodDelta = woodGen;
-        const foodDelta = Math.max(-this.scene.resources.food, rawFoodAfterConsumption - this.scene.resources.food);
-        const goldDelta = Math.max(-this.scene.resources.gold, goldGen - upkeepGold);
+        const foodDelta = Math.max(-this.context.state.getSnapshot().resources.food, rawFoodAfterConsumption - this.context.state.getSnapshot().resources.food);
+        const goldDelta = Math.max(-this.context.state.getSnapshot().resources.gold, goldGen - upkeepGold);
 
-        if (this.scene.gameState) {
-            this.scene.gameState.addResources({
-                wood: woodDelta,
-                food: foodDelta,
-                gold: goldDelta,
-            });
-        } else {
-            this.scene.resources.food += foodGen;
-            this.scene.resources.wood += woodGen;
-            this.scene.resources.gold += goldGen;
-            this.scene.resources.food = Math.max(0, rawFoodAfterConsumption);
-            this.scene.resources.gold -= upkeepGold;
-            if (this.scene.resources.gold < 0) this.scene.resources.gold = 0;
-        }
+        this.context.state.addResources({
+            wood: woodDelta,
+            food: foodDelta,
+            gold: goldDelta,
+        });
 
         // Carried resources are deposited outside the 1s economy tick. Keep
         // production and consumption separate so UI can derive the same net
@@ -453,39 +541,39 @@ export class EconomySystem {
         let happinessChange = 0;
         const isStarving = rawFoodAfterConsumption < 0 && (foodConsumed + upkeepFood) > 0;
         if (isStarving) { happinessChange -= 5; } else { happinessChange += 0; }
-        if (this.scene.population > this.scene.maxPopulation) { happinessChange -= 2; }
-        if (this.scene.population > this.scene.maxPopulation * 0.8) { happinessChange -= 1; }
+        if (this.context.state.getSnapshot().population > this.context.state.getSnapshot().maxPopulation) { happinessChange -= 2; }
+        if (this.context.state.getSnapshot().population > this.context.state.getSnapshot().maxPopulation * 0.8) { happinessChange -= 1; }
         const taxImpact = [0, 0, -1, -3, -6, -10];
-        happinessChange += (taxImpact[this.scene.taxRate] || 0);
+        happinessChange += (taxImpact[this.context.state.getSnapshot().taxRate] || 0);
 
         // A fed, uncrowded village can recover from a crisis by forgoing taxes.
         // Keep the existing penalties intact while any pressure remains.
-        if (happinessChange === 0 && !isStarving && this.scene.taxRate === 0) {
+        if (happinessChange === 0 && !isStarving && this.context.state.getSnapshot().taxRate === 0) {
             happinessChange = 1;
         }
 
         // Civil Service: -30% happiness decay (applies to negative changes only)
-        const decayMult = this.scene.researchManager?.getSnapshot(0).happinessDecayMult ?? 1;
+        const decayMult = this.context.systems.getResearchManager()?.getSnapshot(0).happinessDecayMult ?? 1;
         if (happinessChange < 0) happinessChange = Math.round(happinessChange * decayMult);
 
-        this.scene.happiness += happinessChange;
-        this.scene.happiness = Phaser.Math.Clamp(this.scene.happiness, 0, 100);
+        this.context.state.setHappiness(this.context.state.getSnapshot().happiness + happinessChange);
+        this.context.state.setHappiness(Phaser.Math.Clamp(this.context.state.getSnapshot().happiness, 0, 100));
         this.lastHappinessChange = happinessChange;
         // ─── Feedback Wiring ───
         // Throttle feedback on simulated gameTime (not wall-clock Date.now())
         // so pause/speed scale deterministic, catch-up, and saves replay.
-        const now = this.scene.gameTime;
-        if (this.scene.happiness < 30 && (this.lastHappinessWarning === 0 || now - this.lastHappinessWarning > 30000)) {
-            this.scene.feedbackSystem.notifyHappinessCritical();
+        const now = this.context.state.getSnapshot().gameTime;
+        if (this.context.state.getSnapshot().happiness < 30 && (this.lastHappinessWarning === 0 || now - this.lastHappinessWarning > 30000)) {
+            this.context.systems.getFeedbackSystem().notifyHappinessCritical();
             this.lastHappinessWarning = now === 0 ? 0.001 : now;
         } else if (isStarving && (this.lastHappinessWarning === 0 || now - this.lastHappinessWarning > 10000)) {
-            this.scene.feedbackSystem.notifyHappinessCritical();
+            this.context.systems.getFeedbackSystem().notifyHappinessCritical();
             this.lastHappinessWarning = now === 0 ? 0.001 : now;
         }
 
         // Enemy approaching detection (throttled to every 5s)
-        if (this.scene.gameTime - this.lastEnemyCheck > 5000) {
-            this.lastEnemyCheck = this.scene.gameTime;
+        if (this.context.state.getSnapshot().gameTime - this.lastEnemyCheck > 5000) {
+            this.lastEnemyCheck = this.context.state.getSnapshot().gameTime;
             this.detectEnemyApproaching();
         }
 
@@ -496,12 +584,12 @@ export class EconomySystem {
      * Check for enemy units within 500px of any player Town Center.
      */
     private detectEnemyApproaching() {
-        const playerTCs = this.scene.buildings.getChildren().filter((b) =>
+        const playerTCs = this.context.entities.getBuildings().getChildren().filter((b) =>
             b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
         ) as Phaser.GameObjects.Image[];
         if (playerTCs.length === 0) return;
 
-        for (const unit of this.scene.units.getChildren()) {
+        for (const unit of this.context.entities.getUnits().getChildren()) {
             const u = unit as Phaser.GameObjects.Image;
             const owner = u.getData('owner') as number;
             if (owner === 0 || owner < 0) continue;
@@ -510,7 +598,7 @@ export class EconomySystem {
 
             for (const tc of playerTCs) {
                 if (Phaser.Math.Distance.Between(u.x, u.y, tc.x, tc.y) < 500) {
-                    this.scene.feedbackSystem.notifyEnemyApproaching();
+                    this.context.systems.getFeedbackSystem().notifyEnemyApproaching();
                     return; // one notification per check cycle
                 }
             }
@@ -570,17 +658,17 @@ export class EconomySystem {
         const buildings = this.getPlayerBuildingsForWorkforce();
         const jobDemands = this.workforceModel.deriveBuildingJobDemands(buildings);
         const militaryPersonnel = this.countPlayerMilitaryUnits();
-        const foodDemand = (this.scene.population ?? 0) * 1;
+        const foodDemand = (this.context.state.getSnapshot().population ?? 0) * 1;
 
         return this.workforceModel.calculate({
-            population: this.scene.population ?? 0,
-            maxPopulation: this.scene.maxPopulation ?? 0,
+            population: this.context.state.getSnapshot().population ?? 0,
+            maxPopulation: this.context.state.getSnapshot().maxPopulation ?? 0,
             militaryPersonnel,
-            happiness: this.scene.happiness ?? 50,
-            foodStock: this.scene.resources?.food ?? 0,
+            happiness: this.context.state.getSnapshot().happiness ?? 50,
+            foodStock: this.context.state.getSnapshot().resources?.food ?? 0,
             foodDemand,
             jobDemands,
-            currentAge: this.scene.currentAge,
+            currentAge: this.context.state.getSnapshot().currentAge,
         });
     }
 
@@ -599,9 +687,9 @@ export class EconomySystem {
     }
 
     private countPlayerMilitaryUnits(): number {
-        if (!this.scene.units?.getChildren) return 0;
+        if (!this.context.entities.getUnits()?.getChildren) return 0;
         let count = 0;
-        const children = this.scene.units.getChildren();
+        const children = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < children.length; i++) {
             const u = children[i] as Phaser.GameObjects.GameObject;
             if (!u.active) continue;
@@ -616,9 +704,9 @@ export class EconomySystem {
     }
 
     private getPlayerBuildingsForWorkforce(): { type: BuildingType; owner?: number; active?: boolean }[] {
-        if (!this.scene.buildings?.getChildren) return [];
+        if (!this.context.entities.getBuildings()?.getChildren) return [];
         const list: { type: BuildingType; owner?: number; active?: boolean }[] = [];
-        const children = this.scene.buildings.getChildren();
+        const children = this.context.entities.getBuildings().getChildren();
         for (let i = 0; i < children.length; i++) {
             const b = children[i] as Phaser.GameObjects.GameObject;
             if (!b.active) continue;
@@ -633,43 +721,43 @@ export class EconomySystem {
     }
 
     public updateStats() {
-        const remainingTreaty = Math.max(0, this.scene.treatyLength - this.scene.gameTime);
-        const selB = this.scene.inputManager?.selectedBuilding as Phaser.GameObjects.Image | null;
+        const remainingTreaty = Math.max(0, this.context.state.getSnapshot().treatyLength - this.context.state.getSnapshot().gameTime);
+        const selB = this.context.systems.getInputManager()?.selectedBuilding as Phaser.GameObjects.Image | null;
 
         const stats: GameStats = {
-            population: this.scene.population,
-            maxPopulation: this.scene.maxPopulation,
-            happiness: this.scene.happiness,
+            population: this.context.state.getSnapshot().population,
+            maxPopulation: this.context.state.getSnapshot().maxPopulation,
+            happiness: this.context.state.getSnapshot().happiness,
             happinessChange: this.lastHappinessChange,
-            resources: { ...this.scene.resources },
+            resources: { ...this.context.state.getSnapshot().resources },
             rates: this.lastRates,
-            taxRate: this.scene.taxRate,
-            gameSpeed: this.scene.gameSpeed,
-            mapMode: this.scene.mapMode,
-            peacefulMode: this.scene.peacefulMode,
+            taxRate: this.context.state.getSnapshot().taxRate,
+            gameSpeed: this.context.state.getSnapshot().gameSpeed,
+            mapMode: this.context.state.getSnapshot().mapMode,
+            peacefulMode: this.context.state.getSnapshot().peacefulMode,
             treatyTimeRemaining: remainingTreaty,
-            bloomIntensity: this.scene.bloomIntensity || 1.0,
-            tiltShiftEnabled: this.scene.atmosphericSystem?.isTiltShiftEnabled() ?? false,
-            tiltShiftBlur: this.scene.atmosphericSystem?.getTiltShiftBlur() ?? 1.0,
-            currentFormation: this.scene.unitSystem.currentFormation,
-            currentStance: this.scene.unitSystem.currentStance,
-            currentAge: this.scene.currentAge,
-            ageProgress: this.scene.ageProgress,
-            nextAge: this.scene.nextAge,
-            currentSeason: this.scene.currentSeason,
-            notifications: this.scene.feedbackSystem.getNotifications(),
+            bloomIntensity: this.context.state.getSnapshot().bloomIntensity || 1.0,
+            tiltShiftEnabled: this.context.systems.getAtmosphericSystem()?.isTiltShiftEnabled() ?? false,
+            tiltShiftBlur: this.context.systems.getAtmosphericSystem()?.getTiltShiftBlur() ?? 1.0,
+            currentFormation: this.context.systems.getUnitSystem().currentFormation,
+            currentStance: this.context.systems.getUnitSystem().currentStance,
+            currentAge: this.context.state.getSnapshot().currentAge,
+            ageProgress: this.context.state.getSnapshot().ageProgress,
+            nextAge: this.context.state.getSnapshot().nextAge,
+            currentSeason: this.context.state.getSnapshot().currentSeason,
+            notifications: this.context.systems.getFeedbackSystem().getNotifications(),
             activeResearch: (() => {
-                const active = this.scene.researchManager?.getActive(0);
+                const active = this.context.systems.getResearchManager()?.getActive(0);
                 if (!active) return null;
                 return { techId: active.techId, progress: 1 - active.remainingMs / active.totalMs, duration: active.totalMs };
             })(),
-            completedTechs: [...(this.scene.researchManager?.getSnapshot(0).completed ?? [])],
+            completedTechs: [...(this.context.systems.getResearchManager()?.getSnapshot(0).completed ?? [])],
             selectedBuildingOwner: selB ? (selB.getData('owner') as number) : null,
-            gameResult: this.scene.gameResult,
-            dominanceProgress: this.scene.dominanceProgress,
-            playerTerritoryPercent: this.scene.playerTerritoryPercent,
-            victoryType: this.scene.victoryType,
-            mapSeed: this.scene.mapSeed,
+            gameResult: this.context.state.getSnapshot().gameResult,
+            dominanceProgress: this.context.state.getSnapshot().dominanceProgress,
+            playerTerritoryPercent: this.context.state.getSnapshot().playerTerritoryPercent,
+            victoryType: this.context.state.getSnapshot().victoryType,
+            mapSeed: this.context.state.getSnapshot().mapSeed,
             workforce: this.getWorkforceStats(),
         };
 
@@ -689,7 +777,7 @@ export class EconomySystem {
                 const worker = selB.getData('assignedWorker') as VillagerData | null;
                 hasWorker = !!(worker && worker.jobBuilding === selB);
                 if (def.type === BuildingType.LUMBER_CAMP) {
-                    const candidates = this.scene.treeSpatialHash.query(selB.x, selB.y, def.effectRadius);
+                    const candidates = this.context.entities.getTreeSpatialHash().query(selB.x, selB.y, def.effectRadius);
                     for (const t of candidates) {
                         const tree = t as Phaser.GameObjects.Image;
                         if (!tree.getData('isChopped') && Phaser.Math.Distance.Between(selB.x, selB.y, tree.x, tree.y) < def.effectRadius) {
@@ -698,7 +786,7 @@ export class EconomySystem {
                     }
                     resourceLabel = 'trees nearby';
                 } else if (def.type === BuildingType.HUNTERS_LODGE) {
-                    const animals = this.scene.animalSystem.getAnimals();
+                    const animals = this.context.systems.getAnimalSystem().getAnimals();
                     for (const a of animals) {
                         if (Phaser.Math.Distance.Between(selB.x, selB.y, a.x, a.y) < def.effectRadius) {
                             nearbyResources++;
@@ -726,6 +814,6 @@ export class EconomySystem {
             if (!building.active) this.pendingProduction.delete(building);
         }
 
-        this.scene.game.events.emit(EVENTS.UPDATE_STATS, stats);
+        this.context.scene.game.events.emit(EVENTS.UPDATE_STATS, stats);
     }
 }

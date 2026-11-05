@@ -96,6 +96,9 @@ describe('FeedbackSystem - Elevation-aware visual feedback', () => {
             terrainSystem: {
                 getHeightInterpolated: vi.fn().mockReturnValue(0),
             },
+            systems: {
+                getTerrainSystem: () => mockScene.terrainSystem,
+            },
         };
 
         feedbackSystem = new FeedbackSystem(mockScene);

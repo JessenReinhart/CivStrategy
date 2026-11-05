@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 
 import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BUILDINGS, TERRAIN_CONFIG } from '../../constants';
 import { Age, BuildingDef, BuildingType, GameResult, MapMode } from '../../types';
 import { EnemyAISystem } from './EnemyAISystem';
@@ -18,9 +20,11 @@ const BUILD_CLEARANCE = 8;
 /** Enemy AI with a resilient town-building director while preserving legacy combat/economy behavior. */
 export class ProactiveEnemyAISystem extends EnemyAISystem {
   private lastProactiveBuildTick = 0;
+  private readonly mainScene: MainScene;
 
-  constructor(private readonly mainScene: MainScene) {
-    super(mainScene);
+  constructor(scene: GameContext<MainScene> | MainScene) {
+    super(scene);
+    this.mainScene = normalizeGameContext(scene).scene;
   }
 
   override update(time: number, delta: number): void {

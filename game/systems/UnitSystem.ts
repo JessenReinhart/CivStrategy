@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitType, UnitState, FormationType, UnitStance, GameUnit, DamageableTarget, AnimalData, DamageType, DamageProfile, ArmorProfile, UnitAbility, BuildingType } from '../../types';
 import { UNIT_SPEED, UNIT_STATS, UNIT_VISION, FORMATION_BONUSES, STANCE_TETHER_RADIUS, computeDamage, scaleDamageProfile, FACTION_BONUSES, TERRAIN_CONFIG, ABILITY_CONFIG, UNIT_ABILITIES, WALL_DEFENSE_BONUS, WALL_MELEE_PENALTY, WALL_PROXIMITY_RADIUS, RAM_VS_WALL_MULTIPLIER, SEP_COMBAT, CHARGE_IMPULSE, CHARGE_IMPULSE_DURATION_MS, ATTACK_MOVE_SCAN_INTERVAL } from '../../constants';
 
@@ -85,7 +87,18 @@ interface StressLunge {
 }
 
 export class UnitSystem {
-    private scene: MainScene;
+    private _context?: GameContext<MainScene>;
+    private get context(): GameContext<MainScene> {
+        if (!this._context) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const legacyScene = (this as any).scene;
+            this._context = normalizeGameContext(legacyScene ?? {});
+        }
+        return this._context;
+    }
+    private set context(ctx: GameContext<MainScene>) {
+        this._context = ctx;
+    }
     private pathGraphics: Phaser.GameObjects.Graphics;
     private debugGraphics: Phaser.GameObjects.Graphics;
 
@@ -108,10 +121,10 @@ export class UnitSystem {
     // E4: monotonic token for stale async path-request cancellation.
     private nextPendingPathId: number = 1;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
-        this.pathGraphics = this.scene.add.graphics().setDepth(-4000);
-        this.debugGraphics = this.scene.add.graphics().setDepth(100000);
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx) as unknown as GameContext<MainScene>;
+        this.pathGraphics = this.context.scene.add.graphics().setDepth(-4000);
+        this.debugGraphics = this.context.scene.add.graphics().setDepth(100000);
     }
     private updateSelectionRingColor(unit: GameUnit): void {
         const visual = unit.visual as Phaser.GameObjects.Container;
@@ -141,21 +154,21 @@ export class UnitSystem {
     public update(time: number, _delta: number): void {
         // E7: take a stable snapshot copy so unit deaths/removals during the
         // bucket loop cannot shift indices or grow `updateIndex` past the array.
-        const allUnits = [...this.scene.units.getChildren()] as unknown as GameUnit[];
+        const allUnits = [...this.context.entities.getUnits().getChildren()] as unknown as GameUnit[];
         const unitCount = allUnits.length;
         if (this.updateIndex >= unitCount) this.updateIndex = 0;
         if (unitCount === 0) return;
 
 
-        if (this.scene.stressTestConfig) {
+        if (this.context.scene.stressTestConfig) {
             this.updateStressProjectiles(time);
             this.updateStressLunges(time);
         }
         // Active stress benchmark: orbital paths ONLY in peaceful mode (no combat).
         // In combat stress mode, units use normal physics/pathfinding/liquid steering.
-        if (this.scene.stressTestConfig && !this.scene.stressTestConfig.enableEnemies) {
-            const centerX = this.scene.mapWidth * 0.5;
-            const centerY = this.scene.mapHeight * 0.5;
+        if (this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies) {
+            const centerX = this.context.state.getSnapshot().mapWidth * 0.5;
+            const centerY = this.context.state.getSnapshot().mapHeight * 0.5;
             const phaseTime = time * 0.00035;
             for (let i = 0; i < unitCount; i++) {
                 const unit = allUnits[i];
@@ -172,14 +185,14 @@ export class UnitSystem {
             }
         }
 
-        if (this.scene.stressTestConfig && !this.scene.stressTestConfig.enableEnemies) {
+        if (this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies) {
             // Peaceful stress units are stationary: skip path queue + mass flow pass.
         } else {
             // Process pathfinding queue (throttle for large counts)
             if (unitCount < 1000) {
-                this.scene.pathfinder.processQueue();
+                this.context.systems.getPathfinder().processQueue();
             } else {
-                this.scene.pathfinder.processQueueBudgeted(100); // cap per frame
+                this.context.systems.getPathfinder().processQueueBudgeted(100); // cap per frame
             }
 
             // Flow field steering is O(1) per unit — throttle makes expensive part rare
@@ -194,12 +207,12 @@ export class UnitSystem {
         }
 
         // Adaptive per-frame budget: scale with total units but cap sanity
-        const budget = this.scene.stressTestConfig ? Math.min(600, unitCount) : this.maxUnitsPerFrame;
+        const budget = this.context.scene.stressTestConfig ? Math.min(600, unitCount) : this.maxUnitsPerFrame;
         const bucketSize = Math.max(1, Math.ceil(unitCount / Math.ceil(unitCount / budget)));
         const start = this.updateIndex;
         const end = Math.min(start + bucketSize, unitCount);
 
-        const peacefulStress = !!this.scene.stressTestConfig && !this.scene.stressTestConfig.enableEnemies;
+        const peacefulStress = !!this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies;
         if (!peacefulStress) {
             for (let i = start; i < end; i++) {
                 const unit = allUnits[i];
@@ -227,12 +240,12 @@ export class UnitSystem {
 
         // Path rendering: only for small groups (<500) or debug mode
         // Fix 1: Gate drawUnitPaths to prevent O(n) iteration waste
-        if (!peacefulStress && (unitCount < 500 || this.scene.debugMode)) {
+        if (!peacefulStress && (unitCount < 500 || this.context.state.getSnapshot().debugMode)) {
             this.drawUnitPaths(time);
         } else {
             this.pathGraphics.clear();
         }
-        if (this.scene.debugMode) {
+        if (this.context.state.getSnapshot().debugMode) {
             this.drawDebugLines();
         } else {
             this.debugGraphics.clear();
@@ -253,7 +266,7 @@ export class UnitSystem {
         if (unit.flowTarget) return;
 
         // Failsafe: peaceful mode forces enemy units to stop
-        if (this.scene.peacefulMode === true && unit.getData('owner') !== 0) {
+        if (this.context.state.getSnapshot().peacefulMode === true && unit.getData('owner') !== 0) {
             if (unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING) {
                 unit.state = UnitState.IDLE;
                 unit.target = null;
@@ -329,12 +342,12 @@ export class UnitSystem {
 
     // ─── Separation (O(n) using SpatialHash) ──────────────────────────────
     private applySeparation(): void {
-        const units = this.scene.units.getChildren() as unknown as GameUnit[];
+        const units = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
         if (units.length < 2) return;
 
         // Use SpatialHash for neighbor queries
         const queryRadius = 20;
-        const spatialHash = this.scene.unitSpatialHash;
+        const spatialHash = this.context.entities.getUnitSpatialHash();
         
 if (spatialHash) {
             for (const unit of units) {
@@ -410,7 +423,7 @@ if (spatialHash) {
      * Skips civilians, flow-field units, and units without physics bodies.
      */
     private applyLiquidSteering(unit: GameUnit, _time: number): void {
-        const liquidCombat = this.scene.liquidCombat;
+        const liquidCombat = this.context.systems.getLiquidCombat();
         if (!liquidCombat || !liquidCombat.enabled) return;
 
         // Skip civilians (villagers, animals)
@@ -509,7 +522,7 @@ if (spatialHash) {
         for (let index = 0; index < units.length; index++) {
             const unit = units[index] as unknown as GameUnit;
 
-            this.scene.squadSystem.applyFormation(unit, this.currentFormation);
+            this.context.systems.getSquadSystem().applyFormation(unit, this.currentFormation);
             unit.setData('formation', this.currentFormation);
 
             const baseOffset = groupOffsets[index];
@@ -524,7 +537,7 @@ if (spatialHash) {
                 ? unit.path[unit.path.length - 1]
                 : new Phaser.Math.Vector2(unit.x, unit.y);
 
-            const path = this.scene.pathfinder.findPath(startPos, unitTarget);
+            const path = this.context.systems.getPathfinder().findPath(startPos, unitTarget);
             // Stay-put ([start] only) means no route — do not assign fake path
             if (path && path.length > 1) {
                 if (queue && unit.path) {
@@ -532,7 +545,7 @@ if (spatialHash) {
                 } else {
                     unit.path = path;
                     unit.pathStep = 0;
-                    unit.pathCreatedAt = this.scene.gameTime;
+                    unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
                     unit.state = UnitState.IDLE;
                     unit.target = null;
                     (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
@@ -553,10 +566,10 @@ if (spatialHash) {
         // Visual feedback
         const iso = toIso(target.x, target.y);
         const color = queue ? 0xffff00 : 0xffffff;
-        const circle = this.scene.add.circle(iso.x, iso.y, 5, color);
+        const circle = this.context.scene.add.circle(iso.x, iso.y, 5, color);
         circle.setScale(1, 0.5);
         circle.setDepth(iso.y);
-        this.scene.tweens.add({
+        this.context.scene.tweens.add({
             targets: circle,
             scaleX: 0, scaleY: 0, alpha: 0,
             duration: 500,
@@ -582,15 +595,15 @@ if (spatialHash) {
         }
 
         const iso = toIso(target.x, target.y);
-        const marker = this.scene.add.circle(iso.x, iso.y, 9, 0xef4444, 0.15)
+        const marker = this.context.scene.add.circle(iso.x, iso.y, 9, 0xef4444, 0.15)
             .setStrokeStyle(2, 0xff6b6b, 0.9)
             .setScale(1, 0.5)
             .setDepth(iso.y);
-        const cross = this.scene.add.graphics().setDepth(iso.y + 1);
+        const cross = this.context.scene.add.graphics().setDepth(iso.y + 1);
         cross.lineStyle(2, 0xff6b6b, 0.9);
         cross.lineBetween(iso.x - 5, iso.y - 3, iso.x + 5, iso.y + 3);
         cross.lineBetween(iso.x + 5, iso.y - 3, iso.x - 5, iso.y + 3);
-        this.scene.tweens.add({
+        this.context.scene.tweens.add({
             targets: [marker, cross],
             alpha: 0,
             duration: 650,
@@ -603,7 +616,7 @@ if (spatialHash) {
      * Computes one flow field for the target, assigns it to all units.
      */
     private commandMoveFlowField(units: Phaser.GameObjects.GameObject[], target: Phaser.Math.Vector2): void {
-        const flowField = this.scene.pathfinder.generateFlowField(target.x, target.y);
+        const flowField = this.context.systems.getPathfinder().generateFlowField(target.x, target.y);
         const spacing = 15;
         const groupOffsets = FormationSystem.getFormationOffsets(this.currentFormation, units.length, spacing);
 
@@ -623,7 +636,7 @@ if (spatialHash) {
         for (let index = 0; index < units.length; index++) {
             const unit = units[index] as unknown as GameUnit;
 
-            this.scene.squadSystem.applyFormation(unit, this.currentFormation);
+            this.context.systems.getSquadSystem().applyFormation(unit, this.currentFormation);
             unit.setData('formation', this.currentFormation);
 
             const baseOffset = groupOffsets[index];
@@ -636,7 +649,7 @@ if (spatialHash) {
             unit.path = null;
             unit.state = UnitState.IDLE;
             unit.target = null;
-            unit.pathCreatedAt = this.scene.gameTime;
+            unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
             unit.setData('_lastFlowSteer', 0);
             unit.setData('_flowField', flowField);
             (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
@@ -645,10 +658,10 @@ if (spatialHash) {
         }
 
         const iso = toIso(target.x, target.y);
-        const circle = this.scene.add.circle(iso.x, iso.y, 5, 0xffffff);
+        const circle = this.context.scene.add.circle(iso.x, iso.y, 5, 0xffffff);
         circle.setScale(1, 0.5);
         circle.setDepth(iso.y);
-        this.scene.tweens.add({
+        this.context.scene.tweens.add({
             targets: circle,
             scaleX: 0, scaleY: 0, alpha: 0,
             duration: 500,
@@ -682,7 +695,7 @@ if (spatialHash) {
                 body.setVelocity(0, 0);
                 // Fully disable physics body for stationary units in stress test
                 // This prevents Arcade physics from processing idle bodies (massive saving)
-                if (this.scene.stressTestConfig) {
+                if (this.context.scene.stressTestConfig) {
                     body.enable = false;
                 }
             }
@@ -696,22 +709,22 @@ if (spatialHash) {
         if (body && !body.enable) body.enable = true;
 
         const lastSteer = unit.getData('_lastFlowSteer') as number || 0;
-        if (this.scene.time.now - lastSteer < FLOW_STEER_INTERVAL) return;
-        unit.setData('_lastFlowSteer', this.scene.time.now);
+        if (this.context.scene.time.now - lastSteer < FLOW_STEER_INTERVAL) return;
+        unit.setData('_lastFlowSteer', this.context.scene.time.now);
 
-        const dir = this.scene.pathfinder.getFlowDirection(flowField, unit.x, unit.y);
+        const dir = this.context.systems.getPathfinder().getFlowDirection(flowField, unit.x, unit.y);
 
         const baseSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
         const formation = unit.getData('formation') as FormationType || FormationType.BOX;
         const multiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
-        const moveMult = this.scene.researchManager?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
+        const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
         const speed = baseSpeed * multiplier * moveMult;
 
         if (!dir || (dir.x === 0 && dir.y === 0)) {
             // Destination cell or blocked tile: if close to destination cell but still
             // a few pixels from the unit's specific formation slot, steer directly to it
             // if line of sight is clear. Otherwise stop cleanly.
-            if (dist > 8 && !this.scene.pathfinder.isBlocked(unit.flowTarget.x, unit.flowTarget.y)) {
+            if (dist > 8 && !this.context.systems.getPathfinder().isBlocked(unit.flowTarget.x, unit.flowTarget.y)) {
                 const toX = -dx / dist;
                 const toY = -dy / dist;
                 if (body) body.setVelocity(toX * speed * 0.7, toY * speed * 0.7);
@@ -727,7 +740,7 @@ if (spatialHash) {
         if (toTargetLen > 1) {
             biasX = -dx / toTargetLen;
             biasY = -dy / toTargetLen;
-            if (this.scene.pathfinder.isBlocked(unit.x + biasX * 24, unit.y + biasY * 24)) {
+            if (this.context.systems.getPathfinder().isBlocked(unit.x + biasX * 24, unit.y + biasY * 24)) {
                 biasX = 0;
                 biasY = 0;
             }
@@ -752,7 +765,7 @@ if (spatialHash) {
                 ? unit.path[unit.path.length - 1]
                 : new Phaser.Math.Vector2(unit.x, unit.y);
 
-            const startPath = this.scene.pathfinder.findPath(startPos, pathPoints[0]);
+            const startPath = this.context.systems.getPathfinder().findPath(startPos, pathPoints[0]);
             // Stay-put ([start] only) means no route — seed with current pos only
             if (startPath && startPath.length > 1) {
                 fullPath = startPath;
@@ -761,7 +774,7 @@ if (spatialHash) {
             }
 
             for (let i = 0; i < pathPoints.length - 1; i++) {
-                const segment = this.scene.pathfinder.findPath(pathPoints[i], pathPoints[i + 1]);
+                const segment = this.context.systems.getPathfinder().findPath(pathPoints[i], pathPoints[i + 1]);
                 if (segment && segment.length > 1) {
                     const lastPoint = fullPath[fullPath.length - 1];
                     const startIdx = (lastPoint && Phaser.Math.Distance.Between(lastPoint.x, lastPoint.y, segment[0].x, segment[0].y) < 2) ? 1 : 0;
@@ -777,7 +790,7 @@ if (spatialHash) {
                 } else {
                     unit.path = fullPath;
                     unit.pathStep = 0;
-                    unit.pathCreatedAt = this.scene.gameTime;
+                    unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
                     unit.state = UnitState.IDLE;
                     unit.target = null;
                     (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
@@ -795,10 +808,10 @@ if (spatialHash) {
         const lastPoint = pathPoints[pathPoints.length - 1];
         const iso = toIso(lastPoint.x, lastPoint.y);
         const color = queue ? 0x00ffff : 0x00ff00;
-        const circle = this.scene.add.circle(iso.x, iso.y, 5, color);
+        const circle = this.context.scene.add.circle(iso.x, iso.y, 5, color);
         circle.setScale(1, 0.5);
         circle.setDepth(iso.y);
-        this.scene.tweens.add({
+        this.context.scene.tweens.add({
             targets: circle,
             scaleX: 0, scaleY: 0, alpha: 0,
             duration: 500,
@@ -809,7 +822,7 @@ if (spatialHash) {
     // ─── Stance / Formation ───────────────────────────────────────────────
     public setStance(stance: UnitStance): void {
         this.currentStance = stance;
-        const selected = this.scene.inputManager.selectedUnits;
+        const selected = this.context.systems.getInputManager().selectedUnits;
         if (selected && selected.length > 0) {
             for (const obj of selected) {
                 const u = obj as unknown as GameUnit;
@@ -882,12 +895,12 @@ if (spatialHash) {
         for (const unitObj of units) {
             const unit = unitObj as unknown as GameUnit;
 
-            if (this.scene.peacefulMode && unit.getData('owner') !== 0) {
-                if (this.scene.debugMode) {
+            if (this.context.state.getSnapshot().peacefulMode && unit.getData('owner') !== 0) {
+                if (this.context.state.getSnapshot().debugMode) {
                     const iso = toIso(unit.x, unit.y);
-                    const x = this.scene.add.text(iso.x, iso.y, "X", { color: '#ff0000', fontSize: '20px' });
+                    const x = this.context.scene.add.text(iso.x, iso.y, "X", { color: '#ff0000', fontSize: '20px' });
                     x.setOrigin(0.5);
-                    this.scene.tweens.add({ targets: x, y: iso.y - 20, alpha: 0, duration: 500, onComplete: () => x.destroy() });
+                    this.context.scene.tweens.add({ targets: x, y: iso.y - 20, alpha: 0, duration: 500, onComplete: () => x.destroy() });
                 }
                 return;
             }
@@ -910,7 +923,7 @@ if (spatialHash) {
         // Visual Feedback
         const targetVisual = (target as unknown as GameUnit).visual;
         if (targetVisual) {
-            this.scene.tweens.add({
+            this.context.scene.tweens.add({
                 targets: targetVisual,
                 alpha: 0.5, yoyo: true, duration: 100, repeat: 2
             });
@@ -931,7 +944,7 @@ if (spatialHash) {
      * Cached per frame and partitioned per owner so it's O(n) per frame without cross-talk.
      */
     private _buildEngagementMap(owner: number): Map<Phaser.GameObjects.GameObject, number> {
-        const frame = this.scene.game.loop.frame;
+        const frame = this.context.scene.game.loop.frame;
         if (this._engageCacheFrames.get(owner) === frame) {
             return this._engageCaches.get(owner) ?? new Map();
         }
@@ -944,7 +957,7 @@ if (spatialHash) {
             cache.clear();
         }
 
-        const children = this.scene.units.getChildren();
+        const children = this.context.entities.getUnits().getChildren();
         for (let i = 0, len = children.length; i < len; i++) {
             const u = children[i] as unknown as GameUnit;
             if (u.getData('owner') !== owner) continue;
@@ -961,8 +974,8 @@ if (spatialHash) {
         // Attack-move deliberately scans twice as often as passive idle acquisition.
         const interval = unit.state === UnitState.ATTACK_MOVE ? ATTACK_MOVE_SCAN_INTERVAL : SCAN_INTERVAL_COMBAT;
         const lastScan = unit.getData('_lastScan') as number || 0;
-        if (this.scene.time.now - lastScan < interval) return;
-        unit.setData('_lastScan', this.scene.time.now);
+        if (this.context.scene.time.now - lastScan < interval) return;
+        unit.setData('_lastScan', this.context.scene.time.now);
 
 
         const isCombatUnit = COMBAT_UNIT_TYPES.includes(unit.unitType);
@@ -979,13 +992,13 @@ if (spatialHash) {
 
         // Siege units skip unit targeting — go straight to buildings
         if (!isSiegeUnit) {
-            const spatialHash = this.scene.unitSpatialHash;
+            const spatialHash = this.context.entities.getUnitSpatialHash();
             let candidates: Phaser.GameObjects.GameObject[];
 
             if (spatialHash) {
                 candidates = spatialHash.query(unit.x, unit.y, visionRange);
             } else {
-                candidates = this.scene.units.getChildren();
+                candidates = this.context.entities.getUnits().getChildren();
             }
 
             const engageCount = this._buildEngagementMap(myOwner);
@@ -1033,7 +1046,7 @@ if (spatialHash) {
 
         // Scan buildings: always for siege, fallback for regular units
         if (!closest || isSiegeUnit) {
-            for (const b of this.scene.buildings.getChildren()) {
+            for (const b of this.context.entities.getBuildings().getChildren()) {
                 const bOwner = b.getData('owner') as number;
                 if (bOwner === myOwner) continue;
                 const bhp = b.getData('hp') as number;
@@ -1123,7 +1136,7 @@ if (spatialHash) {
                     // Spread return-to-anchor paths across frames via async queue
                     const pathRequestId = this.nextPendingPathId++;
                     unit.setData('pendingPathId', pathRequestId);
-                    this.scene.pathfinder.requestPath(
+                    this.context.systems.getPathfinder().requestPath(
                         new Phaser.Math.Vector2(unit.x, unit.y),
                         new Phaser.Math.Vector2(anchor.x, anchor.y),
                         (path) => {
@@ -1206,7 +1219,7 @@ if (spatialHash) {
 
             // Stable chase path: repath only when needed; never reset pathStep to 0
             // (that walked units back to the start cell → back-and-forth thrash).
-            const nowMs = this.scene.time.now;
+            const nowMs = this.context.scene.time.now;
             const lastRecalc = (unit.getData('_lastPathRecalc') as number) || 0;
             const lastTarget = unit.getData('_chaseTargetPos') as { x: number; y: number } | undefined;
             const targetMoved = lastTarget
@@ -1235,7 +1248,7 @@ if (spatialHash) {
               unit.setData('_chaseTargetPos', { x: tx, y: ty });
               const chaseRequestId = this.nextPendingPathId++;
               unit.setData('pendingPathId', chaseRequestId);
-              this.scene.pathfinder.requestPath(
+              this.context.systems.getPathfinder().requestPath(
                 new Phaser.Math.Vector2(unit.x, unit.y),
                 new Phaser.Math.Vector2(tx, ty),
                 (path) => {
@@ -1249,7 +1262,7 @@ if (spatialHash) {
                   if (path && path.length > 1) {
                     unit.path = path;
                     unit.pathStep = findResumePathStep(path, unit.x, unit.y);
-                    unit.pathCreatedAt = this.scene.gameTime;
+                    unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
                   } else if (!unit.path || unit.path.length <= 1) {
                     unit.path = null;
                   }
@@ -1267,10 +1280,10 @@ if (spatialHash) {
               const finalSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
               const formation = unit.getData('formation') as FormationType || FormationType.BOX;
               const formationMultiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
-              const terrainModifier = this.scene.terrainSystem.getMovementModifier(unit.x, unit.y);
-              const moveMult = this.scene.researchManager?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
+              const terrainModifier = this.context.systems.getTerrainSystem().getMovementModifier(unit.x, unit.y);
+              const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
               const speed = finalSpeed * formationMultiplier * terrainModifier * moveMult;
-              this.scene.physics.moveTo(unit as unknown as Phaser.GameObjects.GameObject, chaseTargetX, chaseTargetY, speed);
+              this.context.scene.physics.moveTo(unit as unknown as Phaser.GameObjects.GameObject, chaseTargetX, chaseTargetY, speed);
               if (unit.pathStep >= (unit.path?.length ?? 0)) unit.path = null;
             }
         }
@@ -1333,8 +1346,8 @@ if (spatialHash) {
         const formationMultiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
         
         // Apply terrain-based movement speed modifier
-        const terrainModifier = this.scene.terrainSystem.getMovementModifier(unit.x, unit.y);
-        const moveMult = this.scene.researchManager?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
+        const terrainModifier = this.context.systems.getTerrainSystem().getMovementModifier(unit.x, unit.y);
+        const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
         const finalSpeed = baseSpeed * formationMultiplier * terrainModifier * moveMult;
 
         // Velocity-scaled arrival radius: at high speed a unit covers more than 4px
@@ -1387,7 +1400,7 @@ if (spatialHash) {
         // Stale path: mid-chase clear+repath next tick (stay CHASING).
         // Non-combat still drops to IDLE so idle scan can take over.
         if (unit.pathCreatedAt && unit.path) {
-            const age = this.scene.gameTime - unit.pathCreatedAt;
+            const age = this.context.state.getSnapshot().gameTime - unit.pathCreatedAt;
             const inCombat =
               unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING;
             const action = stalePathAction(age, STALE_PATH_LIFETIME, inCombat);
@@ -1413,7 +1426,7 @@ if (spatialHash) {
      * Never let a stale render coordinate become a gameplay projectile origin.
      */
     private projectToIso(x: number, y: number): { x: number; y: number } {
-        const terrainHeight = this.scene.terrainSystem?.getHeightAt?.(x, y);
+        const terrainHeight = this.context.systems.getTerrainSystem()?.getHeightAt?.(x, y);
         return Number.isFinite(terrainHeight)
             ? toIsoElev(x, y, terrainHeight as number)
             : toIso(x, y);
@@ -1467,7 +1480,7 @@ if (spatialHash) {
         unit: GameUnit,
         target: DamageableTarget,
     ): void {
-        const isStress = !!this.scene.stressTestConfig;
+        const isStress = !!this.context.scene.stressTestConfig;
 
         // Build the attacker's per-type damage profile (fall back to legacy flat attack)
         let profile: DamageProfile = (unit.getData('damage') as DamageProfile) || {};
@@ -1479,11 +1492,11 @@ if (spatialHash) {
         const attackMult = FORMATION_BONUSES[formation]?.attack || 1.0;
 
         // Apply terrain-based combat modifiers
-        const combatMods = this.scene.terrainSystem.getCombatModifiers(unit.x, unit.y, target.x, target.y);
+        const combatMods = this.context.systems.getTerrainSystem().getCombatModifiers(unit.x, unit.y, target.x, target.y);
         const heightAttackMult = 1 + combatMods.attackBonus;
 
         // River crossing combat penalty — fighting in rivers is harder
-        const riverPenalty = this.scene.terrainSystem.isRiverAt(unit.x, unit.y) 
+        const riverPenalty = this.context.systems.getTerrainSystem().isRiverAt(unit.x, unit.y) 
           ? TERRAIN_CONFIG.RIVER_COMBAT_PENALTY : 0;
         const riverAttackMult = 1 - riverPenalty;
 
@@ -1523,13 +1536,13 @@ if (spatialHash) {
             const arrowCount = Math.max(1, Math.ceil((currentHp / maxHp) * squadSize));
             // A volley is one attack split into visual projectiles. Preserve
             // fractional damage and share flat armor/minimum damage across it.
-            const damageMult = this.scene.researchManager?.getSnapshot(unit.getData('owner') as number).damageMult ?? 1;
-            const defMods = this.scene.terrainSystem.getCombatModifiers(target.x, target.y, unit.x, unit.y);
+            const damageMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).damageMult ?? 1;
+            const defMods = this.context.systems.getTerrainSystem().getCombatModifiers(target.x, target.y, unit.x, unit.y);
             const targetOwner = target.getData('owner') as number;
-            const targetFaction = targetOwner === 0 ? this.scene.faction : this.scene.enemyFaction;
+            const targetFaction = targetOwner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction;
             const rangedArmorMult = FACTION_BONUSES[targetFaction]?.rangedArmorMult ?? 1;
-            const forestMult = this.scene.terrainSystem.isForestAt(target.x, target.y) ? 0.7 : 1;
-            const wallDefMult = this.scene.buildingManager.getWallsNear(target.x, target.y, WALL_PROXIMITY_RADIUS).length > 0
+            const forestMult = this.context.systems.getTerrainSystem().isForestAt(target.x, target.y) ? 0.7 : 1;
+            const wallDefMult = this.context.systems.getBuildingManager().getWallsNear(target.x, target.y, WALL_PROXIMITY_RADIUS).length > 0
                 ? (1 - WALL_DEFENSE_BONUS) : 1;
             const damagePerArrow = dmg * damageMult * (1 - defMods.defenseBonus)
                 * rangedArmorMult * forestMult * wallDefMult / arrowCount;
@@ -1552,7 +1565,7 @@ if (spatialHash) {
                     );
                     this.scheduleProjectile(origin, makeTarget(), damagePerArrow, delay);
                 } else {
-                    this.scene.time.delayedCall(delay, () => {
+                    this.context.scene.time.delayedCall(delay, () => {
                         // The attack was in range when queued, but the target can move during
                         // the per-arrow release delay. Do not create a fresh impossible shot.
                         if (!this.isTargetWithinAttackRange(unit, target)) return;
@@ -1563,7 +1576,7 @@ if (spatialHash) {
                             soldierIndex >= 0 ? liveSoldiers[soldierIndex] : undefined,
                         );
                         const targetVaried = makeTarget();
-                        this.scene.proceduralSound.playBowRelease(origin.x, origin.y);
+                        this.context.systems.getProceduralSound().playBowRelease(origin.x, origin.y);
                         this.fireProjectile(origin, targetVaried, damagePerArrow);
                     });
                 }
@@ -1584,7 +1597,7 @@ if (spatialHash) {
                     const lungeX = ox + (cartDx - cartDy);
                     const lungeY = oy + (cartDx + cartDy) * 0.5;
 
-                    this.scene.tweens.add({
+                    this.context.scene.tweens.add({
                         targets: visual,
                         x: lungeX, y: lungeY,
                         duration: 100, yoyo: true,
@@ -1601,9 +1614,9 @@ if (spatialHash) {
                 const targetOwner = target.getData('owner') as number;
                 const isOpposingFactions = unitOwner !== targetOwner && unitOwner >= 0 && targetOwner >= 0;
                 
-                const defCombatMods = this.scene.terrainSystem.getCombatModifiers(target.x, target.y, unit.x, unit.y);
+                const defCombatMods = this.context.systems.getTerrainSystem().getCombatModifiers(target.x, target.y, unit.x, unit.y);
                 const heightDefenseMult = 1 - defCombatMods.defenseBonus;
-                const snap = this.scene.researchManager?.getSnapshot(unitOwner);
+                const snap = this.context.systems.getResearchManager()?.getSnapshot(unitOwner);
                 const dmgMult = snap?.damageMult ?? 1;
                 // Siege Engineering: +25% damage for siege units vs buildings
                 const siegeMult = (unit.unitType === UnitType.RAM && target.getData('def'))
@@ -1612,7 +1625,7 @@ if (spatialHash) {
                 const isRamVsWall = unit.unitType === UnitType.RAM && (target.getData('def') as { type?: BuildingType } | undefined)?.type === BuildingType.WALL;
                 const ramWallMult = isRamVsWall ? RAM_VS_WALL_MULTIPLIER : 1;
                 // Forest defense bonus — trees block projectiles (Design Pillar 5: terrain matters)
-                const forestMult = this.scene.terrainSystem.isForestAt(target.x, target.y) ? 0.7 : 1.0;
+                const forestMult = this.context.systems.getTerrainSystem().isForestAt(target.x, target.y) ? 0.7 : 1.0;
                 // Cavalry Charge: 2x damage on first hit while charging
                 const chargeMult = unit.getData('charging') ? 2 : 1;
                 if (chargeMult > 1) {
@@ -1620,7 +1633,7 @@ if (spatialHash) {
                     if (unit.visual) (unit.visual as unknown as Phaser.GameObjects.Image).clearTint();
                 }
                 // Wall proximity defense: units near a wall take less damage
-                const nearWall = this.scene.buildingManager.getWallsNear(target.x, target.y, WALL_PROXIMITY_RADIUS).length > 0;
+                const nearWall = this.context.systems.getBuildingManager().getWallsNear(target.x, target.y, WALL_PROXIMITY_RADIUS).length > 0;
                 const wallDefenseMult = nearWall ? (1 - WALL_DEFENSE_BONUS) : 1;
                 // Melee penalty: non-ram melee attackers deal reduced damage to targets behind walls
                 const wallMeleeMult = (nearWall && unit.unitType !== UnitType.RAM) ? WALL_MELEE_PENALTY : 1;
@@ -1630,17 +1643,17 @@ if (spatialHash) {
                     // Show floating damage number for melee hits on units and animals (buildings handled by EntityFactory)
                     if (!target.getData('def')) {
                         const primaryType = Object.entries(profile).reduce((a, b) => (b[1] > (a[1] ?? 0) ? b : a), ['', 0])[0];
-                        this.scene.feedbackSystem.showDamageNumber(target.x, target.y, finalDmg, primaryType || undefined);
-                        this.scene.feedbackSystem.showHitSpark(target.x, target.y, primaryType || undefined);
-                        this.scene.feedbackSystem.showHitFlash(target.x, target.y);
+                        this.context.systems.getFeedbackSystem().showDamageNumber(target.x, target.y, finalDmg, primaryType || undefined);
+                        this.context.systems.getFeedbackSystem().showHitSpark(target.x, target.y, primaryType || undefined);
+                        this.context.systems.getFeedbackSystem().showHitFlash(target.x, target.y);
 
                     }
                     const isRamVsBuilding = unit.unitType === UnitType.RAM && target.getData('def');
                     if (isRamVsBuilding) {
-                        this.scene.proceduralSound.playSiegeImpact(target.x, target.y);
+                        this.context.systems.getProceduralSound().playSiegeImpact(target.x, target.y);
                     } else {
                         const primaryType = Object.entries(profile).reduce((a, b) => (b[1] > (a[1] ?? 0) ? b : a), ['', 0])[0];
-                        this.scene.proceduralSound.playAttackImpact(target.x, target.y, primaryType || undefined);
+                        this.context.systems.getProceduralSound().playAttackImpact(target.x, target.y, primaryType || undefined);
                     }
                 }
 
@@ -1648,8 +1661,8 @@ if (spatialHash) {
                 const targetType = target.getData('type') as string | undefined;
                 if (targetType === 'animal') {
                     const animalData = target.getData('data') as AnimalData | undefined;
-                    if (animalData && this.scene.animalSystem) {
-                        this.scene.animalSystem.takeDamage(animalData, finalDmg);
+                    if (animalData && this.context.systems.getAnimalSystem()) {
+                        this.context.systems.getAnimalSystem().takeDamage(animalData, finalDmg);
                     }
                 } else {
                     target.takeDamage(finalDmg);
@@ -1700,7 +1713,7 @@ if (spatialHash) {
             p0x, p0y,
             p1x, p1y,
             p2x, p2y,
-            startAt: this.scene.gameTime + delayMs,
+            startAt: this.context.state.getSnapshot().gameTime + delayMs,
             duration: 800,
             dmg,
             takeDamage: target.takeDamage,
@@ -1731,7 +1744,7 @@ if (spatialHash) {
                 p.started = true;
 
                 // Match non-stress behavior: bow release sound triggers when projectile spawns
-                this.scene.proceduralSound.playBowRelease(p.originX, p.originY);
+                this.context.systems.getProceduralSound().playBowRelease(p.originX, p.originY);
 
                 p.arrow.setVisible(true);
                 p.arrow.setActive(true);
@@ -1779,7 +1792,7 @@ if (spatialHash) {
                 p.finished = true;
                 this.recycleStressProjectile(p);
                 p.takeDamage(p.dmg);
-                this.scene.proceduralSound.playAttackImpact(p.targetX, p.targetY, 'Pierce');
+                this.context.systems.getProceduralSound().playAttackImpact(p.targetX, p.targetY, 'Pierce');
             }
         }
     }
@@ -1809,8 +1822,8 @@ if (spatialHash) {
             return arrow;
         }
 
-        const newArrow = this.scene.add.rectangle(x, y, 10, 1, 0xffffff);
-        if (this.scene.worldLayer) this.scene.worldLayer.add(newArrow);
+        const newArrow = this.context.scene.add.rectangle(x, y, 10, 1, 0xffffff);
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(newArrow);
         newArrow.setDepth(y + 120);
         return newArrow;
     }
@@ -1819,7 +1832,7 @@ if (spatialHash) {
         const pooled = this.emitterPool.pop();
         if (pooled) return pooled;
 
-        const emitter = this.scene.add.particles(0, 0, 'white_flare', {
+        const emitter = this.context.scene.add.particles(0, 0, 'white_flare', {
             speed: 0,
             scale: { start: 0.2, end: 0 },
             alpha: { start: 0.8, end: 0 },
@@ -1830,7 +1843,7 @@ if (spatialHash) {
             emitting: false
         });
 
-        if (this.scene.worldLayer) this.scene.worldLayer.add(emitter);
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(emitter);
         emitter.setDepth?.(Number.MAX_VALUE - 100);
         return emitter;
     }
@@ -1859,7 +1872,7 @@ if (spatialHash) {
             startY,
             endX,
             endY,
-            startAt: this.scene.gameTime,
+            startAt: this.context.state.getSnapshot().gameTime,
             duration: this.lungeDurationMs,
             unitRef: unit
         });
@@ -1879,7 +1892,7 @@ if (spatialHash) {
             const t = elapsed / l.duration;
 
             if (t >= 1) {
-                const iso = toIsoElev(l.unitRef.x, l.unitRef.y, this.scene.terrainSystem.getHeightAt(l.unitRef.x, l.unitRef.y));
+                const iso = toIsoElev(l.unitRef.x, l.unitRef.y, this.context.systems.getTerrainSystem().getHeightAt(l.unitRef.x, l.unitRef.y));
                 const v = visual as unknown as { setPosition?: (x: number, y: number) => void };
                 if (v.setPosition) {
                     v.setPosition(iso.x, iso.y);
@@ -1943,7 +1956,7 @@ if (spatialHash) {
         const ARROW_SPEED_PX_PER_SEC = 420;
         const flightDuration = Math.max(200, Math.min(900, (flightDist / ARROW_SPEED_PX_PER_SEC) * 1000));
 
-        this.scene.tweens.add({
+        this.context.scene.tweens.add({
             targets: projectileObj,
             t: 1,
             duration: flightDuration,
@@ -1977,11 +1990,11 @@ if (spatialHash) {
                 });
                 if (target.takeDamage) {
                     target.takeDamage(dmg);
-                    this.scene.feedbackSystem.showHitSpark(target.x, target.y, 'Pierce');
-                    if (dmg > 0) this.scene.feedbackSystem.showHitFlash(target.x, target.y);
+                    this.context.systems.getFeedbackSystem().showHitSpark(target.x, target.y, 'Pierce');
+                    if (dmg > 0) this.context.systems.getFeedbackSystem().showHitFlash(target.x, target.y);
 
-                    if (dmg > 0) this.scene.feedbackSystem.showDamageNumber(target.x, target.y, Math.round(dmg), 'Pierce');
-                    this.scene.proceduralSound.playAttackImpact(target.x, target.y, 'Pierce');
+                    if (dmg > 0) this.context.systems.getFeedbackSystem().showDamageNumber(target.x, target.y, Math.round(dmg), 'Pierce');
+                    this.context.systems.getProceduralSound().playAttackImpact(target.x, target.y, 'Pierce');
                 }
             }
         });
@@ -1991,12 +2004,12 @@ if (spatialHash) {
     // ─── Debug Rendering ───────────────────────────────────────────────────
     private drawDebugLines(): void {
         this.debugGraphics.clear();
-        for (const u of this.scene.units.getChildren() as unknown as GameUnit[]) {
-            const startIso = toIsoElev(u.x, u.y, this.scene.terrainSystem.getHeightAt(u.x, u.y));
+        for (const u of this.context.entities.getUnits().getChildren() as unknown as GameUnit[]) {
+            const startIso = toIsoElev(u.x, u.y, this.context.systems.getTerrainSystem().getHeightAt(u.x, u.y));
 
             if (u.target && u.target.scene) {
                 const tgt = u.target as Phaser.GameObjects.Image;
-                const endIso = toIsoElev(tgt.x, tgt.y, this.scene.terrainSystem.getHeightAt(tgt.x, tgt.y));
+                const endIso = toIsoElev(tgt.x, tgt.y, this.context.systems.getTerrainSystem().getHeightAt(tgt.x, tgt.y));
                 this.debugGraphics.lineStyle(2, 0xff0000, 0.7);
                 this.debugGraphics.beginPath();
                 this.debugGraphics.moveTo(startIso.x, startIso.y);
@@ -2006,7 +2019,7 @@ if (spatialHash) {
 
             if (u.path && u.path.length > 0) {
                 const dest = u.path[u.path.length - 1];
-                const endIso = toIsoElev(dest.x, dest.y, this.scene.terrainSystem.getHeightAt(dest.x, dest.y));
+                const endIso = toIsoElev(dest.x, dest.y, this.context.systems.getTerrainSystem().getHeightAt(dest.x, dest.y));
                 this.debugGraphics.lineStyle(1, 0xffffff, 0.5);
                 this.debugGraphics.beginPath();
                 this.debugGraphics.moveTo(startIso.x, startIso.y);
@@ -2018,7 +2031,7 @@ if (spatialHash) {
 
     private drawUnitPaths(time: number): void {
         this.pathGraphics.clear();
-        for (const u of this.scene.units.getChildren() as unknown as GameUnit[]) {
+        for (const u of this.context.entities.getUnits().getChildren() as unknown as GameUnit[]) {
             const isPlayerUnit = u.getData('owner') === 0;
             const isSelectable = COMBAT_UNIT_TYPES.includes(u.unitType);
 
@@ -2028,11 +2041,11 @@ if (spatialHash) {
                 if (age < fadeDuration && u.path.length > u.pathStep) {
                     const alpha = Phaser.Math.Clamp(1 - (age / fadeDuration), 0, 1);
                     this.pathGraphics.beginPath();
-                    const startIso = toIsoElev(u.x, u.y, this.scene.terrainSystem.getHeightAt(u.x, u.y));
+                    const startIso = toIsoElev(u.x, u.y, this.context.systems.getTerrainSystem().getHeightAt(u.x, u.y));
                     this.pathGraphics.moveTo(startIso.x, startIso.y);
                     for (let i = u.pathStep; i < u.path.length; i++) {
                         const pt = u.path[i];
-                        const iso = toIsoElev(pt.x, pt.y, this.scene.terrainSystem.getHeightAt(pt.x, pt.y));
+                        const iso = toIsoElev(pt.x, pt.y, this.context.systems.getTerrainSystem().getHeightAt(pt.x, pt.y));
                         this.pathGraphics.lineTo(iso.x, iso.y);
                     }
                     this.pathGraphics.lineStyle(2, 0xffffff, alpha);
@@ -2049,7 +2062,7 @@ if (spatialHash) {
         const ability = UNIT_ABILITIES[unit.unitType];
         if (!ability) return false;
 
-        const now = this.scene.gameTime;
+        const now = this.context.state.getSnapshot().gameTime;
         const lastUsed = (unit.getData('abilityCooldown') as number) || 0;
         const config = ABILITY_CONFIG[ability];
 
@@ -2079,14 +2092,14 @@ if (spatialHash) {
                     unit.visual.setAlpha(0.8);
                 }
                 // Remove after duration
-                this.scene.time.delayedCall(config.duration, () => {
+                this.context.scene.time.delayedCall(config.duration, () => {
                     if (unit.scene) {
                         unit.setData('shieldWall', false);
                         unit.setData('armor', baseArmor);
                         if (unit.visual) unit.visual.setAlpha(1);
                     }
                 });
-                this.scene.feedbackSystem.showDamageNumber(unit.x, unit.y - 20, 0, 'Hack'); // Visual indicator
+                this.context.systems.getFeedbackSystem().showDamageNumber(unit.x, unit.y - 20, 0, 'Hack'); // Visual indicator
                 return true;
             }
             case UnitAbility.RAIN_FIRE: {
@@ -2097,7 +2110,7 @@ if (spatialHash) {
                 const areaRadius = 100;
 
                 // Find enemies in area
-                const enemies = this.scene.units.getChildren().filter((e) => {
+                const enemies = this.context.entities.getUnits().getChildren().filter((e) => {
                     if (e.getData('owner') === owner) return false;
                     const img = e as Phaser.GameObjects.Image;
                     const dx = img.x - targetX;
@@ -2120,7 +2133,7 @@ if (spatialHash) {
                         enemy.takeDamage(Math.round(finalDmg));
                     }
                     // Show damage number
-                    this.scene.feedbackSystem.showDamageNumber(enemy.x, enemy.y, Math.round(finalDmg), 'Pierce');
+                    this.context.systems.getFeedbackSystem().showDamageNumber(enemy.x, enemy.y, Math.round(finalDmg), 'Pierce');
                     // Fire visual arrow
                     const origin = this.resolveProjectileOrigin(
                         unit,
@@ -2142,7 +2155,7 @@ if (spatialHash) {
                     (unit.visual as unknown as Phaser.GameObjects.Image).setTint(0xff8800);
                 }
                 // Remove after duration
-                this.scene.time.delayedCall(config.duration, () => {
+                this.context.scene.time.delayedCall(config.duration, () => {
                     if (unit.scene) {
                         unit.setData('charging', false);
                         if (unit.visual) (unit.visual as unknown as Phaser.GameObjects.Image).clearTint();

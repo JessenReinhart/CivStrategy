@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitType, FormationType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
 import { UNIT_STATS, STRESS_RENDER_INTERVAL, FRONT_RANK_RADIUS, CROWD_PUSH_SCALE, COMBAT_JITTER_AMPLITUDE, COMBAT_JITTER_PERIOD_MS, CHARGE_THRUST_RATIO, CROWD_PUSH_FORWARD_RATIO, CHARGE_TIMER_DECAY_MS, CHARGE_IMPULSE_DURATION_MS } from '../../constants';
 import { toIsoElev } from '../utils/iso';
@@ -107,7 +109,7 @@ export interface SoldierState {
 }
 
 export class SquadSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private frameIndex: number = 0;
     // Stress mode: soldier sprites are hidden exactly once at startup (they never
     // re-render — stress forces LOD_DOT). Avoids re-issuing setVisible(false) on
@@ -119,15 +121,15 @@ export class SquadSystem {
     // Sprite pool keyed by texture key (e.g. 'unit_pikesman')
     private spritePool: Map<string, Phaser.GameObjects.Sprite[]>;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
         this.spritePool = new Map();
         // Blitters for batched LOD rendering — each Blitter = 1 GPU draw call for all bobs
-        this.lodDotBlitter = scene.add.blitter(0, 0, 'lod_dot');
-        this.lodRectBlitter = scene.add.blitter(0, 0, 'lod_rect');
-        if (scene.worldLayer) {
-            scene.worldLayer.add(this.lodDotBlitter);
-            scene.worldLayer.add(this.lodRectBlitter);
+        this.lodDotBlitter = this.context.scene.add.blitter(0, 0, 'lod_dot');
+        this.lodRectBlitter = this.context.scene.add.blitter(0, 0, 'lod_rect');
+        if (this.context.scene.worldLayer) {
+            this.context.scene.worldLayer.add(this.lodDotBlitter);
+            this.context.scene.worldLayer.add(this.lodRectBlitter);
         }
     }
 
@@ -139,13 +141,13 @@ export class SquadSystem {
         if (!pool) {
             pool = [];
             for (let i = 0; i < POOL_INITIAL_SIZE; i++) {
-                const sprite = this.scene.add.sprite(0, 0, textureKey)
+                const sprite = this.context.scene.add.sprite(0, 0, textureKey)
                     .setOrigin(0.5, 1)
                     .setScale(SOLDIER_SPRITE_SCALE)
                     .setVisible(false)
                     .setActive(false);
-                this.scene.worldLayer?.add(sprite);
-                this.scene.uiCamera?.ignore(sprite);
+                this.context.scene.worldLayer?.add(sprite);
+                this.context.scene.uiCamera?.ignore(sprite);
                 pool.push(sprite);
             }
             this.spritePool.set(textureKey, pool);
@@ -164,11 +166,11 @@ export class SquadSystem {
             return sprite;
         }
         // Pool exhausted — create one more
-        const extra = this.scene.add.sprite(0, 0, textureKey)
+        const extra = this.context.scene.add.sprite(0, 0, textureKey)
             .setOrigin(0.5, 1)
             .setScale(SOLDIER_SPRITE_SCALE);
-        this.scene.worldLayer?.add(extra);
-        this.scene.uiCamera?.ignore(extra);
+        this.context.scene.worldLayer?.add(extra);
+        this.context.scene.uiCamera?.ignore(extra);
         return extra;
     }
 
@@ -190,10 +192,10 @@ export class SquadSystem {
         const stats = UNIT_STATS[type];
         if (!stats || stats.squadSize <= 1) return;
 
-        const container = this.scene.add.container(0, 0);
-        this.scene.worldVisuals.add(container);
-        if (this.scene.worldLayer) this.scene.worldLayer.add(container);
-        if (this.scene.uiCamera) this.scene.uiCamera.ignore(container);
+        const container = this.context.scene.add.container(0, 0);
+        this.context.entities.getWorldVisuals().add(container);
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(container);
+        if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(container);
 
         // Acquire soldier sprites from pool and add to container
         const textureKey = TEXTURE_KEY_MAP[type] || 'unit_pikesman';
@@ -204,13 +206,13 @@ export class SquadSystem {
             container.add(sprite);
         }
 
-        const roleIcon = this.scene.add.image(0, -OVERHEAD_ICON_SCREEN_OFFSET, 'unit-icons', UNIT_ICON_FRAME[type] ?? 0)
+        const roleIcon = this.context.scene.add.image(0, -OVERHEAD_ICON_SCREEN_OFFSET, 'unit-icons', UNIT_ICON_FRAME[type] ?? 0)
             .setScale(OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE)
             .setVisible(true);
         container.add(roleIcon);
 
         // Graphics overlay for selection circle only (drawn on top of sprites)
-        const gfx = this.scene.add.graphics();
+        const gfx = this.context.scene.add.graphics();
         container.add(gfx);
 
         unit.setData('squadContainer', container);
@@ -223,7 +225,7 @@ export class SquadSystem {
 
         this.initializeSoldiers(unit, stats.squadSize, type);
 
-        if (!this.scene.worldLayer) this.scene.add.existing(container);
+        if (!this.context.scene.worldLayer) this.context.scene.add.existing(container);
     }
 
     private initializeSoldiers(unit: Phaser.GameObjects.GameObject, count: number, _type: UnitType): void {
@@ -253,12 +255,12 @@ export class SquadSystem {
      * when SquadSystem's render bucket reaches it).
      */
     public syncPositions(): void {
-        const allUnits = this.scene.units.getChildren();
+        const allUnits = this.context.entities.getUnits().getChildren();
         const unitCount = allUnits.length;
         if (unitCount === 0) return;
 
         // Stress mode: skip per-unit container repositioning since DOT uses unit.x/y directly
-        if (this.scene.stressTestConfig) {
+        if (this.context.scene.stressTestConfig) {
             return;
         }
 
@@ -267,7 +269,7 @@ export class SquadSystem {
             const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
             if (!container) continue;
 
-            const h = this.scene.terrainSystem.getHeightInterpolated(unit.x, unit.y);
+            const h = this.context.systems.getTerrainSystem().getHeightInterpolated(unit.x, unit.y);
             const commanderIso = toIsoElev(unit.x, unit.y, h);
             container.setPosition(commanderIso.x, commanderIso.y);
             container.setDepth(commanderIso.y);
@@ -294,14 +296,14 @@ export class SquadSystem {
         // is absent. All lerp factors and turn steps below derive from dtSec so
         // soldiers move identically at 30, 60, or 144 Hz.
         const dtSec = (dt || 16.6) / 1000;
-        const allUnits = this.scene.units.getChildren();
+        const allUnits = this.context.entities.getUnits().getChildren();
         const unitCount = allUnits.length;
         if (unitCount === 0) return;
 
         // Stress benchmarks need a complete visible frame, not a bucket of dots
         // that disappears when the blitter is cleared. Normal games retain the
         // budgeted bucket path to spread sprite work across frames.
-        const stressMode = !!this.scene.stressTestConfig;
+        const stressMode = !!this.context.scene.stressTestConfig;
         const budget = stressMode
             ? unitCount
             : (unitCount > 800 ? 200 : MAX_SQUADS_PER_FRAME);
@@ -312,7 +314,7 @@ export class SquadSystem {
         const start = stressMode ? 0 : this.frameIndex;
         const end = stressMode ? unitCount : Math.min(start + bucketSize, unitCount);
 
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
         const camCenter = cam.getWorldPoint(cam.width / 2, cam.height / 2);
         const zoom = cam.zoom;
         // In budgeted mode, only clear blitters at the beginning of a full bucket cycle (start === 0)
@@ -325,7 +327,7 @@ export class SquadSystem {
 
         // Dynamic LOD thresholds: tighten with more units
         // Dynamic LOD thresholds: tighten with more units; STRESS MODE forces everything to DOT
-        const lodScale = this.scene.stressTestConfig ? 0.01 : (unitCount > 800 ? 0.5 : unitCount > 400 ? 0.7 : 1.0);
+        const lodScale = this.context.scene.stressTestConfig ? 0.01 : (unitCount > 800 ? 0.5 : unitCount > 400 ? 0.7 : 1.0);
         const lodFull = LOD_THRESHOLDS[LOD_FULL] * lodScale;
         const lodMed = LOD_THRESHOLDS[LOD_MEDIUM] * lodScale;
         const lodLow = LOD_THRESHOLDS[LOD_LOW] * lodScale;
@@ -410,12 +412,12 @@ export class SquadSystem {
             // Stress terrain is intentionally flat; avoid 5,000 height lookups per frame.
             const commanderIso = stressMode
                 ? { x: unit.x, y: unit.y }
-                : toIsoElev(unit.x, unit.y, this.scene.terrainSystem.getHeightInterpolated(unit.x, unit.y));
+                : toIsoElev(unit.x, unit.y, this.context.systems.getTerrainSystem().getHeightInterpolated(unit.x, unit.y));
 
             // LOD_DOT: one bob per squad on dot Blitter (1 draw call for ALL distant squads)
             if (lod === LOD_DOT) {
                 const owner = unit.getData('owner') as number;
-                const color = this.scene.getFactionColor(owner);
+                const color = this.context.scene.getFactionColor(owner);
                 const bob = (stressMode ? unit.getData('stressBob') : undefined) as Phaser.GameObjects.Bob | undefined
                     ?? this.lodDotBlitter.create(commanderIso.x, commanderIso.y);
                 bob.x = commanderIso.x;
@@ -438,7 +440,7 @@ export class SquadSystem {
             // LOD_LOW: one bob per visible soldier on rect Blitter
             if (lod === LOD_LOW) {
                 const owner = unit.getData('owner') as number;
-                const color = this.scene.getFactionColor(owner);
+                const color = this.context.scene.getFactionColor(owner);
                 const body = unit.body as Phaser.Physics.Arcade.Body;
                 let angle = unit.getData('formationAngle') as number || 0;
                 const speed = body ? body.velocity.length() : 0;
@@ -478,7 +480,7 @@ export class SquadSystem {
                     soldier.x = Phaser.Math.Linear(soldier.x, unit.x + sdx, tLow);
                     soldier.y = Phaser.Math.Linear(soldier.y, unit.y + sdy, tLow);
                     soldier.z = 0;
-                    const isoSoldier = toIsoElev(soldier.x, soldier.y, this.scene.terrainSystem.getHeightInterpolated(soldier.x, soldier.y));
+                    const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
                     const bob = this.lodRectBlitter.create(isoSoldier.x, isoSoldier.y);
                     if (bob) {
                         bob.tint = color;
@@ -551,7 +553,7 @@ export class SquadSystem {
      * Replaces per-frame per-unit setVisible(false) for ~50,000 sprite children.
      */
     private hideAllSoldierSprites(): void {
-        const allUnits = this.scene.units.getChildren();
+        const allUnits = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < allUnits.length; i++) {
             this.hideSoldierSprites(allUnits[i]);
         }
@@ -562,7 +564,7 @@ export class SquadSystem {
      * Restores visibility for normal LOD rendering.
      */
     private showAllSoldierSprites(): void {
-        const allUnits = this.scene.units.getChildren();
+        const allUnits = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < allUnits.length; i++) {
             const sprites = allUnits[i].getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
             if (sprites) {
@@ -586,7 +588,7 @@ export class SquadSystem {
         commanderIso: { x: number; y: number },
         dtSec: number = 0.0166
     ): void {
-        const isStress = !!this.scene.stressTestConfig;
+        const isStress = !!this.context.scene.stressTestConfig;
 
         // Stress-mode cache: when squads are stationary, avoid redundant redraws
         // Stress-mode cache: when squads are stationary, avoid redundant redraws.
@@ -605,7 +607,7 @@ export class SquadSystem {
         }
 
         const owner = unit.getData('owner') as number;
-        const color = this.scene.getFactionColor(owner);
+        const color = this.context.scene.getFactionColor(owner);
         const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[];
 
         // Selection circle (Graphics overlay, always visible if selected)
@@ -678,7 +680,7 @@ export class SquadSystem {
                 if (deformX === 0 && deformY === 0) {
                     const phase = soldier.phase ?? Math.random() * Math.PI * 2;
                     soldier.phase = phase;
-                    const jitter = Math.sin(this.scene.time.now / COMBAT_JITTER_PERIOD_MS + phase) * COMBAT_JITTER_AMPLITUDE;
+                    const jitter = Math.sin(this.context.scene.time.now / COMBAT_JITTER_PERIOD_MS + phase) * COMBAT_JITTER_AMPLITUDE;
                     meleeDeformX += jitter * 0.5;
                     meleeDeformY += jitter * 0.5;
                 }
@@ -713,7 +715,7 @@ export class SquadSystem {
 
             // Walking animation (skip for low LOD)
             if (lod === LOD_FULL && isMoving) {
-                soldier.z = Math.abs(Math.sin((this.scene.time.now / 150) + i)) * 3;
+                soldier.z = Math.abs(Math.sin((this.context.scene.time.now / 150) + i)) * 3;
             } else if (lod === LOD_FULL) {
                 const zT = 1.0 - Math.exp(-SOLDIER_Z_LERP_RATE * dtSec);
                 soldier.z = Phaser.Math.Linear(soldier.z, 0, zT);
@@ -733,7 +735,7 @@ export class SquadSystem {
 
             // Position sprite relative to container (container is at commanderIso)
             // Use getHeightInterpolated to eliminate 8-pixel popping at tile elevation boundaries
-            const isoSoldier = toIsoElev(soldier.x, soldier.y, this.scene.terrainSystem.getHeightInterpolated(soldier.x, soldier.y));
+            const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
             const relX = isoSoldier.x - commanderIso.x;
             const relY = isoSoldier.y - commanderIso.y - soldier.z;
             sprite.setPosition(relX, relY);

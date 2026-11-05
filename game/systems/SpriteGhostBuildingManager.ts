@@ -1,5 +1,7 @@
 import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingType } from '../../types';
 import { BUILDINGS } from '../../constants';
 import { BUILD_PLACEMENT_GRID_SIZE, BuildingManager } from './BuildingManager';
@@ -14,9 +16,9 @@ import { resolveCursorAlignedPlacement } from './buildingPlacementSnap';
 export class SpriteGhostBuildingManager extends BuildingManager {
     private readonly ghostScene: MainScene;
 
-    constructor(scene: MainScene) {
+    constructor(scene: GameContext<MainScene> | MainScene) {
         super(scene);
-        this.ghostScene = scene;
+        this.ghostScene = normalizeGameContext(scene).scene;
     }
 
     public override enterBuildMode(buildingType: BuildingType): void {

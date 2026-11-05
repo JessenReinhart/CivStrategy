@@ -1,6 +1,8 @@
 import Phaser from 'phaser';
 
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingDef, type GameUnit } from '../../types';
 import {
   BUILDING_SPRITE_VISUALS,
@@ -109,7 +111,10 @@ export interface DayNightDiagnostics {
  * sprite instead of assuming the shadow starts at centerX or at the PNG bottom.
  */
 export class DayNightSystem {
-  private readonly scene: MainScene;
+  private readonly context: GameContext<MainScene>;
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
   private readonly shadowBuffers: readonly [ShadowBuffer, ShadowBuffer];
   private readonly ambientOverlay: Phaser.GameObjects.Rectangle;
   private readonly generatedTextureKeys: string[] = [];
@@ -141,9 +146,9 @@ export class DayNightSystem {
   private contactShadowSource: HTMLImageElement | HTMLCanvasElement | null = null;
   private destroyed = false;
 
-  constructor(scene: MainScene) {
-    this.scene = scene;
-    this.currentState = this.createStateSnapshot(scene.gameTime);
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
+    this.currentState = this.createStateSnapshot(this.context.state.getSnapshot().gameTime);
     this.createContactShadowTexture();
     this.primeShadowEmitterProfiles();
 
@@ -151,25 +156,25 @@ export class DayNightSystem {
     const secondBuffer = this.createShadowBuffer(1);
     this.shadowBuffers = [firstBuffer, secondBuffer];
 
-    this.ambientOverlay = scene.add
+    this.ambientOverlay = this.context.scene.add
       .rectangle(0, 0, 1, 1, this.currentState.ambientColor, this.currentState.ambientAlpha)
       .setOrigin(0, 0)
       .setScrollFactor(1)
       .setBlendMode(Phaser.BlendModes.MULTIPLY)
       .setDepth(AMBIENT_DEPTH);
 
-    scene.worldLayer.add(firstBuffer.image);
-    scene.worldLayer.add(secondBuffer.image);
-    scene.worldLayer.add(this.ambientOverlay);
+    this.context.scene.worldLayer.add(firstBuffer.image);
+    this.context.scene.worldLayer.add(secondBuffer.image);
+    this.context.scene.worldLayer.add(this.ambientOverlay);
 
-    const enabled = !scene.stressTestConfig;
+    const enabled = !this.context.scene.stressTestConfig;
     firstBuffer.image.setVisible(enabled);
     secondBuffer.image.setVisible(enabled);
     this.ambientOverlay.setVisible(enabled);
 
-    scene.data.set('dayNightSystem', this);
+    this.context.scene.data.set('dayNightSystem', this);
     this.publishSnapshots();
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
   }
 
   public getState(): Readonly<DayNightState> {

@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingType, UnitType, Resources, UnitState, MapMode, BuildingDef, UnitStance, GameUnit, Age, Season, SerializedAIState, BlueprintItem } from '../../types';
 import { BUILDINGS, AGE_CONFIGS, EVENTS, getNextAge, SEASON_CONFIG, TECH_DEFS, VILLAGER_BUILDING_UPKEEP, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, AI_TAUNTS, TAUNT_COOLDOWN_MS, AI_PERSONALITY_NAMES } from '../../constants';
 
@@ -134,7 +136,7 @@ const TICK_DEFENSE = 3000;
 const TICK_ATTACK = 6000;
 
 export class EnemyAISystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
 
     // AI State
     public resources: Resources = { wood: 500, food: 500, gold: 500 };
@@ -173,15 +175,15 @@ export class EnemyAISystem {
     private myMilitaryCache: GameUnit[] = [];
     private enemyUnitCache: GameUnit[] = [];
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
 
-        if (this.scene.mapMode === MapMode.INFINITE) {
+        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
             this.baseX = 4000;
             this.baseY = 4000;
         } else {
-            this.baseX = this.scene.mapWidth * 0.15;
-            this.baseY = this.scene.mapHeight * 0.15;
+            this.baseX = this.context.state.getSnapshot().mapWidth * 0.15;
+            this.baseY = this.context.state.getSnapshot().mapHeight * 0.15;
         }
 
         // Pick a random personality archetype
@@ -237,14 +239,14 @@ export class EnemyAISystem {
         this.lastTauntTime = now;
 
         // Dispatch taunt notification through FeedbackSystem
-        this.scene.feedbackSystem.notifyAITaunt(
+        this.context.systems.getFeedbackSystem().notifyAITaunt(
             this.personality,
             AI_PERSONALITY_NAMES[this.personality] ?? 'Enemy AI',
             message,
         );
 
         // Also emit event for UI to catch
-        this.scene.events.emit(EVENTS.AI_AGE_ADVANCED + '-taunt', {
+        this.context.events.emit(EVENTS.AI_AGE_ADVANCED + '-taunt', {
             personality: this.personality,
             senderName: AI_PERSONALITY_NAMES[this.personality],
             message,
@@ -262,7 +264,7 @@ export class EnemyAISystem {
     }
 
     public update(time: number, _delta: number): void {
-        if (this.scene.aiDisabled) return;
+        if (this.context.state.getSnapshot().aiDisabled) return;
 
         // Tick subsystems independently to spread load
         if (time - this.lastEconomyTick > TICK_ECONOMY) {
@@ -287,7 +289,7 @@ export class EnemyAISystem {
         }
 
         // Seasonal attack timing: AUTUMN more aggressive, WINTER defensive
-        const season = this.scene.currentSeason;
+        const season = this.context.state.getSnapshot().currentSeason;
         const attackInterval = season === Season.AUTUMN ? TICK_ATTACK * 0.65
             : season === Season.WINTER ? TICK_ATTACK * 1.7
             : TICK_ATTACK;
@@ -316,7 +318,7 @@ export class EnemyAISystem {
      * Refresh cached unit lists using SpatialHash for efficiency.
      */
     private refreshMilitaryCache(): void {
-        const allUnits = this.scene.units.getChildren() as unknown as GameUnit[];
+        const allUnits = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
         this.myMilitaryCache = [];
         this.enemyUnitCache = [];
 
@@ -338,7 +340,7 @@ export class EnemyAISystem {
     // ─── Economy ───────────────────────────────────────────────────────────
     private tickEconomy(): void {
         // Seasonal modifiers — AI follows same rules as the player
-        const season = this.scene.currentSeason;
+        const season = this.context.state.getSnapshot().currentSeason;
         const seasonCfg = SEASON_CONFIG[season];
 
         // Proportional income: base + per-building bonus
@@ -364,7 +366,7 @@ export class EnemyAISystem {
         this.resources.food += Math.floor(foodGen * ageMultiplier) + ageBonus;
         this.resources.gold += Math.floor(goldGen * ageMultiplier);
         // AI faction bonuses (using enemy faction)
-        const aiFactionBonus = FACTION_BONUSES[this.scene.enemyFaction];
+        const aiFactionBonus = FACTION_BONUSES[this.context.state.getSnapshot().enemyFaction];
         if (aiFactionBonus) {
             if (aiFactionBonus.goldPerTick) {
                 this.resources.gold += aiFactionBonus.goldPerTick;
@@ -379,10 +381,10 @@ export class EnemyAISystem {
         }
         // Trade income: AI earns gold when both sides have a Market and peace/treaty is active
         const aiHasMarket = this.buildings.some(b => b && b.scene && b.getData('def')?.type === BuildingType.MARKET && b.getData('hp') > 0);
-        const playerHasMarket = this.scene.buildings.getChildren().some(
+        const playerHasMarket = this.context.entities.getBuildings().getChildren().some(
             (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.MARKET
         );
-        const isPeaceful = this.scene.peacefulMode || this.scene.gameTime < this.scene.treatyLength;
+        const isPeaceful = this.context.state.getSnapshot().peacefulMode || this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength;
         if (aiHasMarket && playerHasMarket && isPeaceful) {
             const aiHasCathedral = this.buildings.some(b => b && b.scene && b.getData('def')?.type === BuildingType.CATHEDRAL && b.getData('hp') > 0);
             this.resources.gold += TRADE_INCOME * (aiHasCathedral ? CATHEDRAL_TRADE_BONUS_MULTIPLIER : 1);
@@ -410,7 +412,7 @@ export class EnemyAISystem {
         }
 
         // Real owned military population food cost (matching player's 1 food per pop rate)
-        const allUnits = this.scene.units.getChildren() as unknown as GameUnit[];
+        const allUnits = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
         let aiPopulation = 0;
         for (const u of allUnits) {
             if (u.getData('owner') === 1 && ((u.getData('hp') as number | undefined) ?? 0) > 0) {
@@ -459,7 +461,7 @@ export class EnemyAISystem {
                     this.aiAgeProgress = 0;
                     // Start research for new age
                     this.tryResearchTech();
-                    this.scene.events.emit(EVENTS.AI_AGE_ADVANCED, this.aiCurrentAge);
+                    this.context.events.emit(EVENTS.AI_AGE_ADVANCED, this.aiCurrentAge);
                     this.sendTaunt('age_advance');
                 }
             }
@@ -502,8 +504,8 @@ export class EnemyAISystem {
             let by = this.baseY + item.y;
 
             // Terrain-aware placement: skip water and stone
-            if (this.scene.terrainSystem) {
-                const biome = this.scene.terrainSystem.getBiomeAt(bx, by);
+            if (this.context.systems.getTerrainSystem()) {
+                const biome = this.context.systems.getTerrainSystem().getBiomeAt(bx, by);
                 if (biome === 'water' || biome === 'stone') {
                     // Mark slot as unbuildable and advance buildIndex (S1)
                     this.buildings[index] = null;
@@ -517,7 +519,7 @@ export class EnemyAISystem {
                 if (item.type === BuildingType.FARM) {
                     const FARM_MAX_HEIGHT = 0.65; // below scrub threshold
                     for (let r = 0; r < 3; r++) {
-                        const h = this.scene.terrainSystem.getHeightInterpolated(bx, by);
+                        const h = this.context.systems.getTerrainSystem().getHeightInterpolated(bx, by);
                         if (h <= FARM_MAX_HEIGHT) break;
                         bx = this.baseX + item.x + Phaser.Math.Between(-60, 60);
                         by = this.baseY + item.y + Phaser.Math.Between(-60, 60);
@@ -528,7 +530,7 @@ export class EnemyAISystem {
                 if (item.type === BuildingType.BARRACKS) {
                     const BARRACKS_MIN_HEIGHT = 0.5; // above sand, into grass+
                     for (let r = 0; r < 3; r++) {
-                        const h = this.scene.terrainSystem.getHeightInterpolated(bx, by);
+                        const h = this.context.systems.getTerrainSystem().getHeightInterpolated(bx, by);
                         if (h > BARRACKS_MIN_HEIGHT) break;
                         bx = this.baseX + item.x + Phaser.Math.Between(-60, 60);
                         by = this.baseY + item.y + Phaser.Math.Between(-60, 60);
@@ -537,14 +539,14 @@ export class EnemyAISystem {
             }
 
             // S10: Shared placement validation (water, slope, buildings, units, trees)
-            if (this.scene.buildingManager) {
-                const check = this.scene.buildingManager.canPlace(item.type, bx, by, 1, { checkResources: false, requireTerritory: false });
+            if (this.context.systems.getBuildingManager()) {
+                const check = this.context.systems.getBuildingManager().canPlace(item.type, bx, by, 1, { checkResources: false, requireTerritory: false });
                 if (!check.valid) {
                     let placed = false;
                     for (let attempt = 0; attempt < 5; attempt++) {
                         const altX = this.baseX + item.x + Phaser.Math.Between(-80, 80);
                         const altY = this.baseY + item.y + Phaser.Math.Between(-80, 80);
-                        if (this.scene.buildingManager.canPlace(item.type, altX, altY, 1, { checkResources: false, requireTerritory: false }).valid) {
+                        if (this.context.systems.getBuildingManager().canPlace(item.type, altX, altY, 1, { checkResources: false, requireTerritory: false }).valid) {
                             bx = altX;
                             by = altY;
                             placed = true;
@@ -561,12 +563,12 @@ export class EnemyAISystem {
             this.resources.food -= def.cost.food;
             this.resources.gold -= def.cost.gold;
 
-            const b = this.scene.entityFactory.spawnBuilding(item.type, bx, by, 1);
+            const b = this.context.systems.getEntityFactory().spawnBuilding(item.type, bx, by, 1);
             this.buildings[index] = b;
 
             // Spawn guaranteed trees near AI's starting Town Center once
             if (!this.hasSpawnedStartingForest && item.type === BuildingType.TOWN_CENTER) {
-                this.scene.mapGenerationSystem.spawnStartingForest(this.baseX, this.baseY);
+                this.context.systems.getMapGenerationSystem().spawnStartingForest(this.baseX, this.baseY);
                 this.hasSpawnedStartingForest = true;
             }
 
@@ -625,11 +627,11 @@ export class EnemyAISystem {
         const by = this.baseY + dy;
 
         // S10: Shared placement validation
-        if (this.scene.buildingManager) {
-            const check = this.scene.buildingManager.canPlace(bonusType, bx, by, 1, { checkResources: false, requireTerritory: false });
+        if (this.context.systems.getBuildingManager()) {
+            const check = this.context.systems.getBuildingManager().canPlace(bonusType, bx, by, 1, { checkResources: false, requireTerritory: false });
             if (!check.valid) return;
-        } else if (this.scene.terrainSystem) {
-            const biome = this.scene.terrainSystem.getBiomeAt(bx, by);
+        } else if (this.context.systems.getTerrainSystem()) {
+            const biome = this.context.systems.getTerrainSystem().getBiomeAt(bx, by);
             if (biome === 'water' || biome === 'stone') return;
         }
 
@@ -637,7 +639,7 @@ export class EnemyAISystem {
         this.resources.food -= def.cost.food;
         this.resources.gold -= def.cost.gold;
 
-        const b = this.scene.entityFactory.spawnBuilding(bonusType, bx, by, 1);
+        const b = this.context.systems.getEntityFactory().spawnBuilding(bonusType, bx, by, 1);
         if (b) {
             this.buildings.push(b);
             this.personalityBonusBuildings = (this.personalityBonusBuildings ?? 0) + 1;
@@ -686,7 +688,7 @@ export class EnemyAISystem {
             this.resources.food -= cost.food;
             this.resources.gold -= cost.gold;
 
-            const unit = this.scene.entityFactory.spawnUnit(chosenUnit, spawnX, spawnY, 1) as GameUnit | null | undefined;
+            const unit = this.context.systems.getEntityFactory().spawnUnit(chosenUnit, spawnX, spawnY, 1) as GameUnit | null | undefined;
             unit?.setData?.('stance', UnitStance.AGGRESSIVE);
         }
     }
@@ -724,7 +726,7 @@ export class EnemyAISystem {
     /** Check if AI military units are near the player's Town Center and notify. */
     private checkPlayerThreats(): void {
         // Find player TC
-        const tc = this.scene.buildings.getChildren().find(
+        const tc = this.context.entities.getBuildings().getChildren().find(
             (b) => (b as Phaser.GameObjects.Image).getData('owner') === 0
                 && ((b as Phaser.GameObjects.Image).getData('def') as BuildingDef)?.type === BuildingType.TOWN_CENTER
         );
@@ -736,7 +738,7 @@ export class EnemyAISystem {
         for (const u of this.myMilitaryCache) {
             const dist = Phaser.Math.Distance.Between(u.x, u.y, tcX, tcY);
             if (dist < 600) {
-                this.scene.feedbackSystem.notifyEnemyApproaching();
+                this.context.systems.getFeedbackSystem().notifyEnemyApproaching();
                 return; // One notification per check
             }
         }
@@ -745,8 +747,8 @@ export class EnemyAISystem {
     // ─── Attack Logic ──────────────────────────────────────────────────────
     private tickAttack(): void {
         // Diplomacy checks
-        if (this.scene.peacefulMode === true) return;
-        if (this.scene.gameTime < this.scene.treatyLength) return;
+        if (this.context.state.getSnapshot().peacefulMode === true) return;
+        if (this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength) return;
 
         const mySoldiers = this.myMilitaryCache;
         const readyToAttack = mySoldiers.length >= this.aggressionThreshold;
@@ -771,7 +773,7 @@ export class EnemyAISystem {
                     for (const u of idleTroops) {
                         u.setData('stance', UnitStance.AGGRESSIVE);
                     }
-                    this.scene.unitSystem.commandAttack(idleTroops as unknown as Phaser.GameObjects.GameObject[], this.attackTarget);
+                    this.context.systems.getUnitSystem().commandAttack(idleTroops as unknown as Phaser.GameObjects.GameObject[], this.attackTarget);
                 }
             }
         } else {
@@ -790,11 +792,11 @@ export class EnemyAISystem {
      */
     private tickForcedAttack(time: number): void {
         // Diplomacy checks
-        if (this.scene.peacefulMode === true) {
+        if (this.context.state.getSnapshot().peacefulMode === true) {
             this.nextAttackTime = time + 30000;
             return;
         }
-        if (this.scene.gameTime < this.scene.treatyLength) {
+        if (this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength) {
             this.nextAttackTime = time + 30000;
             return;
         }
@@ -829,7 +831,7 @@ export class EnemyAISystem {
             for (const u of idleTroops) {
                 u.setData('stance', UnitStance.AGGRESSIVE);
             }
-            this.scene.unitSystem.commandAttack(idleTroops as unknown as Phaser.GameObjects.GameObject[], target);
+            this.context.systems.getUnitSystem().commandAttack(idleTroops as unknown as Phaser.GameObjects.GameObject[], target);
             this.attackTarget = target;
         }
 
@@ -846,13 +848,13 @@ export class EnemyAISystem {
      */
     private findBestAttackTarget(): Phaser.GameObjects.GameObject | null {
         // Priority 1: Player Town Center
-        const playerTC = this.scene.buildings.getChildren().find(
+        const playerTC = this.context.entities.getBuildings().getChildren().find(
             (b) => b.getData('owner') === 0 && b.getData('def')?.type === BuildingType.TOWN_CENTER
         );
         if (playerTC && playerTC.getData('hp') > 0) return playerTC;
 
         // Priority 2: Nearest military building
-        const barracks = this.scene.buildings.getChildren().filter(
+        const barracks = this.context.entities.getBuildings().getChildren().filter(
             (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.BARRACKS && b.getData('hp') > 0
         ) as Phaser.GameObjects.Image[];
         if (barracks.length > 0) {
@@ -885,7 +887,7 @@ export class EnemyAISystem {
         }
 
         // Priority 4: Any enemy building
-        const anyBuilding = this.scene.buildings.getChildren().find(
+        const anyBuilding = this.context.entities.getBuildings().getChildren().find(
             (b) => b.getData('owner') === 0 && b.getData('hp') > 0
         );
         return anyBuilding || null;
@@ -902,8 +904,8 @@ export class EnemyAISystem {
      *  advancement and periodically in the economy tick so the AI chains
      *  techs without waiting for a new age. */
     private tryResearchTech(): void {
-        if (!this.scene.researchManager) return;
-        const rm = this.scene.researchManager;
+        if (!this.context.systems.getResearchManager()) return;
+        const rm = this.context.systems.getResearchManager();
         if (rm.getActive(1)) return; // Already researching
 
         // Priority: highest-age techs first (City-State → Town → Village)
@@ -983,7 +985,7 @@ export class EnemyAISystem {
 
         // Reconnect serialized build slots to the newly respawned Phaser objects.
         this.buildings = new Array(this.selectedBlueprint.length).fill(null);
-        const candidates = this.scene.buildings.getChildren().filter(
+        const candidates = this.context.entities.getBuildings().getChildren().filter(
             building => building.getData('owner') === 1 && building.getData('hp') > 0
         );
         const used = new Set<Phaser.GameObjects.GameObject>();

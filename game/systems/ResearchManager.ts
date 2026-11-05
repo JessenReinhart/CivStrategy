@@ -1,4 +1,6 @@
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import {
   Age,
   ActiveResearch,
@@ -14,13 +16,16 @@ import { EVENTS, TECH_DEFS } from '../../constants';
  * Ages stay on MainScene; this owns research timers, escrow, and snapshots.
  */
 export class ResearchManager {
-  private scene: MainScene;
+  private readonly context: GameContext<MainScene>;
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
   private completed = new Map<number, Set<TechId>>();
   private active = new Map<number, ActiveResearch>();
   private snapshots = new Map<number, PlayerTechSnapshot>();
 
-  constructor(scene: MainScene) {
-    this.scene = scene;
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
   }
 
   public getSnapshot(playerId: number): PlayerTechSnapshot {

@@ -1,4 +1,6 @@
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso } from '../utils/iso';
 import { DamageType } from '../../types';
 import { loadAllSFXBuffers, SFXBufferMap } from './SFXAssetLoader';
@@ -17,7 +19,10 @@ import { loadAllSFXBuffers, SFXBufferMap } from './SFXAssetLoader';
  * `masterGain` — no raw source/oscillator ever connects directly to it.
  */
 export class ProceduralSoundSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
+    private get scene(): MainScene {
+        return this.context.scene;
+    }
     private ctx: AudioContext | null = null;
     private masterGain: GainNode | null = null;
     private masterCompressor: DynamicsCompressorNode | null = null;
@@ -40,8 +45,8 @@ export class ProceduralSoundSystem {
     private _muted = false;
     private _volume = 0.6;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
     }
 
     /**

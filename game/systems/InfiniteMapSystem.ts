@@ -1,27 +1,29 @@
 
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { CHUNK_SIZE, TERRAIN_CONFIG } from '../../constants';
 import { toIso, toCartesian } from '../utils/iso';
 import { chunkSeed } from '../utils/seed';
 import { MapGenerationSystem } from './MapGenerationSystem';
 
 export class InfiniteMapSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private generatedChunks: Set<string> = new Set();
     private lastUpdate = 0;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
         this.update();
     }
 
     public update() {
-        const now = this.scene.time.now;
+        const now = this.context.scene.time.now;
         if (now - this.lastUpdate < 500) return; // Only check chunks twice a second
         this.lastUpdate = now;
 
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
 
         // Convert Camera Center (Iso) to Logic (Cartesian) to find the correct chunk
         const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
@@ -45,7 +47,7 @@ export class InfiniteMapSystem {
         const startX = cx * CHUNK_SIZE;
         const startY = cy * CHUNK_SIZE;
 
-        const seed = chunkSeed(this.scene.mapSeed, cx, cy);
+        const seed = chunkSeed(this.context.state.getSnapshot().mapSeed, cx, cy);
         const rng = new Phaser.Math.RandomDataGenerator([seed.toString()]);
 
         const treeCount = rng.between(4, 12);
@@ -56,14 +58,14 @@ export class InfiniteMapSystem {
             if (Phaser.Math.Distance.Between(tx, ty, 400, 400) <= 300) continue;
 
             // Gate tree spawning: skip water and invalid biomes (density 0)
-            const height = this.scene.terrainSystem.getHeightAt(tx, ty);
+            const height = this.context.systems.getTerrainSystem().getHeightAt(tx, ty);
             if (height < TERRAIN_CONFIG.WATER_LEVEL) continue;
 
-            const biome = this.scene.terrainSystem.getBiomeAt(tx, ty);
+            const biome = this.context.systems.getTerrainSystem().getBiomeAt(tx, ty);
             const density = MapGenerationSystem.TREE_DENSITY[biome] ?? 0;
             if (density <= 0 || rng.frac() >= density) continue;
 
-            this.scene.entityFactory.spawnTree(tx, ty);
+            this.context.systems.getEntityFactory().spawnTree(tx, ty);
         }
 
         if (rng.frac() < 0.2) {
@@ -71,7 +73,7 @@ export class InfiniteMapSystem {
             const ay = startY + rng.between(50, CHUNK_SIZE - 50);
             if (Phaser.Math.Distance.Between(ax, ay, 400, 400) > 400) {
                 // Delegate to AnimalSystem for species-aware spawning
-                this.scene.animalSystem.spawnAnimal(ax, ay);
+                this.context.systems.getAnimalSystem().spawnAnimal(ax, ay);
             }
         }
 
@@ -79,10 +81,10 @@ export class InfiniteMapSystem {
             const fx = startX + CHUNK_SIZE / 2;
             const fy = startY + CHUNK_SIZE / 2;
             const radius = rng.between(80, 150);
-            this.scene.fertileZones.push(new Phaser.Geom.Circle(fx, fy, radius));
+            this.context.scene.fertileZones.push(new Phaser.Geom.Circle(fx, fy, radius));
 
             // Draw fertile zone
-            const fGfx = this.scene.add.graphics();
+            const fGfx = this.context.scene.add.graphics();
             fGfx.setDepth(-9500);
             const iso = toIso(fx, fy);
             fGfx.fillStyle(0x3e2723, 0.06);

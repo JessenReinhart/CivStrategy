@@ -1,28 +1,30 @@
 
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingType, UnitType, UnitState, BuildingDef, FormationType, UnitStance, DamageType } from '../../types';
 import { BUILDINGS, UNIT_STATS, FORMATION_BONUSES, UNIT_DAMAGE, UNIT_ARMOR, BUILDING_ARMOR, TERRAIN_CONFIG, FARM_TERRAIN_YIELD, UNIT_NAMES, FACTION_BONUSES, MIN_DAMAGE } from '../../constants';
 import { toIso, toIsoElev } from '../utils/iso';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
 
 export class EntityFactory {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
     }
 
     public spawnBuilding(type: BuildingType, x: number, y: number, owner: number = 0): Phaser.GameObjects.GameObject {
         const def = BUILDINGS[type];
-        const b = this.scene.add.rectangle(x, y, def.width, def.height, 0x000000, 0);
-        this.scene.physics.add.existing(b, true);
+        const b = this.context.scene.add.rectangle(x, y, def.width, def.height, 0x000000, 0);
+        this.context.scene.physics.add.existing(b, true);
         b.setData('def', def);
         b.setData('owner', owner);
-        const hpMult = this.scene.researchManager?.getSnapshot(owner).buildingHpMult ?? 1;
+        const hpMult = this.context.systems.getResearchManager()?.getSnapshot(owner).buildingHpMult ?? 1;
         let adjustedMaxHp = Math.round(def.maxHp * hpMult);
         // Apply faction building HP bonus (multiplicative with research)
-        const factionBonus = FACTION_BONUSES[owner === 0 ? this.scene.faction : this.scene.enemyFaction];
+        const factionBonus = FACTION_BONUSES[owner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction];
         if (factionBonus) {
             const isWall = type === BuildingType.WALL;
             const factionHpMult = isWall ? (factionBonus.wallHpMult ?? factionBonus.buildingHpMult ?? 1) : (factionBonus.buildingHpMult ?? 1);
@@ -31,11 +33,11 @@ export class EntityFactory {
         b.setData('hp', adjustedMaxHp);
         b.setData('maxHp', adjustedMaxHp);
         b.setData('armor', BUILDING_ARMOR[type] || {});
-        this.scene.buildings.add(b);
+        this.context.entities.getBuildings().add(b);
 
         // Farm terrain affinity: store yield multiplier on all farms (player + AI)
         if (type === BuildingType.FARM) {
-            const biome = this.scene.terrainSystem.getBiomeLabel(x, y);
+            const biome = this.context.systems.getTerrainSystem().getBiomeLabel(x, y);
             b.setData('terrainYield', FARM_TERRAIN_YIELD[biome] ?? 1.0);
         }
 
@@ -44,27 +46,27 @@ export class EntityFactory {
             b.setData('garrison', {});
         }
 
-        this.scene.pathfinder.markGrid(x, y, def.width, def.height, true);
+        this.context.systems.getPathfinder().markGrid(x, y, def.width, def.height, true);
 
 
 
-        const visual = this.scene.add.container(0, 0);
-        this.scene.worldVisuals.add(visual); // Add to ignored group
-        if (this.scene.worldLayer) this.scene.worldLayer.add(visual); // Add to rendering layer
-        if (this.scene.uiCamera) this.scene.uiCamera.ignore(visual);
+        const visual = this.context.scene.add.container(0, 0);
+        this.context.entities.getWorldVisuals().add(visual); // Add to ignored group
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual); // Add to rendering layer
+        if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
 
 
-        const gfx = this.scene.add.graphics();
+        const gfx = this.context.scene.add.graphics();
         const baseColor = owner === 1 ? 0x3f3f46 : def.color; // Keep dark base for enemy buildings for contrast, or maybe subtle tint? Let's keep it but make banner colorful.
-        // ACTUALLY plan says "Update the enemy banner creation to use this.scene.getFactionColor(owner)".
-        // And "Update spawnUnit to use this.scene.getFactionColor(owner)".
+        // ACTUALLY plan says "Update the enemy banner creation to use this.context.scene.getFactionColor(owner)".
+        // And "Update spawnUnit to use this.context.scene.getFactionColor(owner)".
         // Let's stick to the plan.
 
         let spriteUsed = false;
 
         const setupSprite = (key: string, scaleMultiplier: number = 2.2, originY: number = 0.75) => {
-            if (!this.scene.textures.exists(key)) return false;
-            const sprite = this.scene.add.image(0, 0, key);
+            if (!this.context.scene.textures.exists(key)) return false;
+            const sprite = this.context.scene.add.image(0, 0, key);
             sprite.setOrigin(0.5, originY);
             const targetWidth = def.width * scaleMultiplier;
             const scale = targetWidth / sprite.width;
@@ -79,7 +81,7 @@ export class EntityFactory {
         if (!spriteUsed) {
             if (type === BuildingType.BONFIRE) {
                 this.drawBonfire(gfx);
-                this.scene.tweens.add({ targets: gfx, scaleX: 1.05, scaleY: 1.05, alpha: 0.9, yoyo: true, repeat: -1, duration: 150 });
+                this.context.scene.tweens.add({ targets: gfx, scaleX: 1.05, scaleY: 1.05, alpha: 0.9, yoyo: true, repeat: -1, duration: 150 });
             } else if (type === BuildingType.SMALL_PARK) {
                 this.drawPark(gfx);
             } else {
@@ -88,12 +90,12 @@ export class EntityFactory {
         }
 
         if (owner === 1) {
-            const banner = this.scene.add.rectangle(0, -40, 16, 8, this.scene.getFactionColor(owner));
+            const banner = this.context.scene.add.rectangle(0, -40, 16, 8, this.context.scene.getFactionColor(owner));
             visual.add(banner);
         }
 
         if (!spriteUsed) {
-            const text = this.scene.add.text(0, -def.height * 0.5 - 10, def.name[0], { fontSize: '14px', color: '#ffffff' }).setOrigin(0.5);
+            const text = this.context.scene.add.text(0, -def.height * 0.5 - 10, def.name[0], { fontSize: '14px', color: '#ffffff' }).setOrigin(0.5);
             visual.add([gfx, text]);
         } else {
             visual.add(gfx);
@@ -102,9 +104,9 @@ export class EntityFactory {
         // Keep the painted flame grounded while a restrained stream of embers
         // sells the fire at game zoom. As a child of the visual container the
         // emitter is automatically destroyed with the building.
-        if (type === BuildingType.BONFIRE && spriteUsed && this.scene.textures.exists('flare')) {
+        if (type === BuildingType.BONFIRE && spriteUsed && this.context.scene.textures.exists('flare')) {
             this.addBonfireGlow(visual);
-            const embers = this.scene.add.particles(0, -18, 'flare', {
+            const embers = this.context.scene.add.particles(0, -18, 'flare', {
                 speedX: { min: -10, max: 10 },
                 speedY: { min: -58, max: -26 },
                 scale: { start: 0.15, end: 0.03 },
@@ -123,7 +125,7 @@ export class EntityFactory {
         const hpBar = this.createHealthBar(visual, def.width, -def.height * 0.8 - 35);
         visual.setData('hpBar', hpBar);
 
-        const iso = toIsoElev(x, y, this.scene.terrainSystem.getHeightAt(x, y));
+        const iso = toIsoElev(x, y, this.context.systems.getTerrainSystem().getHeightAt(x, y));
         visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
         // --- VACANT / NO RES ICONS (UI Camera Only) ---
@@ -132,23 +134,23 @@ export class EntityFactory {
             const vy = -def.height * 0.5 - 30;
 
             // Vacant Icon (Yellow Warning)
-            const vacantIcon = this.scene.add.text(iso.x, iso.y + vy, "⚠️", { fontSize: '24px' });
+            const vacantIcon = this.context.scene.add.text(iso.x, iso.y + vy, "⚠️", { fontSize: '24px' });
             vacantIcon.setOrigin(0.5);
             vacantIcon.setVisible(false);
-            this.scene.uiGroup.add(vacantIcon);
+            this.context.entities.getUiGroup().add(vacantIcon);
             visual.setData('vacantIcon', vacantIcon);
 
             // No Resources Icon (Red Ban)
-            const noResIcon = this.scene.add.text(iso.x, iso.y + vy, "🚫", { fontSize: '24px' });
+            const noResIcon = this.context.scene.add.text(iso.x, iso.y + vy, "🚫", { fontSize: '24px' });
             noResIcon.setOrigin(0.5);
             noResIcon.setVisible(false);
-            this.scene.uiGroup.add(noResIcon);
+            this.context.entities.getUiGroup().add(noResIcon);
             visual.setData('noResIcon', noResIcon);
         }
 
         // Efficiency ring: shows gathering radius when building is selected
         if (def.effectRadius) {
-            const ringGfx = this.scene.add.graphics();
+            const ringGfx = this.context.scene.add.graphics();
             const r = def.effectRadius;
             // Dashed ellipse: draw arc segments (iso y compressed 0.5x)
             const segments = 64;
@@ -171,7 +173,7 @@ export class EntityFactory {
             visual.setData('ring', ringGfx);
         }
 
-        if (!this.scene.worldLayer) this.scene.add.existing(visual);
+        if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (b as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any
 
         // Position set earlier
@@ -194,15 +196,15 @@ export class EntityFactory {
         };
 
         if (owner === 0) {
-            if (def.populationBonus) this.scene.maxPopulation += def.populationBonus;
-            if (def.happinessBonus) this.scene.happiness += def.happinessBonus;
+            if (def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation + def.populationBonus);
+            if (def.happinessBonus) this.context.state.setHappiness(this.context.state.getSnapshot().happiness + def.happinessBonus);
         }
 
         (b as any).takeDamage = (amount: number, attackShare = 1) => this.handleDamage(b, amount, false, attackShare); // eslint-disable-line @typescript-eslint/no-explicit-any
 
         // Waypoint Logic for Barracks
         if (type === BuildingType.BARRACKS) {
-            const waypointGfx = this.scene.add.graphics().setDepth(iso.y - 1);
+            const waypointGfx = this.context.scene.add.graphics().setDepth(iso.y - 1);
             visual.add(waypointGfx);
             (b as any).setWaypoint = (cx: number, cy: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
                 const isoDest = toIso(cx, cy);
@@ -218,7 +220,7 @@ export class EntityFactory {
                 waypointGfx.fillStyle(0xffffff, 0.8).fillCircle(relDest.x, relDest.y, 4);
 
                 // Show floating text confirmation
-                this.scene.feedbackSystem.showFloatingText(isoDest.x, isoDest.y, "Waypoint Set", "#ffffff");
+                this.context.systems.getFeedbackSystem().showFloatingText(isoDest.x, isoDest.y, "Waypoint Set", "#ffffff");
             };
 
             // Hide waypoint if not selected? Or always show? 
@@ -237,9 +239,9 @@ export class EntityFactory {
     /** Add a local, additive firelight halo without raising global bloom. */
     private addBonfireGlow(visual: Phaser.GameObjects.Container): void {
         const glowKey = 'bonfire-glow';
-        if (!this.scene.textures.exists(glowKey)) {
+        if (!this.context.scene.textures.exists(glowKey)) {
             const size = 128;
-            const canvas = this.scene.textures.createCanvas(glowKey, size, size);
+            const canvas = this.context.scene.textures.createCanvas(glowKey, size, size);
             if (!canvas) return;
 
             const gradient = canvas.context.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
@@ -252,13 +254,13 @@ export class EntityFactory {
             canvas.refresh();
         }
 
-        const glow = this.scene.add.image(0, -24, glowKey)
+        const glow = this.context.scene.add.image(0, -24, glowKey)
             .setBlendMode(Phaser.BlendModes.ADD)
             .setAlpha(0.42)
             .setScale(0.78);
         visual.addAt(glow, 0);
 
-        const flicker = this.scene.tweens.add({
+        const flicker = this.context.scene.tweens.add({
             targets: glow,
             alpha: { from: 0.32, to: 0.62 },
             scaleX: { from: 0.70, to: 0.90 },
@@ -280,13 +282,13 @@ export class EntityFactory {
 
         if (type === UnitType.ANIMAL) {
             // Delegate to AnimalSystem which handles species, behavior, visuals
-            return this.scene.animalSystem.spawnAnimal(x, y) as unknown as Phaser.GameObjects.Arc;
+            return this.context.systems.getAnimalSystem().spawnAnimal(x, y) as unknown as Phaser.GameObjects.Arc;
         }
 
         const stats = UNIT_STATS[type];
         const radius = 8;
-        const unit = this.scene.add.circle(x, y, radius, 0x000000, 0);
-        this.scene.physics.add.existing(unit);
+        const unit = this.context.scene.add.circle(x, y, radius, 0x000000, 0);
+        this.context.scene.physics.add.existing(unit);
         const body = unit.body as Phaser.Physics.Arcade.Body;
         body.setCircle(radius);
         // Combat units only reach here; drag differs for civilians (excluded above).
@@ -328,28 +330,28 @@ export class EntityFactory {
         }
 
         // Store faction melee attack multiplier for combat resolution
-        const unitFaction = owner === 0 ? this.scene.faction : this.scene.enemyFaction;
+        const unitFaction = owner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction;
         const unitFactionBonus = FACTION_BONUSES[unitFaction];
         if (unitFactionBonus?.meleeAttackMult) {
             unit.setData('factionMeleeMult', unitFactionBonus.meleeAttackMult);
         }
 
         (unit as any).lastAttackTime = 0; // eslint-disable-line @typescript-eslint/no-explicit-any
-        this.scene.units.add(unit);
+        this.context.entities.getUnits().add(unit);
         // Units are spawned via group.add() which does NOT emit the 'create' event,
         // so the MainScene spatial-hash insert hook never fires. Insert directly so
         // idle/stationary units are targetable by combat scanning.
-        this.scene.unitSpatialHash.insert(unit);
+        this.context.entities.getUnitSpatialHash().insert(unit);
 
         // Increment population for player-owned units
         if (owner === 0) {
-            this.scene.population++;
+            this.context.state.setPopulation(this.context.state.getSnapshot().population + 1);
         }
 
-        const visual = this.scene.add.container(0, 0);
-        this.scene.worldVisuals.add(visual); // Add to ignored group
-        if (this.scene.worldLayer) this.scene.worldLayer.add(visual); // Add to rendering layer
-        if (this.scene.uiCamera) this.scene.uiCamera.ignore(visual);
+        const visual = this.context.scene.add.container(0, 0);
+        this.context.entities.getWorldVisuals().add(visual); // Add to ignored group
+        if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual); // Add to rendering layer
+        if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
 
 
 
@@ -357,7 +359,7 @@ export class EntityFactory {
             visual.setData('hpBar', this.createHealthBar(visual, 24, -20));
         }
 
-        if (!this.scene.worldLayer) this.scene.add.existing(visual);
+        if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (unit as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any
         (unit as any).unitType = type; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -375,7 +377,7 @@ export class EntityFactory {
             if (selected) {
                 if (!existingRing) {
                     const ringColor = owner === 0 ? 0x4ade80 : 0xef4444;
-                    const ring = this.scene.add.ellipse(0, 10, 28, 14, ringColor, 0.5);
+                    const ring = this.context.scene.add.ellipse(0, 10, 28, 14, ringColor, 0.5);
                     visual.addAt(ring, 0); // Render below unit sprite
                     visual.setData('selectionRing', ring);
                 }
@@ -387,15 +389,15 @@ export class EntityFactory {
             }
         };
 
-        if (stats.squadSize > 1) this.scene.squadSystem.createSquad(unit, type, owner);
+        if (stats.squadSize > 1) this.context.systems.getSquadSystem().createSquad(unit, type, owner);
         (unit as any).takeDamage = (amount: number, attackShare = 1) => this.handleDamage(unit, amount, true, attackShare); // eslint-disable-line @typescript-eslint/no-explicit-any
         return unit;
     }
 
     private createHealthBar(visual: Phaser.GameObjects.Container, width: number, y: number): Phaser.GameObjects.Container {
-        const bar = this.scene.add.container(0, y);
-        const fg = this.scene.add.rectangle(-width / 2, 0, width, 2, 0x22c55e).setOrigin(0, 0.5).setName('barFill');
-        bar.add([this.scene.add.rectangle(0, 0, width, 4, 0x000000), fg]);
+        const bar = this.context.scene.add.container(0, y);
+        const fg = this.context.scene.add.rectangle(-width / 2, 0, width, 2, 0x22c55e).setOrigin(0, 0.5).setName('barFill');
+        bar.add([this.context.scene.add.rectangle(0, 0, width, 4, 0x000000), fg]);
         bar.setVisible(false);
         visual.add(bar);
         return bar;
@@ -432,7 +434,7 @@ export class EntityFactory {
 
         // Apply research armor bonus (flat reduction per research snapshot)
         const entityOwner = entity.getData('owner') as number;
-        const armorAdd = this.scene.researchManager?.getSnapshot(entityOwner).armorAdd ?? 0;
+        const armorAdd = this.context.systems.getResearchManager()?.getSnapshot(entityOwner).armorAdd ?? 0;
         if (armorAdd > 0) {
             // Flat research armor reduction, floored at the shared minimum
             // damage (never per-arrow multiplied).
@@ -451,60 +453,60 @@ export class EntityFactory {
         }
         // Show floating damage number for buildings (units handled by UnitSystem)
         if (!isUnit) {
-            this.scene.feedbackSystem.showDamageNumber((entity as any).x, (entity as any).y, Math.round(amount)); // eslint-disable-line @typescript-eslint/no-explicit-any
-            this.scene.feedbackSystem.showHitSpark((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.context.systems.getFeedbackSystem().showDamageNumber((entity as any).x, (entity as any).y, Math.round(amount)); // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.context.systems.getFeedbackSystem().showHitSpark((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
         }
         // Building health warning at ≤50% HP (fires once per building)
         if (!isUnit && hp > 0 && hp / maxHp <= 0.5 && !entity.getData('_healthWarned')) {
             entity.setData('_healthWarned', true);
             const def = entity.getData('def');
-            this.scene.feedbackSystem?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp);
+            this.context.systems.getFeedbackSystem()?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp);
         }
         if (hp <= 0) {
             entity.setData('_dead', true);
             if (isUnit) {
                 const unitType = entity.getData('unitType') as string;
                 const unitName = UNIT_NAMES[unitType] ?? 'Unit';
-                this.scene.feedbackSystem.notifyUnitKilled(unitName, entity.getData('owner') === 0);
+                this.context.systems.getFeedbackSystem().notifyUnitKilled(unitName, entity.getData('owner') === 0);
                 const e = entity as Phaser.GameObjects.Image;
-                this.scene.proceduralSound.playDeath(e.x, e.y, unitType);
-                this.scene.feedbackSystem?.showDeathEffect(e.x, e.y);
-                this.scene.squadSystem.destroySquad(entity);
-                if (entity.getData('owner') === 0) this.scene.population--;
+                this.context.systems.getProceduralSound().playDeath(e.x, e.y, unitType);
+                this.context.systems.getFeedbackSystem()?.showDeathEffect(e.x, e.y);
+                this.context.systems.getSquadSystem().destroySquad(entity);
+                if (entity.getData('owner') === 0) this.context.state.setPopulation(Math.max(0, this.context.state.getSnapshot().population - 1));
                 // AI taunts when losing military units
                 if (entity.getData('owner') === 1 && unitType !== UnitType.VILLAGER && unitType !== UnitType.ANIMAL) {
-                    this.scene.enemyAI?.sendTauntOnArmyLost();
+                    this.context.systems.getEnemyAI()?.sendTauntOnArmyLost();
                 }
             }
             else {
                 const def = entity.getData('def');
                 if (entity.getData('owner') === 0) {
-                    this.scene.feedbackSystem.notifyBuildingDestroyed(def.name);
+                    this.context.systems.getFeedbackSystem().notifyBuildingDestroyed(def.name);
                     // Wall breach: specific notification so player knows their defenses fell
                     if (def.type === BuildingType.WALL) {
-                        this.scene.feedbackSystem.showFloatingText(
+                        this.context.systems.getFeedbackSystem().showFloatingText(
                             (entity as any).x, (entity as any).y - 20, // eslint-disable-line @typescript-eslint/no-explicit-any
                             'Wall Breached!', '#ef4444'
                         );
                     }
                     // AI taunts after destroying a player building
-                    this.scene.enemyAI?.sendTauntOnBuildingDestroyed();
+                    this.context.systems.getEnemyAI()?.sendTauntOnBuildingDestroyed();
                 }
-                this.scene.proceduralSound.playDemolition((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
-                this.scene.pathfinder.markGrid((entity as any).x, (entity as any).y, def.width, def.height, false); // eslint-disable-line @typescript-eslint/no-explicit-any
+                this.context.systems.getProceduralSound().playDemolition((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
+                this.context.systems.getPathfinder().markGrid((entity as any).x, (entity as any).y, def.width, def.height, false); // eslint-disable-line @typescript-eslint/no-explicit-any
                 const hadBuildingBenefits = entity.getData('constructionComplete') !== false;
-                if (entity.getData('owner') === 0 && hadBuildingBenefits && def.populationBonus) this.scene.maxPopulation -= def.populationBonus;
+                if (entity.getData('owner') === 0 && hadBuildingBenefits && def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation - def.populationBonus);
                 if (entity.getData('owner') === 0 && hadBuildingBenefits && def.happinessBonus) {
-                    this.scene.happiness = Math.max(0, this.scene.happiness - def.happinessBonus);
+                    this.context.state.setHappiness(Math.max(0, this.context.state.getSnapshot().happiness - def.happinessBonus));
                 }
 
                 // Trigger explosion effect
                 const iso = toIso((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
-                this.scene.buildingManager.emitExplosionParticles(iso.x, iso.y, def.width);
+                this.context.systems.getBuildingManager().emitExplosionParticles(iso.x, iso.y, def.width);
 
                 // Release any assigned worker so combat destruction does not
                 // strand it on a dead job site (mirrors demolition).
-                this.scene.buildingManager.releaseAssignedWorker(entity);
+                this.context.systems.getBuildingManager().releaseAssignedWorker(entity);
             }
             if (visual) visual.destroy();
             entity.destroy();
@@ -514,13 +516,13 @@ export class EntityFactory {
     public spawnTree(x: number, y: number) {
         // Optimization: Use single Image instead of Container + 2 Images
         // Don't spawn trees in water
-        if (this.scene.terrainSystem.getHeightAt(x, y) < TERRAIN_CONFIG.WATER_LEVEL) return;
+        if (this.context.systems.getTerrainSystem().getHeightAt(x, y) < TERRAIN_CONFIG.WATER_LEVEL) return;
         // VIRTUALIZATON: Do NOT create visual here. Store data for pool.
-        const treeBase = this.scene.add.circle(x, y, 6, 0x000000, 0);
+        const treeBase = this.context.scene.add.circle(x, y, 6, 0x000000, 0);
         treeBase.setVisible(false); // Invisible, logic only
-        this.scene.physics.add.existing(treeBase, true);
-        this.scene.trees.add(treeBase);
-        this.scene.treeSpatialHash.insert(treeBase);
+        this.context.scene.physics.add.existing(treeBase, true);
+        this.context.entities.getTrees().add(treeBase);
+        this.context.entities.getTreeSpatialHash().insert(treeBase);
 
         // Store visual properties for later hydration
         treeBase.setData('visualScale', Phaser.Math.FloatBetween(0.8, 1.1) * 0.075);
@@ -530,13 +532,13 @@ export class EntityFactory {
     }
 
     public spawnGoldMine(x: number, y: number) {
-        if (this.scene.terrainSystem.getHeightAt(x, y) < TERRAIN_CONFIG.WATER_LEVEL) return;
-        const mine = this.scene.add.circle(x, y, 8, 0x000000, 0);
+        if (this.context.systems.getTerrainSystem().getHeightAt(x, y) < TERRAIN_CONFIG.WATER_LEVEL) return;
+        const mine = this.context.scene.add.circle(x, y, 8, 0x000000, 0);
         mine.setVisible(false);
-        this.scene.physics.add.existing(mine, true);
+        this.context.scene.physics.add.existing(mine, true);
         // Reuse trees group + spatial hash — flagged as gold mine
-        this.scene.trees.add(mine);
-        this.scene.treeSpatialHash.insert(mine);
+        this.context.entities.getTrees().add(mine);
+        this.context.entities.getTreeSpatialHash().insert(mine);
 
         mine.setData('visualScale', 0.1);
         mine.setData('visualTexture', 'flare');
@@ -604,7 +606,7 @@ export class EntityFactory {
         visual.each((child: Phaser.GameObjects.GameObject) => {
             if (child instanceof Phaser.GameObjects.Image) {
                 // Create a duplicate sprite on top with ADD blend mode
-                const overlay = this.scene.add.image(child.x, child.y, child.texture.key);
+                const overlay = this.context.scene.add.image(child.x, child.y, child.texture.key);
                 overlay.setOrigin(child.originX, child.originY);
                 overlay.setScale(child.scaleX, child.scaleY);
                 overlay.setBlendMode(Phaser.BlendModes.ADD);
@@ -619,7 +621,7 @@ export class EntityFactory {
         visual.setData('glowOverlays', glowOverlays);
 
         // Create pulsing tween on the overlay alphas
-        const tween = this.scene.tweens.add({
+        const tween = this.context.scene.tweens.add({
             targets: glowOverlays,
             alpha: { from: 0, to: 0.35 },
             duration: 600,

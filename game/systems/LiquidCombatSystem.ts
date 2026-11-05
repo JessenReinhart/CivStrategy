@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitType, GameUnit } from '../../types';
 import { EVENTS } from '../../constants';
 
@@ -109,7 +111,10 @@ interface ContactLine {
 // ─── System ──────────────────────────────────────────────────────────────
 
 export class LiquidCombatSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
+    private get scene(): MainScene {
+        return this.context.scene;
+    }
 
     /** Per-frame pressure grid, keyed by packed integer cell key (E9). */
     private pressureGrid: Map<number, CellPressure> = new Map();
@@ -126,8 +131,8 @@ export class LiquidCombatSystem {
     /** Timestamp of last emitted CLASH_START event. */
     public lastClashTime = 0;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
     }
 
     /**

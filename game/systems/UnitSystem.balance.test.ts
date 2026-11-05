@@ -15,6 +15,32 @@ import { BuildingType, FactionType, FormationType, UnitType } from '../../types'
 import type { GameUnit } from '../../types';
 import type { MainScene } from '../MainScene';
 
+function gameContextFromScene(scene: MainScene): MainScene {
+    return {
+        state: {
+            getSnapshot: () => ({
+                faction: scene.faction,
+                enemyFaction: scene.enemyFaction,
+                gameTime: 0,
+            }),
+        },
+        entities: {
+            getUnits: () => ({ getChildren: () => [] as GameUnit[] }),
+            getBuildings: () => ({ getChildren: () => [] }),
+            getUnitSpatialHash: () => undefined,
+        },
+        systems: {
+            getTerrainSystem: () => scene.terrainSystem,
+            getBuildingManager: () => scene.buildingManager,
+            getResearchManager: () => scene.researchManager,
+            getFeedbackSystem: () => scene.feedbackSystem,
+            getProceduralSound: () => scene.proceduralSound,
+        },
+        events: {},
+        scene,
+    } as unknown as MainScene;
+}
+
 // Exercise attack resolution through real entity HP handling; only projectile
 // animation is replaced by immediate impact, so per-arrow armor bugs are visible.
 function volley({ hp = 150, damageMult = 1, armorAdd = 0, stress = false, building = true, owner = 0 } = {}) {
@@ -37,6 +63,7 @@ function volley({ hp = 150, damageMult = 1, armorAdd = 0, stress = false, buildi
 
     } as unknown as MainScene;
     const factory = new EntityFactory(scene);
+    (factory as unknown as { scene: MainScene }).scene = scene;
     const targetData = new Map<string, unknown>([
         ['hp', 1000], ['maxHp', 1000], ['owner', 1 - owner],
         ['armor', BUILDING_ARMOR[BuildingType.WALL]], ['formation', FormationType.BOX],
@@ -58,7 +85,7 @@ function volley({ hp = 150, damageMult = 1, armorAdd = 0, stress = false, buildi
     };
     const attacker = { x: 0, y: 0, scene, unitType: UnitType.ARCHER,
         getData: (key: string) => data[key] } as unknown as GameUnit;
-    const system = new UnitSystem(scene);
+    const system = new UnitSystem(gameContextFromScene(scene));
     const impact = (_origin: unknown, hit: { takeDamage(amount: number): void }, amount: number) => hit.takeDamage(amount);
     const internals = system as unknown as {
         performAttack(unit: GameUnit, target: GameUnit): void;
@@ -197,7 +224,7 @@ describe('ranged projectile origin safety', () => {
             },
         } as unknown as MainScene;
 
-        const system = new UnitSystem(scene) as unknown as {
+        const system = new UnitSystem(gameContextFromScene(scene)) as unknown as {
             scheduleProjectile(
                 origin: { x: number; y: number },
                 target: { x: number; y: number; scene: unknown; takeDamage: (amt: number) => void },

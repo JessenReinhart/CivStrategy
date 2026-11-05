@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 
 import { AmbientRole, BuildingType, MapMode } from '../../types';
 import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso, toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 
@@ -78,7 +80,10 @@ function distanceBetween(x1: number, y1: number, x2: number, y2: number): number
  * the visual impression of civilians moving through settlements.
  */
 export class AmbientPopulationSystem {
-  private readonly scene: MainScene;
+  private readonly context: GameContext<MainScene>;
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
   private readonly blitter: Phaser.GameObjects.Blitter;
   private readonly citizens: AmbientCitizen[] = [];
   private anchors: AmbientAnchor[] = [];
@@ -86,8 +91,9 @@ export class AmbientPopulationSystem {
   private lastAnchorRefresh = -Infinity;
   private frameCounter = 0;
 
-  constructor(scene: MainScene) {
-    this.scene = scene;
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
+    const scene = this.context.scene;
     this.ensureTextures();
 
     this.blitter = scene.add.blitter(0, 0, TEXTURE_KEY);

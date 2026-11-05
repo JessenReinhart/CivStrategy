@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
 import { EVENTS } from '../../constants';
 
@@ -14,7 +16,7 @@ export interface Notification {
 }
 
 export class FeedbackSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     private notifications: Notification[] = [];
     private nextId = 1;
     private static readonly MAX_NOTIFICATIONS = 50;
@@ -46,19 +48,19 @@ export class FeedbackSystem {
     private static readonly MAX_POOL_DEATH_RING = 40;
     private static readonly MAX_POOL_DEATH_FLASH = 40;
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
         this.notificationHandler = (data) => {
             this.addNotification(data.text, data.severity ?? 'info', data.duration);
         };
-        this.scene.events.on(EVENTS.NOTIFICATION, this.notificationHandler);
+        this.context.events.on(EVENTS.NOTIFICATION, this.notificationHandler);
     }
 
     /** Release scene listeners and pooled display objects when the system is discarded. */
     destroy(): void {
         if (this.destroyed) return;
         this.destroyed = true;
-        this.scene.events.off(EVENTS.NOTIFICATION, this.notificationHandler);
+        this.context.events.off(EVENTS.NOTIFICATION, this.notificationHandler);
 
         const pools = [
             this.textPool,
@@ -121,7 +123,7 @@ export class FeedbackSystem {
 
     private acquireText(): Phaser.GameObjects.Text | null {
         if (this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT) return null;
-        const text = this.textPool.pop() ?? this.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '16px', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 });
+        const text = this.textPool.pop() ?? this.context.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '16px', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 });
         this.activeText++;
         text.setActive(true).setVisible(true).setAlpha(1).setScale(1);
         return text;
@@ -129,25 +131,25 @@ export class FeedbackSystem {
     private releaseText(text: Phaser.GameObjects.Text): void { text.setActive(false).setVisible(false).setAlpha(0); this.activeText = Math.max(0, this.activeText - 1); if (this.textPool.length < FeedbackSystem.MAX_POOL_TEXT) this.textPool.push(text); }
     private acquireSpark(): Phaser.GameObjects.Arc | null {
         if (this.activeSpark >= FeedbackSystem.MAX_ACTIVE_SPARK) return null;
-        const spark = this.sparkPool.pop() ?? this.scene.add.circle(0, 0, 3, 0xffffff, 1);
+        const spark = this.sparkPool.pop() ?? this.context.scene.add.circle(0, 0, 3, 0xffffff, 1);
         this.activeSpark++; spark.setActive(true).setVisible(true).setAlpha(1).setScale(1); return spark;
     }
     private releaseSpark(spark: Phaser.GameObjects.Arc): void { spark.setActive(false).setVisible(false).setAlpha(0); this.activeSpark = Math.max(0, this.activeSpark - 1); if (this.sparkPool.length < FeedbackSystem.MAX_POOL_SPARK) this.sparkPool.push(spark); }
     private acquireFloatingText(): Phaser.GameObjects.Text | null {
         if (this.activeFloatingText >= FeedbackSystem.MAX_ACTIVE_FLOATING_TEXT) return null;
-        const text = this.floatingTextPool.pop() ?? this.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '14px', stroke: '#000000', strokeThickness: 3 });
+        const text = this.floatingTextPool.pop() ?? this.context.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '14px', stroke: '#000000', strokeThickness: 3 });
         this.activeFloatingText++; text.setActive(true).setVisible(true).setAlpha(1).setScale(1); return text;
     }
     private releaseFloatingText(text: Phaser.GameObjects.Text): void { text.setActive(false).setVisible(false).setAlpha(0); this.activeFloatingText = Math.max(0, this.activeFloatingText - 1); if (this.floatingTextPool.length < FeedbackSystem.MAX_POOL_FLOATING_TEXT) this.floatingTextPool.push(text); }
     private acquireDeathRing(): Phaser.GameObjects.Arc | null {
         if (this.activeDeathRing >= FeedbackSystem.MAX_ACTIVE_DEATH_RING) return null;
-        const ring = this.deathRingPool.pop() ?? this.scene.add.circle(0, 0, 8, 0xffffff, 0.6);
+        const ring = this.deathRingPool.pop() ?? this.context.scene.add.circle(0, 0, 8, 0xffffff, 0.6);
         this.activeDeathRing++; ring.setActive(true).setVisible(true).setAlpha(0.6).setScale(1); return ring;
     }
     private releaseDeathRing(ring: Phaser.GameObjects.Arc): void { ring.setActive(false).setVisible(false).setAlpha(0); this.activeDeathRing = Math.max(0, this.activeDeathRing - 1); if (this.deathRingPool.length < FeedbackSystem.MAX_POOL_DEATH_RING) this.deathRingPool.push(ring); }
     private acquireDeathFlash(): Phaser.GameObjects.Arc | null {
         if (this.activeDeathFlash >= FeedbackSystem.MAX_ACTIVE_DEATH_FLASH) return null;
-        const flash = this.deathFlashPool.pop() ?? this.scene.add.circle(0, 0, 12, 0xffffff, 0.8);
+        const flash = this.deathFlashPool.pop() ?? this.context.scene.add.circle(0, 0, 12, 0xffffff, 0.8);
         this.activeDeathFlash++; flash.setActive(true).setVisible(true).setAlpha(0.8).setScale(1); return flash;
     }
     private releaseDeathFlash(flash: Phaser.GameObjects.Arc): void { flash.setActive(false).setVisible(false).setAlpha(0); this.activeDeathFlash = Math.max(0, this.activeDeathFlash - 1); if (this.deathFlashPool.length < FeedbackSystem.MAX_POOL_DEATH_FLASH) this.deathFlashPool.push(flash); }
@@ -155,18 +157,18 @@ export class FeedbackSystem {
     // ── Damage feedback ──────────────────────────────────────────────────
 
     showDamageNumber(x: number, y: number, damage: number, damageType?: string): void {
-        const h = this.scene.terrainSystem?.getHeightInterpolated(x, y) ?? 0;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const colorMap: Record<string, string> = { Hack: '#ef4444', Pierce: '#f97316', Crush: '#fbbf24' };
         const text = this.acquireText();
         if (!text) return;
         text.setText(`-${damage}`).setColor(damageType ? (colorMap[damageType] || '#ef4444') : '#ef4444');
         text.setPosition(iso.x + Phaser.Math.Between(-15, 15), iso.y - 30).setOrigin(0.5).setDepth(Number.MAX_VALUE);
-        this.scene.tweens.add({ targets: text, y: iso.y - 80, alpha: 0, duration: 1200, onComplete: () => this.releaseText(text) });
+        this.context.scene.tweens.add({ targets: text, y: iso.y - 80, alpha: 0, duration: 1200, onComplete: () => this.releaseText(text) });
     }
 
     showHitSpark(x: number, y: number, damageType?: string): void {
-        const h = this.scene.terrainSystem?.getHeightInterpolated(x, y) ?? 0;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const colorMap: Record<string, number> = { Hack: 0xff4444, Pierce: 0xff8800, Crush: 0xffcc00 };
         const color = damageType ? (colorMap[damageType] ?? 0xff4444) : 0xffffff;
@@ -175,7 +177,7 @@ export class FeedbackSystem {
             if (!spark) break;
             spark.setFillStyle(color, 1).setRadius(Phaser.Math.Between(2, 4));
             spark.setPosition(iso.x + Phaser.Math.Between(-8, 8), iso.y + Phaser.Math.Between(-8, 8)).setDepth(Number.MAX_VALUE - 1);
-            this.scene.tweens.add({ targets: spark, x: iso.x + Phaser.Math.Between(-20, 20), y: iso.y + Phaser.Math.Between(-30, -10), alpha: 0, scale: 0.1, duration: Phaser.Math.Between(200, 400), onComplete: () => this.releaseSpark(spark) });
+            this.context.scene.tweens.add({ targets: spark, x: iso.x + Phaser.Math.Between(-20, 20), y: iso.y + Phaser.Math.Between(-30, -10), alpha: 0, scale: 0.1, duration: Phaser.Math.Between(200, 400), onComplete: () => this.releaseSpark(spark) });
         }
     }
     /**
@@ -185,38 +187,38 @@ export class FeedbackSystem {
     showHitFlash(x: number, y: number): void {
         const ring = this.acquireDeathFlash();
         if (!ring) return;
-        const h = this.scene.terrainSystem?.getHeightInterpolated(x, y) ?? 0;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         ring.setFillStyle(0xffffff, 0.85).setPosition(iso.x, iso.y - 20).setScale(0.45).setAlpha(0.85).setDepth(Number.MAX_VALUE - 1);
-        this.scene.tweens.add({ targets: ring, scaleX: 1.6, scaleY: 1.1, alpha: 0, duration: 120, onComplete: () => this.releaseDeathFlash(ring) });
+        this.context.scene.tweens.add({ targets: ring, scaleX: 1.6, scaleY: 1.1, alpha: 0, duration: 120, onComplete: () => this.releaseDeathFlash(ring) });
     }
 
 
     // ── Floating text ────────────────────────────────────────────────────
 
     showFloatingText(x: number, y: number, message: string, color: string = '#ffffff'): void {
-        const h = this.scene.terrainSystem?.getHeightInterpolated(x, y) ?? 0;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const text = this.acquireFloatingText();
         if (!text) return;
         text.setText(message).setColor(color);
         text.setPosition(iso.x, iso.y - 50).setOrigin(0.5).setDepth(Number.MAX_VALUE);
-        this.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
+        this.context.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
     }
     showFloatingResource(x: number, y: number, amount: number, type: string): void { const colorMap: Record<string, string> = { Wood: '#4ade80', Food: '#facc15', Gold: '#fbbf24' }; this.showFloatingText(x, y, `+${amount} ${type}`, colorMap[type] || '#ffffff'); }
 
     showDeathEffect(x: number, y: number, color: number = 0xff4444): void {
-        const h = this.scene.terrainSystem?.getHeightInterpolated(x, y) ?? 0;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const ring = this.acquireDeathRing();
         if (ring) {
             ring.setFillStyle(color, 0.6).setPosition(iso.x, iso.y).setScale(1, 1).setDepth(Number.MAX_VALUE - 1);
-            this.scene.tweens.add({ targets: ring, scaleX: 2.5, scaleY: 1.5, alpha: 0, duration: 500, onComplete: () => this.releaseDeathRing(ring) });
+            this.context.scene.tweens.add({ targets: ring, scaleX: 2.5, scaleY: 1.5, alpha: 0, duration: 500, onComplete: () => this.releaseDeathRing(ring) });
         }
         const flash = this.acquireDeathFlash();
         if (flash) {
             flash.setPosition(iso.x, iso.y).setScale(1).setDepth(Number.MAX_VALUE);
-            this.scene.tweens.add({ targets: flash, alpha: 0, scale: 0.3, duration: 200, onComplete: () => this.releaseDeathFlash(flash) });
+            this.context.scene.tweens.add({ targets: flash, alpha: 0, scale: 0.3, duration: 200, onComplete: () => this.releaseDeathFlash(flash) });
         }
     }
 }

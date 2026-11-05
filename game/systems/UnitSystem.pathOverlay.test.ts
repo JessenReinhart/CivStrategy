@@ -51,6 +51,12 @@ describe('UnitSystem movement path overlay', () => {
             add: { graphics: vi.fn(() => pathGraphics) },
             units: { getChildren: () => [unit] },
             terrainSystem: { getHeightAt },
+            entities: {
+                getUnits: () => ({ getChildren: () => [unit] }),
+            },
+            systems: {
+                getTerrainSystem: () => ({ getHeightAt }),
+            },
         } as unknown as MainScene;
         const system = new UnitSystem(scene);
 
@@ -80,6 +86,12 @@ describe('UnitSystem movement path overlay', () => {
             add: { graphics: vi.fn(() => pathGraphics) },
             units: { getChildren: () => [enemyUnit] },
             terrainSystem: { getHeightAt },
+            entities: {
+                getUnits: () => ({ getChildren: () => [enemyUnit] }),
+            },
+            systems: {
+                getTerrainSystem: () => ({ getHeightAt }),
+            },
         } as unknown as MainScene;
         const system = new UnitSystem(scene);
 

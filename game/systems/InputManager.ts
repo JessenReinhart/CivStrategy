@@ -1,13 +1,26 @@
 
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { EVENTS, UNIT_ABILITIES } from '../../constants';
 import { UnitType, BuildingType, GameUnit } from '../../types';
 import { addAbilityWindowListener } from '../../utils/abilityWindowListener';
 import { toCartesian, toIso, toIsoElev } from '../utils/iso';
 
 export class InputManager {
-    private scene: MainScene;
+    private _context?: GameContext<MainScene>;
+    private get context(): GameContext<MainScene> {
+        if (!this._context) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const legacyScene = (this as any).scene;
+            this._context = normalizeGameContext(legacyScene ?? {});
+        }
+        return this._context;
+    }
+    private set context(ctx: GameContext<MainScene>) {
+        this._context = ctx;
+    }
     public selectedUnits: Phaser.GameObjects.GameObject[] = [];
     public selectedBuilding: Phaser.GameObjects.GameObject | null = null;
 
@@ -32,15 +45,15 @@ export class InputManager {
 
     private setAttackMoveArmed(armed: boolean): void {
         this.attackMoveArmed = armed;
-        this.scene.input.setDefaultCursor(armed ? 'crosshair' : 'default');
+        this.context.scene.input.setDefaultCursor(armed ? 'crosshair' : 'default');
     }
 
     private issueAttackMove(pointer: Phaser.Input.Pointer): void {
         if (this.selectedUnits.length === 0) return;
         const pointerWorld = this.getMainPointerWorld(pointer);
         const cart = toCartesian(pointerWorld.x, pointerWorld.y);
-        this.scene.proceduralSound.playCommandAck(pointerWorld.x, pointerWorld.y);
-        this.scene.unitSystem.commandAttackMove(
+        this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
+        this.context.systems.getUnitSystem().commandAttackMove(
             this.selectedUnits,
             new Phaser.Math.Vector2(cart.x, cart.y),
             pointer.event.shiftKey,
@@ -51,63 +64,63 @@ export class InputManager {
         if (this.attackMoveArmed) this.setAttackMoveArmed(false);
     }
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
-        this.selectionGraphics = this.scene.add.graphics().setDepth(Number.MAX_VALUE);
-        this.rightDragGraphics = this.scene.add.graphics().setDepth(Number.MAX_VALUE - 1);
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
+        this.selectionGraphics = this.context.scene.add.graphics().setDepth(Number.MAX_VALUE);
+        this.rightDragGraphics = this.context.scene.add.graphics().setDepth(Number.MAX_VALUE - 1);
         this.setupInputs();
     }
 
     private setupInputs() {
-        this.scene.input.on('pointerdown', this.handlePointerDown, this);
-        this.scene.input.on('pointermove', this.handlePointerMove, this);
-        this.scene.input.on('pointerup', this.handlePointerUp, this);
-        this.scene.input.on('wheel', (_pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number, _deltaZ: number) => {
+        this.context.scene.input.on('pointerdown', this.handlePointerDown, this);
+        this.context.scene.input.on('pointermove', this.handlePointerMove, this);
+        this.context.scene.input.on('pointerup', this.handlePointerUp, this);
+        this.context.scene.input.on('wheel', (_pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number, _deltaZ: number) => {
             this.handleZoom(deltaY);
         });
 
-        this.scene.game.events.on('filter-selection', (type: UnitType) => {
+        this.context.scene.game.events.on('filter-selection', (type: UnitType) => {
             this.filterSelectionByType(type);
         });
 
-        this.scene.game.events.on('clear-selection', () => {
+        this.context.scene.game.events.on('clear-selection', () => {
             this.clearSelection();
             this.deselectBuilding();
         });
 
-        // ── Keyboard Shortcuts ───────────────────────────────────────────
-        const kb = this.scene.input.keyboard;
+        // â”€â”€ Keyboard Shortcuts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        const kb = this.context.scene.input.keyboard;
         if (!kb) return;
 
-        // A — arm attack-move. The next LMB places an aggressive move order.
+        // A â€” arm attack-move. The next LMB places an aggressive move order.
         kb.on('keydown-A', () => {
-            if (this.selectedUnits.length > 0 && !this.scene.buildingManager.previewBuildingType) {
+            if (this.selectedUnits.length > 0 && !this.context.systems.getBuildingManager().previewBuildingType) {
                 this.setAttackMoveArmed(true);
             }
         });
 
-        // S — Stop selected units: clears orders, sets state IDLE
+        // S â€” Stop selected units: clears orders, sets state IDLE
         kb.on('keydown-S', () => {
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
-                this.scene.unitSystem.commandStop(this.selectedUnits);
+                this.context.systems.getUnitSystem().commandStop(this.selectedUnits);
             }
         });
 
-        // H — Hold position for selected units: hold ground, attack in range without chasing
+        // H â€” Hold position for selected units: hold ground, attack in range without chasing
         kb.on('keydown-H', () => {
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
-                this.scene.unitSystem.commandHoldPosition(this.selectedUnits);
+                this.context.systems.getUnitSystem().commandHoldPosition(this.selectedUnits);
             }
         });
 
-        // ESC — Deselect all / cancel build mode
+        // ESC â€” Deselect all / cancel build mode
         kb.on('keydown-ESC', () => {
-            if (this.scene.buildingManager.isDemolishMode) {
-                this.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
-            } else if (this.scene.buildingManager.previewBuildingType) {
-                this.scene.buildingManager.cancelBuildMode();
+            if (this.context.systems.getBuildingManager().isDemolishMode) {
+                this.context.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
+            } else if (this.context.systems.getBuildingManager().previewBuildingType) {
+                this.context.systems.getBuildingManager().cancelBuildMode();
             }
             this.clearSelection();
             this.deselectBuilding();
@@ -115,19 +128,19 @@ export class InputManager {
 
         });
 
-        // Space — Pause / unpause (explicit state, not `gameSpeed = 0`)
+        // Space â€” Pause / unpause (explicit state, not `gameSpeed = 0`)
         kb.on('keydown-SPACE', () => {
-            this.scene.togglePause();
+            this.context.scene.togglePause();
         });
 
-        // F1 — Select all player military units in viewport
+        // F1 â€” Select all player military units in viewport
         kb.on('keydown-F1', () => {
-            const cam = this.scene.cameras.main;
+            const cam = this.context.scene.cameras.main;
             const rect = new Phaser.Geom.Rectangle(cam.scrollX, cam.scrollY, cam.width / cam.zoom, cam.height / cam.zoom);
             this.clearSelection();
             this.deselectBuilding();
             const combatTypes = [UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.LEGION, UnitType.SLINGER, UnitType.AXEMAN, UnitType.HOPLITE, UnitType.CHARIOT];
-            this.scene.units.getChildren().forEach((u: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.context.entities.getUnits().getChildren().forEach((u: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
                 if (u.getData('owner') !== 0) return;
                 if (!combatTypes.includes(u.unitType)) return;
                 const visual = u.visual;
@@ -139,14 +152,14 @@ export class InputManager {
             this.emitSelectionChanged();
         });
 
-        // 2 — Select all idle villagers
+        // 2 â€” Select all idle villagers
         const selectIdleVillagers = () => {
-            const idle = this.scene.villagerSystem.getIdleVillagers(0);
+            const idle = this.context.systems.getVillagerSystem().getIdleVillagers(0);
             if (idle.length > 0 && idle[0].visual) {
                 const v = idle[0].visual;
-                this.scene.cameras.main.centerOn(v.x, v.y);
+                this.context.scene.cameras.main.centerOn(v.x, v.y);
             }
-            this.scene.game.events.emit(EVENTS.NOTIFICATION, {
+            this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
                 message: `${idle.length} idle villager${idle.length !== 1 ? 's' : ''}`,
                 type: idle.length > 0 ? 'info' : 'warning',
             });
@@ -173,24 +186,24 @@ export class InputManager {
             });
         });
 
-        // B — Toggle build menu
+        // B â€” Toggle build menu
         kb.on('keydown-B', () => {
             window.dispatchEvent(new CustomEvent('toggle-build-menu'));
         });
 
-        // Delete — Demolish selected building
+        // Delete â€” Demolish selected building
         kb.on('keydown-DELETE', () => {
             if (this.selectedBuilding) {
-                this.scene.game.events.emit(EVENTS.DEMOLISH_SELECTED);
+                this.context.scene.game.events.emit(EVENTS.DEMOLISH_SELECTED);
             }
         });
 
-        // Q — Activate ability for selected units
+        // Q â€” Activate ability for selected units
         kb.on('keydown-Q', () => {
             for (const unitObj of this.selectedUnits) {
                 const unit = unitObj as unknown as GameUnit;
                 if (unit.unitType && UNIT_ABILITIES[unit.unitType as UnitType]) {
-                    this.scene.unitSystem.activateAbility(unit);
+                    this.context.systems.getUnitSystem().activateAbility(unit);
                 }
             }
         });
@@ -201,11 +214,11 @@ export class InputManager {
             for (const unitObj of this.selectedUnits) {
                 const unit = unitObj as unknown as GameUnit;
                 if (unit.unitType === unitType) {
-                    this.scene.unitSystem.activateAbility(unit);
+                    this.context.systems.getUnitSystem().activateAbility(unit);
                 }
             }
         }) as EventListener);
-        this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, removeAbilityListener);
+        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, removeAbilityListener);
     }
 
     public update(delta: number) {
@@ -222,36 +235,36 @@ export class InputManager {
     }
 
     private handleZoom(deltaY: number) {
-        const newZoom = Phaser.Math.Clamp(this.scene.cameras.main.zoom - deltaY * 0.001, 0.5, 2);
-        this.scene.cameras.main.setZoom(newZoom);
+        const newZoom = Phaser.Math.Clamp(this.context.scene.cameras.main.zoom - deltaY * 0.001, 0.5, 2);
+        this.context.scene.cameras.main.setZoom(newZoom);
     }
 
     private handleCameraMovement(delta: number) {
-        const speed = 1.0 * delta / this.scene.cameras.main.zoom;
-        if (this.scene.cursors.left.isDown || this.scene.wasd.A.isDown) this.scene.cameras.main.scrollX -= speed;
-        if (this.scene.cursors.right.isDown || this.scene.wasd.D.isDown) this.scene.cameras.main.scrollX += speed;
-        if (this.scene.cursors.up.isDown || this.scene.wasd.W.isDown) this.scene.cameras.main.scrollY -= speed;
-        if (this.scene.cursors.down.isDown || this.scene.wasd.S.isDown) this.scene.cameras.main.scrollY += speed;
+        const speed = 1.0 * delta / this.context.scene.cameras.main.zoom;
+        if (this.context.scene.cursors.left.isDown || this.context.scene.wasd.A.isDown) this.context.scene.cameras.main.scrollX -= speed;
+        if (this.context.scene.cursors.right.isDown || this.context.scene.wasd.D.isDown) this.context.scene.cameras.main.scrollX += speed;
+        if (this.context.scene.cursors.up.isDown || this.context.scene.wasd.W.isDown) this.context.scene.cameras.main.scrollY -= speed;
+        if (this.context.scene.cursors.down.isDown || this.context.scene.wasd.S.isDown) this.context.scene.cameras.main.scrollY += speed;
     }
 
     private getMainPointerWorld(pointer: Phaser.Input.Pointer): Phaser.Math.Vector2 {
         if (Number.isFinite(pointer.x) && Number.isFinite(pointer.y)) {
-            return this.scene.cameras.main.getWorldPoint(pointer.x, pointer.y);
+            return this.context.scene.cameras.main.getWorldPoint(pointer.x, pointer.y);
         }
         return new Phaser.Math.Vector2(pointer.worldX, pointer.worldY);
     }
 
     private handlePointerDown(pointer: Phaser.Input.Pointer) {
         // Minimap click-to-move: consume clicks on the minimap
-        if (this.scene.minimapSystem?.isPointerOnMinimap(pointer)) return;
+        if (this.context.systems.getMinimapSystem()?.isPointerOnMinimap(pointer)) return;
 
         if (pointer.rightButtonDown()) {
-            if (this.scene.buildingManager.isDemolishMode) {
-                this.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
+            if (this.context.systems.getBuildingManager().isDemolishMode) {
+                this.context.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
                 return;
             }
-            if (this.scene.buildingManager.previewBuildingType) {
-                this.scene.buildingManager.cancelBuildMode();
+            if (this.context.systems.getBuildingManager().previewBuildingType) {
+                this.context.systems.getBuildingManager().cancelBuildMode();
                 return;
             }
 
@@ -269,8 +282,8 @@ export class InputManager {
             return;
         }
 
-        if (this.scene.buildingManager.isDemolishMode) {
-            this.scene.buildingManager.handleDemolishClick(pointer);
+        if (this.context.systems.getBuildingManager().isDemolishMode) {
+            this.context.systems.getBuildingManager().handleDemolishClick(pointer);
             return;
         }
 
@@ -280,11 +293,11 @@ export class InputManager {
             return;
         }
 
-        if (this.scene.buildingManager.previewBuildingType) {
-            this.scene.buildingManager.tryBuild(pointer.worldX, pointer.worldY);
+        if (this.context.systems.getBuildingManager().previewBuildingType) {
+            this.context.systems.getBuildingManager().tryBuild(pointer.worldX, pointer.worldY);
         } else {
             // DOUBLE CLICK DETECTION
-            const now = this.scene.time.now;
+            const now = this.context.scene.time.now;
             const dist = this.lastClickPos.distance(new Phaser.Math.Vector2(pointer.x, pointer.y));
 
             if (now - this.lastClickTime < 300 && dist < 10) {
@@ -305,7 +318,7 @@ export class InputManager {
     }
 
     private handleDoubleClick(pointer: Phaser.Input.Pointer) {
-        const targets = this.scene.input.hitTestPointer(pointer);
+        const targets = this.context.scene.input.hitTestPointer(pointer);
         const unitVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('unit'));
 
         if (unitVisual) {
@@ -324,7 +337,7 @@ export class InputManager {
         this.deselectBuilding();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.scene.units.getChildren().forEach((u: any) => { // Fix: Cast to Unit type
+        this.context.entities.getUnits().getChildren().forEach((u: any) => { // Fix: Cast to Unit type
             if (u.getData('owner') === 0 && u.unitType === type) { // Fix: Owner 0 is Player
                 u.setSelected(true);
                 this.selectedUnits.push(u);
@@ -349,8 +362,8 @@ export class InputManager {
     }
 
     private handlePointerMove(pointer: Phaser.Input.Pointer) {
-        if (this.scene.buildingManager.isDemolishMode) {
-            this.scene.buildingManager.handleDemolishHover(pointer);
+        if (this.context.systems.getBuildingManager().isDemolishMode) {
+            this.context.systems.getBuildingManager().handleDemolishHover(pointer);
             return;
         }
 
@@ -393,8 +406,8 @@ export class InputManager {
             }
         }
 
-        if (this.scene.buildingManager.previewBuildingType) {
-            this.scene.buildingManager.updatePreview(pointer.worldX, pointer.worldY);
+        if (this.context.systems.getBuildingManager().previewBuildingType) {
+            this.context.systems.getBuildingManager().updatePreview(pointer.worldX, pointer.worldY);
         }
     }
 
@@ -429,7 +442,7 @@ export class InputManager {
             this.rightDragGraphics.clear();
 
             if (this.rightDragMoved && this.rightDragPoints.length > 1) {
-                this.scene.unitSystem.commandFollowPath(this.selectedUnits, this.rightDragPoints, pointer.event.shiftKey);
+                this.context.systems.getUnitSystem().commandFollowPath(this.selectedUnits, this.rightDragPoints, pointer.event.shiftKey);
             } else {
                 // Click-vs-drag is a screen-space gesture. Camera motion must not turn a stationary RMB into a path command.
                 this.handleRightClick(pointer);
@@ -455,13 +468,13 @@ export class InputManager {
             return;
         }
 
-        const targets = this.scene.input.hitTestPointer(pointer);
+        const targets = this.context.scene.input.hitTestPointer(pointer);
 
         // Animals remain an explicit attack target regardless of any overlapping unit/building visuals.
         const animalVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('type') === 'animal');
         if (animalVisual) {
-            this.scene.proceduralSound.playCommandAck(pointerWorld.x, pointerWorld.y);
-            this.scene.unitSystem.commandAttack(this.selectedUnits, animalVisual);
+            this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
+            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, animalVisual);
             return;
         }
 
@@ -478,17 +491,17 @@ export class InputManager {
         let enemyEntity = enemyUnitVisual?.getData('unit') ?? enemyBuildingVisual?.getData('building');
 
         if (!enemyEntity) {
-            const candidates = this.scene.units.getChildren()
+            const candidates = this.context.entities.getUnits().getChildren()
                 .map((child) => child as unknown as GameUnit)
                 .filter((unit) => unit.getData('owner') !== 0 && unit.active);
-            const camera = this.scene.cameras.main;
+            const camera = this.context.scene.cameras.main;
             let nearestEnemy: GameUnit | null = null;
             let nearestDistance = 20 / Math.max(0.1, camera.zoom);
 
             for (const unit of candidates) {
                 // Simulation x/y is authoritative. The container is only a rendered projection and
                 // can be stale for a culled/bucketed squad, so derive the clickable position here.
-                const height = this.scene.terrainSystem.getHeightAt(unit.x, unit.y);
+                const height = this.context.systems.getTerrainSystem().getHeightAt(unit.x, unit.y);
                 const projected = toIsoElev(unit.x, unit.y, height);
                 const distance = Phaser.Math.Distance.Between(pointerWorld.x, pointerWorld.y, projected.x, projected.y - 10);
                 if (distance <= nearestDistance) {
@@ -500,8 +513,8 @@ export class InputManager {
         }
 
         if (enemyEntity) {
-            this.scene.proceduralSound.playCommandAck(pointerWorld.x, pointerWorld.y);
-            this.scene.unitSystem.commandAttack(this.selectedUnits, enemyEntity);
+            this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
+            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, enemyEntity);
             return;
         }
 
@@ -521,8 +534,8 @@ export class InputManager {
 
         // Standard Move
         const cart = toCartesian(pointerWorld.x, pointerWorld.y);
-        this.scene.proceduralSound.playCommandAck(pointerWorld.x, pointerWorld.y);
-        this.scene.unitSystem.commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey);
+        this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
+        this.context.systems.getUnitSystem().commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey);
     }
 
     private garrisonUnits(castle: Phaser.GameObjects.GameObject) {
@@ -535,14 +548,14 @@ export class InputManager {
             garrison[unitType] = (garrison[unitType] || 0) + 1;
 
             // Clean up squad visuals if any
-            this.scene.squadSystem.destroySquad(unit);
+            this.context.systems.getSquadSystem().destroySquad(unit);
             // Destroy visual
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const visual = (unit as any).visual;
             if (visual) visual.destroy();
             // Remove from units group (triggers spatial hash removal)
-            this.scene.units.remove(unit, true);
-            this.scene.population--;
+            this.context.entities.getUnits().remove(unit, true);
+            this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
         }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -551,11 +564,11 @@ export class InputManager {
         this.emitSelectionChanged();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.scene.feedbackSystem?.showFloatingText((castle as any).x, (castle as any).y - 40, 'Units garrisoned', '#ffd700');
+        this.context.systems.getFeedbackSystem()?.showFloatingText((castle as any).x, (castle as any).y - 40, 'Units garrisoned', '#ffd700');
     }
 
     private handleSingleSelection(pointer: Phaser.Input.Pointer) {
-        const targets = this.scene.input.hitTestPointer(pointer);
+        const targets = this.context.scene.input.hitTestPointer(pointer);
         const unitVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('unit'));
         const buildingVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('building'));
 
@@ -573,7 +586,7 @@ export class InputManager {
             if (unit && (unit as any).getData('owner') === 0 && this.isSelectable(type)) { // Fix: Owner 0 is Player
                 unit.setSelected(true);
                 this.selectedUnits.push(unit);
-                this.scene.proceduralSound.playUIClick();
+                this.context.systems.getProceduralSound().playUIClick();
             }
         } else if (buildingVisual) {
             const b = buildingVisual.getData('building');
@@ -587,7 +600,7 @@ export class InputManager {
             if (ring) ring.visible = true;
 
             const def = b.getData('def'); // Fix: Type should be BuildingDef if available, or a more generic type
-            this.scene.game.events.emit(EVENTS.BUILDING_SELECTED, def.type);
+            this.context.scene.game.events.emit(EVENTS.BUILDING_SELECTED, def.type);
         }
 
         this.emitSelectionChanged();
@@ -598,7 +611,7 @@ export class InputManager {
         this.deselectBuilding();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.scene.units.getChildren().forEach((u: any) => { // Fix: Cast to Unit type
+        this.context.entities.getUnits().getChildren().forEach((u: any) => { // Fix: Cast to Unit type
             // Only select Player units in combat roles
             if (u.getData('owner') !== 0) return; // Fix: Owner 0 is Player
             if (!this.isSelectable(u.unitType)) return;
@@ -637,7 +650,7 @@ export class InputManager {
             counts[type] = (counts[type] || 0) + 1;
         });
 
-        this.scene.game.events.emit(EVENTS.SELECTION_CHANGED, {
+        this.context.scene.game.events.emit(EVENTS.SELECTION_CHANGED, {
             count: this.selectedUnits.length,
             counts: counts
         });
@@ -652,7 +665,7 @@ export class InputManager {
                 if (ring) ring.visible = false;
             }
             this.selectedBuilding = null;
-            this.scene.game.events.emit(EVENTS.BUILDING_SELECTED, null);
+            this.context.scene.game.events.emit(EVENTS.BUILDING_SELECTED, null);
         }
         this.cancelAttackMove();
 

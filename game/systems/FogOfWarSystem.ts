@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UNIT_VISION } from '../../constants';
 import { UnitType, AnimalSpecies } from '../../types';
 import { Noise } from '../utils/Noise';
@@ -15,7 +17,7 @@ export interface FogProfSnapshot {
 }
 
 export class FogOfWarSystem {
-    private scene: MainScene;
+    private readonly context: GameContext<MainScene>;
     public screenRT!: Phaser.GameObjects.RenderTexture;
 
     private visionBrush: Phaser.GameObjects.Image;
@@ -59,8 +61,8 @@ export class FogOfWarSystem {
         eraseCalls: 0,
     };
 
-    constructor(scene: MainScene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
 
         // 1. Create an organic ink-wash reveal brush instead of a perfectly
         // circular radial gradient. The reference look relies on an irregular,
@@ -68,7 +70,7 @@ export class FogOfWarSystem {
         const key = 'vision-brush-ink';
         this.createInkBrush(key);
 
-        this.visionBrush = this.scene.make.image({ key, add: false });
+        this.visionBrush = this.context.scene.make.image({ key, add: false });
         this.visionBrush.setOrigin(0.5);
 
         // 2. Use a procedurally generated seamless texture as the fog material.
@@ -76,7 +78,7 @@ export class FogOfWarSystem {
         // no external network dependency and cannot fall back to the missing
         // texture placeholder (the green grid) when offline.
         this.createFogCloudsTexture('fog-clouds');
-        this.fogCloudLayer = this.scene.make.tileSprite({
+        this.fogCloudLayer = this.context.scene.make.tileSprite({
             x: 0,
             y: 0,
             width: 1,
@@ -91,21 +93,21 @@ export class FogOfWarSystem {
 
         // 3. Initialize Render Texture
         this.createRenderTexture();
-        this.scene.scale.on('resize', this.handleResize, this);
+        this.context.scene.scale.on('resize', this.handleResize, this);
 
         // Camera input is processed during MainScene.update(). Running this check
         // at POST_UPDATE lets camera-bound fog catch up in the same frame, before
         // Phaser renders, while idle fog updates can remain throttled in MainScene.
-        this.scene.events.on(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
+        this.context.events.on(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
     }
 
     private createRenderTexture() {
         if (this.screenRT) this.screenRT.destroy();
 
-        const width = Math.ceil(this.scene.scale.width * this.RES_SCALE);
-        const height = Math.ceil(this.scene.scale.height * this.RES_SCALE);
+        const width = Math.ceil(this.context.scene.scale.width * this.RES_SCALE);
+        const height = Math.ceil(this.context.scene.scale.height * this.RES_SCALE);
 
-        this.screenRT = this.scene.add.renderTexture(0, 0, width, height);
+        this.screenRT = this.context.scene.add.renderTexture(0, 0, width, height);
         this.fogCloudLayer.setSize(width, height);
         this.screenRT.setOrigin(0, 0);
         this.screenRT.setScrollFactor(0);
@@ -132,7 +134,7 @@ export class FogOfWarSystem {
         this.fogCloudLayer.setSize(this.screenRT.width, this.screenRT.height);
         const clearFillMs = performance.now() - clearStart;
 
-        const cam = this.scene.cameras.main;
+        const cam = this.context.scene.cameras.main;
         const zoom = cam.zoom;
         const width = cam.width;
         const height = cam.height;
@@ -191,7 +193,7 @@ export class FogOfWarSystem {
 
         // 2. Process Units
         const unitsStart = performance.now();
-        const units = this.scene.units.getChildren();
+        const units = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < units.length; i++) {
             const u = units[i] as Phaser.GameObjects.Sprite;
             if ((u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType === UnitType.ANIMAL) continue; // handled below via AnimalSystem
@@ -205,7 +207,7 @@ export class FogOfWarSystem {
                 isoY < this._viewTop || isoY > this._viewBottom) continue;
 
             const range = unitVision[(u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType as UnitType] || 150;
-            const inForest = this.scene.terrainSystem?.isForestAt(u.x, u.y) ?? false;
+            const inForest = this.context.systems.getTerrainSystem()?.isForestAt(u.x, u.y) ?? false;
             const effectiveRange = inForest ? Math.round(range * 0.7) : range;
             this.drawVision(isoX, isoY, effectiveRange);
             eraseCalls++;
@@ -214,7 +216,7 @@ export class FogOfWarSystem {
 
         // 2b. Herbivore animals reveal fog (deer, rabbit move through world)
         const animalsStart = performance.now();
-        for (const animal of this.scene.animalSystem.getAnimals()) {
+        for (const animal of this.context.systems.getAnimalSystem().getAnimals()) {
             if (animal.species !== AnimalSpecies.DEER && animal.species !== AnimalSpecies.RABBIT) continue;
             if (animal.hp <= 0) continue;
             if (!animal.visual || !animal.visual.visible) continue;
@@ -226,7 +228,7 @@ export class FogOfWarSystem {
                 aIsoY < this._viewTop || aIsoY > this._viewBottom) continue;
 
             // Forest concealment: reduce vision in forests (same 0.7x as units)
-            const animalInForest = this.scene.terrainSystem?.isForestAt(animal.x, animal.y) ?? false;
+            const animalInForest = this.context.systems.getTerrainSystem()?.isForestAt(animal.x, animal.y) ?? false;
             const animalRange = animalInForest ? 70 : 100; // 100 * 0.7
             this.drawVision(aIsoX, aIsoY, animalRange); // small reveal radius
             eraseCalls++;
@@ -235,7 +237,7 @@ export class FogOfWarSystem {
 
         // 3. Process Buildings
         const buildingsStart = performance.now();
-        const buildings = this.scene.buildings.getChildren();
+        const buildings = this.context.entities.getBuildings().getChildren();
         for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i] as Phaser.GameObjects.Image;
 
@@ -250,7 +252,7 @@ export class FogOfWarSystem {
 
             const def = b.getData('def');
             const range = def.territoryRadius || def.visionRadius || 200;
-            const buildingInForest = this.scene.terrainSystem?.isForestAt(b.x, b.y) ?? false;
+            const buildingInForest = this.context.systems.getTerrainSystem()?.isForestAt(b.x, b.y) ?? false;
             const effectiveRange = buildingInForest ? Math.round(range * 0.7) : range;
             this.drawVision(bIsoX, bIsoY, effectiveRange);
             eraseCalls++;
@@ -290,8 +292,8 @@ export class FogOfWarSystem {
     }
 
     private syncCameraOnPostUpdate(): void {
-        if (!this.screenRT || !this.isVisible || this.scene.stressTestConfig) return;
-        const cam = this.scene.cameras.main;
+        if (!this.screenRT || !this.isVisible || this.context.scene.stressTestConfig) return;
+        const cam = this.context.scene.cameras.main;
         if (this.hasCameraTransformChanged(cam)) {
             this.update();
         }
@@ -309,10 +311,10 @@ export class FogOfWarSystem {
      * [0, 256), so the four edges wrap cleanly when the TileSprite tiles it.
      */
     private createFogCloudsTexture(key: string): void {
-        if (this.scene.textures.exists(key)) return;
+        if (this.context.scene.textures.exists(key)) return;
 
         const size = 256;
-        const canvas = this.scene.textures.createCanvas(key, size, size);
+        const canvas = this.context.scene.textures.createCanvas(key, size, size);
         if (!canvas) return;
 
         const ctx = canvas.context;
@@ -339,11 +341,11 @@ export class FogOfWarSystem {
     }
 
     private createInkBrush(key: string): void {
-        if (this.scene.textures.exists(key)) return;
+        if (this.context.scene.textures.exists(key)) return;
 
         const radius = this.VISION_BRUSH_RADIUS;
         const size = radius * 2;
-        const canvas = this.scene.textures.createCanvas(key, size, size);
+        const canvas = this.context.scene.textures.createCanvas(key, size, size);
         if (!canvas) return;
 
         const ctx = canvas.context;
@@ -431,7 +433,7 @@ export class FogOfWarSystem {
 
     public destroy() {
         if (this.screenRT) this.screenRT.destroy();
-        this.scene.scale.off('resize', this.handleResize, this);
-        this.scene.events.off(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
+        this.context.scene.scale.off('resize', this.handleResize, this);
+        this.context.events.off(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
     }
 }

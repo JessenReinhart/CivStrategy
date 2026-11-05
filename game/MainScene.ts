@@ -130,7 +130,7 @@ export class MainScene extends Phaser.Scene {
   // so kill/release/death decrements can never produce a negative count).
   private _population = 0;
   public get population(): number {
-    return this._population;
+    return this.gameState ? this.gameState.getSnapshot().population : this._population;
   }
   public set population(value: number) {
     if (this.gameState) {
@@ -144,7 +144,7 @@ export class MainScene extends Phaser.Scene {
   // keeping the `scene.maxPopulation` read/write API unchanged.
   private _maxPopulation = 10;
   public get maxPopulation(): number {
-    return this._maxPopulation;
+    return this.gameState ? this.gameState.getSnapshot().maxPopulation : this._maxPopulation;
   }
   public set maxPopulation(value: number) {
     if (this.gameState) {
@@ -158,7 +158,7 @@ export class MainScene extends Phaser.Scene {
   // (clamp [0,100]) while keeping the `scene.happiness` read/write API.
   private _happiness = 100;
   public get happiness(): number {
-    return this._happiness;
+    return this.gameState ? this.gameState.getSnapshot().happiness : this._happiness;
   }
   public set happiness(value: number) {
     if (this.gameState) {
@@ -174,7 +174,7 @@ export class MainScene extends Phaser.Scene {
   // the service (a progressive, one-field migration).
   private _taxRate: number = 0;
   public get taxRate(): number {
-    return this._taxRate;
+    return this.gameState ? this.gameState.getSnapshot().taxRate : this._taxRate;
   }
   public set taxRate(value: number) {
     if (this.gameState) {
@@ -186,7 +186,7 @@ export class MainScene extends Phaser.Scene {
   }
 
   public get faction(): FactionType {
-    return this._faction;
+    return this.gameState ? this.gameState.getSnapshot().faction : this._faction;
   }
   public set faction(value: FactionType) {
     if (this.gameState) {
@@ -199,7 +199,7 @@ export class MainScene extends Phaser.Scene {
   private _faction: FactionType = FactionType.ROMANS;
 
   public get enemyFaction(): FactionType {
-    return this._enemyFaction;
+    return this.gameState ? this.gameState.getSnapshot().enemyFaction : this._enemyFaction;
   }
   public set enemyFaction(value: FactionType) {
     if (this.gameState) {
@@ -212,7 +212,7 @@ export class MainScene extends Phaser.Scene {
   private _enemyFaction: FactionType = FactionType.GAULS; // Default Fallback
 
   public get mapMode(): MapMode {
-    return this._mapMode;
+    return this.gameState ? this.gameState.getSnapshot().mapMode : this._mapMode;
   }
   public set mapMode(value: MapMode) {
     if (this.gameState) {
@@ -225,7 +225,7 @@ export class MainScene extends Phaser.Scene {
   private _mapMode: MapMode = MapMode.FIXED;
 
   public get mapWidth(): number {
-    return this._mapWidth;
+    return this.gameState ? this.gameState.getSnapshot().mapWidth : this._mapWidth;
   }
   public set mapWidth(value: number) {
     if (this.gameState) {
@@ -238,7 +238,7 @@ export class MainScene extends Phaser.Scene {
   private _mapWidth: number = 2048;
 
   public get mapHeight(): number {
-    return this._mapHeight;
+    return this.gameState ? this.gameState.getSnapshot().mapHeight : this._mapHeight;
   }
   public set mapHeight(value: number) {
     if (this.gameState) {
@@ -251,7 +251,7 @@ export class MainScene extends Phaser.Scene {
   private _mapHeight: number = 2048;
 
   public get bloomIntensity(): number {
-    return this._bloomIntensity;
+    return this.gameState ? this.gameState.getSnapshot().bloomIntensity : this._bloomIntensity;
   }
   public set bloomIntensity(value: number) {
     if (this.gameState) {
@@ -264,7 +264,7 @@ export class MainScene extends Phaser.Scene {
   private _bloomIntensity: number = 1.0;
 
   public get isFowEnabled(): boolean {
-    return this._isFowEnabled;
+    return this.gameState ? this.gameState.getSnapshot().isFowEnabled : this._isFowEnabled;
   }
   public set isFowEnabled(value: boolean) {
     if (this.gameState) {
@@ -278,7 +278,7 @@ export class MainScene extends Phaser.Scene {
 
   // Water animation control (A/B measurement — not a completed FPS fix)
   public get waterAnimationEnabled(): boolean {
-    return this._waterAnimationEnabled;
+    return this.gameState ? this.gameState.getSnapshot().waterAnimationEnabled : this._waterAnimationEnabled;
   }
   public set waterAnimationEnabled(value: boolean) {
     if (this.gameState) {
@@ -292,7 +292,7 @@ export class MainScene extends Phaser.Scene {
 
   // Age System
   public get currentAge(): Age {
-    return this._currentAge;
+    return this.gameState ? this.gameState.getSnapshot().currentAge : this._currentAge;
   }
   public set currentAge(value: Age) {
     if (this.gameState) {
@@ -305,7 +305,7 @@ export class MainScene extends Phaser.Scene {
   private _currentAge: Age = Age.VILLAGE;
 
   public get ageProgress(): number {
-    return this._ageProgress;
+    return this.gameState ? this.gameState.getSnapshot().ageProgress : this._ageProgress;
   }
   public set ageProgress(value: number) {
     if (this.gameState) {
@@ -318,7 +318,7 @@ export class MainScene extends Phaser.Scene {
   private _ageProgress: number = 0; // 0–1 during advancement
 
   public get isAdvancing(): boolean {
-    return this._isAdvancing;
+    return this.gameState ? this.gameState.getSnapshot().isAdvancing : this._isAdvancing;
   }
   public set isAdvancing(value: boolean) {
     if (this.gameState) {
@@ -331,7 +331,7 @@ export class MainScene extends Phaser.Scene {
   private _isAdvancing: boolean = false;
 
   public get nextAge(): Age | null {
-    return this._nextAge;
+    return this.gameState ? this.gameState.getSnapshot().nextAge : this._nextAge;
   }
   public set nextAge(value: Age | null) {
     if (this.gameState) {
@@ -345,7 +345,7 @@ export class MainScene extends Phaser.Scene {
 
   // Win/Lose Conditions
   public get gameResult(): GameResult {
-    return this._gameResult;
+    return this.gameState ? this.gameState.getSnapshot().gameResult : this._gameResult;
   }
   public set gameResult(value: GameResult) {
     if (this.gameState) {
@@ -360,7 +360,7 @@ export class MainScene extends Phaser.Scene {
   private lastWinLoseCheckTime: number = 0;
 
   public get dominanceProgress(): number {
-    return this._dominanceProgress;
+    return this.gameState ? this.gameState.getSnapshot().dominanceProgress : this._dominanceProgress;
   }
   public set dominanceProgress(value: number) {
     if (this.gameState) {
@@ -373,7 +373,7 @@ export class MainScene extends Phaser.Scene {
   private _dominanceProgress: number = 0; // 0 to DOMINANCE_HOLD_TIME_MS, how long player has held ≥60%
 
   public get playerTerritoryPercent(): number {
-    return this._playerTerritoryPercent;
+    return this.gameState ? this.gameState.getSnapshot().playerTerritoryPercent : this._playerTerritoryPercent;
   }
   public set playerTerritoryPercent(value: number) {
     if (this.gameState) {
@@ -386,7 +386,7 @@ export class MainScene extends Phaser.Scene {
   private _playerTerritoryPercent: number = 0; // Current % controlled (0–1)
 
   public get victoryType(): VictoryType {
-    return this._victoryType;
+    return this.gameState ? this.gameState.getSnapshot().victoryType : this._victoryType;
   }
   public set victoryType(value: VictoryType) {
     if (this.gameState) {
@@ -400,7 +400,7 @@ export class MainScene extends Phaser.Scene {
 
   // Diplomacy
   public get peacefulMode(): boolean {
-    return this._peacefulMode;
+    return this.gameState ? this.gameState.getSnapshot().peacefulMode : this._peacefulMode;
   }
   public set peacefulMode(value: boolean) {
     if (this.gameState) {
@@ -413,7 +413,7 @@ export class MainScene extends Phaser.Scene {
   private _peacefulMode: boolean = false;
 
   public get treatyLength(): number {
-    return this._treatyLength;
+    return this.gameState ? this.gameState.getSnapshot().treatyLength : this._treatyLength;
   }
   public set treatyLength(value: number) {
     if (this.gameState) {
@@ -426,7 +426,7 @@ export class MainScene extends Phaser.Scene {
   private _treatyLength: number = 0; // ms
 
   public get aiDisabled(): boolean {
-    return this._aiDisabled;
+    return this.gameState ? this.gameState.getSnapshot().aiDisabled : this._aiDisabled;
   }
   public set aiDisabled(value: boolean) {
     if (this.gameState) {
@@ -440,7 +440,7 @@ export class MainScene extends Phaser.Scene {
 
   // Map Seed
   public get mapSeed(): number {
-    return this._mapSeed;
+    return this.gameState ? this.gameState.getSnapshot().mapSeed : this._mapSeed;
   }
   public set mapSeed(value: number) {
     if (this.gameState) {
@@ -454,7 +454,7 @@ export class MainScene extends Phaser.Scene {
 
   // Map Preset
   public get mapPreset(): MapPreset {
-    return this._mapPreset;
+    return this.gameState ? this.gameState.getSnapshot().mapPreset : this._mapPreset;
   }
   public set mapPreset(value: MapPreset) {
     if (this.gameState) {
@@ -468,7 +468,7 @@ export class MainScene extends Phaser.Scene {
 
   // Debug
   public get debugMode(): boolean {
-    return this._debugMode;
+    return this.gameState ? this.gameState.getSnapshot().debugMode : this._debugMode;
   }
   public set debugMode(value: boolean) {
     if (this.gameState) {
@@ -481,7 +481,7 @@ export class MainScene extends Phaser.Scene {
   private _debugMode: boolean = false;
 
   public get showUnitIndicators(): boolean {
-    return this._showUnitIndicators;
+    return this.gameState ? this.gameState.getSnapshot().showUnitIndicators : this._showUnitIndicators;
   }
   public set showUnitIndicators(value: boolean) {
     if (this.gameState) {
@@ -497,7 +497,7 @@ export class MainScene extends Phaser.Scene {
 
   // Game Speed & Time
   public get gameSpeed(): number {
-    return this._gameSpeed;
+    return this.gameState ? this.gameState.getSnapshot().gameSpeed : this._gameSpeed;
   }
   public set gameSpeed(value: number) {
     if (this.gameState) {
@@ -510,7 +510,7 @@ export class MainScene extends Phaser.Scene {
   private _gameSpeed: number = 1;
 
   public get isPaused(): boolean {
-    return this._isPaused;
+    return this.gameState ? this.gameState.getSnapshot().isPaused : this._isPaused;
   }
   public set isPaused(value: boolean) {
     if (this.gameState) {
@@ -523,7 +523,7 @@ export class MainScene extends Phaser.Scene {
   private _isPaused: boolean = false;
 
   public get gameTime(): number {
-    return this._gameTime;
+    return this.gameState ? this.gameState.getSnapshot().gameTime : this._gameTime;
   }
   public set gameTime(value: number) {
     if (this.gameState) {
@@ -537,7 +537,7 @@ export class MainScene extends Phaser.Scene {
 
   // Seasonal Clock
   public get currentSeason(): Season {
-    return this._currentSeason;
+    return (this.gameState ? this.gameState.getSnapshot().currentSeason : this._currentSeason) as Season;
   }
   public set currentSeason(value: Season) {
     if (this.gameState) {
@@ -550,7 +550,7 @@ export class MainScene extends Phaser.Scene {
   private _currentSeason: Season = Season.SUMMER;
 
   public get seasonTimer(): number {
-    return this._seasonTimer;
+    return this.gameState ? this.gameState.getSnapshot().seasonTimer : this._seasonTimer;
   }
   public set seasonTimer(value: number) {
     if (this.gameState) {
@@ -1364,8 +1364,8 @@ export class MainScene extends Phaser.Scene {
     this.applyGameSpeedScales();
     this.economySystem.updateStats();
 
-    if (this.isFowEnabled) { this.systems.fogOfWar = new FogOfWarSystem(this); } else { this.systems.fogOfWar = null; }
-    this.systems.minimapSystem = new MinimapSystem(this);
+    if (this.isFowEnabled) { this.systems.fogOfWar = new FogOfWarSystem(this.getGameContext()); } else { this.systems.fogOfWar = null; }
+    this.systems.minimapSystem = new MinimapSystem(this.getGameContext());
 
     this.minimapClickHandler = (e: Event) => {
       const detail = (e as CustomEvent).detail;

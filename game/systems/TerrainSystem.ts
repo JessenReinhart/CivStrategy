@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { Noise } from '../utils/Noise';
 import { TERRAIN_CONFIG, MAP_PRESETS } from '../../constants';
 import { TerrainModifiers, SlopeInfo, MapPreset } from '../../types';
@@ -8,7 +10,10 @@ import { LoadingWorkProgress, runBudgetedWork } from '../../utils/gameLoading';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 
 export class TerrainSystem {
-  private scene: MainScene;
+  private readonly context: GameContext<MainScene>;
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
   private heightGrid: Float32Array;
   private gridWidth: number;
   private gridHeight: number;
@@ -18,8 +23,8 @@ export class TerrainSystem {
   private preset: MapPreset;
   private presetConfig: typeof MAP_PRESETS[MapPreset.STANDARD];
 
-  constructor(scene: MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
-    this.scene = scene;
+  constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
+    this.context = normalizeGameContext(ctx);
     this.gridWidth = Math.ceil(mapWidth / TERRAIN_CONFIG.CELL_SIZE);
     this.gridHeight = Math.ceil(mapHeight / TERRAIN_CONFIG.CELL_SIZE);
     this.heightGrid = new Float32Array(this.gridWidth * this.gridHeight);

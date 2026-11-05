@@ -2,7 +2,9 @@
  * ClashSystem - Triggers epic "meatgrinder" visual effects when armies clash
  */
 
-import Phaser from 'phaser';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { EVENTS } from '../../constants';
 import { triggerMeatGrinder } from '../utils/MeatGrinderEffect';
 
@@ -13,7 +15,7 @@ export interface ClashAlert {
 }
 
 export class ClashSystem {
-    private scene: Phaser.Scene;
+    private readonly context: GameContext<MainScene>;
     private static readonly MAX_ALERTS = 16;
     private static activeAlerts: ClashAlert[] = [];
 
@@ -21,18 +23,18 @@ export class ClashSystem {
         this.handleClash(data.x, data.y);
     };
 
-    constructor(scene: Phaser.Scene) {
-        this.scene = scene;
+    constructor(ctx: GameContext<MainScene> | MainScene) {
+        this.context = normalizeGameContext(ctx);
         this.registerListeners();
     }
 
     private registerListeners(): void {
-        this.scene.events.on(EVENTS.CLASH_START, this.clashStartHandler);
+        this.context.events.on(EVENTS.CLASH_START, this.clashStartHandler);
     }
 
     private handleClash(x: number, y: number): void {
         ClashSystem.recordClashAlert(x, y, Date.now());
-        triggerMeatGrinder(this.scene, x, y);
+        triggerMeatGrinder(this.context.scene, x, y);
     }
 
     public static recordClashAlert(x: number, y: number, timestamp: number): void {
@@ -58,6 +60,6 @@ export class ClashSystem {
      * Remove only this system's CLASH_START listener so other event consumers survive teardown.
      */
     public destroy(): void {
-        this.scene.events.off(EVENTS.CLASH_START, this.clashStartHandler);
+        this.context.events.off(EVENTS.CLASH_START, this.clashStartHandler);
     }
 }

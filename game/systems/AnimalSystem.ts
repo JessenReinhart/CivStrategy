@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { AnimalData, AnimalSpecies, UnitState, GameUnit } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { MAP_WIDTH, MAP_HEIGHT, ANIMAL_SPECIES_STATS, SEASON_CONFIG } from '../../constants';
@@ -47,7 +49,7 @@ const SPECIES_WEIGHTS: { species: AnimalSpecies; weight: number }[] = [
 type UnitFilter = 'player' | 'nonNeutral';
 
 export class AnimalSystem {
-  private scene: MainScene;
+  private readonly context: GameContext<MainScene>;
   private animals: AnimalData[] = [];
   private nextId = 0;
   private herdCounter = 0;
@@ -55,10 +57,11 @@ export class AnimalSystem {
   private respawnTimer = 0;
   private rng: Phaser.Math.RandomDataGenerator;
 
-  constructor(scene: MainScene) {
-    this.scene = scene;
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
     // Deterministic species rolls: derive a dedicated stream from the map seed.
-    this.rng = new Phaser.Math.RandomDataGenerator([((scene.mapSeed + 999) >>> 0).toString()]);
+    const seed = this.context.state.getSnapshot().mapSeed ?? 0;
+    this.rng = new Phaser.Math.RandomDataGenerator([((seed + 999) >>> 0).toString()]);
   }
 
   // ─── Public API ──────────────────────────────────────────────────────
@@ -101,7 +104,7 @@ export class AnimalSystem {
 
   public update(_time: number, delta: number): void {
     // Stress test: animals are pure decoration over thousands of units — strip AI/breeding entirely.
-    if (this.scene.stressTestConfig) return;
+    if (this.context.scene.stressTestConfig) return;
     const len = this.animals.length;
 
     if (len > 0) {
@@ -285,8 +288,8 @@ export class AnimalSystem {
         takeDamage(animal.attackDamage);
       }
       // Show feedback on melee hit
-      this.scene.feedbackSystem.showDamageNumber(targetImg.x, targetImg.y, animal.attackDamage, 'Hack');
-      this.scene.feedbackSystem.showHitSpark(targetImg.x, targetImg.y, 'Hack');
+      this.context.systems.getFeedbackSystem().showDamageNumber(targetImg.x, targetImg.y, animal.attackDamage, 'Hack');
+      this.context.systems.getFeedbackSystem().showHitSpark(targetImg.x, targetImg.y, 'Hack');
     }
   }
 
@@ -302,8 +305,8 @@ export class AnimalSystem {
       attacker.wanderDest.y = ATTACK_COOLDOWN_MS;
       this.takeDamage(target, attacker.attackDamage);
       // Show feedback on melee hit
-      this.scene.feedbackSystem.showDamageNumber(target.x, target.y, attacker.attackDamage, 'Hack');
-      this.scene.feedbackSystem.showHitSpark(target.x, target.y, 'Hack');
+      this.context.systems.getFeedbackSystem().showDamageNumber(target.x, target.y, attacker.attackDamage, 'Hack');
+      this.context.systems.getFeedbackSystem().showHitSpark(target.x, target.y, 'Hack');
     }
   }
 
@@ -360,7 +363,7 @@ export class AnimalSystem {
   private findNearestUnit(
     animal: AnimalData, range: number, filter: UnitFilter,
   ): Phaser.GameObjects.GameObject | null {
-    const hash = this.scene.unitSpatialHash;
+    const hash = this.context.entities.getUnitSpatialHash();
     if (!hash) return null;
 
     const nearby = hash.query(animal.x, animal.y, range);
@@ -411,7 +414,7 @@ export class AnimalSystem {
   private tickBreeding(animal: AnimalData, delta: number): void {
     if (animal.hp <= 0) return;
 
-    const breedRate = SEASON_CONFIG[this.scene.currentSeason].breedRate;
+    const breedRate = SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].breedRate;
     if (breedRate <= 0) return; // Winter: no breeding
 
     animal.breedCooldown -= delta * breedRate;
@@ -442,7 +445,7 @@ export class AnimalSystem {
 
   /** Periodic safety net: if a species is below RESPAWN_THRESHOLD, spawn one at a random map position. */
   private tickRespawn(): void {
-    const breedRate = SEASON_CONFIG[this.scene.currentSeason].breedRate;
+    const breedRate = SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].breedRate;
     if (breedRate <= 0) return; // Winter: no respawn
 
     for (const species of Object.values(AnimalSpecies)) {
@@ -478,26 +481,22 @@ export class AnimalSystem {
     animal.state = DEAD;
     animal.hp = 0;
 
-    this.scene.proceduralSound?.playDeath(animal.x, animal.y, animal.species);
+    this.context.systems.getProceduralSound()?.playDeath(animal.x, animal.y, animal.species);
 
     if (animal.foodValue > 0) {
-      if (this.scene.gameState) {
-        this.scene.gameState.addResources({ food: animal.foodValue });
-      } else {
-        this.scene.resources.food += animal.foodValue;
-      }
-      this.scene.feedbackSystem?.showFloatingText(
+      this.context.state.addResources({ food: animal.foodValue });
+      this.context.systems.getFeedbackSystem()?.showFloatingText(
         animal.x, animal.y, `+${animal.foodValue} Food`, '#facc15',
       );
     }
 
-    this.scene.time.delayedCall(DEATH_FADE_MS, () => {
+    this.context.scene.time.delayedCall(DEATH_FADE_MS, () => {
       animal.visual?.setAlpha(0);
       this.destroyAnimal(animal);
       // Notify if this species is at respawn threshold
       const sameSpecies = this.animals.filter(a => a.species === animal.species && a.hp > 0);
       if (sameSpecies.length < RESPAWN_THRESHOLD) {
-        this.scene.feedbackSystem?.notifyAnimalDepleted(animal.species);
+        this.context.systems.getFeedbackSystem()?.notifyAnimalDepleted(animal.species);
       }
     });
   }
@@ -506,13 +505,13 @@ export class AnimalSystem {
 
   private createVisual(animal: AnimalData): Phaser.GameObjects.Container {
     const stats = ANIMAL_SPECIES_STATS[animal.species];
-    const visual = this.scene.add.container(0, 0);
+    const visual = this.context.scene.add.container(0, 0);
 
-    this.scene.worldVisuals.add(visual);
-    if (this.scene.worldLayer) this.scene.worldLayer.add(visual);
-    if (this.scene.uiCamera) this.scene.uiCamera.ignore(visual);
+    this.context.entities.getWorldVisuals().add(visual);
+    if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual);
+    if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
 
-    const gfx = this.scene.add.graphics();
+    const gfx = this.context.scene.add.graphics();
     gfx.fillStyle(stats.color, 1).fillEllipse(0, 0, stats.scaleX, stats.scaleY);
 
     // Species-specific accent marks
@@ -526,9 +525,9 @@ export class AnimalSystem {
 
     visual.add(gfx);
     visual.setScale(0.8);
-    if (!this.scene.worldLayer) this.scene.add.existing(visual);
+    if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
-    const h = this.scene.terrainSystem.getHeightAt(animal.x, animal.y);
+    const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
     const iso = toIsoElev(animal.x, animal.y, h);
     visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
@@ -544,7 +543,7 @@ export class AnimalSystem {
 
   private syncVisual(animal: AnimalData): void {
     if (!animal.visual) return;
-    const h = this.scene.terrainSystem.getHeightAt(animal.x, animal.y);
+    const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
     const iso = toIsoElev(animal.x, animal.y, h);
     animal.visual.setPosition(iso.x, iso.y).setDepth(iso.y);
     animal.visual.setAlpha(animal.state === UnitState.CHASING && animal.fearRange > 0 ? 0.85 : 1);

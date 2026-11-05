@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { MainScene } from '../MainScene';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 
 /** Tree logic entity with optional pooled visual (set by this system). */
@@ -29,7 +31,10 @@ const FADE_OUT_MS = 180;
 const SWAY_TABLE_SIZE = 256;
 
 export class CullingSystem {
-  private scene: MainScene;
+  private readonly context: GameContext<MainScene>;
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
   private visibleTrees: Set<Phaser.GameObjects.GameObject> = new Set();
   private cullTimer = 0;
   private lastScrollX = 0;
@@ -41,8 +46,8 @@ export class CullingSystem {
   // R21: precomputed sway phase table (single sin per visible tree per frame).
   private swayPhases = new Float32Array(SWAY_TABLE_SIZE);
 
-  constructor(scene: MainScene) {
-    this.scene = scene;
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
     for (let i = 0; i < SWAY_TABLE_SIZE; i++) {
       this.swayPhases[i] = Math.sin(i * 0.0245436926) * 0.05;
     }
@@ -208,7 +213,7 @@ export class CullingSystem {
     const candidates = this.scene.treeSpatialHash.query(midX, midY, searchRadius);
 
     const treesInView = new Set<Phaser.GameObjects.GameObject>();
-    candidates.forEach(tree => {
+    candidates.forEach((tree: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       const t = tree as TreeEntity;
       const isoPos = toIso(t.x, t.y);
       if (cullBounds.contains(isoPos.x, isoPos.y)) {

@@ -126,37 +126,38 @@ export class WorldBootstrap {
 
   private createSystems(): void {
     const scene = this.scene;
+    const ctx = scene.getGameContext();
 
-    scene.entityFactory = new EntityFactory(scene);
-    scene.squadSystem = new SquadSystem(scene);
-    scene.unitSystem = new UnitSystem(scene);
-    scene.buildingManager = new SpriteGhostBuildingManager(scene);
-    scene.economySystem = new EconomySystem(scene);
-    scene.inputManager = new InputManager(scene);
-    scene.enemyAI = new ProactiveEnemyAISystem(scene);
+    scene.entityFactory = new EntityFactory(ctx);
+    scene.squadSystem = new SquadSystem(ctx);
+    scene.unitSystem = new UnitSystem(ctx);
+    scene.buildingManager = new SpriteGhostBuildingManager(ctx);
+    scene.economySystem = new EconomySystem(ctx);
+    scene.inputManager = new InputManager(ctx);
+    scene.enemyAI = new ProactiveEnemyAISystem(ctx);
 
     const mapRng = createSeededRandom(scene.mapSeed);
-    scene.mapGenerationSystem = new MapGenerationSystem(scene, mapRng);
+    scene.mapGenerationSystem = new MapGenerationSystem(ctx, mapRng);
 
-    scene.cullingSystem = new CullingSystem(scene);
-    scene.feedbackSystem = new FeedbackSystem(scene);
-    scene.atmosphericSystem = new AtmosphericSystem(scene);
-    scene.dayNightSystem = new DayNightSystem(scene);
+    scene.cullingSystem = new CullingSystem(ctx);
+    scene.feedbackSystem = new FeedbackSystem(ctx);
+    scene.atmosphericSystem = new AtmosphericSystem(ctx);
+    scene.dayNightSystem = new DayNightSystem(ctx);
     new LightingEffectsSystem(scene);
-    scene.villagerSystem = new VillagerSystem(scene);
+    scene.villagerSystem = new VillagerSystem(ctx);
     installLegacyVillagerSpawnBridge(scene);
     new StrongholdWorkforceSystem(scene);
-    scene.animalSystem = new AnimalSystem(scene);
+    scene.animalSystem = new AnimalSystem(ctx);
     // Render-only civilian crowd. It self-registers with scene UPDATE/SHUTDOWN
     // and never enters the units group, physics, spatial hash, or pathfinder.
-    scene.ambientSystem = new AmbientPopulationSystem(scene);
-    scene.proceduralSound = new ProceduralSoundSystem(scene);
+    scene.ambientSystem = new AmbientPopulationSystem(ctx);
+    scene.proceduralSound = new ProceduralSoundSystem(ctx);
     new DynamicMusicSystem(scene);
-    scene.clashSystem = new ClashSystem(scene);
-    scene.liquidCombat = new LiquidCombatSystem(scene);
-    scene.researchManager = new ResearchManager(scene);
+    scene.clashSystem = new ClashSystem(ctx);
+    scene.liquidCombat = new LiquidCombatSystem(ctx);
+    scene.researchManager = new ResearchManager(ctx);
 
-    scene.terrainSystem = new TerrainSystem(scene, scene.mapWidth, scene.mapHeight, scene.mapSeed, scene.mapPreset);
+    scene.terrainSystem = new TerrainSystem(ctx, scene.mapWidth, scene.mapHeight, scene.mapSeed, scene.mapPreset);
   }
 
   private initializeTerrain(): void {
@@ -247,7 +248,7 @@ export class WorldBootstrap {
       // (they are part of the future WaterRenderer slice).
     } else {
       scene.physics.world.setBounds(-100000, -100000, 200000, 200000);
-      scene.infiniteMapSystem = new InfiniteMapSystem(scene);
+      scene.infiniteMapSystem = new InfiniteMapSystem(scene.getGameContext());
     }
   }
 }
