@@ -270,6 +270,51 @@ export class TerrainSystem {
     const textureKeys = ['terrain_sand', 'terrain_swamp', 'terrain_grass', 'terrain_jungle', 'terrain_forest', 'terrain_tundra', 'terrain_scrub', 'terrain_stone'];
     const STONE_IDX = BIOMES.length - 1;
 
+    // Cycle 5 — multi-octave albedo variation: each biome pattern is stamped
+    // twice with a low-frequency value-noise mask (breaks the flat fill),
+    // while per-pixel high-frequency grain varies inside the diamond.
+    // Cheap: one shared noise canvas, stamped via globalCompositeOperation.
+    const noiseCvs = document.createElement('canvas');
+    noiseCvs.width = 256; noiseCvs.height = 256;
+    {
+      const nctx = noiseCvs.getContext('2d')!;
+      const nimg = nctx.createImageData(256, 256);
+      const hash = (x: number, y: number, seed: number) => {
+        let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+        h = Math.imul(h ^ (h >>> 13), 1274126177);
+        return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+      };
+      const smooth = (t: number) => t * t * (3 - 2 * t);
+      const seed = 17;
+      for (let y = 0; y < 256; y++) {
+        for (let x = 0; x < 256; x++) {
+          const gp = (x >> 4), gq = (y >> 4);
+          const fx = (x & 15) / 15, fy = (y & 15) / 15;
+          const v = hash(gp, gq, seed) * (1 - smooth(fx)) * (1 - smooth(fy))
+            + hash(gp + 1, gq, seed) * smooth(fx) * (1 - smooth(fy))
+            + hash(gp, gq + 1, seed) * (1 - smooth(fx)) * smooth(fy)
+            + hash(gp + 1, gq + 1, seed) * smooth(fx) * smooth(fy);
+          const o = (y * 256 + x) * 4;
+          const val = Math.round(120 + v * 110);
+          nimg.data[o] = val; nimg.data[o + 1] = val; nimg.data[o + 2] = val; nimg.data[o + 3] = 255;
+        }
+      }
+      nctx.putImageData(nimg, 0, 0);
+      // Tile-able wrap: draw the canvas's edge row/col back over itself.
+      nctx.drawImage(noiseCvs, -256, 0); nctx.drawImage(noiseCvs, 0, -256); nctx.drawImage(noiseCvs, -256, -256);
+    }
+    const noisePatterns: (CanvasPattern | string | null)[] = BIOMES.map((_, i) => {
+      if (i === 0) return null;
+      return nctxPattern(i);
+    });
+    function nctxPattern(_i: number): CanvasPattern | string | null {
+      const c = document.createElement('canvas');
+      c.width = noiseCvs.width; c.height = noiseCvs.height;
+      const cc = c.getContext('2d')!;
+      cc.drawImage(noiseCvs, 0, 0);
+      return cc.createPattern(c, 'repeat') ?? null;
+    }
+
     const patterns: (CanvasPattern | string | null)[] = BIOMES.map((b, i) => {
       if (i === 0) return null;
       const fallback = `rgb(${b.color.r},${b.color.g},${b.color.b})`;
@@ -525,6 +570,19 @@ export class TerrainSystem {
         };
 
         fillSeal(patA as string | CanvasPattern, 1, solid(baseIdx));
+
+        // Cycle 5 — noise overlay: multiply the shared value-noise mask over
+        // the diamond so albedo varies within and across cells (no flat fill).
+        const nPat = noisePatterns[baseIdx];
+        if (nPat) {
+          path();
+          ctx.globalAlpha = 0.22;
+          ctx.globalCompositeOperation = 'multiply';
+          ctx.fillStyle = nPat as string | CanvasPattern;
+          ctx.fill();
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 1;
+        }
 
         if (t > 0.001 && topIdx !== baseIdx) {
           fillSeal(patB as string | CanvasPattern, t);

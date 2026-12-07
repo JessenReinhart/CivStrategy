@@ -147,6 +147,51 @@ export class UnitSystem {
             color = owner === 0 ? 0x4ADE80 : 0xEF4444;
         }
         ring.setFillStyle(color, inContact ? 0.8 : 0.5);
+        // Cycle 5 — walk/attack state animation: a lightweight bob + tilt on
+        // the visual container driven off UnitState, zero new game objects.
+        // Stress-mode units skip this (batched DOT blitter owns them).
+        const body = unit.body as { velocity?: { x: number; y: number } } | null;
+        const speed = body?.velocity ? Math.hypot(body.velocity.x, body.velocity.y) : 0;
+        const walking = speed > 12 || (unit.path && unit.pathStep < unit.path.length);
+        const animKey = `${unit.state}:${walking}`;
+        if ((unit as unknown as { _animKey?: string })._animKey !== animKey) {
+          (unit as unknown as { _animKey?: string })._animKey = animKey;
+          const visual = unit.visual as Phaser.GameObjects.Container;
+          const sprite = (visual?.list as Phaser.GameObjects.GameObject[] | undefined)?.find(
+            (g) => (g as Phaser.GameObjects.Image).texture !== undefined && g.type === 'Image',
+          ) as Phaser.GameObjects.Image | undefined;
+          // Kill any previous state tween first so dash/attack/walk never stack.
+          if (sprite && this.context.scene.tweens) {
+            this.context.scene.tweens.killTweensOf(sprite);
+            const baseY = (sprite.getData('baseY') as number | undefined) ?? 0;
+            if ((sprite.getData('baseY') as number | undefined) === undefined && baseY === 0) {
+              sprite.setData('baseY', sprite.y);
+            }
+            if (state === UnitState.ATTACKING) {
+              // One punch per ATTACKING entry (animKey guards re-entry spam).
+              this.context.scene.tweens.add({
+                targets: sprite,
+                scaleX: sprite.scaleX * 1.18,
+                scaleY: sprite.scaleY * 0.92,
+                duration: 90,
+                yoyo: true,
+                repeat: 1,
+              });
+            } else if (walking) {
+              // Absolute y target: no cumulative -= drift across walk restarts.
+              const by = (sprite.getData('baseY') as number) ?? 0;
+              this.context.scene.tweens.add({
+                targets: sprite,
+                y: by - 2,
+                duration: 160,
+                yoyo: true,
+                repeat: -1,
+              });
+            } else {
+              sprite.y = (sprite.getData('baseY') as number | undefined) ?? 0;
+            }
+          }
+        }
     }
 
 

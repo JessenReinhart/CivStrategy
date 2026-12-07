@@ -76,6 +76,7 @@ export class BuildingManager {
 
         const duration = Number.isFinite(remainingMs) ? Math.max(0, remainingMs) : PLAYER_HOUSE_CONSTRUCTION_MS;
         building.setData('constructionComplete', false);
+        building.setData('constructionStartedAt', this.context.state.getSnapshot().gameTime);
         building.setData('constructionCompletesAt', this.context.state.getSnapshot().gameTime + duration);
 
         // spawnBuilding applies finished-building bonuses. An under-construction
@@ -96,6 +97,21 @@ export class BuildingManager {
             if (!def || def.type !== BuildingType.HOUSE || building.getData('owner') !== 0) continue;
 
             const completesAt = building.getData('constructionCompletesAt');
+            // Cycle 5 — progress bar: show fill fraction from remaining time.
+            const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+            const prog = visual?.getData('constructionProgress') as Phaser.GameObjects.Container | undefined;
+            if (prog && !prog.visible) prog.setVisible(true);
+            if (prog && typeof completesAt === 'number' && Number.isFinite(completesAt)) {
+                // Legacy saves lack constructionStartedAt; skip fill (leave bar hidden) instead of a frozen fraction.
+                const startedAt = building.getData('constructionStartedAt') as number | undefined;
+                if (typeof startedAt !== 'number') { prog.setVisible(false); }
+                else {
+                const total = Math.max(1, completesAt - startedAt);
+                const done = Math.max(0, Math.min(1, 1 - (completesAt - this.context.state.getSnapshot().gameTime) / total));
+                const fill = prog.getByName('progFill') as Phaser.GameObjects.Rectangle | undefined;
+                if (fill) fill.scaleX = done;
+                }
+            }
             if (typeof completesAt === 'number' && Number.isFinite(completesAt) && this.context.state.getSnapshot().gameTime >= completesAt) {
                 this.completePlayerHouseConstruction(building);
             }
@@ -114,6 +130,8 @@ export class BuildingManager {
 
         const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
         visual?.setAlpha(1);
+        const prog = visual?.getData('constructionProgress') as Phaser.GameObjects.Container | undefined;
+        if (prog) prog.setVisible(false);
 
         this.context.systems.getFeedbackSystem().notifyBuildingComplete(def.name);
         this.context.systems.getEconomySystem().updateStats();
