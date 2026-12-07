@@ -1,5 +1,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { GraphicsQualityControl } from './GraphicsQualityControl';
+import { useGraphicsQualityStatus } from './useGraphicsQualityStatus';
 import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId } from '../types';
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP } from '../constants';
 import {
@@ -118,6 +120,9 @@ export const GameUI: React.FC<GameUIProps> = ({
     const [showMenu, setShowMenu] = useState(false);
     const [tiltShiftEnabled, setTiltShiftEnabled] = useState(stats.tiltShiftEnabled);
     const [tiltShiftBlur, setTiltShiftBlur] = useState(stats.tiltShiftBlur);
+    const graphicsQuality = useGraphicsQualityStatus();
+    // Bloom and tilt-shift are PostFX passes; Low graphics removes them entirely.
+    const effectsDisabled = graphicsQuality?.level === 'low';
 
     useEffect(() => {
         setTiltShiftEnabled(stats.tiltShiftEnabled);
@@ -420,6 +425,12 @@ export const GameUI: React.FC<GameUIProps> = ({
                         {/* Menu Dropdown */}
                         {showMenu && (
                             <div className="hud-surface absolute top-9 right-0 flex flex-col gap-2 w-56 rounded-lg p-2 animate-in slide-in-from-top-2 fade-in duration-200 bg-stone-900/95 border border-white/10 shadow-2xl backdrop-blur-xl z-50">
+                                <GraphicsQualityControl status={graphicsQuality} />
+                                <div
+                                    className={effectsDisabled ? 'opacity-40 pointer-events-none' : undefined}
+                                    aria-disabled={effectsDisabled || undefined}
+                                    title={effectsDisabled ? 'Visual effects are off on Low graphics' : undefined}
+                                >
                                 <div className="px-2 py-1">
                                     <div className="flex justify-between items-center mb-2">
                                         <span className="hud-kicker">Bloom intensity</span>
@@ -477,6 +488,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                                             title="Tilt-shift blur intensity"
                                         />
                                     )}
+                                </div>
                                 </div>
                                 <div className="hud-rule h-px w-full" />
                                 <button onClick={() => window.dispatchEvent(new CustomEvent('save-game'))} className="flex items-center gap-3 px-3 py-2 text-stone-200 hover:text-amber-200 hover:bg-white/5 rounded-md transition-colors text-sm cursor-pointer">

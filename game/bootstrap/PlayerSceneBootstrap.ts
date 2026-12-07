@@ -8,6 +8,8 @@ import {
   yieldToBrowser,
 } from '../../utils/gameLoading';
 import type { MainScene } from '../MainScene';
+import { detectRendererName, GraphicsQualityController } from '../systems/GraphicsQualityController';
+import { isGraphicsQualitySetting, loadGraphicsQualitySetting, SET_GRAPHICS_QUALITY_EVENT } from '../systems/graphicsQuality';
 import { toIso } from '../utils/iso';
 import { FogOfWarSystem } from '../systems/FogOfWarSystem';
 import { MinimapSystem } from '../systems/MinimapSystem';
@@ -364,6 +366,22 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
         scene.worldLayer.add(stressDot);
       }
     }
+  }
+
+  if (!scene.stressTestConfig) {
+    const graphicsQuality = new GraphicsQualityController(
+      {
+        setPostFXEnabled: (enabled) => scene.atmosphericSystem.setPostFXEnabled(enabled),
+        setWaterSurfaceEnabled: (enabled) => scene.setWaterSurfaceEnabled(enabled),
+        notify: (text) => scene.feedbackSystem.addNotification(text, 'info', 7000),
+      },
+      detectRendererName(scene.game.renderer),
+      loadGraphicsQualitySetting(),
+    );
+    scene.graphicsQuality = graphicsQuality;
+    scene.registerGameEvent(SET_GRAPHICS_QUALITY_EVENT, (setting: unknown) => {
+      if (isGraphicsQualitySetting(setting)) graphicsQuality.setSetting(setting);
+    });
   }
 
   scene.registerGameEvent(EVENTS.ADVANCE_AGE, () => scene.startAgeAdvancement());
