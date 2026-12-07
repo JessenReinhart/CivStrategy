@@ -27,6 +27,7 @@ vi.mock('phaser', () => ({
         set(x: number, y: number) { this.x = x; this.y = y; return this; }
       },
       Clamp: (v: number, min: number, max: number) => Math.max(min, Math.min(max, v)),
+      Between: (min: number) => min,
     },
     Geom: {
       Rectangle: class Rectangle {
@@ -195,6 +196,36 @@ describe('T1: Game Speed and Pause Semantics', () => {
 
     spaceHandler!();
     expect(toggleSpy).toHaveBeenCalledOnce();
+  });
+
+  it('starts every fresh session at coherent 1x, even after a previous session ran faster', () => {
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      location: { search: '' },
+    });
+    const scene = new MainScene();
+    const physics = { world: { timeScale: 1, pause: vi.fn(), resume: vi.fn() } };
+    const tweens = { timeScale: 1 };
+    (scene as unknown as { physics: typeof physics; tweens: typeof tweens }).physics = physics;
+    (scene as unknown as { physics: typeof physics; tweens: typeof tweens }).tweens = tweens;
+
+    // First session: the canonical state service owns speed once init() runs.
+    scene.init({});
+    expect(scene.gameState.getSnapshot().gameSpeed).toBe(1);
+    scene.applyGameSpeedScales();
+    expect(physics.world.timeScale).toBe(1);
+    expect(tweens.timeScale).toBe(1);
+
+    // Player speeds up, then starts a New Game on the same scene instance.
+    scene.setGameSpeed(3);
+    expect(scene.gameSpeed).toBe(3);
+    scene.init({});
+    scene.applyGameSpeedScales();
+    expect(scene.gameSpeed).toBe(1);
+    expect(scene.gameState.getSnapshot().gameSpeed).toBe(1);
+    expect(physics.world.timeScale).toBe(1);
+    expect(tweens.timeScale).toBe(1);
   });
 
   it('SaveSystem delegates speed restoration to setGameSpeed', () => {

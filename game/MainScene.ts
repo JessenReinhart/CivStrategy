@@ -896,7 +896,9 @@ export class MainScene extends Phaser.Scene {
     this.maxPopulation = 8;
     this.happiness = 100;
     this.taxRate = 0;
-    this.gameSpeed = 0.75;
+    // Fresh sessions always start at 1x. Saved games restore their own speed in
+    // SaveSystem after init, so a non-default session speed never leaks forward.
+    this.gameSpeed = 1;
     this.isPaused = false;
     this._isShuttingDown = false;
     this.registeredGameEvents = [];
