@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { MainScene } from '../MainScene';
 import { toIso } from '../utils/iso';
+import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
   SaveGame, SerializedUnit, SerializedBuilding, SerializedAIState,
   UnitType, UnitState, BuildingType, Age,
@@ -19,6 +20,8 @@ type SerializedBuildingRuntimeState = SerializedBuildingWithWaypoint & {
   constructionComplete?: boolean;
   constructionRemainingMs?: number;
   workforceTarget?: number;
+  /** Player building had an active manual repair when saved. */
+  repairing?: boolean;
 };
 
 type VillagerCarryType = 'wood' | 'food' | 'gold';
@@ -225,6 +228,7 @@ function serializeBuildings(scene: MainScene): SerializedBuilding[] {
         : undefined,
       constructionComplete: isUnfinishedPlayerHouse ? false : undefined,
       constructionRemainingMs,
+      repairing: b.getData('repairing') === true ? true : undefined,
     } as SerializedBuildingRuntimeState);
   }
   return buildings;
@@ -534,8 +538,39 @@ function respawnBuildings(scene: MainScene, save: SaveGame): void {
     if (b.type === BuildingType.HOUSE && b.owner === 0 && runtimeState.constructionComplete === false) {
       scene.buildingManager.beginPlayerHouseConstruction(building, runtimeState.constructionRemainingMs);
     }
+    restoreBuildingDamageState(scene, building, runtimeState);
     // assignedWorker is a runtime object reference and is rebuilt after villagers respawn.
   }
+}
+
+/**
+ * Damage and repair are part of the durable building state the player left.
+ * - The HP bar is a projection of `hp`, so it is redrawn here rather than
+ *   waiting for the next hit.
+ * - The one-shot "badly damaged" warning has already fired for any building
+ *   at or below the warning ratio, so the latch is re-armed accordingly and
+ *   the next hit after reload does not re-announce it.
+ * - An active repair resumes from the loaded simulation clock: only the
+ *   `repairing` flag is durable, and the tick baseline is the restored
+ *   `scene.gameTime`, so time spent outside the game never grants HP or
+ *   charges resources.
+ */
+function restoreBuildingDamageState(
+  scene: MainScene,
+  building: any,
+  saved: SerializedBuildingRuntimeState,
+): void {
+  const ratio = saved.maxHp > 0 ? saved.hp / saved.maxHp : 1;
+  if (ratio <= BUILDING_DAMAGE_WARNING_RATIO) building.setData('_healthWarned', true);
+  const canResumeRepair = saved.repairing === true
+    && saved.owner === 0
+    && saved.hp < saved.maxHp
+    && building.getData('constructionComplete') !== false;
+  if (canResumeRepair) {
+    building.setData('repairing', true);
+    building.setData('repairLastTick', scene.gameTime);
+  }
+  syncHealthBar(building);
 }
 
 function respawnUnits(scene: MainScene, save: SaveGame): RestoredVillager[] {
@@ -558,6 +593,7 @@ function respawnUnits(scene: MainScene, save: SaveGame): RestoredVillager[] {
         unit.setData('hp', u.hp);
         unit.setData('maxHp', u.maxHp);
         unit.setData('stance', u.stance);
+        syncHealthBar(unit as any);
         // State is handled by UnitSystem, defaults to IDLE
       }
     }
@@ -673,7 +709,8 @@ function isSerializedBuildingShape(value: unknown): boolean {
     && isFiniteNumber(value.x)
     && isFiniteNumber(value.y)
     && isFiniteNumber(value.hp)
-    && isFiniteNumber(value.maxHp);
+    && isFiniteNumber(value.maxHp)
+    && isOptionalBoolean(value.repairing);
 }
 
 function isBlueprintItemShape(value: unknown): boolean {

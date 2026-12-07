@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+vi.mock('phaser', () => ({ default: {} }));
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
 import { deserializeGame, serializeGame } from './SaveSystem';
+import { BuildingManager } from './BuildingManager';
+import { REPAIR_DURATION_MS } from '../buildingRepair';
 import { BuildingType, UnitState, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { SaveGame } from '../../types';
@@ -423,5 +426,109 @@ describe('SaveSystem load continuity', () => {
     deserializeGame(loadScene, save);
 
     expect(setData).toHaveBeenCalledWith('waypoint', waypoint);
+  });
+
+  describe('building damage and repair', () => {
+    function makeLiveBuilding(initial: Record<string, unknown>) {
+      const data = new Map<string, unknown>(Object.entries(initial));
+      const barFill = { scaleX: 1, fillColor: 0x22c55e };
+      const hpBar = { visible: false, setVisible: vi.fn(function (this: { visible: boolean }, v: boolean) { this.visible = v; }), getByName: () => barFill };
+      return {
+        x: 300,
+        y: 320,
+        barFill,
+        hpBar,
+        visual: { getData: (key: string) => (key === 'hpBar' ? hpBar : undefined) },
+        getData: (key: string) => data.get(key),
+        setData: vi.fn((key: string, value: unknown) => { data.set(key, value); return value; }),
+      };
+    }
+
+    const houseDef = { type: BuildingType.HOUSE, name: 'House', cost: { wood: 100, food: 0, gold: 0 }, maxHp: 200 };
+
+    function saveSceneWith(building: ReturnType<typeof makeLiveBuilding>, gameTime: number) {
+      return createScene({
+        faction: 'Romans', enemyFaction: 'Gauls', mapMode: 'Fixed Map', isFowEnabled: true,
+        peacefulMode: false, treatyLength: 0, aiDisabled: true, mapSeed: 42, mapPreset: 'standard',
+        gameTime, currentAge: 'Village', ageProgress: 0, isAdvancing: false, nextAge: null,
+        currentSeason: 'Spring', seasonTimer: 0, resources: { wood: 500, food: 500, gold: 500 },
+        population: 0, happiness: 70, gameSpeed: 1, taxRate: 0, bloomIntensity: 1,
+        dominanceProgress: 0, playerTerritoryPercent: 0, gameResult: null, victoryType: null,
+        buildings: { getChildren: () => [building], remove: vi.fn() },
+      });
+    }
+
+    function loadInto(save: SaveGame) {
+      const restored = makeLiveBuilding({ def: houseDef, owner: 0, constructionComplete: true });
+      const live: unknown[] = [];
+      const scene = createScene({
+        entityFactory: { spawnBuilding: vi.fn(() => { live.push(restored); return restored; }), spawnUnit: vi.fn() },
+        buildings: { getChildren: () => live, remove: vi.fn() },
+        feedbackSystem: { notifyBuildingRepaired: vi.fn() },
+      });
+      deserializeGame(scene, save);
+      return { restored, scene };
+    }
+
+    it('resumes an active repair on the loaded simulation clock without crediting time spent outside the game', () => {
+      const source = makeLiveBuilding({
+        def: houseDef, owner: 0, hp: 50, maxHp: 200, workers: 0,
+        constructionComplete: true, repairing: true, repairLastTick: 39_000,
+      });
+      const save = serializeGame(saveSceneWith(source, 40_000));
+      expect((save.buildings[0] as { repairing?: boolean }).repairing).toBe(true);
+
+      const { restored, scene } = loadInto(save);
+      expect(restored.getData('hp')).toBe(50);
+      expect(restored.getData('repairing')).toBe(true);
+      expect(restored.getData('repairLastTick')).toBe(40_000);
+
+      // Damage is visible immediately after load, not only after the next hit.
+      expect(restored.barFill.scaleX).toBeCloseTo(0.25, 5);
+      expect(restored.barFill.fillColor).toBe(0xef4444);
+      expect(restored.hpBar.setVisible).toHaveBeenLastCalledWith(true);
+
+      // Drive the real repair system on the restored building: the first tick
+      // at the loaded clock grants nothing, then progress tracks simulated time.
+      const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+      Object.assign(manager as unknown as Record<string, unknown>, { scene });
+      const tick = () => (manager as unknown as { updateRepairs(): void }).updateRepairs();
+      tick();
+      expect(restored.getData('hp')).toBe(50);
+      expect((scene as unknown as { resources: { wood: number } }).resources.wood).toBe(500);
+
+      (scene as unknown as { gameTime: number }).gameTime = 40_000 + REPAIR_DURATION_MS / 4;
+      tick();
+      expect(restored.getData('hp')).toBeCloseTo(100, 5);
+      expect((scene as unknown as { resources: { wood: number } }).resources.wood).toBeCloseTo(475, 5);
+      expect(restored.barFill.scaleX).toBeCloseTo(0.5, 5);
+    });
+
+    it('keeps the damage-warning latch armed for a badly damaged building so reload does not re-announce it', () => {
+      const source = makeLiveBuilding({ def: houseDef, owner: 0, hp: 60, maxHp: 200, workers: 0, constructionComplete: true });
+      const { restored } = loadInto(serializeGame(saveSceneWith(source, 40_000)));
+      expect(restored.getData('_healthWarned')).toBe(true);
+      expect(restored.getData('repairing')).toBeUndefined();
+    });
+
+    it('loads older saves without repair fields with repair inactive and full-HP bars hidden', () => {
+      const save = createSave();
+      save.buildings = [{ type: BuildingType.HOUSE, owner: 0, x: 300, y: 320, hp: 200, maxHp: 200, workers: 0 }];
+      const { restored } = loadInto(save);
+      expect(restored.getData('repairing')).toBeUndefined();
+      expect(restored.getData('_healthWarned')).toBeUndefined();
+      expect(restored.barFill.scaleX).toBe(1);
+      expect(restored.hpBar.setVisible).toHaveBeenLastCalledWith(false);
+    });
+
+    it('does not resume repair on an enemy building or a building already at full HP', () => {
+      const enemySave = createSave();
+      enemySave.buildings = [{ type: BuildingType.HOUSE, owner: 1, x: 300, y: 320, hp: 50, maxHp: 200, workers: 0, repairing: true } as SaveGame['buildings'][number]];
+      expect(loadInto(enemySave).restored.getData('repairing')).toBeUndefined();
+
+      const fullSave = createSave();
+      fullSave.buildings = [{ type: BuildingType.HOUSE, owner: 0, x: 300, y: 320, hp: 200, maxHp: 200, workers: 0, repairing: true } as SaveGame['buildings'][number]];
+      expect(loadInto(fullSave).restored.getData('repairing')).toBeUndefined();
+    });
   });
 });
