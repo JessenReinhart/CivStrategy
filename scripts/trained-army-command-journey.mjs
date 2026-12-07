@@ -234,7 +234,22 @@ try {
       military: scene.units.getChildren().filter((unit) => unit.getData('owner') === 0).length,
     };
   });
-  await page.getByRole('button', { name: /Pikesman/i }).click();
+  // At the cap the HUD must explain the block instead of accepting a click that
+  // the simulation would reject. A forced click proves no hidden path still trains.
+  const cappedTrainButton = page.getByRole('button', { name: /Pikesman/i });
+  await cappedTrainButton.waitFor({ state: 'visible', timeout: 5_000 });
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find((el) => /Pikesman/i.test(el.textContent ?? ''));
+    return button?.disabled === true;
+  }, undefined, { timeout: 5_000 });
+  evidence.cappedTrainButton = {
+    disabled: await cappedTrainButton.isDisabled(),
+    title: await cappedTrainButton.getAttribute('title'),
+  };
+  if (!/Population limit/i.test(evidence.cappedTrainButton.title ?? '')) {
+    throw new Error(`Population-capped train button does not explain the cap: ${JSON.stringify(evidence.cappedTrainButton)}`);
+  }
+  await cappedTrainButton.click({ force: true });
   await sleep(250);
   evidence.afterCappedTrainingAttempt = await page.evaluate(() => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
@@ -256,6 +271,10 @@ try {
     scene.maxPopulation = window.__trainedArmyOriginalMaxPopulation;
     scene.economySystem.updateStats();
   });
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find((el) => /Pikesman/i.test(el.textContent ?? ''));
+    return button?.disabled === false;
+  }, undefined, { timeout: 5_000 });
 
   evidence.phase = 'train-army';
   for (let index = 1; index <= TRAINED_COUNT; index += 1) {
