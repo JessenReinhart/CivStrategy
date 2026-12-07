@@ -393,6 +393,8 @@ try {
   evidence.error = error instanceof Error ? error.stack ?? error.message : String(error);
   if (page) { try { await page.screenshot({ path: `${ARTIFACT_DIR}/player-build-train-failure.png`, fullPage: true }); } catch {} }
   await writeFile(EVIDENCE_PATH, `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+  // CI only uploads screenshots, so the movement/training state must reach the job log.
+  console.error(JSON.stringify(evidence, null, 2));
   throw error;
 } finally {
   if (browser) await browser.close();
