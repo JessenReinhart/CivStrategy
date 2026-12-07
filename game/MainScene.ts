@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import type { GraphicsQualityController } from './systems/GraphicsQualityController';
 
 import groundImg from '../assets/textures/ground.jpg';
 import fieldImg from '../assets/textures/field.png';
@@ -289,6 +290,15 @@ export class MainScene extends Phaser.Scene {
     }
   }
   private _waterAnimationEnabled: boolean = true;
+
+  /** Player-facing graphics quality (null in stress harness scenes, which manage layers themselves). */
+  public graphicsQuality: GraphicsQualityController | null = null;
+
+  /** The foam overlay spans the whole map; hiding it removes a full layer of fill, not just its scroll. */
+  public setWaterSurfaceEnabled(enabled: boolean): void {
+    this.waterAnimationEnabled = enabled;
+    this.waterWaveSprite?.setVisible(enabled);
+  }
 
   // Age System
   public get currentAge(): Age {

@@ -1,0 +1,46 @@
+import React from 'react';
+import {
+  describeGraphicsQuality,
+  GRAPHICS_QUALITY_SETTINGS,
+  SET_GRAPHICS_QUALITY_EVENT,
+  type GraphicsQualitySetting,
+  type GraphicsQualityStatus,
+} from '../game/systems/graphicsQuality';
+
+const LABELS: Record<GraphicsQualitySetting, string> = { auto: 'Auto', high: 'High', low: 'Low' };
+
+export const GraphicsQualityControl: React.FC<{ status: GraphicsQualityStatus | null }> = ({ status }) => {
+  if (!status) return null;
+  const choose = (setting: GraphicsQualitySetting) => {
+    window.dispatchEvent(new CustomEvent(SET_GRAPHICS_QUALITY_EVENT, { detail: setting }));
+  };
+  return (
+    <div className="px-2 py-1" data-testid="graphics-quality">
+      <div className="flex justify-between items-center mb-2">
+        <span className="hud-kicker">Graphics</span>
+      </div>
+      <div className="grid grid-cols-3 gap-1" role="radiogroup" aria-label="Graphics quality">
+        {GRAPHICS_QUALITY_SETTINGS.map((setting) => {
+          const active = status.setting === setting;
+          return (
+            <button
+              key={setting}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              onClick={() => choose(setting)}
+              className={`py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                active ? 'bg-amber-600 text-white' : 'bg-stone-800 text-stone-300 hover:text-white hover:bg-stone-700'
+              }`}
+            >
+              {LABELS[setting]}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[10px] text-stone-400" data-testid="graphics-quality-detail">
+        {describeGraphicsQuality(status)}
+      </p>
+    </div>
+  );
+};

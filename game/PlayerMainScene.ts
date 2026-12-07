@@ -49,6 +49,7 @@ export class PlayerMainScene extends MainScene {
     }
 
     super.update(time, delta);
+    this.graphicsQuality?.update(performance.now(), document.visibilityState === 'hidden');
   }
 
   override handleUnitSpawnRequest(type: UnitType): void {

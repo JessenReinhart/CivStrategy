@@ -224,6 +224,15 @@ try {
   evidence.phase = 'initial-critical-hud';
   evidence.initialHud = await requireCriticalHud(page);
 
+  // Software rasterisers (CI's SwiftShader) must start on Low graphics; on High
+  // they render ~1–2 fps and Phaser's slow-frame clamp stalls simulation time.
+  evidence.phase = 'graphics-quality';
+  evidence.graphicsQuality = await page.evaluate(() => {
+    const controller = window.__civStrategyGame.scene.getScene('MainScene').graphicsQuality;
+    return controller ? { ...controller.getStatus(), renderer: controller.getRendererName() } : null;
+  });
+  if (!evidence.graphicsQuality) throw new Error('Graphics quality was not applied to the player scene.');
+
   evidence.phase = 'camera-input';
   evidence.camera = await requireCameraInput(page);
 
