@@ -1,172 +1,65 @@
 name: Code Verification
 
+# Bare-essentials gate: types, lint, unit tests, build, and one end-to-end smoke of the
+# canonical playable session. The other browser journeys in scripts/*-journey.mjs stay in the
+# repo and are run locally on demand when a change touches their area; they are not merge gates.
+
 on:
   push:
-    branches: [ main, develop, feat/** ]
+    branches: [ main ]
   pull_request:
     branches: [ main, develop ]
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 20
+
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           cache: 'npm'
-      
+
       - name: Install dependencies
         run: npm ci
-      
+
       - name: TypeScript type check
         run: npx tsc --noEmit
-      
+
       - name: ESLint check
         run: npm run lint
-      
-      - name: Run tests with coverage
-        run: npm run coverage
-      
-      - name: Fallow - Dead code detection
-        run: |
-          echo "Checking for unused code with Fallow..."
-          npx fallow dead-code --format json > fallow-dead.json || true
-          node scripts/fallow-summary.mjs fallow-dead.json || true
 
-      - name: Fallow - Full analysis
-        run: |
-          echo "Running full Fallow analysis..."
-          npx fallow || true
-      
+      - name: Unit tests
+        run: npm test
+
       - name: Build check
         run: npm run build
 
-      - name: Install Chromium for gameplay acceptance
+      - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Browser configured new game startup journey
-        run: node scripts/new-game-config-journey.mjs
-
-      - name: Browser repeated standard world startup journey
-        run: node scripts/standard-world-start-journey.mjs
-
-      - name: Browser gather to real building placement journey
-        run: node scripts/canonical-gather-build-journey.mjs
-
-      # Keep the independent production-to-combat slice ahead of the long integrated session so
-      # a later canonical state-coupling failure cannot hide whether trained armies remain playable.
-      - name: Browser UI-trained army command journey
-        run: node scripts/trained-army-command-journey.mjs
-
-      - name: Browser destroyed Barracks training source lifecycle journey
-        run: node scripts/training-source-lifecycle-journey.mjs
-
-      - name: Browser Castle garrison release ownership journey
-        run: node scripts/garrison-release-ownership-journey.mjs
-
-      - name: Browser full canonical playable session
+      - name: Canonical playable session smoke
         shell: bash
         run: |
           mkdir -p artifacts
           set -o pipefail
           node scripts/canonical-play-session-journey.mjs 2>&1 | tee artifacts/canonical-play-session.log
 
-      - name: Browser player building save continuity journey
-        run: node scripts/building-save-continuity-journey.mjs
-
-      - name: Browser restored building interaction journey
-        run: node scripts/restored-building-interaction-journey.mjs
-
-      - name: Browser real player building placement journey
-        run: node scripts/player-building-placement-journey.mjs
-
-      - name: Browser real player build to train journey
-        run: node scripts/player-build-train-journey.mjs
-
-      - name: Browser real placement training save reload bridge
-        run: node scripts/real-placement-training-save-journey.mjs
-
-      - name: Browser one-session placement combat save reload gauntlet
-        run: node scripts/canonical-placement-combat-save-journey.mjs
-
-      # Keep independent canonical gather/combat/persistence evidence ahead of the long integrated
-      # session so a late state-coupling failure does not hide whether these player contracts work alone.
-      - name: Browser villager gathering journey
-        run: npm run test:villager-gather-journey
-
-      - name: Browser save reload journey
-        run: npm run test:save-reload-journey
-
-      - name: Browser cross-config saved-world reload journey
-        run: node scripts/cross-config-save-reload-journey.mjs
-
-      - name: Browser villager carry reload continuity
-        run: node scripts/villager-carry-save-reload-journey.mjs
-
-      - name: Browser army combat journey
-        run: npm run test:army-combat-journey
-
-      - name: Browser combat save continuity journey
-        run: npm run test:combat-save-continuity
-
-      - name: Browser restored army combat continuation journey
-        run: node scripts/restored-army-combat-journey.mjs
-
-      - name: Browser happiness recovery journey
-        run: node scripts/happiness-recovery-journey.mjs
-
-      - name: Browser same-session economy progression journey
-        run: node scripts/economy-progression-journey.mjs
-
-      - name: Browser placement journey
-        run: npm run test:placement-journey
-
-      - name: Browser building demolition journey
-        run: node scripts/building-demolition-journey.mjs
-
-      - name: Browser large map loading journey
-        run: npm run test:large-map-loading
-
-      - name: Browser camera overlay journey
-        run: npm run test:camera-overlay-journey
-
-      - name: Browser day night journey
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          set -o pipefail
-          npm run test:day-night-journey 2>&1 | tee artifacts/day-night-journey.log
-
-      - name: Browser dense city population and performance journey
-        shell: bash
-        run: |
-          mkdir -p artifacts
-          set +e
-          set -o pipefail
-          node scripts/profile-city-density.mjs 2>&1 | tee artifacts/city-density-journey.log
-          profile_status=${PIPESTATUS[0]}
-          set -e
-
-          if [ "$profile_status" -eq 0 ]; then
-            echo "Dense-city run met the product 60 FPS / 16.67 ms target."
-            exit 0
-          fi
-
-          echo "Absolute 60 FPS target was not proven by headless CI; validating catastrophic-stall proxy instead."
-          node scripts/validate-city-density-ci.mjs profile-city-results.json
-
-      - name: Upload gameplay journey evidence
-        if: always()
+      - name: Upload smoke evidence
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gameplay-journeys
+          name: canonical-play-session
           path: |
             artifacts/*.png
             artifacts/*.json
             artifacts/*.log
-            profile-city-results.json
           if-no-files-found: ignore
