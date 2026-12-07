@@ -8,6 +8,7 @@ import { BUILDINGS, EVENTS, TILE_SIZE, TERRAIN_CONFIG, SEASON_CONFIG, FARM_TERRA
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
 import { computeRepairTick, REPAIR_DURATION_MS } from '../buildingRepair';
+import { syncHealthBar } from '../healthBar';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 
 export const BUILD_PLACEMENT_GRID_SIZE = TILE_SIZE / 2;
@@ -721,6 +722,9 @@ export class BuildingManager {
 
         building.setData('repairing', true);
         building.setData('repairLastTick', this.context.state.getSnapshot().gameTime);
+        // Publish now so the command button flips to "Repairing…" on click
+        // instead of on the next one-second economy tick (or never while paused).
+        this.context.systems.getEconomySystem?.()?.updateStats?.();
     }
 
     public cancelRepair(building: Phaser.GameObjects.GameObject): void {
@@ -753,14 +757,7 @@ export class BuildingManager {
                     gold: Math.min(this.context.state.getSnapshot().resources.gold, result.resourceDelta.gold),
                 });
 
-                const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
-                const hpBar = visual?.getData('hpBar') as Phaser.GameObjects.Container | undefined;
-                if (hpBar) {
-                    const fill = hpBar.getByName('barFill') as Phaser.GameObjects.Rectangle;
-                    fill.scaleX = Math.max(0, newHp / maxHp);
-                    fill.fillColor = fill.scaleX < 0.3 ? 0xef4444 : 0x22c55e;
-                    if (newHp >= maxHp) hpBar.setVisible(false);
-                }
+                syncHealthBar(building as unknown as Parameters<typeof syncHealthBar>[0]);
             }
 
             if (result.complete) {

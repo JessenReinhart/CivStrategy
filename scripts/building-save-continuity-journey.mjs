@@ -240,6 +240,121 @@ try {
   await page.waitForFunction(() => window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedBuilding === window.__buildingSaveProbe, undefined, { timeout: 5_000 });
   evidence.completed.selectable = true;
 
+  // Damage → Repair → save mid-repair → reload → repair resumes. The player
+  // must see the damage on the HP bar after reload and the repair must pick up
+  // from the restored simulation clock, never from wall-clock time spent away.
+  const readHouseDamageState = () => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    const house = window.__buildingSaveProbe;
+    const hpBar = house.visual?.getData('hpBar');
+    const fill = hpBar?.getByName('barFill');
+    return {
+      hp: house.getData('hp'),
+      maxHp: house.getData('maxHp'),
+      repairing: house.getData('repairing') === true,
+      healthWarned: house.getData('_healthWarned') === true,
+      barVisible: Boolean(hpBar?.visible),
+      barFillRatio: fill?.scaleX,
+      gameTime: scene.gameTime,
+      resources: { ...scene.resources },
+    };
+  };
+  const expectBarMatchesHp = (state, label) => {
+    if (!state.barVisible) throw new Error(`${label}: damaged House HP bar is hidden: ${JSON.stringify(state)}`);
+    if (Math.abs(state.barFillRatio - state.hp / state.maxHp) > 0.01) {
+      throw new Error(`${label}: HP bar does not reflect HP: ${JSON.stringify(state)}`);
+    }
+  };
+
+  evidence.phase = 'damage-and-repair-house';
+  await page.evaluate(() => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    scene.gameSpeed = 0;
+    const house = window.__buildingSaveProbe;
+    house.takeDamage(house.getData('maxHp') * 0.7, 1);
+    // The sim is paused for determinism, so publish the HUD stats the
+    // one-second economy tick would otherwise publish after a hit.
+    scene.economySystem.updateStats();
+  });
+  const repairButton = page.getByRole('button', { name: /^Repair$/ });
+  await repairButton.waitFor({ state: 'visible', timeout: 10_000 });
+  await repairButton.click();
+  await page.waitForFunction(() => window.__buildingSaveProbe.getData('repairing') === true, undefined, { timeout: 5_000 });
+  await page.getByRole('button', { name: /Repairing/ }).waitFor({ state: 'visible', timeout: 5_000 });
+  evidence.repairBeforeSave = await page.evaluate(readHouseDamageState);
+  if (!(evidence.repairBeforeSave.hp < evidence.repairBeforeSave.maxHp * 0.5)) throw new Error('House was not badly damaged by the real damage path.');
+  if (!evidence.repairBeforeSave.healthWarned) throw new Error('Damage warning did not fire for a badly damaged House.');
+  expectBarMatchesHp(evidence.repairBeforeSave, 'before save');
+
+  await page.evaluate(() => { window.__civStrategyGame.scene.getScene('MainScene').gameSpeed = 0.5; });
+  await page.keyboard.press('Escape');
+  await openGameMenu(page);
+  await page.evaluate((key) => localStorage.removeItem(key), SAVE_KEY);
+  await page.getByRole('button', { name: /Save game/i }).click();
+  await page.waitForFunction((key) => Boolean(localStorage.getItem(key)), SAVE_KEY, { timeout: 10_000 });
+  evidence.repairSave = await page.evaluate((key) => {
+    const save = JSON.parse(localStorage.getItem(key));
+    const probe = window.__buildingSaveProbe;
+    const saved = save.buildings.find((b) => b.type === 'House' && Math.hypot(b.x - probe.x, b.y - probe.y) <= 2);
+    return { gameTime: save.gameTime, hp: saved?.hp, maxHp: saved?.maxHp, repairing: saved?.repairing, wood: save.resources.wood };
+  }, SAVE_KEY);
+  if (evidence.repairSave.repairing !== true) throw new Error(`Save did not record the active repair: ${JSON.stringify(evidence.repairSave)}`);
+
+  evidence.phase = 'reload-mid-repair';
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Start Game' }).click();
+  await page.getByRole('button', { name: 'Commence' }).click();
+  await waitForScene(page);
+  await page.evaluate(() => { window.__civStrategyGame.scene.getScene('MainScene').gameSpeed = 0; });
+  // Wall-clock time passes between save and load; none of it may be credited.
+  await sleep(1_500);
+  await openGameMenu(page);
+  await page.getByRole('button', { name: /Load game/i }).click();
+  await waitForScene(page);
+  await page.waitForFunction((saved) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    return scene.buildings.getChildren().some((b) => b.active && b.getData('owner') === 0 && b.getData('def')?.type === 'House' && Math.hypot(b.x - saved.x, b.y - saved.y) <= 2);
+  }, evidence.beforeSave, { timeout: 20_000 });
+  await page.evaluate((saved) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    scene.gameSpeed = 0;
+    window.__buildingSaveProbe = scene.buildings.getChildren()
+      .filter((b) => b.active && b.getData('owner') === 0 && b.getData('def')?.type === 'House')
+      .sort((a, b) => Math.hypot(a.x - saved.x, a.y - saved.y) - Math.hypot(b.x - saved.x, b.y - saved.y))[0];
+    return null;
+  }, evidence.beforeSave);
+  evidence.repairRestored = await page.evaluate(readHouseDamageState);
+  const restoredRepair = evidence.repairRestored;
+  if (!restoredRepair.repairing) throw new Error(`Reload dropped the active repair: ${JSON.stringify(restoredRepair)}`);
+  if (!restoredRepair.healthWarned) throw new Error('Reload re-armed the one-shot damage warning for a still badly damaged House.');
+  expectBarMatchesHp(restoredRepair, 'after reload');
+  // Any HP gained since load must be paid for by simulated (not wall-clock) time.
+  const simElapsed = Math.max(0, restoredRepair.gameTime - evidence.repairSave.gameTime);
+  const maxCreditedHp = (simElapsed / 10_000) * restoredRepair.maxHp + 0.5;
+  if (restoredRepair.hp < evidence.repairSave.hp - 0.01 || restoredRepair.hp - evidence.repairSave.hp > maxCreditedHp) {
+    throw new Error(`Reload credited repair outside simulated time: ${JSON.stringify({ restoredRepair, save: evidence.repairSave, simElapsed })}`);
+  }
+
+  evidence.phase = 'repair-resumes-after-reload';
+  evidence.repairProgress = await page.evaluate(() => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    const house = window.__buildingSaveProbe;
+    const before = { hp: house.getData('hp'), wood: scene.resources.wood };
+    scene.gameTime += 2_000;
+    scene.buildingManager.update();
+    const mid = { hp: house.getData('hp'), wood: scene.resources.wood, repairing: house.getData('repairing') };
+    scene.gameTime += 20_000;
+    scene.buildingManager.update();
+    return { before, mid, after: { hp: house.getData('hp'), maxHp: house.getData('maxHp'), repairing: house.getData('repairing'), healthWarned: house.getData('_healthWarned') } };
+  });
+  const { before: rb, mid: rm, after: ra } = evidence.repairProgress;
+  if (!(rm.hp > rb.hp) || !(rm.wood < rb.wood) || rm.repairing !== true) {
+    throw new Error(`Restored repair did not progress on simulation ticks: ${JSON.stringify(evidence.repairProgress)}`);
+  }
+  if (ra.hp !== ra.maxHp || ra.repairing !== false || ra.healthWarned !== false) {
+    throw new Error(`Restored repair did not finish cleanly: ${JSON.stringify(evidence.repairProgress)}`);
+  }
+
   if (evidence.browserErrors.length) throw new Error(`Browser errors observed: ${evidence.browserErrors.join(' | ')}`);
   evidence.phase = 'complete';
   await persistEvidence();

@@ -1,5 +1,6 @@
 
 import Phaser from 'phaser';
+import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -476,13 +477,7 @@ export class EntityFactory {
         hp -= amount;
         entity.setData('hp', hp);
         const visual = (entity as any).visual as Phaser.GameObjects.Container; // eslint-disable-line @typescript-eslint/no-explicit-any
-        if (visual && visual.getData('hpBar')) {
-            const hpBar = visual.getData('hpBar') as Phaser.GameObjects.Container;
-            hpBar.setVisible(true);
-            const fill = hpBar.getByName('barFill') as Phaser.GameObjects.Rectangle;
-            fill.scaleX = Math.max(0, hp / maxHp);
-            fill.fillColor = fill.scaleX < 0.3 ? 0xef4444 : 0x22c55e;
-        }
+        if (visual) syncHealthBar(entity as unknown as Parameters<typeof syncHealthBar>[0]);
         // Show floating damage number for buildings (units handled by UnitSystem)
         if (!isUnit) {
             this.context.systems.getFeedbackSystem().showDamageNumber((entity as any).x, (entity as any).y, Math.round(amount)); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -492,7 +487,7 @@ export class EntityFactory {
             this.reportPlayerUnderAttack(entity, isUnit);
         }
         // Building health warning at ≤50% HP (fires once per building)
-        if (!isUnit && hp > 0 && hp / maxHp <= 0.5 && !entity.getData('_healthWarned')) {
+        if (!isUnit && hp > 0 && hp / maxHp <= BUILDING_DAMAGE_WARNING_RATIO && !entity.getData('_healthWarned')) {
             entity.setData('_healthWarned', true);
             const def = entity.getData('def');
             this.context.systems.getFeedbackSystem()?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp);
