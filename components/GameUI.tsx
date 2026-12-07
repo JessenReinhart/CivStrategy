@@ -2,6 +2,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { GraphicsQualityControl } from './GraphicsQualityControl';
 import { useGraphicsQualityStatus } from './useGraphicsQualityStatus';
+import { ControlGroupBar } from './ControlGroupBar';
+import { useControlGroupSummaries } from './useControlGroupSummaries';
 import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId } from '../types';
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP } from '../constants';
 import {
@@ -121,6 +123,7 @@ export const GameUI: React.FC<GameUIProps> = ({
     const [tiltShiftEnabled, setTiltShiftEnabled] = useState(stats.tiltShiftEnabled);
     const [tiltShiftBlur, setTiltShiftBlur] = useState(stats.tiltShiftBlur);
     const graphicsQuality = useGraphicsQualityStatus();
+    const controlGroups = useControlGroupSummaries();
     // Bloom and tilt-shift are PostFX passes; Low graphics removes them entirely.
     const effectsDisabled = graphicsQuality?.level === 'low';
 
@@ -564,6 +567,7 @@ export const GameUI: React.FC<GameUIProps> = ({
 
             {/* --- BOTTOM LEFT: MAP / RADAR --- */}
             <div className="absolute bottom-6 left-6 pointer-events-auto flex flex-col gap-4">
+                <ControlGroupBar summaries={controlGroups} />
                 <div className="w-48 h-48 rounded-full relative overflow-hidden group">
 
                     {/* Interaction Layer */}

@@ -7,6 +7,18 @@ import { EVENTS, UNIT_ABILITIES } from '../../constants';
 import { UnitType, BuildingType, GameUnit } from '../../types';
 import { addAbilityWindowListener } from '../../utils/abilityWindowListener';
 import { toCartesian, toIso, toIsoElev } from '../utils/iso';
+import {
+    ControlGroupRegistry,
+    RECALL_CONTROL_GROUP_EVENT,
+    controlGroupFocusPoint,
+    publishControlGroupSummaries,
+} from './controlGroups';
+
+/** Hotkeys must not fire while the player types into a HUD text field. */
+function isTextEntryTarget(target: EventTarget | null | undefined): boolean {
+    if (!target || typeof HTMLElement === 'undefined') return false;
+    return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+}
 
 export class InputManager {
     private _context?: GameContext<MainScene>;
@@ -41,7 +53,7 @@ export class InputManager {
     private lastClickPos = new Phaser.Math.Vector2();
     /** AoE-style command mode: press A, then left-click a destination. */
     private attackMoveArmed = false;
-    private controlGroups: Map<number, GameUnit[]> = new Map();
+    private controlGroups = new ControlGroupRegistry<GameUnit>();
 
     private setAttackMoveArmed(armed: boolean): void {
         this.attackMoveArmed = armed;
@@ -172,25 +184,39 @@ export class InputManager {
             });
         };
 
-        // RTS Control Groups: 1..9 (Ctrl+1..9 = assign, 1..9 = recall)
+        // RTS Control Groups: Ctrl+N assign, Shift+N add, N recall, N twice quickly = jump camera.
         const digitKeyNames = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE'];
         digitKeyNames.forEach((name, index) => {
             const slot = index + 1;
             kb.on(`keydown-${name}`, (event: KeyboardEvent) => {
-                if (event?.ctrlKey) {
+                if (isTextEntryTarget(event?.target)) return;
+                if (event?.ctrlKey || event?.metaKey) {
+                    event.preventDefault?.();
                     this.saveControlGroup(slot);
                     return;
                 }
-                if (slot === 2) {
-                    if (this.controlGroups.has(2)) {
-                        this.selectControlGroup(2);
-                    } else {
-                        selectIdleVillagers();
-                    }
+                if (event?.shiftKey) {
+                    this.addToControlGroup(slot);
+                    return;
+                }
+                // Slot 2 doubles as "find idle villagers" until the player binds a group to it.
+                if (slot === 2 && !this.controlGroups.has(2)) {
+                    selectIdleVillagers();
                     return;
                 }
                 this.selectControlGroup(slot);
             });
+        });
+
+        const onRecallFromHud = ((e: CustomEvent<{ slot?: number }>) => {
+            const slot = Number(e.detail?.slot);
+            if (Number.isInteger(slot)) this.selectControlGroup(slot);
+        }) as EventListener;
+        window.addEventListener(RECALL_CONTROL_GROUP_EVENT, onRecallFromHud);
+        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+            window.removeEventListener(RECALL_CONTROL_GROUP_EVENT, onRecallFromHud);
+            this.controlGroups.clear();
+            publishControlGroupSummaries([]);
         });
 
         // B â€” Toggle build menu
@@ -230,6 +256,8 @@ export class InputManager {
 
     public update(delta: number) {
         this.pruneInactiveSelectedUnits();
+        // Optional chaining: lightweight test doubles build the manager via Object.create.
+        if (this.controlGroups?.pruneInactive()) this.publishControlGroups();
         this.handleCameraMovement(delta);
     }
 
@@ -679,34 +707,43 @@ export class InputManager {
     }
 
     private saveControlGroup(slot: number): void {
-        const activeUnits = this.selectedUnits.filter((u) => u.active) as unknown as GameUnit[];
-        if (activeUnits.length > 0) {
-            this.controlGroups.set(slot, [...activeUnits]);
-        } else {
-            this.controlGroups.delete(slot);
-        }
+        this.controlGroups.assign(slot, this.selectedUnits as unknown as GameUnit[]);
+        this.publishControlGroups();
+    }
+
+    private addToControlGroup(slot: number): void {
+        if (this.selectedUnits.length === 0) return;
+        this.controlGroups.add(slot, this.selectedUnits as unknown as GameUnit[]);
+        this.publishControlGroups();
+    }
+
+    private publishControlGroups(): void {
+        publishControlGroupSummaries(this.controlGroups.summaries());
     }
 
     private selectControlGroup(slot: number): void {
-        const group = this.controlGroups.get(slot);
-        if (!group) return;
-
-        const validUnits = group.filter((u) => u.active);
-        if (validUnits.length === 0) {
-            this.controlGroups.delete(slot);
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const recall = this.controlGroups.recall(slot, now);
+        if (!recall) {
+            this.publishControlGroups();
             return;
         }
 
-        this.controlGroups.set(slot, validUnits);
         this.clearSelection();
         this.deselectBuilding();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        validUnits.forEach((u: any) => {
+        recall.units.forEach((u: any) => {
             u.setSelected(true);
             this.selectedUnits.push(u);
         });
 
         this.emitSelectionChanged();
+        this.context.systems.getProceduralSound().playUIClick();
+
+        if (recall.focusCamera) {
+            const focus = controlGroupFocusPoint(recall.units);
+            if (focus) this.context.scene.cameras.main.centerOn(focus.x, focus.y);
+        }
     }
 }
