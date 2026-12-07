@@ -133,6 +133,13 @@ export class InputManager {
             this.context.scene.togglePause();
         });
 
+        // Backspace — jump the camera to the most recent "under attack" alert
+        kb.on('keydown-BACKSPACE', (event?: KeyboardEvent) => {
+            const target = event?.target;
+            if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+            this.context.systems.getFeedbackSystem?.()?.jumpToLatestAttackAlert();
+        });
+
         // F1 â€” Select all player military units in viewport
         kb.on('keydown-F1', () => {
             const cam = this.context.scene.cameras.main;
