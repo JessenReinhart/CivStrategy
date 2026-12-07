@@ -30,6 +30,7 @@ vi.mock('../MainScene', () => ({ MainScene: class MainScene {} }));
 
 import { InputManager } from './InputManager';
 import { installVillagerWorkforceInput } from './VillagerWorkforceInput';
+import { RECALL_CONTROL_GROUP_EVENT, subscribeControlGroupSummaries } from './controlGroups';
 
 describe('InputManager player command selection', () => {
     it('lets a single-clicked player unit immediately receive a move command', () => {
@@ -502,6 +503,7 @@ describe('InputManager player command selection', () => {
                     setDepth: vi.fn().mockReturnThis(),
                 })),
             },
+            proceduralSound: { playUIClick: vi.fn() },
             events: {
                 once: vi.fn(),
             },
@@ -537,5 +539,98 @@ describe('InputManager player command selection', () => {
         // H: commandHoldPosition
         keyboardHandlers.get('keydown-H')?.();
         expect(commandHoldPosition).toHaveBeenCalledWith(manager.selectedUnits);
+    });
+
+    it('control groups: Shift adds, double-tap jumps the camera, HUD recall works, and casualties leave the group', () => {
+        const hudWindow = new EventTarget();
+        (globalThis as unknown as { window?: unknown }).window = hudWindow;
+        const keyboardHandlers = new Map<string, (event?: unknown) => void>();
+        const shutdownHandlers: Array<() => void> = [];
+        const makeUnit = (unitType: UnitType, x: number, y: number) => ({
+            active: true,
+            unitType,
+            visual: { x, y },
+            setSelected: vi.fn(),
+            getData: vi.fn((key: string) => key === 'owner' ? 0 : undefined),
+        });
+        const pikes = makeUnit(UnitType.PIKESMAN, 100, 100);
+        const archer = makeUnit(UnitType.ARCHER, 300, 100);
+        const cavalry = makeUnit(UnitType.CAVALRY, 200, 400);
+        const centerOn = vi.fn();
+        const idleKey = { isDown: false };
+        const getIdleVillagers = vi.fn(() => []);
+        const scene = {
+            input: { keyboard: { on: vi.fn((e: string, h: (event?: unknown) => void) => keyboardHandlers.set(e, h)) }, on: vi.fn(), setDefaultCursor: vi.fn() },
+            game: { events: { emit: vi.fn(), on: vi.fn() } },
+            cameras: { main: { scrollX: 0, scrollY: 0, width: 800, height: 600, zoom: 1, centerOn } },
+            cursors: { left: idleKey, right: idleKey, up: idleKey, down: idleKey },
+            wasd: { A: idleKey, D: idleKey, W: idleKey, S: idleKey },
+            units: { getChildren: vi.fn(() => []) },
+            villagerSystem: { getIdleVillagers },
+            buildingManager: { isDemolishMode: false, previewBuildingType: null },
+            proceduralSound: { playUIClick: vi.fn() },
+            add: { graphics: vi.fn(() => ({ setDepth: vi.fn().mockReturnThis() })) },
+            events: { once: vi.fn((event: string, handler: () => void) => { if (event === 'shutdown') shutdownHandlers.push(handler); }) },
+        };
+        const published: Array<Array<{ slot: number; count: number; leadType: string | null }>> = [];
+        const unsubscribe = subscribeControlGroupSummaries((summaries) => published.push(summaries));
+        const latest = () => published[published.length - 1];
+        const now = vi.spyOn(performance, 'now');
+        try {
+            const manager = new InputManager(scene as never);
+            const press = (key: string, event: Record<string, unknown> = {}) => keyboardHandlers.get(`keydown-${key}`)?.(event);
+
+            manager.selectedUnits = [pikes as never, archer as never];
+            press('THREE', { ctrlKey: true });
+            manager.selectedUnits = [cavalry as never];
+            press('THREE', { shiftKey: true });
+            expect(latest()).toEqual([{ slot: 3, count: 3, leadType: UnitType.PIKESMAN }]);
+
+            // Single tap selects without moving the camera; a quick second tap jumps to the centroid.
+            now.mockReturnValue(1_000);
+            press('THREE');
+            expect(manager.selectedUnits).toEqual([pikes, archer, cavalry]);
+            expect(centerOn).not.toHaveBeenCalled();
+            now.mockReturnValue(1_250);
+            press('THREE');
+            expect(centerOn).toHaveBeenCalledOnce();
+            expect(centerOn).toHaveBeenCalledWith(200, 200);
+            // A slow repeat is just another recall.
+            now.mockReturnValue(5_000);
+            press('THREE');
+            expect(centerOn).toHaveBeenCalledOnce();
+
+            // The HUD chip recalls through a window event exactly like the hotkey.
+            manager.clearSelection();
+            hudWindow.dispatchEvent(new CustomEvent(RECALL_CONTROL_GROUP_EVENT, { detail: { slot: 3 } }));
+            expect(manager.selectedUnits).toEqual([pikes, archer, cavalry]);
+
+            // A casualty leaves the group on the next frame and the HUD count follows.
+            cavalry.active = false;
+            manager.update(16);
+            expect(latest()).toEqual([{ slot: 3, count: 2, leadType: UnitType.PIKESMAN }]);
+            manager.clearSelection();
+            press('THREE');
+            expect(manager.selectedUnits).toEqual([pikes, archer]);
+
+            // Slot 2 keeps its idle-villager role until a group is bound there.
+            press('TWO');
+            expect(getIdleVillagers).toHaveBeenCalledOnce();
+            press('TWO', { ctrlKey: true });
+            manager.clearSelection();
+            press('TWO');
+            expect(getIdleVillagers).toHaveBeenCalledOnce();
+            expect(manager.selectedUnits).toEqual([pikes, archer]);
+
+            // Scene shutdown clears the HUD and detaches the window listener.
+            shutdownHandlers.forEach((handler) => handler());
+            expect(latest()).toEqual([]);
+            manager.clearSelection();
+            hudWindow.dispatchEvent(new CustomEvent(RECALL_CONTROL_GROUP_EVENT, { detail: { slot: 3 } }));
+            expect(manager.selectedUnits).toEqual([]);
+        } finally {
+            now.mockRestore();
+            unsubscribe();
+        }
     });
 });

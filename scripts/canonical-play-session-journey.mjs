@@ -533,6 +533,31 @@ try {
   await page.waitForFunction(() => (
     window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedUnits.includes(window.__canonicalPlaySessionProbe.player)
   ), undefined, { timeout: 5_000 });
+
+  // Select army through a control group: Ctrl+1 binds, the HUD chip appears, and both the
+  // hotkey and the chip recall the trained unit after the selection is cleared.
+  evidence.phase = 'control-group';
+  await page.keyboard.press('Control+Digit1');
+  const groupChip = page.locator('[data-control-group="1"]');
+  await groupChip.waitFor({ state: 'visible', timeout: 5_000 });
+  const chipText = (await groupChip.innerText()).replace(/\s+/g, ' ').trim();
+  const isOnlyPlayerSelected = () => {
+    const selected = window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedUnits;
+    return selected.length === 1 && selected[0] === window.__canonicalPlaySessionProbe.player;
+  };
+  const isSelectionEmpty = () => window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedUnits.length === 0;
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(isSelectionEmpty, undefined, { timeout: 5_000 });
+  await page.keyboard.press('Digit1');
+  await page.waitForFunction(isOnlyPlayerSelected, undefined, { timeout: 5_000 });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(isSelectionEmpty, undefined, { timeout: 5_000 });
+  await groupChip.click();
+  await page.waitForFunction(isOnlyPlayerSelected, undefined, { timeout: 5_000 });
+  evidence.controlGroup = { chipText, recalledByHotkey: true, recalledByHud: true };
+
+  evidence.phase = 'move';
+  box = await canvas.boundingBox();
   point = await cartesianScreenPoint(page, evidence.moveTarget);
   await page.mouse.click(box.x + point.x, box.y + point.y, { button: 'right' });
   await page.waitForFunction(() => {
