@@ -125,6 +125,23 @@ export class EntityFactory {
         const hpBar = this.createHealthBar(visual, def.width, -def.height * 0.8 - 35);
         visual.setData('hpBar', hpBar);
 
+        // Cycle 5 — directional ground shadow: a soft dark ellipse offset
+        // down-sun (matches terrain LIGHT_DIR), static sprite, zero per-frame cost.
+        const shadow = this.context.scene.add.ellipse(def.width * 0.18, def.height * 0.08, def.width * 0.95, def.height * 0.30, 0x000000, 0.28);
+        shadow.setName('groundShadow');
+        visual.addAt(shadow, 0);
+
+        // Cycle 5 — construction progress bar (hidden until under construction).
+        // Anchored 10px above the HP bar so it never overlaps the sprite.
+        const prog = this.context.scene.add.container(0, -def.height * 0.8 - 47);
+        const progBg = this.context.scene.add.rectangle(0, 0, def.width, 5, 0x000000, 0.6);
+        const progFill = this.context.scene.add.rectangle(-def.width / 2, 0, def.width, 5, 0xfbbf24).setOrigin(0, 0.5).setName('progFill');
+        prog.add([progBg, progFill]);
+        prog.setVisible(false);
+        prog.setName('constructionProgress');
+        visual.add(prog);
+        visual.setData('constructionProgress', prog);
+
         const iso = toIsoElev(x, y, this.context.systems.getTerrainSystem().getHeightAt(x, y));
         visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
@@ -480,8 +497,45 @@ export class EntityFactory {
             const def = entity.getData('def');
             this.context.systems.getFeedbackSystem()?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp);
         }
+        // Cycle 5 — damage states: smoke plume + darkened tint at ≤50% HP,
+        // heavy smoke at ≤25%. One emitter per state, reused, cleaned on death.
+        if (!isUnit && visual && hp > 0) {
+            const ratio = hp / maxHp;
+            const state = ratio <= 0.25 ? 'heavy' : ratio <= 0.5 ? 'light' : 'none';
+            const prev = entity.getData('_damageState') as string | undefined;
+            if (state !== prev) {
+                entity.setData('_damageState', state);
+                const existing = visual.getData('damageSmoke') as Phaser.GameObjects.Particles.ParticleEmitter | undefined;
+                if (existing) { existing.stop(); existing.destroy(); visual.setData('damageSmoke', undefined); }
+                if (state !== 'none' && this.context.scene.textures.exists('smoke')) {
+                    const smoke = this.context.scene.add.particles(0, -30, 'smoke', {
+                        speedY: { min: -30, max: -12 },
+                        speedX: { min: -6, max: 6 },
+                        scale: { start: 0.5, end: 1.2 },
+                        lifespan: { min: 1400, max: 2200 },
+                        frequency: state === 'heavy' ? 90 : 320,
+                        alpha: { start: 0.55, end: 0 },
+                        tint: state === 'heavy' ? 0x444444 : 0x777777,
+                        blendMode: 'NORMAL',
+                    });
+                    visual.add(smoke);
+                    visual.setData('damageSmoke', smoke);
+                }
+                const sprite = visual.list.find((c) => c instanceof Phaser.GameObjects.Image) as Phaser.GameObjects.Image | undefined;
+                if (sprite && typeof sprite.setTint === 'function') sprite.setTint(state === 'heavy' ? 0x9a7a5a : state === 'light' ? 0xc0a080 : 0xffffff);
+            }
+        }
         if (hp <= 0) {
             entity.setData('_dead', true);
+            // Cycle 5 critic: kill walk/attack bob tweens so death mid-walk
+            // cannot leak a frozen-offset sprite tween.
+            if (visual && this.context.scene.tweens) {
+                for (const child of visual.list as Phaser.GameObjects.GameObject[]) {
+                    if (child instanceof Phaser.GameObjects.Image) {
+                        this.context.scene.tweens.killTweensOf(child);
+                    }
+                }
+            }
             if (isUnit) {
                 const unitType = entity.getData('unitType') as string;
                 const unitName = UNIT_NAMES[unitType] ?? 'Unit';

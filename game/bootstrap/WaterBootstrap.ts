@@ -34,9 +34,20 @@ type WaterPoly = {
  * mesh/canvas are adaptively downsampled on large maps.
  */
 export class WaterBootstrap {
+  private foamSprites: Phaser.GameObjects.Image[] = [];
   constructor(private readonly scene: MainScene) {}
 
+  /** Destroy prior foam sprites + tweens so re-init never accumulates them. */
+  private disposeFoam(): void {
+    for (const f of this.foamSprites) {
+      if (this.scene.tweens) this.scene.tweens.killTweensOf(f);
+      f.destroy();
+    }
+    this.foamSprites = [];
+  }
+
   async initialize(onProgress?: (progress: WaterBootstrapProgress) => void): Promise<WaterBootstrapResult> {
+    this.disposeFoam();
     const scene = this.scene;
     const sourceDim = scene.terrainSystem.getGridDimensions();
     const grid = scene.terrainSystem.getHeightMapData();
@@ -281,8 +292,10 @@ export class WaterBootstrap {
 
     const waterWaveSprite = scene.add.tileSprite(wb.x, wb.y, wb.width, wb.height, 'waterFoam').setOrigin(0);
     waterWaveSprite.setDepth(-8999);
-    waterWaveSprite.setAlpha(0.12);
-    waterWaveSprite.setTileScale(0.35, 0.175);
+    // Cycle 5 — calmer surface grain; shoreline foam sprites carry the breakers.
+    waterWaveSprite.setAlpha(0.09);
+    waterWaveSprite.setTileScale(0.29, 0.145);
+    waterWaveSprite.setData('calmBaseAlpha', 0.09);
     scene.worldLayer.add(waterWaveSprite);
 
     if (detailedWaterAccents && waterShoreChainData.length > 0) {
@@ -308,6 +321,55 @@ export class WaterBootstrap {
       const shoreSprite = scene.add.sprite(wb.x, wb.y, '_waterShore').setOrigin(0);
       shoreSprite.setDepth(-8998);
       scene.worldLayer.add(shoreSprite);
+
+      // Cycle 5 — foam sprites: place an animated foam image every Nth shore
+      // point so breakers roll inward and fade. Individual tweens are cheap
+      // (one per sprite, staggered phase) and frozen when water animation off.
+      // Critic: waterFoam source is a JPEG (no alpha). Carve a runtime PNG
+      // with luminance alpha so foam sprites do not show dark squares.
+      if (!scene.textures.exists('waterFoamAlpha')) {
+        const src = scene.textures.get('waterFoam').getSourceImage();
+        if (src instanceof HTMLImageElement || src instanceof HTMLVideoElement || src instanceof HTMLCanvasElement) {
+          const c = document.createElement('canvas');
+          c.width = (src as HTMLImageElement).width || 64;
+          c.height = (src as HTMLImageElement).height || 64;
+          const ctx = c.getContext('2d')!;
+          ctx.drawImage(src as CanvasImageSource, 0, 0);
+          const img = ctx.getImageData(0, 0, c.width, c.height);
+          for (let i = 0; i < img.data.length; i += 4) {
+            const lum = (img.data[i] * 299 + img.data[i + 1] * 587 + img.data[i + 2] * 114) / 1000;
+            img.data[i + 3] = Math.round(lum);
+            img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+          }
+          ctx.putImageData(img, 0, 0);
+          scene.textures.addCanvas('waterFoamAlpha', c);
+        }
+      }
+      const foamKey = scene.textures.exists('waterFoamAlpha') ? 'waterFoamAlpha' : 'waterFoam';
+
+      const FOAM_STEP = 4;
+      for (const points of waterShoreChainData) {
+        for (let i = 0; i < points.length; i += FOAM_STEP) {
+          const p = points[i];
+          const foam = scene.add.image(wb.x + p.px, wb.y + p.py, foamKey).setDepth(-8997);
+          foam.setScale(0.42);
+          foam.setAlpha(0);
+          scene.worldLayer.add(foam);
+          this.foamSprites.push(foam);
+          if (scene.tweens) {
+            const phase = (i * 37) % 1000;
+            scene.tweens.addCounter({
+              from: 0, to: 1000, duration: 4200, repeat: -1, delay: phase,
+              onUpdate: (tw: Phaser.Tweens.Tween) => {
+                const k = (tw.getValue() ?? 0) / 1000;
+                foam.setAlpha(0.55 * Math.sin(k * Math.PI));
+                foam.setScale(0.42 + k * 0.5);
+                foam.setPosition(wb.x + p.px - p.nx * k * 6, wb.y + p.py - p.ny * k * 3);
+              },
+            });
+          }
+        }
+      }
     }
 
     const maskSprite = scene.add.sprite(wb.x, wb.y, '_waterDepth').setOrigin(0).setVisible(false);
