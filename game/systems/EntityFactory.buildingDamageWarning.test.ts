@@ -8,11 +8,11 @@ import { BuildingType } from '../../types';
 import type { MainScene } from '../MainScene';
 import { EntityFactory } from './EntityFactory';
 
-function makeHarness(hp: number, maxHp = 100) {
+function makeHarness(hp: number, maxHp = 100, owner = 0) {
     const data = new Map<string, unknown>([
         ['hp', hp],
         ['maxHp', maxHp],
-        ['owner', 0],
+        ['owner', owner],
         ['constructionComplete', true],
         ['def', {
             type: BuildingType.HOUSE,
@@ -22,8 +22,8 @@ function makeHarness(hp: number, maxHp = 100) {
         } as BuildingDef],
     ]);
     const entity = {
-        x: 0,
-        y: 0,
+        x: 640,
+        y: 320,
         getData: vi.fn((key: string) => data.get(key)),
         setData: vi.fn((key: string, value: unknown) => data.set(key, value)),
         destroy: vi.fn(),
@@ -38,6 +38,7 @@ function makeHarness(hp: number, maxHp = 100) {
             notifyBuildingDamaged: vi.fn(),
             notifyBuildingDestroyed: vi.fn(),
             showFloatingText: vi.fn(),
+            reportPlayerUnderAttack: vi.fn(),
         },
         enemyAI: { sendTauntOnBuildingDestroyed: vi.fn() },
         proceduralSound: { playDemolition: vi.fn() },
@@ -79,5 +80,23 @@ describe('EntityFactory building damage warning threshold', () => {
         applyDamage(10); // further damage below threshold
 
         expect(scene.feedbackSystem.notifyBuildingDamaged).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('EntityFactory hostile damage feeds located attack alerts', () => {
+    it('reports every hit on a player building with its position and name', () => {
+        const { scene, applyDamage } = makeHarness(100);
+
+        applyDamage(10);
+
+        expect(scene.feedbackSystem.reportPlayerUnderAttack).toHaveBeenCalledWith('building', 640, 320, 'House');
+    });
+
+    it('never raises a player alert for damage to enemy assets', () => {
+        const { scene, applyDamage } = makeHarness(100, 100, 1);
+
+        applyDamage(10);
+
+        expect(scene.feedbackSystem.reportPlayerUnderAttack).not.toHaveBeenCalled();
     });
 });

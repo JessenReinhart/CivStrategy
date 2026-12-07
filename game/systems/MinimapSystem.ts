@@ -403,6 +403,31 @@ export class MinimapSystem {
         this.viewportGraphics.lineTo(mBl.x, mBl.y);
         this.viewportGraphics.closePath();
         this.viewportGraphics.strokePath();
+        this.drawAttackPings(scalar);
+    }
+
+    /**
+     * Attack alerts pulse on the live overlay (not the throttled content RT) so
+     * the ping appears the same frame the alert fires.
+     */
+    private drawAttackPings(scalar: number) {
+        const feedback = this.context.systems.getFeedbackSystem?.();
+        if (!feedback?.getActiveAttackPings) return;
+        const pings = feedback.getActiveAttackPings(this.context.scene.time.now);
+        for (const ping of pings) {
+            const pos = this.worldToMini(ping.x, ping.y, scalar);
+            if (!this.isInBounds(pos)) continue;
+            // Hold near full strength, then fade out over the tail of the lifetime.
+            const fade = 1 - ping.age * ping.age;
+            // Three pulses over the ping lifetime: ring expands then resets.
+            const pulse = (ping.age * 3) % 1;
+            this.viewportGraphics.lineStyle(3, 0xef4444, fade * (1 - pulse * 0.7));
+            this.viewportGraphics.strokeCircle(pos.x, pos.y, 6 + pulse * 18);
+            this.viewportGraphics.lineStyle(1, 0xffffff, fade);
+            this.viewportGraphics.fillStyle(0xef4444, fade);
+            this.viewportGraphics.fillCircle(pos.x, pos.y, 4);
+            this.viewportGraphics.strokeCircle(pos.x, pos.y, 4);
+        }
     }
 
     public getWorldFromMinimap(miniX: number, miniY: number): { x: number, y: number } {

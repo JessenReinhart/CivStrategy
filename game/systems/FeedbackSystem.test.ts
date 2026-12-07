@@ -205,3 +205,104 @@ describe('FeedbackSystem - Elevation-aware visual feedback', () => {
         expect(text.y).toBeCloseTo(expectedIso.y - 30, 1);
     });
 });
+
+describe('FeedbackSystem - located attack alerts', () => {
+    // Camera looks at an iso window around the origin; cartesian (0, 0) is on
+    // screen, (2000, 2000) is far off screen.
+    function makeAlertHarness() {
+        const playAttackAlert = vi.fn();
+        const updateStats = vi.fn();
+        const centerOn = vi.fn();
+        const scene: any = {
+            events: { on: vi.fn(), off: vi.fn() },
+            time: { now: 0 },
+            cameras: {
+                main: {
+                    worldView: { x: -720, y: -450, width: 1440, height: 900, right: 720, bottom: 450 },
+                    centerOn,
+                },
+            },
+            proceduralSound: { playAttackAlert },
+            economySystem: { updateStats },
+        };
+        const feedback = new FeedbackSystem(scene);
+        const alertNotifications = () => feedback.getNotifications().filter((n) => n.text.includes('under attack'));
+        return { scene, feedback, playAttackAlert, updateStats, centerOn, alertNotifications };
+    }
+
+    it('raises one danger notification, horn and jump target for an off-screen raid', () => {
+        const { feedback, playAttackAlert, updateStats, centerOn, alertNotifications } = makeAlertHarness();
+
+        const alert = feedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm');
+
+        expect(alert).not.toBeNull();
+        expect(alertNotifications()).toHaveLength(1);
+        expect(alertNotifications()[0].severity).toBe('danger');
+        expect(alertNotifications()[0].text).toContain('Farm is under attack');
+        expect(playAttackAlert).toHaveBeenCalledTimes(1);
+        // Published to the HUD immediately rather than on the next economy tick.
+        expect(updateStats).toHaveBeenCalledTimes(1);
+
+        expect(feedback.jumpToLatestAttackAlert()).toBe(true);
+        const iso = toIso(2000, 2000);
+        expect(centerOn).toHaveBeenCalledWith(iso.x, iso.y);
+    });
+
+    it('stays quiet for fights the player is already watching', () => {
+        const { feedback, playAttackAlert, alertNotifications } = makeAlertHarness();
+
+        expect(feedback.reportPlayerUnderAttack('army', 0, 0, 'Pikesman')).toBeNull();
+        expect(alertNotifications()).toHaveLength(0);
+        expect(playAttackAlert).not.toHaveBeenCalled();
+        expect(feedback.jumpToLatestAttackAlert()).toBe(false);
+    });
+
+    it('alerts once per engagement, then again if the raid is still going after the cooldown', () => {
+        const { scene, feedback, alertNotifications } = makeAlertHarness();
+
+        // A sustained skirmish: many hits per second in one place.
+        for (let t = 0; t < 10_000; t += 250) {
+            scene.time.now = t;
+            feedback.reportPlayerUnderAttack('villager', 2000 + (t % 60), 2000, 'Villager');
+        }
+        expect(alertNotifications()).toHaveLength(1);
+
+        scene.time.now = 15_500;
+        expect(feedback.reportPlayerUnderAttack('villager', 2010, 2000, 'Villager')).not.toBeNull();
+        expect(feedback.getActiveAttackPings(15_500)).toHaveLength(1);
+    });
+
+    it('does not re-alert a fight the player watched and then panned away from', () => {
+        const { scene, feedback, alertNotifications } = makeAlertHarness();
+        // Player is looking at the battle.
+        scene.cameras.main.worldView = { x: -720, y: 550, width: 1440, height: 900, right: 720, bottom: 1450 };
+        expect(feedback.reportPlayerUnderAttack('army', 1000, 1000, 'Pikesman')).toBeNull();
+
+        // Player pans home; the same fight keeps hitting their troops.
+        scene.cameras.main.worldView = { x: -720, y: -450, width: 1440, height: 900, right: 720, bottom: 450 };
+        scene.time.now = 2_000;
+        expect(feedback.reportPlayerUnderAttack('army', 1020, 990, 'Pikesman')).toBeNull();
+        expect(alertNotifications()).toHaveLength(0);
+    });
+
+    it('spaces out alerts from different fronts and keeps each front pinging on the minimap', () => {
+        const { scene, feedback, alertNotifications } = makeAlertHarness();
+
+        expect(feedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm')).not.toBeNull();
+        scene.time.now = 1_000;
+        // A second front this soon is held back so notifications do not stack...
+        expect(feedback.reportPlayerUnderAttack('building', -2000, 3000, 'Mill')).toBeNull();
+        scene.time.now = 4_500;
+        // ...but surfaces once the global gap passes.
+        const second = feedback.reportPlayerUnderAttack('building', -2000, 3000, 'Mill');
+        expect(second?.label).toBe('Mill');
+        expect(alertNotifications()).toHaveLength(2);
+
+        const pings = feedback.getActiveAttackPings(4_500);
+        expect(pings.map((p) => p.label)).toEqual(['Farm', 'Mill']);
+        expect(pings[0].age).toBeGreaterThan(pings[1].age);
+        // Pings expire; the jump target is the newest alert.
+        expect(feedback.getActiveAttackPings(20_000)).toHaveLength(0);
+        expect(feedback.getLatestAttackAlert()?.label).toBe('Mill');
+    });
+});

@@ -617,6 +617,48 @@ try {
       && !scene.unitSpatialHash.query(probe.enemyX, probe.enemyY, 96).includes(probe.enemy)
       && probe.player.active;
   }, undefined, { timeout: 15_000 });
+  evidence.onScreenCombatAlerts = await page.evaluate(() => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    return scene.feedbackSystem.getNotifications().filter((n) => n.text.includes('under attack')).map((n) => n.text);
+  });
+
+  // A raid on the player's town while they look elsewhere must surface as a
+  // located alert they can jump to. Damage enters through the same
+  // takeDamage path combat uses; HUD, hotkey and camera are the real ones.
+  evidence.phase = 'offscreen-attack-alert';
+  evidence.attackAlertSetup = await page.evaluate(async () => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    const { house } = window.__canonicalPlaySessionProbe;
+    const { toIso } = await import('/game/utils/iso.ts');
+    const houseIso = toIso(house.x, house.y);
+    const camera = scene.cameras.main;
+    for (const [dx, dy] of [[1800, 0], [-1800, 0], [0, 1200], [0, -1200], [1400, 900], [-1400, -900]]) {
+      camera.centerOn(houseIso.x + dx, houseIso.y + dy);
+      camera.preRender();
+      if (!camera.worldView.contains(houseIso.x, houseIso.y)) break;
+    }
+    if (camera.worldView.contains(houseIso.x, houseIso.y)) throw new Error('Could not move the camera away from the House.');
+    const hpBefore = house.getData('hp');
+    house.takeDamage(1);
+    return { hpBefore, hpAfter: house.getData('hp'), notifications: scene.feedbackSystem.getNotifications().map((n) => n.text), houseIso, raidedFromView: { x: camera.worldView.centerX, y: camera.worldView.centerY } };
+  });
+  await page.getByText(/House is under attack/).first().waitFor({ state: 'visible', timeout: 5_000 });
+  evidence.attackAlertPing = await page.evaluate(() => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    return scene.feedbackSystem.getActiveAttackPings(scene.time.now).map((ping) => ({ kind: ping.kind, label: ping.label }));
+  });
+  if (!evidence.attackAlertPing.some((ping) => ping.label === 'House')) throw new Error(`No minimap ping for the raided House: ${JSON.stringify(evidence.attackAlertPing)}`);
+  await page.keyboard.press('Backspace');
+  await waitForCameraSync(page);
+  evidence.attackAlertJump = await page.evaluate((houseIso) => {
+    const camera = window.__civStrategyGame.scene.getScene('MainScene').cameras.main;
+    return {
+      centerX: camera.worldView.centerX,
+      centerY: camera.worldView.centerY,
+      distanceToHouse: Math.hypot(camera.worldView.centerX - houseIso.x, camera.worldView.centerY - houseIso.y),
+    };
+  }, evidence.attackAlertSetup.houseIso);
+  if (evidence.attackAlertJump.distanceToHouse > 48) throw new Error(`Backspace did not jump to the attack alert: ${JSON.stringify(evidence.attackAlertJump)}`);
 
   evidence.phase = 'save-at-2x';
   await page.getByRole('button', { name: '2×', exact: true }).click();

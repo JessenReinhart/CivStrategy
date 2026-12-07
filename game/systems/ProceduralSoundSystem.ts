@@ -716,6 +716,40 @@ export class ProceduralSoundSystem {
     }
 
     /**
+     * Attack alert — two short low horn blasts. Deliberately non-positional:
+     * the alert is about something the player cannot see, so distance
+     * attenuation would make it quietest exactly when it matters most.
+     */
+    public playAttackAlert(): void {
+        const ctx = this.ensureAudioContext();
+        if (!ctx) return;
+        if (this.playBuffer('attack-alert', undefined, undefined, 0.22)) return;
+
+        const now = ctx.currentTime;
+        const blast = (start: number, freq: number) => {
+            const osc = ctx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(freq * 0.94, now + start);
+            osc.frequency.exponentialRampToValueAtTime(freq, now + start + 0.08);
+            const lowpass = ctx.createBiquadFilter();
+            lowpass.type = 'lowpass';
+            lowpass.frequency.value = 900;
+            const g = ctx.createGain();
+            g.gain.setValueAtTime(0.001, now);
+            g.gain.setValueAtTime(0.001, now + start);
+            g.gain.exponentialRampToValueAtTime(0.18, now + start + 0.05);
+            g.gain.setValueAtTime(0.18, now + start + 0.22);
+            g.gain.exponentialRampToValueAtTime(0.001, now + start + 0.38);
+            osc.connect(lowpass);
+            lowpass.connect(g);
+            this.scheduleSource(osc, start + 0.42);
+            this.applyPan(0, g);
+        };
+        blast(0, 196);
+        blast(0.45, 147);
+    }
+
+    /**
      * Command acknowledgement — soft military tone.
      */
     public playCommandAck(worldX: number, worldY: number): void {

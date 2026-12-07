@@ -2,8 +2,9 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIsoElev } from '../utils/iso';
+import { toIso, toIsoElev } from '../utils/iso';
 import { EVENTS } from '../../constants';
+import { AttackAlertLog, attackAlertMessage, type AttackAlert, type AttackAlertKind } from './attackAlerts';
 
 export interface Notification {
     id: number;
@@ -22,6 +23,8 @@ export class FeedbackSystem {
     private static readonly MAX_NOTIFICATIONS = 50;
     private readonly notificationHandler: (data: { text: string; severity?: Notification['severity']; duration?: number }) => void;
     private destroyed = false;
+    private readonly attackAlerts = new AttackAlertLog();
+    private static readonly NO_ATTACK_PINGS: Array<AttackAlert & { age: number }> = [];
 
     // ── Object pools for ephemeral damage/spark/text/impact effects ─────
     private textPool: Phaser.GameObjects.Text[] = [];
@@ -112,7 +115,63 @@ export class FeedbackSystem {
     notifyBuildingComplete(buildingName: string): void { this.addNotification(`${buildingName} built`, 'success', 3000); }
     notifyBuildingRepaired(buildingName: string): void { this.addNotification(`${buildingName} repaired`, 'success', 3000); }
     notifyUnitKilled(unitName: string, isPlayer: boolean): void { if (isPlayer) this.addNotification(`💀 ${unitName} lost!`, 'danger', 4000); }
-    notifyBuildingDamaged(buildingName: string, hpPercent: number): void { this.addNotification(`⚠️ ${buildingName} under attack! (${Math.round(hpPercent * 100)}% HP)`, 'warning', 5000); }
+    notifyBuildingDamaged(buildingName: string, hpPercent: number): void { this.addNotification(`⚠️ ${buildingName} badly damaged (${Math.round(hpPercent * 100)}% HP)`, 'warning', 5000); }
+
+    // ── Located attack alerts ─────────────────────────────────────────────
+
+    /**
+     * Report damage to a player-owned asset at cartesian (x, y). Raises at most
+     * one located alert per engagement (see attackAlerts.ts) and never for hits
+     * the player is already looking at.
+     */
+    reportPlayerUnderAttack(kind: AttackAlertKind, x: number, y: number, label: string): AttackAlert | null {
+        const scene = this.context.scene;
+        const now = scene.time?.now ?? Date.now();
+        const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
+        if (!alert) return null;
+        this.addNotification(attackAlertMessage(alert), 'danger', 6000);
+        try {
+            this.context.systems.getProceduralSound?.()?.playAttackAlert?.();
+        } catch { /* audio is optional feedback */ }
+        // The HUD otherwise reads notifications on the 1 s economy tick; an
+        // attack alert is urgent enough to publish now (alerts are throttled).
+        this.context.systems.getEconomySystem?.()?.updateStats?.();
+        return alert;
+    }
+
+    getLatestAttackAlert(): AttackAlert | null {
+        return this.attackAlerts.latest();
+    }
+
+    /** Alerts young enough to pulse on the minimap, with their 0..1 age. */
+    getActiveAttackPings(now: number): Array<AttackAlert & { age: number }> {
+        const duration = this.attackAlerts.pingDurationMs;
+        const active = this.attackAlerts.activePings(now);
+        if (active.length === 0) return FeedbackSystem.NO_ATTACK_PINGS;
+        return active.map((alert) => ({ ...alert, age: (now - alert.raisedAt) / duration }));
+    }
+
+    /** Center the main camera on the most recent attack alert. Returns false when there is none. */
+    jumpToLatestAttackAlert(): boolean {
+        const alert = this.attackAlerts.latest();
+        const cam = this.context.scene.cameras?.main;
+        if (!alert || !cam) return false;
+        const iso = toIso(alert.x, alert.y);
+        cam.centerOn(iso.x, iso.y);
+        return true;
+    }
+
+    private isOnScreen(x: number, y: number): boolean {
+        const view = this.context.scene.cameras?.main?.worldView;
+        if (!view || view.width <= 0 || view.height <= 0) return false;
+        const iso = toIso(x, y);
+        // Hits right at the screen edge are easy to miss behind HUD chrome, so
+        // only the inner part of the view counts as "seen".
+        const marginX = view.width * 0.08;
+        const marginY = view.height * 0.1;
+        return iso.x >= view.x + marginX && iso.x <= view.right - marginX
+            && iso.y >= view.y + marginY && iso.y <= view.bottom - marginY;
+    }
 
     /** Notify the player of an AI taunt with personality context. */
     notifyAITaunt(personality: string, senderName: string, message: string): void {

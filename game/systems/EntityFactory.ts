@@ -403,6 +403,21 @@ export class EntityFactory {
         return bar;
     }
 
+    /** Every hostile hit on a player asset funnels through here, so this is the one alert source. */
+    private reportPlayerUnderAttack(entity: Phaser.GameObjects.GameObject, isUnit: boolean): void {
+        const feedback = this.context.systems.getFeedbackSystem?.();
+        if (!feedback?.reportPlayerUnderAttack) return;
+        const { x, y } = entity as unknown as { x: number; y: number };
+        if (!isUnit) {
+            const def = entity.getData('def') as { name?: string } | undefined;
+            feedback.reportPlayerUnderAttack('building', x, y, def?.name ?? 'Building');
+            return;
+        }
+        const unitType = entity.getData('unitType') as string;
+        const kind = unitType === UnitType.VILLAGER ? 'villager' : 'army';
+        feedback.reportPlayerUnderAttack(kind, x, y, UNIT_NAMES[unitType] ?? 'Unit');
+    }
+
     private handleDamage(entity: Phaser.GameObjects.GameObject, amount: number, isUnit: boolean, attackShare = 1) {
         if (entity.active === false || entity.getData('_dead')) return;
         let hp = entity.getData('hp');
@@ -455,6 +470,9 @@ export class EntityFactory {
         if (!isUnit) {
             this.context.systems.getFeedbackSystem().showDamageNumber((entity as any).x, (entity as any).y, Math.round(amount)); // eslint-disable-line @typescript-eslint/no-explicit-any
             this.context.systems.getFeedbackSystem().showHitSpark((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
+        }
+        if (entityOwner === 0 && amount > 0) {
+            this.reportPlayerUnderAttack(entity, isUnit);
         }
         // Building health warning at ≤50% HP (fires once per building)
         if (!isUnit && hp > 0 && hp / maxHp <= 0.5 && !entity.getData('_healthWarned')) {
