@@ -23,7 +23,7 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }
             <h2 className="hud-kicker text-amber-300">Controls</h2>
           </div>
           <p className="mt-1 text-xs text-stone-400">
-            Ancient Realms field manual \u2014 press <kbd className="rounded border border-white/15 px-1 font-mono">F4</kbd> or
+            Ancient Realms field manual — press <kbd className="rounded border border-white/15 px-1 font-mono">F4</kbd> or
             <kbd className="ml-1 rounded border border-white/15 px-1 font-mono">Esc</kbd> to close.
           </p>
         </div>
