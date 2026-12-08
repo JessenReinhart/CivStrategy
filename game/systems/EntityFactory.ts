@@ -224,21 +224,19 @@ export class EntityFactory {
         if (type === BuildingType.BARRACKS) {
             const waypointGfx = this.context.scene.add.graphics().setDepth(iso.y - 1);
             visual.add(waypointGfx);
-            (b as any).setWaypoint = (cx: number, cy: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+            // `silent` redraws the marker for a restored rally point without the "Waypoint Set" toast.
+            (b as any).setWaypoint = (cx: number, cy: number, silent = false) => { // eslint-disable-line @typescript-eslint/no-explicit-any
                 const isoDest = toIso(cx, cy);
                 const isoStart = toIso(b.x, b.y);
                 b.setData('waypoint', { x: cx, y: cy });
 
-                waypointGfx.clear();
-                waypointGfx.lineStyle(2, 0xffffff, 0.5);
                 // Points relative to visual container
                 const relDest = { x: isoDest.x - isoStart.x, y: isoDest.y - isoStart.y };
-                waypointGfx.moveTo(0, 0).lineTo(relDest.x, relDest.y);
-                // Draw a small flag or circle at dest
-                waypointGfx.fillStyle(0xffffff, 0.8).fillCircle(relDest.x, relDest.y, 4);
+                drawRallyMarker(waypointGfx, relDest.x, relDest.y);
 
-                // Show floating text confirmation
-                this.context.systems.getFeedbackSystem().showFloatingText(isoDest.x, isoDest.y, "Waypoint Set", "#ffffff");
+                if (!silent) {
+                    this.context.systems.getFeedbackSystem().showFloatingText(isoDest.x, isoDest.y, "Rally point set", "#ffffff");
+                }
             };
 
             // Hide waypoint if not selected? Or always show? 
@@ -714,4 +712,28 @@ export class EntityFactory {
             visual.setData('glowOverlays', null);
         }
     }
+}
+
+/**
+ * Rally marker: a dashed route from the Barracks ending in a pennant on a pole,
+ * so the destination reads as a flag rather than an anonymous dot. Coordinates
+ * are relative to the Barracks visual container.
+ */
+export function drawRallyMarker(gfx: Phaser.GameObjects.Graphics, destX: number, destY: number): void {
+    gfx.clear();
+    const length = Math.hypot(destX, destY);
+    if (length > 1) {
+        const dashLength = 8;
+        const gapLength = 6;
+        const ux = destX / length;
+        const uy = destY / length;
+        gfx.lineStyle(2, 0xffffff, 0.55);
+        for (let d = 0; d < length; d += dashLength + gapLength) {
+            const end = Math.min(d + dashLength, length);
+            gfx.lineBetween(ux * d, uy * d, ux * end, uy * end);
+        }
+    }
+    gfx.fillStyle(0x000000, 0.35).fillEllipse(destX, destY, 14, 6);
+    gfx.lineStyle(2, 0xf5f5f4, 1).lineBetween(destX, destY, destX, destY - 22);
+    gfx.fillStyle(0xef4444, 1).fillTriangle(destX, destY - 22, destX + 14, destY - 17, destX, destY - 12);
 }

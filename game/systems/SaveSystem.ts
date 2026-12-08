@@ -541,6 +541,8 @@ function respawnBuildings(scene: MainScene, save: SaveGame): void {
     const waypoint = runtimeState.waypoint;
     if (b.type === BuildingType.BARRACKS && waypoint) {
       building.setData('waypoint', { x: waypoint.x, y: waypoint.y });
+      // The flag marker is a projection of this data; rebuild it so a reloaded rally point stays visible.
+      (building as { setWaypoint?: (x: number, y: number, silent?: boolean) => void }).setWaypoint?.(waypoint.x, waypoint.y, true);
     }
     if (b.type === BuildingType.BARRACKS && b.owner === 0) {
       const queue = sanitizeTrainQueue(runtimeState.trainQueue);
