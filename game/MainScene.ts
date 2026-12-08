@@ -85,6 +85,7 @@ import type { WorldRuntimeHost } from './runtime/WorldRuntimeHost';
 import { createMainSceneProgressionBridge } from './runtime/MainSceneProgressionBridge';
 import type { ProgressionRuntimeHost } from './runtime/ProgressionRuntimeHost';
 import { WorldBootstrap } from './bootstrap/WorldBootstrap';
+import { rendererSupportsBitmapMask } from './utils/rendererSupport';
 
 export class MainScene extends Phaser.Scene {
 
@@ -1223,12 +1224,16 @@ export class MainScene extends Phaser.Scene {
       this.waterDepthSprite.setDisplaySize(softCvs.width, softCvs.height);
       this.worldLayer.add(this.waterDepthSprite);
 
-      // Sea foam texture: tileScale y*0.5 matches iso ground compress
-      this.waterWaveSprite = this.add.tileSprite(wb.x, wb.y, wb.width, wb.height, 'waterFoam').setOrigin(0);
-      this.waterWaveSprite.setDepth(-8999);
-      this.waterWaveSprite.setAlpha(0.12); // subtle surface grain
-      this.waterWaveSprite.setTileScale(0.35, 0.175);
-      this.worldLayer.add(this.waterWaveSprite);
+      // Sea foam texture: tileScale y*0.5 matches iso ground compress.
+      // Bitmap masks are WebGL-only; unmasked this TileSprite would paint its
+      // grain across the whole water bounds rectangle, land included.
+      if (rendererSupportsBitmapMask(this.game.renderer as { type?: number } | undefined)) {
+        this.waterWaveSprite = this.add.tileSprite(wb.x, wb.y, wb.width, wb.height, 'waterFoam').setOrigin(0);
+        this.waterWaveSprite.setDepth(-8999);
+        this.waterWaveSprite.setAlpha(0.12); // subtle surface grain
+        this.waterWaveSprite.setTileScale(0.35, 0.175);
+        this.worldLayer.add(this.waterWaveSprite);
+      }
 
       // Static shoreline highlight (drawn once from chains, 0ms/frame)
       if (this.waterShoreChainData.length > 0) {
@@ -1256,8 +1261,10 @@ export class MainScene extends Phaser.Scene {
         this.worldLayer.add(shoreSprite);
       }
 
-      const maskSprite = this.add.sprite(wb.x, wb.y, '_waterDepth').setOrigin(0).setVisible(false);
-      this.waterWaveSprite.setMask(maskSprite.createBitmapMask());
+      if (this.waterWaveSprite) {
+        const maskSprite = this.add.sprite(wb.x, wb.y, '_waterDepth').setOrigin(0).setVisible(false);
+        this.waterWaveSprite.setMask(maskSprite.createBitmapMask());
+      }
 
       this.pathfinder.applyWaterMask(
         (wx, wy) => this.terrainSystem.getHeightAt(wx, wy),
