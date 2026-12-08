@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { MainMenu } from './components/MainMenu';
 import { PhaserGame } from './components/PhaserGame';
 import { GameUI } from './components/GameUI';
+import { ControlsHelp } from './components/ControlsHelp';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { LoadingScreen } from './components/LoadingScreen';
@@ -448,6 +449,7 @@ const [selectedCount, setSelectedCount] = useState(0);
               />
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
               <GameTimeIndicator gameInstance={gameInstance} />
+              <ControlsHelp />
             </>
           )}
           {!isGameLoading && gameState === 'stress-test' && (
