@@ -68,7 +68,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
                             style={{ width: `${status.progress * 100}%` }}
                         >
                             {!failed && <div className="absolute inset-0 bg-white/20 blur-sm" />}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
                         </div>
                     </div>
 
