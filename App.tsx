@@ -366,6 +366,10 @@ const [selectedCount, setSelectedCount] = useState(0);
     gameInstance?.events.emit(EVENTS.REQUEST_UNIT_SPAWN, type);
   };
 
+  const handleCancelTraining = () => {
+    gameInstance?.events.emit(EVENTS.REQUEST_CANCEL_TRAINING);
+  };
+
   const handleFilterSelection = (type: UnitType) => {
     gameInstance?.events.emit(EVENTS.FILTER_SELECTION, type);
   };
@@ -425,6 +429,7 @@ const [selectedCount, setSelectedCount] = useState(0);
                 stats={stats}
                 onBuild={handleBuild}
                 onSpawnUnit={handleSpawnUnit}
+                onCancelTraining={handleCancelTraining}
                 onToggleDemolish={handleToggleDemolish}
                 onRegrowForest={handleRegrowForest}
                 onQuit={handleQuit}

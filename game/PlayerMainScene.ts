@@ -54,7 +54,8 @@ export class PlayerMainScene extends MainScene {
 
   override handleUnitSpawnRequest(type: UnitType): void {
     handlePlayerTrainingRequest({
-      population: this.population,
+      // Queued units already own a population slot.
+      population: this.population + this.getQueuedTrainingPopulation(),
       maxPopulation: this.maxPopulation,
       onPopulationCap: () => {
         this.feedbackSystem.showFloatingText(

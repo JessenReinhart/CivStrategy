@@ -252,6 +252,7 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
   }
 
   scene.registerGameEvent('request-unit-spawn', scene.handleUnitSpawnRequest, scene);
+  scene.registerGameEvent('request-cancel-training', scene.handleCancelTraining, scene);
   // Bridge the React build buttons (BUILD_MODE_TOGGLED on game events) to the
   // BuildingManager's `request-build` listener, which owns preview state.
   scene.registerGameEvent(EVENTS.BUILD_MODE_TOGGLED, (type: BuildingType) => {

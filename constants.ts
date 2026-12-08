@@ -387,6 +387,7 @@ export const EVENTS = {
   SET_TILT_SHIFT_ENABLED: 'set-tilt-shift-enabled',
   SET_TILT_SHIFT_BLUR: 'set-tilt-shift-blur',
   REQUEST_UNIT_SPAWN: 'request-unit-spawn',
+  REQUEST_CANCEL_TRAINING: 'request-cancel-training',
   RELEASE_GARRISON: 'release-garrison',
   SAVE_GAME: 'save-game',
   LOAD_GAME: 'load-game',

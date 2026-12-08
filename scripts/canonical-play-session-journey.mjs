@@ -475,11 +475,43 @@ try {
     };
   });
   await page.getByRole('button', { name: /Pikesman/i }).click();
+  // Training is a timed queue: the click charges resources and reserves a
+  // population slot, but no unit exists until the train time elapses.
+  await page.waitForSelector('[data-testid="training-progress"]', { timeout: 5_000 });
+  evidence.queuedTraining = await page.evaluate((before) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    const queue = window.__canonicalPlaySessionProbe.barracks.getData('trainQueue') ?? [];
+    return {
+      queueLength: queue.length,
+      queuedType: queue[0]?.type,
+      population: scene.population,
+      reserved: scene.getQueuedTrainingPopulation(),
+      military: scene.units.getChildren().filter((u) => u.getData('owner') === 0).length,
+      beforeMilitary: before.military,
+    };
+  }, evidence.beforeTraining);
+  if (evidence.queuedTraining.queueLength !== 1 || evidence.queuedTraining.queuedType !== 'Pikesman'
+    || evidence.queuedTraining.reserved !== 1 || evidence.queuedTraining.military !== evidence.queuedTraining.beforeMilitary
+    || evidence.queuedTraining.population !== evidence.beforeTraining.population) {
+    throw new Error(`Pikesman was not queued as a timed job: ${JSON.stringify(evidence.queuedTraining)}`);
+  }
+  await page.evaluate(() => { window.__civStrategyGame.scene.getScene('MainScene').gameSpeed = 4; });
+  // Prove the job ticks on the simulation clock, then fast-forward the rest:
+  // the sandbox renders ~2 FPS, so waiting out the full train time in real
+  // time would measure the environment rather than the game (see #378).
+  await page.waitForFunction(() => {
+    const job = window.__canonicalPlaySessionProbe.barracks.getData('trainQueue')?.[0];
+    return Boolean(job) && job.remainingMs < 8_000;
+  }, undefined, { timeout: 30_000 });
+  await page.evaluate(() => {
+    const job = window.__canonicalPlaySessionProbe.barracks.getData('trainQueue')?.[0];
+    if (job) job.remainingMs = Math.min(job.remainingMs, 50);
+  });
   await page.waitForFunction((before) => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
     return scene.population === before.population + 1
       && scene.units.getChildren().filter((u) => u.getData('owner') === 0).length === before.military + 1;
-  }, evidence.beforeTraining, { timeout: 5_000 });
+  }, evidence.beforeTraining, { timeout: 60_000 });
   evidence.afterTraining = await page.evaluate((gameSpeed) => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
     const player = scene.units.getChildren().filter((u) => u.getData('owner') === 0).at(-1);

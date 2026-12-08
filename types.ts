@@ -136,6 +136,15 @@ export interface SelectedBuildingInfo {
   hp: number;
   maxHp: number;
   isRepairing: boolean;
+  /** Barracks production: queued counts per unit type, head progress 0–1, and whether the head waits for housing. */
+  training?: {
+    queued: Partial<Record<UnitType, number>>;
+    total: number;
+    limit: number;
+    headType: UnitType | null;
+    headProgress: number;
+    blocked: boolean;
+  };
 }
 
 export interface GameStats {
@@ -171,6 +180,8 @@ export interface GameStats {
   aiTaunt?: { senderName: string; message: string; personality: string } | null;
   mapSeed?: number;
   workforce?: WorkforceStats;
+  /** Population slots reserved by units still in Barracks queues. */
+  queuedPopulation?: number;
 }
 
 /**

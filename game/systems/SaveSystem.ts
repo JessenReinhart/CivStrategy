@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { MainScene } from '../MainScene';
 import { toIso } from '../utils/iso';
+import { sanitizeTrainQueue, type TrainJob } from './TrainingQueue';
 import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
   SaveGame, SerializedUnit, SerializedBuilding, SerializedAIState,
@@ -22,6 +23,8 @@ type SerializedBuildingRuntimeState = SerializedBuildingWithWaypoint & {
   workforceTarget?: number;
   /** Player building had an active manual repair when saved. */
   repairing?: boolean;
+  /** Barracks production queue; remainingMs is game-time so it survives reload. */
+  trainQueue?: TrainJob[];
 };
 
 type VillagerCarryType = 'wood' | 'food' | 'gold';
@@ -229,6 +232,10 @@ function serializeBuildings(scene: MainScene): SerializedBuilding[] {
       constructionComplete: isUnfinishedPlayerHouse ? false : undefined,
       constructionRemainingMs,
       repairing: b.getData('repairing') === true ? true : undefined,
+      trainQueue: def.type === BuildingType.BARRACKS && (b.getData('owner') ?? 0) === 0
+        && Array.isArray(b.getData('trainQueue')) && b.getData('trainQueue').length > 0
+        ? (b.getData('trainQueue') as TrainJob[]).map((job) => ({ type: job.type, remainingMs: job.remainingMs }))
+        : undefined,
     } as SerializedBuildingRuntimeState);
   }
   return buildings;
@@ -534,6 +541,10 @@ function respawnBuildings(scene: MainScene, save: SaveGame): void {
     const waypoint = runtimeState.waypoint;
     if (b.type === BuildingType.BARRACKS && waypoint) {
       building.setData('waypoint', { x: waypoint.x, y: waypoint.y });
+    }
+    if (b.type === BuildingType.BARRACKS && b.owner === 0) {
+      const queue = sanitizeTrainQueue(runtimeState.trainQueue);
+      if (queue.length > 0) building.setData('trainQueue', queue);
     }
     if (b.type === BuildingType.HOUSE && b.owner === 0 && runtimeState.constructionComplete === false) {
       scene.buildingManager.beginPlayerHouseConstruction(building, runtimeState.constructionRemainingMs);
