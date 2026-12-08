@@ -3,6 +3,7 @@ import { MainMenu } from './components/MainMenu';
 import { PhaserGame } from './components/PhaserGame';
 import { GameUI } from './components/GameUI';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
+import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
@@ -448,6 +449,7 @@ const [selectedCount, setSelectedCount] = useState(0);
               />
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
               <GameTimeIndicator gameInstance={gameInstance} />
+              <AudioSettings gameInstance={gameInstance} />
             </>
           )}
           {!isGameLoading && gameState === 'stress-test' && (
