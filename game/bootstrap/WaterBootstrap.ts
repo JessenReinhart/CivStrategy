@@ -18,6 +18,8 @@ export interface WaterBootstrapProgress {
 export interface WaterBootstrapResult {
   waterDepthSprite: Phaser.GameObjects.Sprite | null;
   waterWaveSprite: Phaser.GameObjects.TileSprite | null;
+  /** Masked shoreline foam field; hidden by the Low graphics profile. */
+  waterFoamLayer: Phaser.GameObjects.Container | null;
   waterMaskBounds: Phaser.Geom.Rectangle | null;
   waterShoreChainData: { px: number; py: number; nx: number; ny: number; ph1: number; ph2: number }[][];
 }
@@ -293,6 +295,7 @@ export class WaterBootstrap {
       return {
         waterDepthSprite: null,
         waterWaveSprite: null,
+        waterFoamLayer: null,
         waterMaskBounds: null,
         waterShoreChainData: [],
       };
@@ -553,6 +556,7 @@ export class WaterBootstrap {
     return {
       waterDepthSprite,
       waterWaveSprite,
+      waterFoamLayer: this.foamLayer,
       waterMaskBounds,
       waterShoreChainData,
     };

@@ -35,6 +35,7 @@ interface SceneInternals {
   progressionHost: ProgressionRuntimeHost | null;
   waterDepthSprite: Phaser.GameObjects.Sprite | null;
   waterWaveSprite: Phaser.GameObjects.TileSprite | null;
+  waterFoamLayer: Phaser.GameObjects.Container | null;
   waterMaskBounds: Phaser.Geom.Rectangle | null;
   waterAnimFrame: number;
   waterShoreChainData: { px: number; py: number; nx: number; ny: number; ph1: number; ph2: number }[][];
@@ -156,6 +157,7 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
     });
     internal.waterDepthSprite = water.waterDepthSprite;
     internal.waterWaveSprite = water.waterWaveSprite;
+    internal.waterFoamLayer = water.waterFoamLayer;
     internal.waterMaskBounds = water.waterMaskBounds;
     internal.waterShoreChainData = water.waterShoreChainData;
     internal.waterAnimFrame = 0;
