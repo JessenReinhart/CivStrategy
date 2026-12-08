@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Crown } from 'lucide-react';
 import { GameLoadProgressDetail } from '../utils/gameLoading';
+import { LOADING_TIP_INTERVAL_MS, pickLoadingTip } from './loadingTips';
 
 interface LoadingScreenProps {
     status: GameLoadProgressDetail;
@@ -11,10 +12,20 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
     const hasWorkCounter = status.total !== undefined && status.processed !== undefined && status.total > 0;
     const failed = status.failed === true;
 
+    // First-run guidance: rotate one command tip per interval while the world generates.
+    // Suspended on failure so the recovery panel is the only thing competing for attention.
+    const [tipIndex, setTipIndex] = useState(0);
+    useEffect(() => {
+        if (failed) return;
+        const timer = window.setInterval(() => setTipIndex((index) => index + 1), LOADING_TIP_INTERVAL_MS);
+        return () => window.clearInterval(timer);
+    }, [failed]);
+    const tip = pickLoadingTip(tipIndex);
+
     return (
         <div className="absolute inset-0 bg-stone-900 flex flex-col items-center justify-center z-[100] transition-opacity duration-500">
             <div className="relative flex flex-col items-center gap-8 w-full max-w-md px-6">
-                
+
                 {/* Visual Icon */}
                 <div className="relative group">
                     <div className={`absolute inset-0 blur-2xl rounded-full scale-150 ${failed ? 'bg-red-500/15' : 'bg-amber-500/20 animate-pulse'}`} />
@@ -52,14 +63,34 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
                         aria-live="polite"
                         className="h-2 w-full bg-stone-800 rounded-full overflow-hidden border border-white/5 shadow-inner"
                     >
-                        <div 
+                        <div
                             className={`h-full transition-all duration-150 ease-out relative ${failed ? 'bg-red-500/70' : 'bg-gradient-to-r from-amber-600 via-amber-400 to-amber-600'}`}
                             style={{ width: `${status.progress * 100}%` }}
                         >
                             {!failed && <div className="absolute inset-0 bg-white/20 blur-sm" />}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent" />}
                         </div>
                     </div>
+
+                    {!failed && (
+                        <div data-testid="loading-tip" data-tip={tip.id} className="rounded-lg border border-white/5 bg-black/20 px-3 py-2.5">
+                            <p className="text-[10px] text-stone-500 font-bold tracking-widest uppercase">Commander&apos;s note</p>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+                                <p className="text-sm font-bold text-stone-100">{tip.title}</p>
+                                <div className="flex items-center gap-1">
+                                    {tip.keys.map((key) => (
+                                        <kbd
+                                            key={key}
+                                            className="rounded border border-stone-600/70 bg-stone-900/80 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-amber-200/90"
+                                        >
+                                            {key}
+                                        </kbd>
+                                    ))}
+                                </div>
+                            </div>
+                            <p className="mt-1 text-xs leading-relaxed text-stone-400">{tip.body}</p>
+                        </div>
+                    )}
 
                     {failed ? (
                         <div role="alert" className="rounded-lg border border-red-500/20 bg-red-950/20 px-4 py-4 space-y-4">
