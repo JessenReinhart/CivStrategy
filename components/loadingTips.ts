@@ -1,0 +1,63 @@
+/**
+ * First-run guidance shown while the realm is generating.
+ *
+ * Every key listed here mirrors a binding that `InputManager.setupInputs` actually registers —
+ * if a binding is removed or re-keyed there, the matching tip must change in the same commit.
+ * The load screen is the only place a brand-new player is guaranteed to look, so the text stays
+ * one command per tip: what to press, and what it does to the world.
+ */
+export interface LoadingTip {
+  id: string;
+  /** Keycaps rendered as <kbd> chips, in press order. */
+  keys: string[];
+  title: string;
+  body: string;
+}
+
+export const LOADING_TIP_INTERVAL_MS = 4_000;
+
+export const LOADING_TIPS: readonly LoadingTip[] = [
+  {
+    id: 'gather',
+    keys: ['Right-click'],
+    title: 'Gather and fight',
+    body: 'Right-click a tree, a berry bush, a building or an enemy to order your selection to work or attack it.',
+  },
+  {
+    id: 'attack-move',
+    keys: ['A', 'Left-click'],
+    title: 'Attack-move',
+    body: 'Press A, then left-click a point: units march there and engage anything they meet on the way.',
+  },
+  {
+    id: 'control-groups',
+    keys: ['Ctrl', '1'],
+    title: 'Control groups',
+    body: 'Ctrl+1 stores the selection as group 1. Tap 1 to recall it, tap 1 twice to jump the camera to it.',
+  },
+  {
+    id: 'workforce',
+    keys: ['W'],
+    title: 'Workforce',
+    body: 'W opens worker management: open or close slots in a workplace and workers fill them automatically.',
+  },
+  {
+    id: 'pause',
+    keys: ['Space'],
+    title: 'Pause and speed',
+    body: 'Space pauses the simulation. The top bar sets 0.5x to 3x, so you can look around while nothing moves.',
+  },
+  {
+    id: 'alerts',
+    keys: ['Backspace'],
+    title: 'Under attack',
+    body: 'Backspace jumps the camera to the last under-attack alert, so a raid never goes unnoticed.',
+  },
+];
+
+/** Wraps an ever-growing rotation index (including negatives) onto the tip table. */
+export function pickLoadingTip(index: number): LoadingTip {
+  const count = LOADING_TIPS.length;
+  const normalized = ((Math.trunc(index) % count) + count) % count;
+  return LOADING_TIPS[normalized];
+}
