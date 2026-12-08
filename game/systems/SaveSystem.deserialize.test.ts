@@ -415,7 +415,8 @@ describe('SaveSystem load continuity', () => {
     expect(savedBarracks.waypoint).toEqual(waypoint);
 
     const setData = vi.fn();
-    const restoredBarracks = { setData };
+    const setWaypoint = vi.fn();
+    const restoredBarracks = { setData, setWaypoint };
     const loadScene = createScene({
       entityFactory: {
         spawnBuilding: vi.fn(() => restoredBarracks),
@@ -426,6 +427,8 @@ describe('SaveSystem load continuity', () => {
     deserializeGame(loadScene, save);
 
     expect(setData).toHaveBeenCalledWith('waypoint', waypoint);
+    // The rally flag is a projection of the saved data: it must be redrawn silently after reload.
+    expect(setWaypoint).toHaveBeenCalledWith(waypoint.x, waypoint.y, true);
   });
 
   describe('building damage and repair', () => {
