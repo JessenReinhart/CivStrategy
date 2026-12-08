@@ -1,12 +1,18 @@
+import { currentAudioSettings, subscribeAudioSettings, uiMasterGain } from '../systems/audioSettings';
+
 /**
  * UI Audio — Standalone lazy Web Audio helper for menu click sounds.
  * Initializes AudioContext synchronously on first call (must be from a user gesture).
  * Reuses the same subtle 'ui-click' procedural tone as ProceduralSoundSystem.
+ *
+ * Clicks fire outside the Phaser scene (main menu, HUD), so this context keeps
+ * its own master gain and follows the device audio setting from audioSettings.
  */
 
 let audioContext: AudioContext | null = null;
 let masterGain: GainNode | null = null;
 let initialized = false;
+let unsubscribeAudioSettings: (() => void) | null = null;
 
 function ensureAudioContext(): AudioContext | null {
     if (initialized) return audioContext;
@@ -17,9 +23,14 @@ function ensureAudioContext(): AudioContext | null {
         if (!AudioCtx) return null;
         audioContext = new AudioCtx();
         masterGain = audioContext.createGain();
-        masterGain.gain.value = 0.6;
+        masterGain.gain.value = uiMasterGain(currentAudioSettings());
         masterGain.connect(audioContext.destination);
         initialized = true;
+        if (!unsubscribeAudioSettings) {
+            unsubscribeAudioSettings = subscribeAudioSettings((settings) => {
+                if (masterGain) masterGain.gain.value = uiMasterGain(settings);
+            });
+        }
     } catch (e) {
         console.warn('[uiAudio] AudioContext not available:', e);
         return null;
@@ -117,6 +128,8 @@ function applyPan(pan: number, gainNode: GainNode): void {
 export function uiClick(): void {
     const ctx = ensureAudioContext();
     if (!ctx || !masterGain) return;
+    // A muted master leaves nothing to play: skip building the nodes.
+    if (masterGain.gain.value === 0) return;
 
     const volume = 0.08;
 
