@@ -5,6 +5,12 @@ import { BuildingDef, UnitType, VillagerData } from '../../types';
 import { MainScene } from '../MainScene';
 import { toCartesian } from '../utils/iso';
 import { getVillagerCarryCommandPolicy } from './villagerCommandPolicy';
+import {
+  IDLE_COUNT_PUBLISH_INTERVAL_MS,
+  SELECT_IDLE_VILLAGER_EVENT,
+  pickNextIdleVillager,
+  publishIdleVillagerCount,
+} from './idleVillagers';
 
 const VILLAGER_PICK_RADIUS = 22;
 const VILLAGER_DIRECT_PICK_RADIUS = 8;
@@ -249,9 +255,27 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     scene.proceduralSound.playCommandAck(world.x, world.y);
   };
 
-  const handleIdleVillagerHotkey = () => {
-    const idleVillager = scene.villagerSystem.getIdleVillagers(0)[0] ?? null;
+  let lastIdleSelectedId: string | null = null;
+  const selectNextIdleVillager = () => {
+    const idleVillager = pickNextIdleVillager(scene.villagerSystem.getIdleVillagers(0), lastIdleSelectedId);
+    lastIdleSelectedId = idleVillager?.id ?? null;
     selectWorkforceVillager(idleVillager);
+    const visual = idleVillager?.visual;
+    if (visual?.active) scene.cameras.main.centerOn(visual.x, visual.y);
+  };
+
+  // Slot 2 is a control group once the player binds one; the idle finder only owns the bare key.
+  const handleIdleVillagerHotkey = () => {
+    if (scene.inputManager.hasControlGroup?.(2)) return;
+    selectNextIdleVillager();
+  };
+
+  let idleCountElapsed = IDLE_COUNT_PUBLISH_INTERVAL_MS;
+  const publishIdleCount = (_time?: number, delta = 0) => {
+    idleCountElapsed += delta;
+    if (idleCountElapsed < IDLE_COUNT_PUBLISH_INTERVAL_MS) return;
+    idleCountElapsed = 0;
+    publishIdleVillagerCount(scene.villagerSystem.getIdleVillagers(0).length);
   };
 
   const keyboard = scene.input.keyboard;
@@ -262,6 +286,8 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
   scene.game.events.on('clear-selection', clearWorkforceAndEmit);
   keyboard?.on('keydown-ESC', clearWorkforceAndEmit);
   keyboard?.on('keydown-TWO', handleIdleVillagerHotkey);
+  window.addEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
+  scene.events.on?.(Phaser.Scenes.Events.UPDATE, publishIdleCount);
   // Load replaces live villager objects. Capture the player event before React
   // forwards it to Phaser so workforce ownership is released before replacement.
   window.addEventListener('load-game', clearWorkforceAndEmit, { capture: true });
@@ -277,6 +303,9 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     scene.game.events.off('clear-selection', clearWorkforceAndEmit);
     keyboard?.off('keydown-ESC', clearWorkforceAndEmit);
     keyboard?.off('keydown-TWO', handleIdleVillagerHotkey);
+    window.removeEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
+    scene.events.off?.(Phaser.Scenes.Events.UPDATE, publishIdleCount);
+    publishIdleVillagerCount(0);
     window.removeEventListener('load-game', clearWorkforceAndEmit, { capture: true });
   });
 }

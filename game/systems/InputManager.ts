@@ -173,11 +173,8 @@ export class InputManager {
 
         // 2 â€” Select all idle villagers
         const selectIdleVillagers = () => {
+            // Selection and camera focus belong to VillagerWorkforceInput; this only reports the count.
             const idle = this.context.systems.getVillagerSystem().getIdleVillagers(0);
-            if (idle.length > 0 && idle[0].visual) {
-                const v = idle[0].visual;
-                this.context.scene.cameras.main.centerOn(v.x, v.y);
-            }
             this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
                 message: `${idle.length} idle villager${idle.length !== 1 ? 's' : ''}`,
                 type: idle.length > 0 ? 'info' : 'warning',
@@ -715,6 +712,10 @@ export class InputManager {
         if (this.selectedUnits.length === 0) return;
         this.controlGroups.add(slot, this.selectedUnits as unknown as GameUnit[]);
         this.publishControlGroups();
+    }
+
+    public hasControlGroup(slot: number): boolean {
+        return this.controlGroups.has(slot);
     }
 
     private publishControlGroups(): void {
