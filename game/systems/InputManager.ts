@@ -5,6 +5,13 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { EVENTS, UNIT_ABILITIES } from '../../constants';
 import { UnitType, BuildingType, GameUnit } from '../../types';
+import {
+    ARMY_COUNT_PUBLISH_INTERVAL_MS,
+    SELECT_ARMY_EVENT,
+    isMilitaryUnitType,
+    isWholeArmySelected,
+    publishArmyCount,
+} from './armySelection';
 import { addAbilityWindowListener } from '../../utils/abilityWindowListener';
 import { toCartesian, toIso, toIsoElev } from '../utils/iso';
 import {
@@ -20,6 +27,12 @@ function isTextEntryTarget(target: EventTarget | null | undefined): boolean {
     return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 }
 
+type ArmyMember = Phaser.GameObjects.GameObject & {
+    unitType: UnitType;
+    visual?: { x: number; y: number };
+    setSelected(selected: boolean): void;
+};
+
 export class InputManager {
     private _context?: GameContext<MainScene>;
     private get context(): GameContext<MainScene> {
@@ -34,6 +47,7 @@ export class InputManager {
         this._context = ctx;
     }
     public selectedUnits: Phaser.GameObjects.GameObject[] = [];
+    private armyCountElapsed = 0;
     public selectedBuilding: Phaser.GameObjects.GameObject | null = null;
 
     private lastGameSpeed = 0.5;
@@ -152,16 +166,14 @@ export class InputManager {
             this.context.systems.getFeedbackSystem?.()?.jumpToLatestAttackAlert();
         });
 
-        // F1 â€” Select all player military units in viewport
-        kb.on('keydown-F1', () => {
+        // F1 — Select all player military units in viewport
+        kb.on('keydown-F1', (event?: KeyboardEvent) => {
+            event?.preventDefault?.();
             const cam = this.context.scene.cameras.main;
             const rect = new Phaser.Geom.Rectangle(cam.scrollX, cam.scrollY, cam.width / cam.zoom, cam.height / cam.zoom);
             this.clearSelection();
             this.deselectBuilding();
-            const combatTypes = [UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.LEGION, UnitType.SLINGER, UnitType.AXEMAN, UnitType.HOPLITE, UnitType.CHARIOT];
-            this.context.entities.getUnits().getChildren().forEach((u: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-                if (u.getData('owner') !== 0) return;
-                if (!combatTypes.includes(u.unitType)) return;
+            this.getPlayerArmy().forEach((u) => {
                 const visual = u.visual;
                 if (visual && rect.contains(visual.x, visual.y)) {
                     u.setSelected(true);
@@ -169,6 +181,39 @@ export class InputManager {
                 }
             });
             this.emitSelectionChanged();
+        });
+
+        // F2 / HUD Army button — select the whole army; pressing again jumps the camera to it.
+        const selectWholeArmy = () => {
+            const army = this.getPlayerArmy();
+            if (army.length === 0) {
+                this.context.scene.game.events.emit(EVENTS.NOTIFICATION, { message: 'No army to select', type: 'warning' });
+                return;
+            }
+            const alreadySelected = isWholeArmySelected(this.selectedUnits, army) && this.selectedUnits.length === army.length;
+            if (!alreadySelected) {
+                this.clearSelection();
+                this.deselectBuilding();
+                army.forEach((u) => {
+                    u.setSelected(true);
+                    this.selectedUnits.push(u);
+                });
+                this.emitSelectionChanged();
+                this.context.systems.getProceduralSound().playUIClick();
+                return;
+            }
+            const focus = controlGroupFocusPoint(army);
+            if (focus) this.context.scene.cameras.main.centerOn(focus.x, focus.y);
+        };
+        kb.on('keydown-F2', (event?: KeyboardEvent) => {
+            if (isTextEntryTarget(event?.target)) return;
+            event?.preventDefault?.();
+            selectWholeArmy();
+        });
+        window.addEventListener(SELECT_ARMY_EVENT, selectWholeArmy);
+        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+            window.removeEventListener(SELECT_ARMY_EVENT, selectWholeArmy);
+            publishArmyCount(0);
         });
 
         // 2 â€” Select all idle villagers
@@ -251,7 +296,19 @@ export class InputManager {
         this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, removeAbilityListener);
     }
 
+    /** Player-owned combat units across the whole map (never villagers or animals). */
+    private getPlayerArmy(): ArmyMember[] {
+        return (this.context.entities.getUnits().getChildren() as unknown as ArmyMember[]).filter((u) =>
+            u.active !== false && u.getData('owner') === 0 && isMilitaryUnitType(u.unitType),
+        );
+    }
+
     public update(delta: number) {
+        this.armyCountElapsed += delta;
+        if (this.armyCountElapsed >= ARMY_COUNT_PUBLISH_INTERVAL_MS) {
+            this.armyCountElapsed = 0;
+            publishArmyCount(this.getPlayerArmy().length);
+        }
         this.pruneInactiveSelectedUnits();
         // Optional chaining: lightweight test doubles build the manager via Object.create.
         if (this.controlGroups?.pruneInactive()) this.publishControlGroups();
