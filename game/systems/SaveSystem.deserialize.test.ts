@@ -470,6 +470,26 @@ describe('SaveSystem load continuity', () => {
       return { restored, scene };
     }
 
+    it('keeps a Barracks training queue and its progress across save and reload', () => {
+      const barracksDef = { type: BuildingType.BARRACKS, name: 'Barracks', cost: { wood: 150, food: 0, gold: 50 }, maxHp: 400 };
+      const queue = [
+        { type: 'Pikesman', remainingMs: 3_500 },
+        { type: 'Archer', remainingMs: 8_000 },
+      ];
+      const source = makeLiveBuilding({ def: barracksDef, owner: 0, hp: 400, maxHp: 400, trainQueue: queue });
+      const save = serializeGame(saveSceneWith(source, 10_000));
+
+      const restored = makeLiveBuilding({ def: barracksDef, owner: 0 });
+      const live: unknown[] = [];
+      const scene = createScene({
+        entityFactory: { spawnBuilding: vi.fn(() => { live.push(restored); return restored; }), spawnUnit: vi.fn() },
+        buildings: { getChildren: () => live, remove: vi.fn() },
+        feedbackSystem: { notifyBuildingRepaired: vi.fn() },
+      });
+      deserializeGame(scene, save);
+      expect(restored.getData('trainQueue')).toEqual(queue);
+    });
+
     it('resumes an active repair on the loaded simulation clock without crediting time spent outside the game', () => {
       const source = makeLiveBuilding({
         def: houseDef, owner: 0, hp: 50, maxHp: 200, workers: 0,

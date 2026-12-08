@@ -1,0 +1,105 @@
+import { UnitType } from '../../types';
+
+/**
+ * Barracks production queue rules. Pure data + functions so the pacing,
+ * refund and housing invariants are testable without Phaser. The scene owns
+ * the per-building storage (`trainQueue` data key) and spawning.
+ */
+
+export interface TrainJob {
+  type: UnitType;
+  /** Game-time ms left; follows pause and game speed because it is fed sim dt. */
+  remainingMs: number;
+}
+
+export const TRAIN_QUEUE_LIMIT = 5;
+
+export const UNIT_TRAIN_COST: Record<UnitType, { food: number; gold: number }> = {
+  [UnitType.PIKESMAN]: { food: 100, gold: 50 },
+  [UnitType.ARCHER]: { food: 80, gold: 40 },
+  [UnitType.CAVALRY]: { food: 150, gold: 100 },
+  [UnitType.VILLAGER]: { food: 0, gold: 0 },
+  [UnitType.LEGION]: { food: 500, gold: 300 },
+  [UnitType.ANIMAL]: { food: 0, gold: 0 },
+  [UnitType.SLINGER]: { food: 40, gold: 20 },
+  [UnitType.AXEMAN]: { food: 120, gold: 60 },
+  [UnitType.HOPLITE]: { food: 200, gold: 150 },
+  [UnitType.CHARIOT]: { food: 250, gold: 200 },
+  [UnitType.RAM]: { food: 100, gold: 80 },
+};
+
+/** Cheap skirmishers are fast; heavy and mounted units cost real time. */
+export const UNIT_TRAIN_TIME_MS: Record<UnitType, number> = {
+  [UnitType.SLINGER]: 6_000,
+  [UnitType.PIKESMAN]: 8_000,
+  [UnitType.ARCHER]: 8_000,
+  [UnitType.AXEMAN]: 9_000,
+  [UnitType.CAVALRY]: 12_000,
+  [UnitType.HOPLITE]: 12_000,
+  [UnitType.CHARIOT]: 15_000,
+  [UnitType.RAM]: 16_000,
+  [UnitType.LEGION]: 20_000,
+  [UnitType.VILLAGER]: 0,
+  [UnitType.ANIMAL]: 0,
+};
+
+export function enqueueTrain(queue: TrainJob[], type: UnitType): boolean {
+  if (queue.length >= TRAIN_QUEUE_LIMIT) return false;
+  queue.push({ type, remainingMs: UNIT_TRAIN_TIME_MS[type] });
+  return true;
+}
+
+/** Removes the newest job (never the one already progressing unless it is alone). */
+export function cancelLastTrain(queue: TrainJob[]): TrainJob | undefined {
+  return queue.pop();
+}
+
+/**
+ * Advances only the head job (FIFO). A finished job stays at 0 until
+ * `trySpawn` accepts it, so lost housing stalls production instead of
+ * overflowing the population cap. Returns how many units were produced.
+ */
+export function advanceTrainQueue(
+  queue: TrainJob[],
+  dtMs: number,
+  trySpawn: (type: UnitType) => boolean,
+): number {
+  let budget = Math.max(0, dtMs);
+  let produced = 0;
+  while (queue.length > 0) {
+    const head = queue[0];
+    const spent = Math.min(budget, head.remainingMs);
+    head.remainingMs -= spent;
+    budget -= spent;
+    if (head.remainingMs > 0) break;
+    if (!trySpawn(head.type)) break;
+    queue.shift();
+    produced++;
+  }
+  return produced;
+}
+
+export function isTrainBlocked(queue: readonly TrainJob[]): boolean {
+  return queue.length > 0 && queue[0].remainingMs <= 0;
+}
+
+export function countQueuedByType(queue: readonly TrainJob[]): Partial<Record<UnitType, number>> {
+  const counts: Partial<Record<UnitType, number>> = {};
+  for (const job of queue) counts[job.type] = (counts[job.type] ?? 0) + 1;
+  return counts;
+}
+
+/** Save data is untrusted: drop unknown types, clamp time into the valid range. */
+export function sanitizeTrainQueue(raw: unknown): TrainJob[] {
+  if (!Array.isArray(raw)) return [];
+  const jobs: TrainJob[] = [];
+  for (const entry of raw) {
+    if (jobs.length >= TRAIN_QUEUE_LIMIT) break;
+    const type = (entry as TrainJob | null)?.type;
+    const remaining = (entry as TrainJob | null)?.remainingMs;
+    if (!type || !(type in UNIT_TRAIN_TIME_MS) || UNIT_TRAIN_TIME_MS[type] <= 0) continue;
+    if (typeof remaining !== 'number' || !Number.isFinite(remaining)) continue;
+    jobs.push({ type, remainingMs: Math.min(UNIT_TRAIN_TIME_MS[type], Math.max(0, remaining)) });
+  }
+  return jobs;
+}

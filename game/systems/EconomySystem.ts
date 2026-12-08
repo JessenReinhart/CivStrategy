@@ -95,11 +95,12 @@ function adaptTestContext(ctx: GameContext<MainScene>): GameContext<MainScene> {
     };
 }
 
+import { countQueuedByType, isTrainBlocked, TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob } from './TrainingQueue';
 import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats } from '../../types';
+import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, SelectedBuildingInfo } from '../../types';
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 
@@ -198,7 +199,9 @@ export class EconomySystem {
         // Civil Service: +50% pop growth = lower effective food cost
         const growthMult = this.context.systems.getResearchManager()?.getSnapshot(0).popGrowthMult ?? 1;
         const effectiveFoodCost = Math.round(POPULATION_FOOD_COST / growthMult);
-        if (this.context.state.getSnapshot().population < this.context.state.getSnapshot().maxPopulation && this.context.state.getSnapshot().happiness >= 50) {
+        // Queued Barracks units reserve housing so villager growth cannot starve them of a slot.
+        const reservedPop = (this.context.scene as unknown as { getQueuedTrainingPopulation?: () => number }).getQueuedTrainingPopulation?.() ?? 0;
+        if (this.context.state.getSnapshot().population + reservedPop < this.context.state.getSnapshot().maxPopulation && this.context.state.getSnapshot().happiness >= 50) {
             // Food cost gate: must have enough food to grow
             if (this.context.state.getSnapshot().resources.food < effectiveFoodCost) return;
 
@@ -759,6 +762,7 @@ export class EconomySystem {
             victoryType: this.context.state.getSnapshot().victoryType,
             mapSeed: this.context.state.getSnapshot().mapSeed,
             workforce: this.getWorkforceStats(),
+            queuedPopulation: (this.context.scene as unknown as { getQueuedTrainingPopulation?: () => number }).getQueuedTrainingPopulation?.() ?? 0,
         };
 
         // Selected building info for UI display
@@ -803,7 +807,21 @@ export class EconomySystem {
                 production = this.getBuildingProduction(selB);
             }
 
-            stats.selectedBuildingInfo = { type: def.type, hasWorker, nearbyResources, resourceLabel, garrisonCount, production, hp, maxHp, isRepairing };
+            let training: SelectedBuildingInfo['training'];
+            if (def.type === BuildingType.BARRACKS) {
+                const queue = (selB.getData('trainQueue') as TrainJob[] | undefined) ?? [];
+                const head = queue[0];
+                training = {
+                    queued: countQueuedByType(queue),
+                    total: queue.length,
+                    limit: TRAIN_QUEUE_LIMIT,
+                    headType: head?.type ?? null,
+                    headProgress: head ? 1 - head.remainingMs / UNIT_TRAIN_TIME_MS[head.type] : 0,
+                    blocked: isTrainBlocked(queue),
+                };
+            }
+
+            stats.selectedBuildingInfo = { type: def.type, hasWorker, nearbyResources, resourceLabel, garrisonCount, production, hp, maxHp, isRepairing, training };
         }
 
         // Reap production records for destroyed buildings to prevent map leaks.

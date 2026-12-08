@@ -37,6 +37,7 @@ interface GameUIProps {
     stats: GameStats;
     onBuild: (type: BuildingType) => void;
     onSpawnUnit: (type: UnitType) => void;
+    onCancelTraining?: () => void;
     onToggleDemolish: (isActive: boolean) => void;
     onRegrowForest: () => void;
     onQuit: () => void;
@@ -112,7 +113,7 @@ const formatNotificationAge = (timestamp: number): string => {
 
 
 export const GameUI: React.FC<GameUIProps> = ({
-    stats, onBuild, onSpawnUnit, onToggleDemolish, onRegrowForest, onQuit, selectedCount, selectedCounts, selectedBuildingType, onDemolishSelected, onRequestRepair, onFilterSelection,
+    stats, onBuild, onSpawnUnit, onCancelTraining, onToggleDemolish, onRegrowForest, onQuit, selectedCount, selectedCounts, selectedBuildingType, onDemolishSelected, onRequestRepair, onFilterSelection,
     onAdvanceAge, onReleaseGarrison, onDismissNotification
 }) => {
     const [activeCategory, setActiveCategory] = useState<'economy' | 'military' | 'civic' | null>(null);
@@ -699,6 +700,25 @@ export const GameUI: React.FC<GameUIProps> = ({
                                 {/* Barracks Actions */}
                                 {isPlayerBuildingSelected && selectedBuildingType === BuildingType.BARRACKS && (
                                     <div className="flex gap-1 border-r border-white/10 pr-2 mr-2">
+                                        {stats.selectedBuildingInfo?.training && stats.selectedBuildingInfo.training.total > 0 && (
+                                            <div data-testid="training-progress" className="flex flex-col justify-center gap-1 w-28 px-1 text-[10px] text-stone-300">
+                                                <div className="flex justify-between font-mono">
+                                                    <span>{stats.selectedBuildingInfo.training.blocked ? 'Needs housing' : `Training ${stats.selectedBuildingInfo.training.headType ?? ''}`}</span>
+                                                    <span>{stats.selectedBuildingInfo.training.total}/{stats.selectedBuildingInfo.training.limit}</span>
+                                                </div>
+                                                <div className="h-1.5 rounded bg-black/50 overflow-hidden">
+                                                    <div
+                                                        className={`h-full ${stats.selectedBuildingInfo.training.blocked ? 'bg-red-500' : 'bg-red-400'}`}
+                                                        style={{ width: `${Math.round(stats.selectedBuildingInfo.training.headProgress * 100)}%` }}
+                                                    />
+                                                </div>
+                                                {onCancelTraining && (
+                                                    <button type="button" onClick={onCancelTraining} className="text-[10px] text-stone-400 hover:text-red-300 underline text-left">
+                                                        Cancel last (refund)
+                                                    </button>
+                                                )}
+                                            </div>
+                                        )}
                                         <TrainButton
                                             unitType={UnitType.PIKESMAN}
                                             label="Pikesman"
@@ -1378,7 +1398,9 @@ interface TrainButtonProps {
 
 const TrainButton = React.memo<TrainButtonProps>(({ label, unitType, cost, stats, onClick, icon }) => {
     const canAfford = stats.resources.food >= cost.food && stats.resources.gold >= cost.gold;
-    const popFull = stats.population >= stats.maxPopulation;
+    const popFull = stats.population + (stats.queuedPopulation ?? 0) >= stats.maxPopulation;
+    const queuedOfType = (unitType && stats.selectedBuildingInfo?.training?.queued[unitType]) || 0;
+    const queueFull = !!stats.selectedBuildingInfo?.training && stats.selectedBuildingInfo.training.total >= stats.selectedBuildingInfo.training.limit;
     const uStats = unitType ? UNIT_STATS[unitType] : undefined;
     const uDmg = unitType ? UNIT_DAMAGE[unitType] : undefined;
     const uArmor = unitType ? UNIT_ARMOR[unitType] : undefined;
@@ -1388,14 +1410,17 @@ const TrainButton = React.memo<TrainButtonProps>(({ label, unitType, cost, stats
             <button
                 type="button"
                 onClick={onClick}
-                disabled={!canAfford || popFull}
-                title={!canAfford ? 'Not enough resources' : popFull ? 'Population limit reached — build more houses' : `Train ${label}`}
+                disabled={!canAfford || popFull || queueFull}
+                title={!canAfford ? 'Not enough resources' : popFull ? 'Population limit reached — build more houses' : queueFull ? 'Training queue full' : `Train ${label}`}
                 className={`flex flex-col items-center p-1.5 rounded-md border transition-all min-w-[64px] w-full
                     ${canAfford && !popFull
                         ? 'bg-[#211d18] border-[var(--hud-line)] hover:border-red-400/70 hover:bg-[#30271f]'
                         : 'bg-black/20 border-white/5 opacity-40 cursor-not-allowed grayscale'}
                 `}
             >
+                {queuedOfType > 0 && (
+                    <span data-testid="train-queued-count" className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-red-500 text-[10px] font-bold text-white flex items-center justify-center">{queuedOfType}</span>
+                )}
                 <div className={`mb-0.5 ${canAfford && !popFull ? 'text-red-400' : 'text-stone-600'}`}>{icon}</div>
                 <span className="text-[10px] font-bold text-stone-300">{label}</span>
                 <div className="flex gap-1 mt-0.5">

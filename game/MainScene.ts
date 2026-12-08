@@ -44,6 +44,7 @@ import villagerWestImg from '../assets/textures/units/villager-west.png';
 import civilianAtlasImg from '../assets/textures/generated/civilian-atlas.png';
 import { EVENTS, INITIAL_RESOURCES, MAP_SIZES, BUILDINGS, FACTION_COLORS, AGE_CONFIGS, getNextAge, SEASON_CONFIG, SEASON_ORDER, TECH_DEFS, GOLD_MINE_RESPAWN_MS, DOMINANCE_CONTROL_THRESHOLD, DOMINANCE_HOLD_TIME_MS, DOMINANCE_MIN_BUILDINGS, DEFAULT_MAP_SEED, DEFAULT_MAP_PRESET, CASTLE_GARRISON_RANGE, CASTLE_GARRISON_DAMAGE_PER_UNIT, STRESS_RENDER_INTERVAL } from '../constants';
 
+import { advanceTrainQueue, cancelLastTrain, enqueueTrain, isTrainBlocked, UNIT_TRAIN_COST, type TrainJob } from './systems/TrainingQueue';
 import { BuildingType, FactionType, Resources, UnitType, MapMode, MapSize, MapPreset, FormationType, UnitStance, Age, Season, TechId, GameResult, VictoryType, GameUnit } from '../types';
 import { toIso, toIsoElev } from './utils/iso';
 import { SpatialHash } from './utils/SpatialHash';
@@ -1356,6 +1357,7 @@ export class MainScene extends Phaser.Scene {
     }
 
     this.registerGameEvent('request-unit-spawn', this.handleUnitSpawnRequest, this);
+    this.registerGameEvent('request-cancel-training', this.handleCancelTraining, this);
     // Bridge the React build buttons (BUILD_MODE_TOGGLED on game events) to the
     // BuildingManager's `request-build` listener, which owns preview state.
     this.registerGameEvent(EVENTS.BUILD_MODE_TOGGLED, (type: BuildingType) => {
@@ -1881,6 +1883,7 @@ export class MainScene extends Phaser.Scene {
         t0 = this.profileStart('buildingManager');
         this.buildingManager.update();
         this.profileEnd('buildingManager', t0);
+        this.updateTrainingQueues(dt);
 
         if (!this.aiDisabled && this.gameResult === GameResult.PLAYING) {
           t0 = this.profileStart('enemyAI');
@@ -2385,24 +2388,44 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
+  /** Player Barracks that currently own a production queue (live, owner 0). */
+  private getPlayerBarracks(): Phaser.GameObjects.Rectangle[] {
+    return this.buildings.getChildren().filter((b) =>
+      b.active && b.getData('def')?.type === BuildingType.BARRACKS && b.getData('owner') === 0,
+    ) as Phaser.GameObjects.Rectangle[];
+  }
+
+  private getTrainQueue(building: Phaser.GameObjects.GameObject): TrainJob[] {
+    let queue = building.getData('trainQueue') as TrainJob[] | undefined;
+    if (!Array.isArray(queue)) {
+      queue = [];
+      building.setData('trainQueue', queue);
+    }
+    return queue;
+  }
+
+  /** Population slots promised to queued units; the cap check and villager growth must respect them. */
+  public getQueuedTrainingPopulation(): number {
+    let total = 0;
+    for (const b of this.getPlayerBarracks()) {
+      const q = b.getData('trainQueue') as TrainJob[] | undefined;
+      if (Array.isArray(q)) total += q.length;
+    }
+    return total;
+  }
+
+  /** Barracks the HUD train buttons act on: the selected one, else the first player Barracks. */
+  private resolveTrainingBarracks(): Phaser.GameObjects.Rectangle | null {
+    const selected = this.inputManager.selectedBuilding as Phaser.GameObjects.Rectangle | null;
+    if (selected?.active !== false && selected?.getData('def')?.type === BuildingType.BARRACKS && selected.getData('owner') === 0) {
+      return selected;
+    }
+    return this.getPlayerBarracks()[0] ?? null;
+  }
+
   handleUnitSpawnRequest(type: UnitType) {
-    const costs: Record<UnitType, { food: number; gold: number }> = {
-      [UnitType.PIKESMAN]: { food: 100, gold: 50 },
-      [UnitType.ARCHER]: { food: 80, gold: 40 },
-      [UnitType.CAVALRY]: { food: 150, gold: 100 },
-      [UnitType.VILLAGER]: { food: 0, gold: 0 },
-      [UnitType.LEGION]: { food: 500, gold: 300 },
-      [UnitType.ANIMAL]: { food: 0, gold: 0 },
-      [UnitType.SLINGER]: { food: 40, gold: 20 },
-      [UnitType.AXEMAN]: { food: 120, gold: 60 },
-      [UnitType.HOPLITE]: { food: 200, gold: 150 },
-      [UnitType.CHARIOT]: { food: 250, gold: 200 },
-      [UnitType.RAM]: { food: 100, gold: 80 }
-    };
+    const cost = UNIT_TRAIN_COST[type];
 
-    const cost = costs[type];
-
-    // Check if unit is unlocked at current age
     if (!this.isUnitUnlockedForPlayer(type)) {
       this.feedbackSystem.showFloatingText(
         this.cameras.main.worldView.centerX, this.cameras.main.worldView.centerY,
@@ -2410,36 +2433,72 @@ export class MainScene extends Phaser.Scene {
       );
       return;
     }
-    if (this.resources.food >= cost.food && this.resources.gold >= cost.gold) {
-      // Find selected barracks OR any barracks if nothing selected
-      let spawnSource = this.inputManager.selectedBuilding as Phaser.GameObjects.Rectangle;
-      if (!spawnSource || spawnSource.getData('def').type !== BuildingType.BARRACKS) {
-        const barracks = this.buildings.getChildren().filter((b) => b.getData('def').type === BuildingType.BARRACKS && b.getData('owner') === 0) as Phaser.GameObjects.Rectangle[];
-        if (barracks.length > 0) {
-          spawnSource = barracks[0];
-        } else {
-          this.feedbackSystem.showFloatingText(this.cameras.main.worldView.centerX, this.cameras.main.worldView.centerY, "Build a Barracks first!", "#ff0000");
-          return;
-        }
-      }
+    if (this.resources.food < cost.food || this.resources.gold < cost.gold) return;
 
-      this.gameState.spendResources({ food: cost.food, gold: cost.gold });
-      const spawnX = spawnSource.x + 60;
-      const spawnY = spawnSource.y + 60;
+    const barracks = this.resolveTrainingBarracks();
+    if (!barracks) {
+      this.feedbackSystem.showFloatingText(this.cameras.main.worldView.centerX, this.cameras.main.worldView.centerY, "Build a Barracks first!", "#ff0000");
+      return;
+    }
+    const queue = this.getTrainQueue(barracks);
+    if (!enqueueTrain(queue, type)) {
+      this.feedbackSystem.showFloatingText(barracks.x, barracks.y - 40, "Training queue full", "#ff6b6b");
+      return;
+    }
+    // Resources are committed at enqueue so cancel can refund them in full.
+    this.gameState.spendResources({ food: cost.food, gold: cost.gold });
+    this.economySystem.updateStats();
+  }
 
-      const unit = this.entityFactory.spawnUnit(type, spawnX, spawnY, 0) as GameUnit | null | undefined;
-      this.economySystem.updateStats();
+  /** Cancels the newest queued unit on the selected Barracks and refunds it in full. */
+  public handleCancelTraining(): void {
+    const barracks = this.resolveTrainingBarracks();
+    if (!barracks) return;
+    const job = cancelLastTrain(this.getTrainQueue(barracks));
+    if (!job) return;
+    const cost = UNIT_TRAIN_COST[job.type];
+    this.gameState.addResources({ food: cost.food, gold: cost.gold });
+    this.economySystem.updateStats();
+  }
 
-      // Check for waypoint
-      if (unit) {
-        const waypoint = spawnSource.getData('waypoint');
-        if (waypoint) {
-          this.time.delayedCall(500, () => {
-            this.unitSystem.commandMove([unit as unknown as Phaser.GameObjects.GameObject], new Phaser.Math.Vector2(waypoint.x, waypoint.y));
-          });
-        }
+  private updateTrainingQueues(dt: number): void {
+    let changed = false;
+    for (const barracks of this.getPlayerBarracks()) {
+      const queue = barracks.getData('trainQueue') as TrainJob[] | undefined;
+      if (!Array.isArray(queue) || queue.length === 0) continue;
+      const wasBlocked = isTrainBlocked(queue);
+      const produced = advanceTrainQueue(queue, dt, (type) => {
+        // Housing can vanish mid-training; the finished unit waits at the door.
+        if (this.population >= this.maxPopulation) return false;
+        return this.spawnTrainedUnit(type, barracks);
+      });
+      if (produced > 0) changed = true;
+      if (!wasBlocked && isTrainBlocked(queue)) {
+        this.feedbackSystem.showFloatingText(barracks.x, barracks.y - 40, "Needs housing", "#ff6b6b");
       }
     }
+    // Progress bar refresh at ~4Hz keeps React renders cheap.
+    if (changed || this.time.now - this.lastTrainingHudRefresh > 250) {
+      this.lastTrainingHudRefresh = this.time.now;
+      this.economySystem.updateStats();
+    }
+  }
+
+  private lastTrainingHudRefresh = 0;
+
+  private spawnTrainedUnit(type: UnitType, barracks: Phaser.GameObjects.Rectangle): boolean {
+    const unit = this.entityFactory.spawnUnit(type, barracks.x + 60, barracks.y + 60, 0) as GameUnit | null | undefined;
+    if (!unit) return false;
+    this.feedbackSystem.addNotification(`⚔️ ${type} ready`, 'success', 2500);
+    this.feedbackSystem.showFloatingText(barracks.x, barracks.y - 40, `${type} ready`, "#86efac");
+    const waypoint = barracks.getData('waypoint');
+    if (waypoint) {
+      this.time.delayedCall(500, () => {
+        if (!unit.active) return;
+        this.unitSystem.commandMove([unit as unknown as Phaser.GameObjects.GameObject], new Phaser.Math.Vector2(waypoint.x, waypoint.y));
+      });
+    }
+    return true;
   }
 
   /**

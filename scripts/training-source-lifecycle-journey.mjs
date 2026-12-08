@@ -102,6 +102,13 @@ try {
     const goldBefore = scene.resources.gold;
 
     scene.handleUnitSpawnRequest(UnitType.PIKESMAN);
+    // Training is timed: the job must be queued on the live fallback Barracks
+    // (never the destroyed one); fast-forward its timer so the unit spawns.
+    const queuedOnLive = liveBarracks.getData('trainQueue')?.length === 1
+      && !(staleBarracks.getData('trainQueue')?.length);
+    const liveQueue = liveBarracks.getData('trainQueue');
+    if (liveQueue?.[0]) liveQueue[0].remainingMs = 1;
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
 
     scene.game.events.off(EVENTS.BUILDING_SELECTED, selectionListener);
     const trainedUnits = scene.units.getChildren().filter((unit) => !unitsBefore.has(unit));
@@ -114,6 +121,7 @@ try {
       livePosition: { x: liveBarracks.x, y: liveBarracks.y },
       selectionClearedBeforeTraining,
       selectionEventBeforeTraining,
+      queuedOnLive,
       trainedCount: trainedUnits.length,
       trainedPosition: trained ? { x: trained.x, y: trained.y } : null,
       trainedOwner: trained?.getData('owner'),
@@ -137,6 +145,9 @@ try {
   }
   if (!evidence.selectionClearedBeforeTraining || evidence.selectionEventBeforeTraining !== null) {
     throw new Error(`Destroyed Barracks remained selected until another player action: ${JSON.stringify(evidence)}`);
+  }
+  if (!evidence.queuedOnLive) {
+    throw new Error(`Training was not queued on the live fallback Barracks: ${JSON.stringify(evidence)}`);
   }
   if (evidence.trainedCount !== 1 || evidence.trainedOwner !== 0) {
     throw new Error(`Expected exactly one player unit from live fallback Barracks: ${JSON.stringify(evidence)}`);
