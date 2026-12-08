@@ -323,6 +323,7 @@ describe('InputManager player command selection', () => {
             setData: vi.fn((key: string, value: unknown) => selectionData.set(key, value)),
             addAt: vi.fn(),
         };
+        const centerOn = vi.fn();
         const villager = {
             id: 7,
             x: 120,
@@ -351,9 +352,9 @@ describe('InputManager player command selection', () => {
             off: vi.fn(),
         };
         const scene = {
-            cameras: { main: { getWorldPoint: vi.fn((x: number, y: number) => ({ x, y })) } },
+            cameras: { main: { getWorldPoint: vi.fn((x: number, y: number) => ({ x, y })), centerOn } },
             add: { ellipse: vi.fn(() => ring) },
-            inputManager: { clearSelection, deselectBuilding },
+            inputManager: { clearSelection, deselectBuilding, hasControlGroup: vi.fn(() => false) },
             input: {
                 keyboard,
                 hitTestPointer: vi.fn(() => [buildingVisual]),
@@ -386,6 +387,7 @@ describe('InputManager player command selection', () => {
             installVillagerWorkforceInput(scene as never);
             keyboardHandlers.get('keydown-TWO')?.();
 
+            expect(centerOn).toHaveBeenCalledWith(120, 160);
             expect(clearSelection).toHaveBeenCalledOnce();
             expect(deselectBuilding).toHaveBeenCalledOnce();
             expect(selectionData.get('workforceSelectionRing')).toBe(ring);
