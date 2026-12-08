@@ -44,7 +44,7 @@ import villagerWestImg from '../assets/textures/units/villager-west.png';
 import civilianAtlasImg from '../assets/textures/generated/civilian-atlas.png';
 import { EVENTS, INITIAL_RESOURCES, MAP_SIZES, BUILDINGS, FACTION_COLORS, AGE_CONFIGS, getNextAge, SEASON_CONFIG, SEASON_ORDER, TECH_DEFS, GOLD_MINE_RESPAWN_MS, DOMINANCE_CONTROL_THRESHOLD, DOMINANCE_HOLD_TIME_MS, DOMINANCE_MIN_BUILDINGS, DEFAULT_MAP_SEED, DEFAULT_MAP_PRESET, CASTLE_GARRISON_RANGE, CASTLE_GARRISON_DAMAGE_PER_UNIT, STRESS_RENDER_INTERVAL } from '../constants';
 
-import { advanceTrainQueue, cancelLastTrain, enqueueTrain, isTrainBlocked, UNIT_TRAIN_COST, type TrainJob } from './systems/TrainingQueue';
+import { advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, UNIT_TRAIN_COST, type TrainJob } from './systems/TrainingQueue';
 import { BuildingType, FactionType, Resources, UnitType, MapMode, MapSize, MapPreset, FormationType, UnitStance, Age, Season, TechId, GameResult, VictoryType, GameUnit } from '../types';
 import { toIso, toIsoElev } from './utils/iso';
 import { SpatialHash } from './utils/SpatialHash';
@@ -2433,7 +2433,18 @@ export class MainScene extends Phaser.Scene {
       );
       return;
     }
-    if (this.resources.food < cost.food || this.resources.gold < cost.gold) return;
+    const shortfall = getTrainShortfall(type, this.resources);
+    if (shortfall) {
+      const anchor = this.resolveTrainingBarracks();
+      const cam = this.cameras.main.worldView;
+      this.feedbackSystem.showFloatingText(
+        anchor ? anchor.x : cam.centerX,
+        anchor ? anchor.y - 40 : cam.centerY,
+        shortfall.message,
+        '#ff6b6b',
+      );
+      return;
+    }
 
     const barracks = this.resolveTrainingBarracks();
     if (!barracks) {

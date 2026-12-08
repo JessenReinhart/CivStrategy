@@ -79,6 +79,25 @@ export function advanceTrainQueue(
   return produced;
 }
 
+/**
+ * Names what the player is missing for a unit, so a refused train click says
+ * exactly how far short the stockpile is instead of failing silently.
+ * Returns null when the cost is covered.
+ */
+export function getTrainShortfall(
+  type: UnitType,
+  resources: { food: number; gold: number },
+): { food: number; gold: number; message: string } | null {
+  const cost = UNIT_TRAIN_COST[type];
+  const food = Math.max(0, cost.food - resources.food);
+  const gold = Math.max(0, cost.gold - resources.gold);
+  if (food === 0 && gold === 0) return null;
+  const parts: string[] = [];
+  if (food > 0) parts.push(`${Math.ceil(food)} food`);
+  if (gold > 0) parts.push(`${Math.ceil(gold)} gold`);
+  return { food, gold, message: `Need ${parts.join(' and ')} more` };
+}
+
 export function isTrainBlocked(queue: readonly TrainJob[]): boolean {
   return queue.length > 0 && queue[0].remainingMs <= 0;
 }

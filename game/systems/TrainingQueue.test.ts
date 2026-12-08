@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UnitType } from '../../types';
 import {
-  advanceTrainQueue, cancelLastTrain, enqueueTrain, isTrainBlocked, sanitizeTrainQueue,
+  advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, sanitizeTrainQueue,
   TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob,
 } from './TrainingQueue';
 
@@ -73,5 +73,15 @@ describe('Barracks training queue', () => {
       { type: UnitType.PIKESMAN, remainingMs: 999_999 },
     ])).toEqual([{ type: UnitType.PIKESMAN, remainingMs: UNIT_TRAIN_TIME_MS[UnitType.PIKESMAN] }]);
     expect(sanitizeTrainQueue(undefined)).toEqual([]);
+  });
+});
+
+describe('Barracks training affordability feedback', () => {
+  it('reports exactly which resources are short, and nothing when affordable', () => {
+    // Pikesman: 100 food, 50 gold.
+    expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 50 })).toBeNull();
+    expect(getTrainShortfall(UnitType.PIKESMAN, { food: 60, gold: 50 })?.message).toBe('Need 40 food more');
+    expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 10 })?.message).toBe('Need 40 gold more');
+    expect(getTrainShortfall(UnitType.PIKESMAN, { food: 0, gold: 0 })?.message).toBe('Need 100 food and 50 gold more');
   });
 });
