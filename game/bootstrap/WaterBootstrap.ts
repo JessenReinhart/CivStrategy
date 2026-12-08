@@ -21,6 +21,35 @@ export interface WaterBootstrapResult {
   waterShoreChainData: { px: number; py: number; nx: number; ny: number; ph1: number; ph2: number }[][];
 }
 
+/**
+ * Foam alpha for one texture pixel: luminance driven, with a radial falloff so
+ * sprite edges are fully transparent (no hard square seams). Falloff is a
+ * smoothstep from 1 at r <= 0.35 to 0 at r >= 0.5 (r = normalized distance
+ * from the sprite center, 0.5 = edge). Returns 0-255.
+ */
+export function computeFoamAlpha(lum: number, r: number): number {
+  let falloff: number;
+  if (r <= 0.35) {
+    falloff = 1;
+  } else if (r >= 0.5) {
+    falloff = 0;
+  } else {
+    const t = (r - 0.35) / 0.15;
+    falloff = 1 - t * t * (3 - 2 * t);
+  }
+  return Math.max(0, Math.min(255, Math.round(lum * falloff)));
+}
+
+/**
+ * Foam placement stride: at least `baseStep` points apart, widened so the
+ * estimated sprite count stays within `maxSprites`. Returns stride >= 1.
+ */
+export function computeFoamStride(totalPoints: number, baseStep: number, maxSprites: number): number {
+  if (totalPoints <= 0 || maxSprites <= 0) return baseStep;
+  const capped = Math.ceil(totalPoints / maxSprites);
+  return Math.max(baseStep, capped);
+}
+
 type WaterPoly = {
   pts: { x: number; y: number }[];
   depth: number;
@@ -35,15 +64,25 @@ type WaterPoly = {
  */
 export class WaterBootstrap {
   private foamSprites: Phaser.GameObjects.Image[] = [];
+  /** Targetless addCounter tweens: killTweensOf cannot reach them, so track explicitly. */
+  private foamTweens: Phaser.Tweens.Tween[] = [];
+  private foamMaskSprite: Phaser.GameObjects.Sprite | null = null;
   constructor(private readonly scene: MainScene) {}
 
-  /** Destroy prior foam sprites + tweens so re-init never accumulates them. */
+  /**
+   * Destroy prior foam sprites, counter tweens and the mask sprite so re-init
+   * never accumulates them. Guards for scene/tweens being undefined during shutdown.
+   */
   private disposeFoam(): void {
-    for (const f of this.foamSprites) {
-      if (this.scene.tweens) this.scene.tweens.killTweensOf(f);
-      f.destroy();
+    for (const tw of this.foamTweens) {
+      tw.stop();
+      this.scene?.tweens?.remove(tw);
     }
+    this.foamTweens = [];
+    for (const f of this.foamSprites) f.destroy();
     this.foamSprites = [];
+    this.foamMaskSprite?.destroy();
+    this.foamMaskSprite = null;
   }
 
   async initialize(onProgress?: (progress: WaterBootstrapProgress) => void): Promise<WaterBootstrapResult> {
@@ -323,10 +362,20 @@ export class WaterBootstrap {
       scene.worldLayer.add(shoreSprite);
 
       // Cycle 5 — foam sprites: place an animated foam image every Nth shore
-      // point so breakers roll inward and fade. Individual tweens are cheap
-      // (one per sprite, staggered phase) and frozen when water animation off.
-      // Critic: waterFoam source is a JPEG (no alpha). Carve a runtime PNG
-      // with luminance alpha so foam sprites do not show dark squares.
+      // point so breakers pulse and fade. Individual tweens are cheap (one per
+      // sprite, staggered phase).
+      // Masking strategy: BITMAP MASK via the water depth canvas. The
+      // `_waterDepth` texture is painted with opaque pixels only on water
+      // polygons (land is transparent) and waterDepthSprite stays alive for
+      // the scene lifetime, so clipping every foam Image to it guarantees foam
+      // never renders over land. Foam Images live in the same worldLayer /
+      // camera as the existing masked waterWaveSprite, so the container is
+      // identical to a proven bitmap-mask setup. A dedicated hidden mask
+      // sprite is used (not waterDepthSprite itself) because Phaser does not
+      // render a GameObject that is bound as a bitmap mask source.
+      // Texture: waterFoam source is a full-bleed JPEG (no alpha). Carve a
+      // runtime canvas with luminance alpha + radial falloff so foam sprites
+      // never show hard square seams.
       if (!scene.textures.exists('waterFoamAlpha')) {
         const src = scene.textures.get('waterFoam').getSourceImage();
         if (src instanceof HTMLImageElement || src instanceof HTMLVideoElement || src instanceof HTMLCanvasElement) {
@@ -336,10 +385,17 @@ export class WaterBootstrap {
           const ctx = c.getContext('2d')!;
           ctx.drawImage(src as CanvasImageSource, 0, 0);
           const img = ctx.getImageData(0, 0, c.width, c.height);
-          for (let i = 0; i < img.data.length; i += 4) {
-            const lum = (img.data[i] * 299 + img.data[i + 1] * 587 + img.data[i + 2] * 114) / 1000;
-            img.data[i + 3] = Math.round(lum);
-            img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+          const halfW = c.width * 0.5, halfH = c.height * 0.5;
+          for (let y = 0; y < c.height; y++) {
+            for (let x = 0; x < c.width; x++) {
+              const i = (y * c.width + x) * 4;
+              const lum = (img.data[i] * 299 + img.data[i + 1] * 587 + img.data[i + 2] * 114) / 1000;
+              const nx = (x + 0.5 - halfW) / halfW;
+              const ny = (y + 0.5 - halfH) / halfH;
+              const r = Math.sqrt(nx * nx + ny * ny);
+              img.data[i + 3] = computeFoamAlpha(lum, r);
+              img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+            }
           }
           ctx.putImageData(img, 0, 0);
           scene.textures.addCanvas('waterFoamAlpha', c);
@@ -347,26 +403,48 @@ export class WaterBootstrap {
       }
       const foamKey = scene.textures.exists('waterFoamAlpha') ? 'waterFoamAlpha' : 'waterFoam';
 
-      const FOAM_STEP = 4;
+      // Density: chain points are one marching-squares cell apart. FOAM_STEP
+      // spaces sprites widely; computeFoamStride widens it further so the total
+      // sprite count never exceeds FOAM_MAX_SPRITES on huge shorelines.
+      const FOAM_BASE_STEP = 14;
+      const FOAM_MAX_SPRITES = 400;
+      let totalShorePoints = 0;
+      for (const points of waterShoreChainData) totalShorePoints += points.length;
+      const foamStride = computeFoamStride(totalShorePoints, FOAM_BASE_STEP, FOAM_MAX_SPRITES);
+
+      // Drift: nx/ny is a unit vector toward the water bounds center, i.e.
+      // toward the water body for lakes. The masked sprite therefore drifts
+      // ALONG +nx/+ny (waterward, max 2px) so it stays over water; the mask
+      // clips any residual overshoot on irregular coasts. (The old -nx drift
+      // pushed foam inland onto land.)
+      const foamMaskSprite = scene.add.sprite(wb.x, wb.y, '_waterDepth').setOrigin(0).setVisible(false);
+      foamMaskSprite.setDisplaySize(wb.width, wb.height);
+      this.foamMaskSprite = foamMaskSprite;
+      const foamMask = foamMaskSprite.createBitmapMask();
+
       for (const points of waterShoreChainData) {
-        for (let i = 0; i < points.length; i += FOAM_STEP) {
+        for (let i = 0; i < points.length; i += foamStride) {
           const p = points[i];
           const foam = scene.add.image(wb.x + p.px, wb.y + p.py, foamKey).setDepth(-8997);
-          foam.setScale(0.42);
+          foam.setScale(0.12);
           foam.setAlpha(0);
+          foam.setMask(foamMask);
+          foam.setData('baseScale', 0.12);
           scene.worldLayer.add(foam);
           this.foamSprites.push(foam);
           if (scene.tweens) {
             const phase = (i * 37) % 1000;
-            scene.tweens.addCounter({
+            this.foamTweens.push(scene.tweens.addCounter({
               from: 0, to: 1000, duration: 4200, repeat: -1, delay: phase,
               onUpdate: (tw: Phaser.Tweens.Tween) => {
+                // Destroyed/removed this frame (disposeFoam or scene shutdown): no-op.
+                if (!foam.scene) return;
                 const k = (tw.getValue() ?? 0) / 1000;
-                foam.setAlpha(0.55 * Math.sin(k * Math.PI));
-                foam.setScale(0.42 + k * 0.5);
-                foam.setPosition(wb.x + p.px - p.nx * k * 6, wb.y + p.py - p.ny * k * 3);
+                foam.setAlpha(0.35 * Math.sin(k * Math.PI));
+                foam.setScale(0.12 + k * 0.08);
+                foam.setPosition(wb.x + p.px + p.nx * k * 2, wb.y + p.py + p.ny * k * 2);
               },
-            });
+            }));
           }
         }
       }
