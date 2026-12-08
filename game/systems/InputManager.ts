@@ -56,8 +56,18 @@ export class InputManager {
     private controlGroups = new ControlGroupRegistry<GameUnit>();
 
     private setAttackMoveArmed(armed: boolean): void {
+        const wasArmed = this.attackMoveArmed;
         this.attackMoveArmed = armed;
         this.context.scene.input.setDefaultCursor(armed ? 'crosshair' : 'default');
+        if (armed && !wasArmed) {
+            // Armed mode has no other HUD surface, so the cursor swap alone reads
+            // as "nothing happened". Announce once per arming; cancelling is silent.
+            this.context.systems.getFeedbackSystem?.()?.addNotification(
+                'Attack-move — left-click a destination, or press Esc to cancel',
+                'info',
+                2500,
+            );
+        }
     }
 
     private issueAttackMove(pointer: Phaser.Input.Pointer): void {
@@ -70,6 +80,9 @@ export class InputManager {
             new Phaser.Math.Vector2(cart.x, cart.y),
             pointer.event.shiftKey,
         );
+        // Acknowledge where the order lands: without this the command is silent
+        // at the pointer until the units arrive and start fighting.
+        this.context.systems.getFeedbackSystem?.()?.showFloatingText(cart.x, cart.y, '⚔ Attack-move', '#fbbf24');
     }
 
     private cancelAttackMove(): void {
