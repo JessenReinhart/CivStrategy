@@ -536,7 +536,7 @@ export class InputManager {
             if (!this.dragMoved) {
                 this.handleSingleSelection(pointer);
             } else {
-                this.selectUnitsInIsoRect(this.dragRect);
+                this.selectUnitsInIsoRect(this.dragRect, pointer.event?.shiftKey === true);
             }
             this.dragMoved = false;
         } else if (this.isRightDragging) {
@@ -691,6 +691,21 @@ export class InputManager {
         const unitVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('unit'));
         const buildingVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('building'));
 
+        // Shift preserves the current group: players assemble mixed armies by
+        // adding clicks, not by re-boxing every unit type.
+        const additive = pointer.event?.shiftKey === true;
+        if (additive && unitVisual) {
+            const unit = unitVisual.getData('unit');
+            const type = (unit as any).unitType; // eslint-disable-line @typescript-eslint/no-explicit-any
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            if (unit && (unit as any).getData('owner') === 0 && this.isSelectable(type)) {
+                this.toggleUnitSelection(unit);
+            }
+            return;
+        }
+        // A Shift-click that hits no selectable unit keeps the group intact.
+        if (additive && !buildingVisual) return;
+
         this.clearSelection();
 
         if (unitVisual || !buildingVisual) {
@@ -728,9 +743,29 @@ export class InputManager {
         this.emitSelectionChanged();
     }
 
-    private selectUnitsInIsoRect(rect: Phaser.Geom.Rectangle) {
-        this.clearSelection();
-        this.deselectBuilding();
+    /** Shift-click add/remove: an already selected unit leaves the group. */
+    private toggleUnitSelection(unit: Phaser.GameObjects.GameObject): void {
+        const index = this.selectedUnits.indexOf(unit);
+        if (index >= 0) {
+            (unit as any).setSelected(false); // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.selectedUnits.splice(index, 1);
+        } else {
+            this.deselectBuilding();
+            (unit as any).setSelected(true); // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.selectedUnits.push(unit);
+        }
+        this.context.systems.getProceduralSound().playUIClick();
+        this.emitSelectionChanged();
+    }
+
+    private selectUnitsInIsoRect(rect: Phaser.Geom.Rectangle, additive = false) {
+        if (additive) {
+            this.deselectBuilding();
+        } else {
+            this.clearSelection();
+            this.deselectBuilding();
+        }
+        const alreadySelected = new Set(this.selectedUnits);
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         this.context.entities.getUnits().getChildren().forEach((u: any) => { // Fix: Cast to Unit type
@@ -741,7 +776,7 @@ export class InputManager {
             const visual = u.visual;
             if (visual) {
                 const inside = rect.contains(visual.x, visual.y);
-                if (inside) {
+                if (inside && !alreadySelected.has(u)) {
                     u.setSelected(true);
                     this.selectedUnits.push(u);
                 }
