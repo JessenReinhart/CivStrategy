@@ -448,6 +448,48 @@ export class EntityFactory {
         feedback.reportPlayerUnderAttack(kind, x, y, UNIT_NAMES[unitType] ?? 'Unit');
     }
 
+    public syncBuildingDamageVisual(building: Phaser.GameObjects.GameObject): void {
+        const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+        if (!visual) return;
+        const hp = Number(building.getData('hp') ?? 0);
+        const maxHp = Number(building.getData('maxHp') ?? 0);
+        if (!Number.isFinite(hp) || !Number.isFinite(maxHp) || hp <= 0 || maxHp <= 0) return;
+
+        const ratio = hp / maxHp;
+        const state = ratio <= 0.25 ? 'heavy' : ratio <= 0.5 ? 'light' : 'none';
+        const prev = building.getData('_damageState') as string | undefined;
+        if (state === prev) return;
+
+        building.setData('_damageState', state);
+        const existing = visual.getData?.('damageSmoke') as Phaser.GameObjects.Particles.ParticleEmitter | undefined;
+        if (existing) {
+            existing.stop();
+            existing.destroy();
+            visual.setData('damageSmoke', undefined);
+        }
+        if (state !== 'none' && this.context.scene.textures?.exists?.('smoke')) {
+            const smoke = this.context.scene.add.particles(0, -30, 'smoke', {
+                speedY: { min: -30, max: -12 },
+                speedX: { min: -6, max: 6 },
+                scale: { start: 0.5, end: 1.2 },
+                lifespan: { min: 1400, max: 2200 },
+                frequency: state === 'heavy' ? 90 : 320,
+                alpha: { start: 0.55, end: 0 },
+                tint: state === 'heavy' ? 0x444444 : 0x777777,
+                blendMode: 'NORMAL',
+            });
+            visual.add(smoke);
+            visual.setData('damageSmoke', smoke);
+        }
+        const imageCtor = Phaser.GameObjects?.Image;
+        const sprite = Array.isArray(visual.list)
+            ? (visual.list.find((c) => (imageCtor ? c instanceof imageCtor : typeof (c as any)?.setTint === 'function')) as Phaser.GameObjects.Image | undefined) // eslint-disable-line @typescript-eslint/no-explicit-any
+            : undefined;
+        if (sprite && typeof sprite.setTint === 'function') {
+            sprite.setTint(state === 'heavy' ? 0x9a7a5a : state === 'light' ? 0xc0a080 : 0xffffff);
+        }
+    }
+
     private handleDamage(entity: Phaser.GameObjects.GameObject, amount: number, isUnit: boolean, attackShare = 1) {
         if (entity.active === false || entity.getData('_dead')) return;
         let hp = entity.getData('hp');
@@ -506,31 +548,8 @@ export class EntityFactory {
         }
         // Cycle 5 — damage states: smoke plume + darkened tint at ≤50% HP,
         // heavy smoke at ≤25%. One emitter per state, reused, cleaned on death.
-        if (!isUnit && visual && hp > 0) {
-            const ratio = hp / maxHp;
-            const state = ratio <= 0.25 ? 'heavy' : ratio <= 0.5 ? 'light' : 'none';
-            const prev = entity.getData('_damageState') as string | undefined;
-            if (state !== prev) {
-                entity.setData('_damageState', state);
-                const existing = visual.getData('damageSmoke') as Phaser.GameObjects.Particles.ParticleEmitter | undefined;
-                if (existing) { existing.stop(); existing.destroy(); visual.setData('damageSmoke', undefined); }
-                if (state !== 'none' && this.context.scene.textures.exists('smoke')) {
-                    const smoke = this.context.scene.add.particles(0, -30, 'smoke', {
-                        speedY: { min: -30, max: -12 },
-                        speedX: { min: -6, max: 6 },
-                        scale: { start: 0.5, end: 1.2 },
-                        lifespan: { min: 1400, max: 2200 },
-                        frequency: state === 'heavy' ? 90 : 320,
-                        alpha: { start: 0.55, end: 0 },
-                        tint: state === 'heavy' ? 0x444444 : 0x777777,
-                        blendMode: 'NORMAL',
-                    });
-                    visual.add(smoke);
-                    visual.setData('damageSmoke', smoke);
-                }
-                const sprite = visual.list.find((c) => c instanceof Phaser.GameObjects.Image) as Phaser.GameObjects.Image | undefined;
-                if (sprite && typeof sprite.setTint === 'function') sprite.setTint(state === 'heavy' ? 0x9a7a5a : state === 'light' ? 0xc0a080 : 0xffffff);
-            }
+        if (!isUnit && hp > 0) {
+            this.syncBuildingDamageVisual(entity);
         }
         if (hp <= 0) {
             entity.setData('_dead', true);
