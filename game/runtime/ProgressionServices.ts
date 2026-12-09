@@ -17,6 +17,8 @@ export interface ProgressionServices {
   readonly economy: {
     tick(): void;
     assignJobs(): void;
+    /** Emit the authoritative HUD snapshot; used once when the match ends. */
+    publishStats?(): void;
   };
 
   readonly research: {
@@ -65,7 +67,7 @@ export type ProgressionSceneView = {
   isAdvancing?: boolean;
   nextAge?: Age | null;
   seasonTimer?: number;
-  economySystem?: { tickEconomy(): void; assignJobs(): void; tickPopulation(): void };
+  economySystem?: { tickEconomy(): void; assignJobs(): void; tickPopulation(): void; updateStats(): void };
   researchManager?: { tick(dt: number): void };
   checkWinLose?(): void;
   advanceSeason?(): void;
@@ -95,7 +97,7 @@ function normalizeProgressionContext(
 
 /**
  * Builds progression services from the authoritative GameContext.
- * Decoupled from MainScene per Phase 8 GameContext migration.
+ * Decoupled from Main;Scene per Phase 8 GameContext migration.
  */
 export function createProgressionServices(
   contextOrScene: GameContext | MainScene | ProgressionSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -116,6 +118,7 @@ export function createProgressionServices(
     economy: {
       tick: () => (systems.economySystem ?? legacyScene.economySystem)!.tickEconomy(),
       assignJobs: () => (systems.economySystem ?? legacyScene.economySystem)!.assignJobs(),
+      publishStats: () => (systems.economySystem ?? legacyScene.economySystem)!.updateStats(),
     },
     research: {
       tick: (dt) => (systems.researchManager ?? legacyScene.researchManager)!.tick(dt),
