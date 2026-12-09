@@ -34,10 +34,15 @@ type SerializedVillagerJobBuilding = {
   x: number;
   y: number;
 };
+type SerializedVillagerJobGoldMine = {
+  x: number;
+  y: number;
+};
 type SerializedVillagerUnit = SerializedUnit & {
   carryAmount?: number;
   carryType?: VillagerCarryType | null;
   jobBuilding?: SerializedVillagerJobBuilding;
+  jobGoldMine?: SerializedVillagerJobGoldMine;
 };
 type RestoredVillager = {
   villager: any;
@@ -233,9 +238,16 @@ function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexM
     const carryType = carryAmount > 0 && v.carryType ? v.carryType : null;
     const jobDef = v.jobBuilding?.getData?.('def');
     const jobImage = v.jobBuilding ? v.jobBuilding as Phaser.GameObjects.Image : null;
+    const isGoldMine = jobImage?.getData?.('isGoldMine') === true;
     const jobBuilding = jobImage && jobDef?.type
       ? {
         type: jobDef.type as BuildingType,
+        x: jobImage.x,
+        y: jobImage.y,
+      }
+      : undefined;
+    const jobGoldMine = jobImage && isGoldMine && isFiniteNumber(jobImage.x) && isFiniteNumber(jobImage.y)
+      ? {
         x: jobImage.x,
         y: jobImage.y,
       }
@@ -252,6 +264,7 @@ function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexM
       carryAmount,
       carryType,
       jobBuilding,
+      jobGoldMine,
     } as SerializedVillagerUnit);
   }
 
@@ -513,6 +526,15 @@ function destroyAllEntities(scene: MainScene): void {
     scene.villagerSystem.destroyVillager(v);
   }
 
+  // Gold mines live in scene.trees and persist across entity resets; clear any
+  // stale worker reservation before reconnecting restored villagers.
+  for (const child of scene.trees?.getChildren?.() ?? []) {
+    const node = child as any;
+    if (node.getData?.('isGoldMine') === true && node.getData?.('assignedWorker')) {
+      node.setData('assignedWorker', null);
+    }
+  }
+
   // Destroy buildings (with pathfinder cleanup)
   const buildingChildren = [...scene.buildings.getChildren()];
   for (const child of buildingChildren) {
@@ -764,9 +786,37 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
     gold: BuildingType.TOWN_CENTER,
   };
   const buildings = scene.buildings.getChildren() as Phaser.GameObjects.Image[];
+  const goldMines = (scene.trees?.getChildren?.() ?? []).filter(
+    (child) => (child as any).getData?.('isGoldMine') === true,
+  ) as Phaser.GameObjects.Image[];
 
   for (const { villager, saved } of restoredVillagers) {
     if (villager.jobBuilding) continue;
+
+    const savedGoldMine = saved.jobGoldMine;
+    if (savedGoldMine && isFiniteNumber(savedGoldMine.x) && isFiniteNumber(savedGoldMine.y)) {
+      const mine = goldMines.find((candidate) =>
+        candidate.active !== false
+        && Math.abs(candidate.x - savedGoldMine.x) <= 0.5
+        && Math.abs(candidate.y - savedGoldMine.y) <= 0.5
+        && !candidate.getData('assignedWorker'),
+      ) ?? null;
+
+      if (mine) {
+        const carryingGold = villager.state === UnitState.CARRYING
+          && villager.carryType === 'gold'
+          && villager.carryAmount > 0;
+        const isDepleted = mine.getData('isDepleted') === true;
+        if (carryingGold || !isDepleted) {
+          mine.setData('assignedWorker', villager);
+          villager.jobBuilding = mine;
+          if (!carryingGold) {
+            villager.state = UnitState.WORKING;
+          }
+          continue;
+        }
+      }
+    }
 
     const savedJob = saved.jobBuilding;
     const exact = savedJob
@@ -797,6 +847,7 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
     }
 
     const targetType = compatibleBuildingType[villager.carryType as VillagerCarryType];
+    const isSharedDropsite = targetType === BuildingType.TOWN_CENTER;
     let closest: Phaser.GameObjects.Image | null = null;
     let closestDistance = Number.POSITIVE_INFINITY;
 
@@ -805,7 +856,10 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
     // durable carry still remains recoverable instead of becoming orphaned.
     for (const building of buildings) {
       const def = building.getData('def');
-      if (building.getData('owner') !== villager.owner || def?.type !== targetType || building.getData('assignedWorker')) {
+      if (building.getData('owner') !== villager.owner || def?.type !== targetType) {
+        continue;
+      }
+      if (!isSharedDropsite && building.getData('assignedWorker')) {
         continue;
       }
       const dx = building.x - villager.x;
@@ -818,7 +872,9 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
     }
 
     if (closest) {
-      closest.setData('assignedWorker', villager);
+      if (!isSharedDropsite) {
+        closest.setData('assignedWorker', villager);
+      }
       villager.jobBuilding = closest;
     }
   }
