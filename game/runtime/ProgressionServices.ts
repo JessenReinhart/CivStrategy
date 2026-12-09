@@ -3,6 +3,7 @@ import { GameResult } from '../../types';
 import type { Age } from '../../types';
 import type { GameContext, GameSceneAccessor } from './GameContext';
 import { checkSpatialDominance } from './DominanceControl';
+import { publishMatchSummary } from './matchSummary';
 
 /** Capabilities consumed by the progression coordinator. */
 export interface ProgressionServices {
@@ -118,7 +119,10 @@ export function createProgressionServices(
     economy: {
       tick: () => (systems.economySystem ?? legacyScene.economySystem)!.tickEconomy(),
       assignJobs: () => (systems.economySystem ?? legacyScene.economySystem)!.assignJobs(),
-      publishStats: () => (systems.economySystem ?? legacyScene.economySystem)!.updateStats(),
+      publishStats: () => {
+        (systems.economySystem ?? legacyScene.economySystem)!.updateStats();
+        publishMatchSummary(context);
+      },
     },
     research: {
       tick: (dt) => (systems.researchManager ?? legacyScene.researchManager)!.tick(dt),
