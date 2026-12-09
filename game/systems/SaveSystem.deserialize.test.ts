@@ -809,4 +809,325 @@ describe('SaveSystem load continuity', () => {
       expect(fallbackCam.centerOn).toHaveBeenCalledWith(0, 1024);
     });
   });
+
+  describe('gold mine worker save/load continuity', () => {
+    function makeGoldMine(x: number, y: number, goldRemaining: number, isDepleted = false) {
+      const data = new Map<string, unknown>([
+        ['isGoldMine', true],
+        ['goldRemaining', goldRemaining],
+        ['isDepleted', isDepleted],
+        ['isChopped', isDepleted],
+        ['depletedAt', isDepleted ? 12_000 : 0],
+      ]);
+      return {
+        x,
+        y,
+        active: true,
+        getData: (key: string) => data.get(key),
+        setData: (key: string, value: unknown) => {
+          data.set(key, value);
+        },
+      };
+    }
+
+    function makeTownCenter(x: number, y: number, owner = 0) {
+      const data = new Map<string, unknown>([
+        ['def', { type: BuildingType.TOWN_CENTER, width: 4, height: 4 }],
+        ['owner', owner],
+        ['hp', 1200],
+        ['maxHp', 1200],
+      ]);
+      return {
+        x,
+        y,
+        active: true,
+        getData: (key: string) => data.get(key),
+        setData: (key: string, value: unknown) => {
+          data.set(key, value);
+        },
+      };
+    }
+
+    it('preserves active and carrying gold mine worker assignments across save and reload', () => {
+      const sourceMineA = makeGoldMine(320, 410, 120, false);
+      const sourceMineB = makeGoldMine(520, 460, 80, false);
+      const minerActive = {
+        owner: 0,
+        x: 325,
+        y: 412,
+        state: UnitState.GATHERING,
+        carryAmount: 0,
+        carryType: 'gold' as const,
+        jobBuilding: sourceMineA,
+      };
+      const minerCarrying = {
+        owner: 0,
+        x: 420,
+        y: 380,
+        state: UnitState.CARRYING,
+        carryAmount: 4,
+        carryType: 'gold' as const,
+        jobBuilding: sourceMineB,
+      };
+      sourceMineA.setData('assignedWorker', minerActive);
+      sourceMineB.setData('assignedWorker', minerCarrying);
+
+      const saveScene = createScene({
+        faction: 'Romans',
+        enemyFaction: 'Gauls',
+        mapMode: 'Fixed Map',
+        isFowEnabled: false,
+        peacefulMode: false,
+        treatyLength: 0,
+        aiDisabled: true,
+        mapSeed: 42,
+        mapPreset: 'standard',
+        gameTime: 24_000,
+        currentAge: 'Village',
+        ageProgress: 0,
+        isAdvancing: false,
+        nextAge: null,
+        currentSeason: 'Spring',
+        seasonTimer: 0,
+        resources: { wood: 200, food: 200, gold: 150 },
+        population: 2,
+        happiness: 70,
+        gameSpeed: 1,
+        taxRate: 0,
+        bloomIntensity: 1,
+        dominanceProgress: 0,
+        playerTerritoryPercent: 0,
+        gameResult: null,
+        victoryType: null,
+        trees: { getChildren: () => [sourceMineA, sourceMineB] },
+        villagerSystem: {
+          getAllVillagers: () => [minerActive, minerCarrying],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn(),
+        },
+      });
+
+      const save = serializeGame(saveScene);
+
+      const loadMineA = makeGoldMine(320, 410, 200, false);
+      const loadMineB = makeGoldMine(520, 460, 200, false);
+      // Simulate a stale reservation left on a mine prior to reload
+      loadMineA.setData('assignedWorker', { stale: true });
+
+      const restoredVillagers: Array<Record<string, unknown>> = [];
+      const loadScene = createScene({
+        trees: { getChildren: () => [loadMineA, loadMineB] },
+        villagerSystem: {
+          getAllVillagers: () => [],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn((x: number, y: number, owner: number) => {
+            const v = {
+              x,
+              y,
+              owner,
+              state: UnitState.IDLE,
+              carryAmount: 0,
+              carryType: null,
+              jobBuilding: null,
+            };
+            restoredVillagers.push(v);
+            return v;
+          }),
+        },
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(restoredVillagers).toHaveLength(2);
+      expect(restoredVillagers[0]).toMatchObject({
+        state: UnitState.WORKING,
+        carryAmount: 0,
+        jobBuilding: loadMineA,
+      });
+      expect(loadMineA.getData('assignedWorker')).toBe(restoredVillagers[0]);
+      expect(loadMineA.getData('goldRemaining')).toBe(120);
+
+      expect(restoredVillagers[1]).toMatchObject({
+        state: UnitState.CARRYING,
+        carryAmount: 4,
+        carryType: 'gold',
+        jobBuilding: loadMineB,
+      });
+      expect(loadMineB.getData('assignedWorker')).toBe(restoredVillagers[1]);
+      expect(loadMineB.getData('goldRemaining')).toBe(80);
+    });
+
+    it('reconnects a depleted mine only while the villager is hauling its final gold load', () => {
+      const depletedMineCarry = makeGoldMine(300, 300, 0, true);
+      const depletedMineEmpty = makeGoldMine(450, 300, 0, true);
+      const villagerFinalLoad = {
+        owner: 0,
+        x: 280,
+        y: 300,
+        state: UnitState.CARRYING,
+        carryAmount: 2,
+        carryType: 'gold' as const,
+        jobBuilding: depletedMineCarry,
+      };
+      const villagerNoCarry = {
+        owner: 0,
+        x: 455,
+        y: 300,
+        state: UnitState.WORKING,
+        carryAmount: 0,
+        carryType: null,
+        jobBuilding: depletedMineEmpty,
+      };
+
+      const saveScene = createScene({
+        faction: 'Romans',
+        enemyFaction: 'Gauls',
+        mapMode: 'Fixed Map',
+        isFowEnabled: false,
+        peacefulMode: false,
+        treatyLength: 0,
+        aiDisabled: true,
+        mapSeed: 42,
+        mapPreset: 'standard',
+        gameTime: 30_000,
+        currentAge: 'Village',
+        ageProgress: 0,
+        isAdvancing: false,
+        nextAge: null,
+        currentSeason: 'Spring',
+        seasonTimer: 0,
+        resources: { wood: 200, food: 200, gold: 150 },
+        population: 2,
+        happiness: 70,
+        gameSpeed: 1,
+        taxRate: 0,
+        bloomIntensity: 1,
+        dominanceProgress: 0,
+        playerTerritoryPercent: 0,
+        gameResult: null,
+        victoryType: null,
+        trees: { getChildren: () => [depletedMineCarry, depletedMineEmpty] },
+        villagerSystem: {
+          getAllVillagers: () => [villagerFinalLoad, villagerNoCarry],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn(),
+        },
+      });
+
+      const save = serializeGame(saveScene);
+
+      const loadMineCarry = makeGoldMine(300, 300, 200, false);
+      const loadMineEmpty = makeGoldMine(450, 300, 200, false);
+      const restoredVillagers: Array<Record<string, unknown>> = [];
+      const loadScene = createScene({
+        trees: { getChildren: () => [loadMineCarry, loadMineEmpty] },
+        villagerSystem: {
+          getAllVillagers: () => [],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn((x: number, y: number, owner: number) => {
+            const v = {
+              x,
+              y,
+              owner,
+              state: UnitState.IDLE,
+              carryAmount: 0,
+              carryType: null,
+              jobBuilding: null,
+            };
+            restoredVillagers.push(v);
+            return v;
+          }),
+        },
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(restoredVillagers[0]).toMatchObject({
+        state: UnitState.CARRYING,
+        carryAmount: 2,
+        carryType: 'gold',
+        jobBuilding: loadMineCarry,
+      });
+      expect(loadMineCarry.getData('assignedWorker')).toBe(restoredVillagers[0]);
+
+      expect(restoredVillagers[1]).toMatchObject({
+        state: UnitState.IDLE,
+        carryAmount: 0,
+        jobBuilding: null,
+      });
+      expect(loadMineEmpty.getData('assignedWorker')).toBeUndefined();
+    });
+
+    it('lets multiple legacy gold-carrying villagers share the owned Town Center dropsite without reserving it', () => {
+      const tc = makeTownCenter(200, 200, 0);
+      const restoredVillagers: Array<Record<string, unknown>> = [];
+      const loadScene = createScene({
+        buildings: {
+          getChildren: () => [tc],
+          remove: vi.fn(),
+        },
+        villagerSystem: {
+          getAllVillagers: () => [],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn((x: number, y: number, owner: number) => {
+            const v = {
+              x,
+              y,
+              owner,
+              state: UnitState.IDLE,
+              carryAmount: 0,
+              carryType: null,
+              jobBuilding: null,
+            };
+            restoredVillagers.push(v);
+            return v;
+          }),
+        },
+      });
+
+      const legacySave = createSave([
+        {
+          type: UnitType.VILLAGER,
+          owner: 0,
+          x: 260,
+          y: 220,
+          hp: 100,
+          maxHp: 100,
+          state: UnitState.CARRYING,
+          stance: UnitStance.HOLD,
+          carryAmount: 4,
+          carryType: 'gold',
+        } as SaveGame['units'][number],
+        {
+          type: UnitType.VILLAGER,
+          owner: 0,
+          x: 280,
+          y: 240,
+          hp: 100,
+          maxHp: 100,
+          state: UnitState.CARRYING,
+          stance: UnitStance.HOLD,
+          carryAmount: 3,
+          carryType: 'gold',
+        } as SaveGame['units'][number],
+      ]);
+
+      deserializeGame(loadScene, legacySave);
+
+      expect(restoredVillagers).toHaveLength(2);
+      expect(restoredVillagers[0]).toMatchObject({
+        state: UnitState.CARRYING,
+        carryAmount: 4,
+        carryType: 'gold',
+        jobBuilding: tc,
+      });
+      expect(restoredVillagers[1]).toMatchObject({
+        state: UnitState.CARRYING,
+        carryAmount: 3,
+        carryType: 'gold',
+        jobBuilding: tc,
+      });
+      expect(tc.getData('assignedWorker')).toBeUndefined();
+    });
+  });
 });
