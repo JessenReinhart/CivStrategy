@@ -22,6 +22,7 @@ import { VillagerSystem } from '../systems/VillagerSystem';
 import { StrongholdWorkforceSystem } from '../systems/StrongholdWorkforceSystem';
 import { AnimalSystem } from '../systems/AnimalSystem';
 import { AmbientPopulationSystem } from '../systems/AmbientPopulationSystem';
+import { ContextualPropSystem } from '../systems/ContextualPropSystem';
 import { ProceduralSoundSystem } from '../systems/ProceduralSoundSystem';
 import { DynamicMusicSystem } from '../systems/DynamicMusicSystem';
 import { ClashSystem } from '../systems/ClashSystem';
@@ -151,6 +152,8 @@ export class WorldBootstrap {
     // Render-only civilian crowd. It self-registers with scene UPDATE/SHUTDOWN
     // and never enters the units group, physics, spatial hash, or pathfinder.
     scene.ambientSystem = new AmbientPopulationSystem(ctx);
+    // Render-only contextual settlement clutter (batched Blitter, deterministic).
+    ctx.systems.contextualPropSystem = new ContextualPropSystem(ctx);
     scene.proceduralSound = new ProceduralSoundSystem(ctx);
     new DynamicMusicSystem(scene);
     scene.clashSystem = new ClashSystem(ctx);
