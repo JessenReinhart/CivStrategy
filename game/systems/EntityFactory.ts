@@ -5,16 +5,96 @@ import { resolveWalkableSpawnPoint } from './TrainingQueue';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, UnitType, UnitState, BuildingDef, FormationType, UnitStance, DamageType } from '../../types';
-import { BUILDINGS, UNIT_STATS, FORMATION_BONUSES, UNIT_DAMAGE, UNIT_ARMOR, BUILDING_ARMOR, TERRAIN_CONFIG, FARM_TERRAIN_YIELD, UNIT_NAMES, FACTION_BONUSES, MIN_DAMAGE } from '../../constants';
+import { Age, BuildingType, UnitType, UnitState, BuildingDef, FormationType, UnitStance, DamageType } from '../../types';
+import { BUILDINGS, EVENTS, UNIT_STATS, FORMATION_BONUSES, UNIT_DAMAGE, UNIT_ARMOR, BUILDING_ARMOR, TERRAIN_CONFIG, FARM_TERRAIN_YIELD, UNIT_NAMES, FACTION_BONUSES, MIN_DAMAGE } from '../../constants';
 import { toIso, toIsoElev } from '../utils/iso';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
+import {
+    applyBuildingSpriteTexture,
+    ensureHouseVariantTexture,
+    isCornerHousePlacement,
+    resolveHouseVariantKey,
+    type NeighborPoint,
+} from './HouseVariantResolver';
 
 export class EntityFactory {
     private readonly context: GameContext<MainScene>;
+    private readonly onPlayerAgeAdvanced = (age: Age) => {
+        this.refreshHouseVariantsForOwner(0, age);
+    };
+    private readonly onAiAgeAdvanced = (age: Age) => {
+        this.refreshHouseVariantsForOwner(1, age);
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
+        this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
+        this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
+            this.context.events?.off?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
+            this.context.events?.off?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
+        });
+    }
+
+    private collectActiveBuildingPoints(): NeighborPoint[] {
+        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        const points: NeighborPoint[] = [];
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
+            if (!child.active) continue;
+            const hp = child.getData?.('hp') as number | undefined;
+            if (typeof hp === 'number' && hp <= 0) continue;
+            if (typeof child.x === 'number' && typeof child.y === 'number') {
+                points.push({ x: child.x, y: child.y });
+            }
+        }
+        return points;
+    }
+
+    private resolveFactionAge(owner: number): Age {
+        const snap = this.context.state.getSnapshot();
+        if (owner === 1) {
+            const aiAge = (this.context.scene as { aiCurrentAge?: Age }).aiCurrentAge;
+            return aiAge ?? snap.currentAge ?? Age.VILLAGE;
+        }
+        return snap.currentAge ?? Age.VILLAGE;
+    }
+
+    /**
+     * Updates existing houses owned by `owner` to the deterministic architectural
+     * variant matching `age` (Village -> Town / Town-Corner).
+     */
+    public refreshHouseVariantsForOwner(owner: number, age: Age): void {
+        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        const neighbors = this.collectActiveBuildingPoints();
+        const houseVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
+        const houseDef = BUILDINGS[BuildingType.HOUSE];
+        const targetWidth = houseDef.width * houseVisualConfig.scaleMultiplier;
+        const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
+
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+            if (!b.active) continue;
+            const hp = b.getData?.('hp') as number | undefined;
+            if (typeof hp === 'number' && hp <= 0) continue;
+            const bDef = b.getData?.('def') as BuildingDef | undefined;
+            if (bDef?.type !== BuildingType.HOUSE) continue;
+            if (b.getData?.('owner') !== owner) continue;
+
+            const sprite = b.visual?.getData?.('buildingSprite') as Phaser.GameObjects.Image | undefined;
+            if (!sprite || !sprite.active) continue;
+
+            const isCorner = isCornerHousePlacement(b.x, b.y, neighbors);
+            const variantKey = resolveHouseVariantKey({ mapSeed, x: b.x, y: b.y, owner, age, isCorner });
+            b.setData('houseVariantKey', variantKey);
+
+            if (ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
+                if (!b.active || !sprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
+                applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
+            })) {
+                applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
+            }
+        }
     }
 
     public spawnBuilding(type: BuildingType, x: number, y: number, owner: number = 0): Phaser.GameObjects.GameObject {
@@ -66,19 +146,46 @@ export class EntityFactory {
 
         let spriteUsed = false;
 
-        const setupSprite = (key: string, scaleMultiplier: number = 2.2, originY: number = 0.75) => {
-            if (!this.context.scene.textures.exists(key)) return false;
+        const setupSprite = (key: string, scaleMultiplier: number = 2.2, originY: number = 0.75): Phaser.GameObjects.Image | null => {
+            if (!this.context.scene.textures.exists(key)) return null;
             const sprite = this.context.scene.add.image(0, 0, key);
             sprite.setOrigin(0.5, originY);
             const targetWidth = def.width * scaleMultiplier;
-            const scale = targetWidth / sprite.width;
+            const scale = targetWidth / Math.max(1, sprite.width);
             sprite.setScale(scale);
             visual.add(sprite);
-            return true;
+            visual.setData('buildingSprite', sprite);
+            return sprite;
         };
 
         const spriteConfig = BUILDING_SPRITE_VISUALS[type];
-        if (setupSprite(spriteConfig.key, spriteConfig.scaleMultiplier, spriteConfig.originY)) spriteUsed = true;
+        let initialSpriteKey = spriteConfig.key;
+        let pendingHouseVariant: ReturnType<typeof resolveHouseVariantKey> | null = null;
+        if (type === BuildingType.HOUSE) {
+            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
+            const age = this.resolveFactionAge(owner);
+            const isCorner = isCornerHousePlacement(x, y, this.collectActiveBuildingPoints());
+            const variantKey = resolveHouseVariantKey({ mapSeed, x, y, owner, age, isCorner });
+            b.setData('houseVariantKey', variantKey);
+            if (this.context.scene.textures.exists(variantKey)) {
+                initialSpriteKey = variantKey;
+            } else {
+                pendingHouseVariant = variantKey;
+            }
+        }
+
+        const buildingSprite = setupSprite(initialSpriteKey, spriteConfig.scaleMultiplier, spriteConfig.originY);
+        if (buildingSprite) {
+            spriteUsed = true;
+            if (pendingHouseVariant) {
+                const variantKey = pendingHouseVariant;
+                const targetWidth = def.width * spriteConfig.scaleMultiplier;
+                ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
+                    if (!b.active || !buildingSprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
+                    applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
+                });
+            }
+        }
 
         if (!spriteUsed) {
             if (type === BuildingType.BONFIRE) {
