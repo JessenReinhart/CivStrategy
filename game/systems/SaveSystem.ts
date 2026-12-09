@@ -7,7 +7,7 @@ import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
   SaveGame, SerializedUnit, SerializedBuilding, SerializedAIState,
   UnitType, UnitState, BuildingType, Age,
-  MapSize, FactionType, MapPreset, TechId, UnitStance,
+  MapSize, FactionType, MapPreset, TechId, UnitStance, FormationType,
 } from '../../types';
 
 export const SAVE_KEY = 'civstrategy-save';
@@ -185,6 +185,8 @@ export function serializeGame(scene: MainScene): SaveGame {
     gameSpeed: scene.gameSpeed,
     taxRate: scene.taxRate,
     bloomIntensity: scene.bloomIntensity,
+    ...(scene.unitSystem?.currentFormation ? { currentFormation: scene.unitSystem.currentFormation } : {}),
+    ...(scene.unitSystem?.currentStance ? { currentStance: scene.unitSystem.currentStance } : {}),
     // Entities
     units,
     buildings: serializeBuildings(scene),
@@ -224,7 +226,8 @@ function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexM
       hp,
       maxHp: u.getData('maxHp') ?? hp,
       state: (u.state as UnitState) ?? UnitState.IDLE,
-      stance: (u.getData('stance') as UnitStance) ?? UnitStance.HOLD,
+      stance: normalizeStance(u.getData('stance')),
+      formation: normalizeFormation(u.getData('formation')),
     });
   }
 
@@ -594,6 +597,10 @@ function restoreScalarState(scene: MainScene, save: SaveGame): void {
   scene.playerTerritoryPercent = save.playerTerritoryPercent;
   scene.gameResult = save.gameResult;
   (scene as any).victoryType = save.victoryType;
+  if (scene.unitSystem) {
+    scene.unitSystem.currentFormation = normalizeFormation(save.currentFormation);
+    scene.unitSystem.currentStance = normalizeStance(save.currentStance);
+  }
 
   // Sync pathfinding, atmosphere, and wind audio to the restored season.
   scene.pathfinder?.updateTerrainCosts(scene.terrainSystem, save.currentSeason);
@@ -752,9 +759,13 @@ function respawnUnits(
     } else {
       const unit = scene.entityFactory.spawnUnit(u.type, u.x, u.y, u.owner);
       if (unit) {
+        const stance = normalizeStance(u.stance);
+        const formation = normalizeFormation(u.formation);
         unit.setData('hp', u.hp);
         unit.setData('maxHp', u.maxHp);
-        unit.setData('stance', u.stance);
+        unit.setData('stance', stance);
+        unit.setData('formation', formation);
+        scene.squadSystem?.applyFormation?.(unit as any, formation);
         syncHealthBar(unit as any);
         // State is handled by UnitSystem, defaults to IDLE
       }
@@ -923,7 +934,20 @@ function isSerializedUnitShape(value: unknown): boolean {
     && isFiniteNumber(value.hp)
     && isFiniteNumber(value.maxHp)
     && typeof value.state === 'string'
-    && typeof value.stance === 'string';
+    && typeof value.stance === 'string'
+    && isOptionalString(value.formation);
+}
+
+function normalizeFormation(value: unknown): FormationType {
+  return Object.values(FormationType).includes(value as FormationType)
+    ? (value as FormationType)
+    : FormationType.BOX;
+}
+
+function normalizeStance(value: unknown): UnitStance {
+  return Object.values(UnitStance).includes(value as UnitStance)
+    ? (value as UnitStance)
+    : UnitStance.HOLD;
 }
 
 function isSerializedBuildingShape(value: unknown): boolean {
@@ -1015,6 +1039,8 @@ export function isCurrentSaveShape(value: unknown): value is SaveGame {
     && value.gameSpeed > 0
     && isOptionalFiniteNumber(value.taxRate)
     && isOptionalFiniteNumber(value.bloomIntensity)
+    && isOptionalString(value.currentFormation)
+    && isOptionalString(value.currentStance)
     && Array.isArray(value.units)
     && value.units.every(isSerializedUnitShape)
     && Array.isArray(value.buildings)
