@@ -693,4 +693,46 @@ describe('InputManager player command selection', () => {
             publishArmyCount(0);
         }
     });
+
+    it('garrisonUnits skips inactive units, updates population for live units, and refreshes economy HUD', () => {
+        const garrisonStore: Record<string, number> = {};
+        const castle = {
+            x: 300,
+            y: 200,
+            getData: vi.fn((key: string) => (key === 'garrison' ? garrisonStore : undefined)),
+            setData: vi.fn(),
+        };
+        const liveVisual = { destroy: vi.fn() };
+        const liveUnit = { active: true, unitType: UnitType.ARCHER, visual: liveVisual };
+        const deadUnit = { active: false, unitType: UnitType.PIKESMAN, visual: { destroy: vi.fn() } };
+        const destroySquad = vi.fn();
+        const removeUnit = vi.fn();
+        const updateStats = vi.fn();
+        const showFloatingText = vi.fn();
+        const scene = {
+            population: 5,
+            squadSystem: { destroySquad },
+            units: { remove: removeUnit },
+            economySystem: { updateStats },
+            feedbackSystem: { showFloatingText },
+            game: { events: { emit: vi.fn() } },
+        };
+
+        const manager = Object.create(InputManager.prototype) as InputManager;
+        Object.defineProperty(manager, 'scene', { value: scene });
+        manager.selectedUnits = [liveUnit, deadUnit] as never[];
+
+        (manager as unknown as { garrisonUnits(c: unknown): void }).garrisonUnits(castle);
+
+        expect(garrisonStore).toEqual({ [UnitType.ARCHER]: 1 });
+        expect(destroySquad).toHaveBeenCalledTimes(1);
+        expect(destroySquad).toHaveBeenCalledWith(liveUnit);
+        expect(liveVisual.destroy).toHaveBeenCalledTimes(1);
+        expect(deadUnit.visual.destroy).not.toHaveBeenCalled();
+        expect(removeUnit).toHaveBeenCalledTimes(1);
+        expect(scene.population).toBe(4);
+        expect(manager.selectedUnits).toEqual([]);
+        expect(updateStats).toHaveBeenCalledTimes(1);
+        expect(showFloatingText).toHaveBeenCalledWith(300, 160, 'Units garrisoned', '#ffd700');
+    });
 });

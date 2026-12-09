@@ -56,6 +56,7 @@ function makeHarness(options: {
             emitExplosionParticles: vi.fn(),
             releaseAssignedWorker: vi.fn(),
             refundQueuedTraining: vi.fn(),
+            releaseGarrisonedUnits: vi.fn(),
             markTerritoryDirty: vi.fn(),
         },
     } as unknown as MainScene;
@@ -123,6 +124,7 @@ describe('EntityFactory building benefit teardown', () => {
         expect(scene.inputManager.deselectBuilding).toHaveBeenCalledTimes(1);
         expect(order).toEqual(['deselect', 'destroy']);
         expect(scene.buildingManager.refundQueuedTraining).toHaveBeenCalledWith(entity);
+        expect(scene.buildingManager.releaseGarrisonedUnits).toHaveBeenCalledWith(entity);
         expect(scene.buildingManager.markTerritoryDirty).toHaveBeenCalledTimes(1);
         expect(scene.economySystem.updateStats).toHaveBeenCalledTimes(1);
     });

@@ -595,6 +595,7 @@ export class EntityFactory {
                 const buildingManager = this.context.systems.getBuildingManager();
                 buildingManager.releaseAssignedWorker(entity);
                 buildingManager.refundQueuedTraining?.(entity);
+                buildingManager.releaseGarrisonedUnits?.(entity);
                 buildingManager.markTerritoryDirty?.();
             }
             if (visual) visual.destroy();

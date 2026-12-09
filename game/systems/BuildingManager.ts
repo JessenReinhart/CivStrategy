@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, BuildingDef, UnitState } from '../../types';
+import { BuildingType, BuildingDef, UnitState, UnitType } from '../../types';
 import { BUILDINGS, EVENTS, TILE_SIZE, TERRAIN_CONFIG, SEASON_CONFIG, FARM_TERRAIN_YIELD } from '../../constants';
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
@@ -590,6 +590,7 @@ export class BuildingManager {
         const wasUnderConstruction = b.getData('constructionComplete') === false;
         const constructionCompletesAt = b.getData('constructionCompletesAt') as number | undefined;
         const queuedTraining = b.getData('trainQueue') as TrainJob[] | undefined;
+        const garrison = b.getData('garrison') as Record<string, number> | undefined;
 
         if (wasSelected) {
             this.context.systems.getInputManager().deselectBuilding();
@@ -611,6 +612,7 @@ export class BuildingManager {
         this.refundQueuedTraining(b, { owner: 0, queue: queuedTraining });
 
         this.context.systems.getPathfinder().markGrid(logic.x, logic.y, def.width, def.height, false);
+        this.releaseGarrisonedUnits(b, { owner: 0, x: logic.x, y: logic.y, garrison });
 
         const visual = (b as any).visual; // eslint-disable-line @typescript-eslint/no-explicit-any
         if (visual) visual.destroy();
@@ -684,6 +686,62 @@ export class BuildingManager {
             this.context.state.addResources(refund);
         }
         return refund;
+    }
+
+    /**
+     * Evacuate any units garrisoned inside a Castle being demolished or
+     * destroyed in combat so garrisoned defenders are never silently deleted.
+     * Clears the garrison record in-place before spawning for idempotency.
+     */
+    public releaseGarrisonedUnits(
+        building: Phaser.GameObjects.GameObject,
+        captured?: { owner?: number; x?: number; y?: number; garrison?: Record<string, number> },
+    ): number {
+        const garrison = captured?.garrison !== undefined
+            ? captured.garrison
+            : (building.getData?.('garrison') as Record<string, number> | undefined);
+        if (!garrison || typeof garrison !== 'object') return 0;
+
+        const entries: [UnitType, number][] = [];
+        let total = 0;
+        for (const [typeKey, rawCount] of Object.entries(garrison)) {
+            const count = typeof rawCount === 'number' && Number.isFinite(rawCount) ? Math.floor(rawCount) : 0;
+            if (count > 0) {
+                entries.push([typeKey as UnitType, count]);
+                total += count;
+            }
+        }
+        if (total === 0) return 0;
+
+        const owner = captured?.owner !== undefined
+            ? captured.owner
+            : ((building.getData?.('owner') as number | undefined) ?? 0);
+        const pos = building as Phaser.GameObjects.Rectangle;
+        const bx = captured?.x ?? pos.x;
+        const by = captured?.y ?? pos.y;
+
+        for (const key of Object.keys(garrison)) {
+            delete garrison[key];
+        }
+        if (captured?.garrison === undefined) {
+            building.setData?.('garrison', {});
+        }
+
+        const entityFactory = this.context.systems.getEntityFactory?.();
+        let offset = 0;
+        for (const [unitType, count] of entries) {
+            for (let i = 0; i < count; i++) {
+                const angle = (offset / total) * Math.PI * 2;
+                const spawnX = bx + Math.cos(angle) * 60;
+                const spawnY = by + Math.sin(angle) * 60;
+                entityFactory?.spawnUnit?.(unitType, spawnX, spawnY, owner);
+                offset++;
+            }
+        }
+
+        const label = total === 1 ? '1 unit evacuated' : `${total} units evacuated`;
+        this.context.systems.getFeedbackSystem?.()?.showFloatingText?.(bx, by - 40, label, '#4ade80');
+        return total;
     }
 
     public emitExplosionParticles(isoX: number, isoY: number, _buildingWidth: number) {

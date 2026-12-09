@@ -26,6 +26,7 @@ function makeHarness(options: {
     destroySucceeds?: boolean;
     assignedWorker?: boolean;
     trainQueue?: { type: UnitType; remainingMs: number }[];
+    garrison?: Record<string, number>;
 } = {}) {
     const owner = options.owner ?? 0;
     const destroySucceeds = options.destroySucceeds ?? true;
@@ -49,6 +50,7 @@ function makeHarness(options: {
             if (key === 'owner') return owner;
             if (key === 'assignedWorker') return worker;
             if (key === 'trainQueue') return options.trainQueue;
+            if (key === 'garrison') return options.garrison;
             return undefined;
         }),
         destroy: vi.fn(),
@@ -81,6 +83,8 @@ function makeHarness(options: {
         pathfinder: { markGrid: vi.fn(() => order.push('pathfinder-clear')) },
         economySystem: { updateStats: vi.fn() },
         proceduralSound: { playDemolition: vi.fn() },
+        entityFactory: { spawnUnit: vi.fn(() => { order.push('spawn-evacuated'); }) },
+        feedbackSystem: { showFloatingText: vi.fn() },
     } as unknown as MainScene;
 
     const manager = Object.create(BuildingManager.prototype) as BuildingManager;
@@ -186,5 +190,30 @@ describe('BuildingManager demolition transaction', () => {
         expect(scene.resources.food).toBe(100);
         expect(scene.resources.gold).toBe(100);
         expect(trainQueue).toHaveLength(1);
+    });
+
+    it('evacuates Castle garrison after freeing footprint and never double-spawns on repeat demolish', () => {
+        const garrison: Record<string, number> = { [UnitType.ARCHER]: 2, [UnitType.PIKESMAN]: 1 };
+        const { scene, order, demolish } = makeHarness({ garrison });
+
+        demolish();
+
+        expect(scene.entityFactory.spawnUnit).toHaveBeenCalledTimes(3);
+        expect(order.indexOf('pathfinder-clear')).toBeLessThan(order.indexOf('spawn-evacuated'));
+        expect(garrison).toEqual({});
+        expect(scene.feedbackSystem.showFloatingText).toHaveBeenCalledWith(160, 56, '3 units evacuated', '#4ade80');
+
+        demolish();
+        expect(scene.entityFactory.spawnUnit).toHaveBeenCalledTimes(3);
+    });
+
+    it('leaves garrison untouched when demolition teardown is a no-op', () => {
+        const garrison: Record<string, number> = { [UnitType.ARCHER]: 2 };
+        const { scene, demolish } = makeHarness({ destroySucceeds: false, garrison });
+
+        demolish();
+
+        expect(scene.entityFactory.spawnUnit).not.toHaveBeenCalled();
+        expect(garrison).toEqual({ [UnitType.ARCHER]: 2 });
     });
 });
