@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { UnitState, UnitType } from '../../types';
+import { FormationType, UnitState, UnitType } from '../../types';
 
 vi.mock('phaser', () => ({
     default: {
@@ -112,5 +112,169 @@ describe('UnitSystem commandStop and commandHoldPosition', () => {
         expect(dataStore.get('holdPosition')).toEqual({ x: 150, y: 250 });
         expect(setVelocity).toHaveBeenCalledWith(0, 0);
         expect(resetBody).toHaveBeenCalledWith(150, 250);
+    });
+});
+
+describe('UnitSystem command override transitions', () => {
+    function makeMockUnit(id: number, overrides: Record<string, unknown> = {}) {
+        const dataStore = new Map<string, unknown>([
+            ['owner', 0],
+            ['hp', 100],
+            ['maxHp', 100],
+        ]);
+        const unit = {
+            id,
+            unitType: UnitType.PIKESMAN,
+            x: 100 + id * 10,
+            y: 100,
+            state: UnitState.IDLE,
+            path: null as Array<{ x: number; y: number }> | null,
+            pathStep: 0,
+            target: null as unknown,
+            flowTarget: undefined as { x: number; y: number } | undefined,
+            body: { reset: vi.fn(), setVelocity: vi.fn() },
+            setData: (k: string, v: unknown) => {
+                dataStore.set(k, v);
+                return unit;
+            },
+            getData: (k: string) => dataStore.get(k),
+            dataStore,
+            ...overrides,
+        };
+        return unit;
+    }
+
+    function makeUnitSystemHarness() {
+        const circleObj = {
+            setStrokeStyle: vi.fn().mockReturnThis(),
+            setScale: vi.fn().mockReturnThis(),
+            setDepth: vi.fn().mockReturnThis(),
+            destroy: vi.fn(),
+        };
+        const graphicsObj = {
+            setDepth: vi.fn().mockReturnThis(),
+            lineStyle: vi.fn().mockReturnThis(),
+            lineBetween: vi.fn().mockReturnThis(),
+            clear: vi.fn(),
+            destroy: vi.fn(),
+        };
+        const scene = {
+            add: {
+                circle: vi.fn(() => circleObj),
+                graphics: vi.fn(() => graphicsObj),
+            },
+            tweens: { add: vi.fn() },
+        };
+        const flowField = { dirX: new Float64Array(4), dirY: new Float64Array(4), cols: 2, rows: 2 };
+        const unitSys = Object.create(UnitSystem.prototype) as UnitSystem;
+        Object.assign(unitSys as unknown as Record<string, unknown>, {
+            currentFormation: FormationType.BOX,
+            context: {
+                scene,
+                state: {
+                    getSnapshot: () => ({ gameTime: 10_000, peacefulMode: false, debugMode: false }),
+                },
+                systems: {
+                    getSquadSystem: () => ({ applyFormation: vi.fn() }),
+                    getPathfinder: () => ({
+                        findPath: (from: { x: number; y: number }, to: { x: number; y: number }) => [from, to],
+                        generateFlowField: () => flowField,
+                    }),
+                },
+            },
+        });
+        return { unitSys, flowField };
+    }
+
+    it('clears flow-field state when overridden by a smaller move or attack-move', () => {
+        const { unitSys } = makeUnitSystemHarness();
+        const army = Array.from({ length: 12 }, (_, i) => makeMockUnit(i));
+
+        // 12+ units enter flow-field movement
+        unitSys.commandMove(army as never, { x: 600, y: 600 } as never);
+        expect(army[0].flowTarget).toBeDefined();
+        expect(army[0].getData('_flowField')).toBeDefined();
+
+        // Overriding with attack-move must clear flowTarget/_flowField so updateUnit runs ATTACK_MOVE
+        unitSys.commandAttackMove([army[0]] as never, { x: 400, y: 200 } as never);
+        expect(army[0].flowTarget).toBeUndefined();
+        expect(army[0].getData('_flowField')).toBeUndefined();
+        expect(army[0].state).toBe(UnitState.ATTACK_MOVE);
+        expect(army[0].getData('attackMove')).toBe(true);
+
+        // Overriding another flow-field unit with a normal move must also clear flowTarget/_flowField
+        unitSys.commandMove([army[1]] as never, { x: 300, y: 250 } as never);
+        expect(army[1].flowTarget).toBeUndefined();
+        expect(army[1].getData('_flowField')).toBeUndefined();
+        expect(army[1].path).toHaveLength(2);
+    });
+
+    it('clears superseded attack-move and hold state when issuing a mass flow-field move', () => {
+        const { unitSys } = makeUnitSystemHarness();
+        const army = Array.from({ length: 12 }, (_, i) => makeMockUnit(i));
+
+        unitSys.commandAttackMove(army as never, { x: 700, y: 700 } as never);
+        army[0].setData('attackMoveEngaging', true);
+        army[0].setData('explicitTarget', true);
+        army[1].setData('holdGround', true);
+
+        // Issuing a 12-unit retreat/reposition via flow field must clear all prior attack-move/hold flags
+        unitSys.commandMove(army as never, { x: 200, y: 200 } as never);
+
+        for (const u of army) {
+            expect(u.flowTarget).toBeDefined();
+            expect(u.state).toBe(UnitState.IDLE);
+            expect(u.getData('attackMove')).toBe(false);
+            expect(u.getData('attackMovePath')).toBeUndefined();
+            expect(u.getData('attackMoveEngaging')).toBe(false);
+            expect(u.getData('explicitTarget')).toBe(false);
+            expect(u.getData('holdGround')).toBe(false);
+        }
+    });
+
+    it('clears superseded attack-move route when player issues an explicit commandAttack', () => {
+        const { unitSys } = makeUnitSystemHarness();
+        const unit = makeMockUnit(0);
+        const enemy = { x: 320, y: 260, active: true, scene: {} };
+
+        unitSys.commandAttackMove([unit] as never, { x: 800, y: 800 } as never);
+        expect(unit.getData('attackMove')).toBe(true);
+        expect(unit.getData('attackMovePath')).toBeDefined();
+
+        unitSys.commandAttack([unit] as never, enemy as never);
+
+        expect(unit.state).toBe(UnitState.CHASING);
+        expect(unit.target).toBe(enemy);
+        expect(unit.getData('explicitTarget')).toBe(true);
+        expect(unit.getData('attackMove')).toBe(false);
+        expect(unit.getData('attackMovePath')).toBeUndefined();
+        expect(unit.getData('attackMoveEngaging')).toBe(false);
+    });
+
+    it('clears superseded holdGround, flowTarget, and attackMove when issuing commandFollowPath', () => {
+        const { unitSys, flowField } = makeUnitSystemHarness();
+        const unit = makeMockUnit(0);
+        unit.flowTarget = { x: 900, y: 900 };
+        unit.setData('_flowField', flowField);
+        unit.setData('holdGround', true);
+        unit.setData('attackMove', true);
+        unit.setData('attackMovePath', [{ x: 100, y: 100 }, { x: 900, y: 900 }]);
+        unit.setData('attackMoveEngaging', true);
+        unit.setData('explicitTarget', true);
+
+        unitSys.commandFollowPath([unit] as never, [
+            { x: 200, y: 150 } as never,
+            { x: 350, y: 200 } as never,
+        ]);
+
+        expect(unit.flowTarget).toBeUndefined();
+        expect(unit.getData('_flowField')).toBeUndefined();
+        expect(unit.getData('holdGround')).toBe(false);
+        expect(unit.getData('attackMove')).toBe(false);
+        expect(unit.getData('attackMovePath')).toBeUndefined();
+        expect(unit.getData('attackMoveEngaging')).toBe(false);
+        expect(unit.getData('explicitTarget')).toBe(false);
+        expect(unit.state).toBe(UnitState.IDLE);
+        expect(unit.path?.length).toBeGreaterThanOrEqual(2);
     });
 });
