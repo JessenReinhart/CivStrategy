@@ -276,3 +276,92 @@ describe('EconomySystem resource ownership', () => {
         expect(updateStats).not.toHaveBeenCalled();
     });
 });
+
+describe('EconomySystem Phase 4 migration and military casualty economics', () => {
+    it('draws bonus settlers under sustained prosperity without altering first-tick baseline cost', () => {
+        const house = makeDataObject(100, 100, {
+            owner: 0,
+            hp: 300,
+            def: { type: HOUSE },
+        });
+        const spawnVillager = vi.fn();
+        const message = vi.fn();
+        const scene = {
+            population: 4,
+            maxPopulation: 20,
+            happiness: 100,
+            resources: { wood: 100, food: POPULATION_FOOD_COST * 5, gold: 100 },
+            researchManager: undefined,
+            buildings: { getChildren: () => [house] },
+            villagerSystem: { spawnVillager },
+            events: { emit: message },
+        } as unknown as MainScene;
+        const economy = new EconomySystem(scene);
+
+        // Tick 1: standard arrival (migration accumulator < 1.0)
+        economy.tickPopulation();
+        expect(spawnVillager).toHaveBeenCalledTimes(1);
+
+        // Tick 2: sustained prosperity crosses 1.0 and draws a bonus settler
+        economy.tickPopulation();
+        expect(spawnVillager).toHaveBeenCalledTimes(3);
+        expect(message).toHaveBeenCalledWith('message', 'Prosperity draws a new settler to your town.');
+    });
+
+    it('detects military casualties across ticks, reduces urban gold commerce, and recovers over time', () => {
+        const tc = makeDataObject(0, 0, {
+            owner: 0,
+            hp: 500,
+            def: { type: TOWN_CENTER },
+        });
+        const soldiers = Array.from({ length: 8 }, (_, idx) =>
+            makeDataObject(idx * 10, 0, { owner: 0, unitType: 'Swordsman' }),
+        );
+        const scene = {
+            population: 24,
+            maxPopulation: 32,
+            happiness: 80,
+            taxRate: 1,
+            gameTime: 1000,
+            peacefulMode: false,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 100, food: 200, gold: 0 },
+            buildings: { getChildren: () => [tc] },
+            units: { getChildren: () => soldiers },
+            feedbackSystem: {
+                showFloatingResource: vi.fn(),
+                notifyHappinessCritical: vi.fn(),
+                notifyEnemyApproaching: vi.fn(),
+                getNotifications: () => [],
+            },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            game: { events: { emit: vi.fn() } },
+        } as unknown as MainScene;
+        const economy = new EconomySystem(scene);
+
+        // Baseline tick with 8 active soldiers
+        economy.tickEconomy();
+        const baselineGold = scene.resources.gold;
+        expect(baselineGold).toBeGreaterThan(0);
+        expect(economy.getRecentMilitaryCasualties()).toBe(0);
+
+        // 6 soldiers fall in battle
+        soldiers.splice(0, 6);
+        scene.resources.gold = 0;
+        scene.gameTime = 2000;
+        economy.tickEconomy();
+        const wartimeGold = scene.resources.gold;
+
+        expect(wartimeGold).toBeLessThan(baselineGold);
+        expect(economy.getRecentMilitaryCasualties()).toBeGreaterThan(5);
+        expect(economy.getWorkforceStats().warExhaustion).toBeGreaterThanOrEqual(0.35);
+
+        // Subsequent peaceful tick decays casualty shock
+        const afterBattleCasualties = economy.getRecentMilitaryCasualties();
+        scene.gameTime = 3000;
+        economy.tickEconomy();
+        expect(economy.getRecentMilitaryCasualties()).toBeLessThan(afterBattleCasualties);
+    });
+});

@@ -129,6 +129,11 @@ export class EconomySystem {
         amount: number;
     }>();
     private workforceModel = new HouseholdWorkforceModel();
+    private recentMilitaryCasualties = 0;
+    private lastPlayerMilitaryCount: number | null = null;
+    private lastEconomyTickGameTime: number | null = null;
+    private migrationAccumulator = 0;
+    private growthThrottleToggle = false;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx) as GameContext<MainScene>;
@@ -194,6 +199,25 @@ export class EconomySystem {
         }
     }
 
+    public recordMilitaryCasualty(count = 1): void {
+        if (!Number.isFinite(count) || count <= 0) return;
+        this.recentMilitaryCasualties = Math.round((this.recentMilitaryCasualties + count) * 100) / 100;
+    }
+
+    public getRecentMilitaryCasualties(): number {
+        return this.recentMilitaryCasualties;
+    }
+
+    private spawnArrivingVillager(spawnSource: Phaser.GameObjects.Rectangle, message: string): void {
+        const offsetX = Phaser.Math.Between(-30, 30);
+        const offsetY = Phaser.Math.Between(-30, 30);
+        const spawnX = spawnSource.x + (offsetX >= 0 ? 50 : -50) + offsetX;
+        const spawnY = spawnSource.y + (offsetY >= 0 ? 50 : -50) + offsetY;
+
+        this.context.systems.getVillagerSystem().spawnVillager(spawnX, spawnY, 0);
+        this.context.events.emit('message', message);
+    }
+
     public tickPopulation() {
         // Only manage Player population (Owner 0)
         // Civil Service: +50% pop growth = lower effective food cost
@@ -201,9 +225,19 @@ export class EconomySystem {
         const effectiveFoodCost = Math.round(POPULATION_FOOD_COST / growthMult);
         // Queued Barracks units reserve housing so villager growth cannot starve them of a slot.
         const reservedPop = (this.context.scene as unknown as { getQueuedTrainingPopulation?: () => number }).getQueuedTrainingPopulation?.() ?? 0;
-        if (this.context.state.getSnapshot().population + reservedPop < this.context.state.getSnapshot().maxPopulation && this.context.state.getSnapshot().happiness >= 50) {
+        const snap = this.context.state.getSnapshot();
+        if (snap.population + reservedPop < snap.maxPopulation && snap.happiness >= 50) {
             // Food cost gate: must have enough food to grow
-            if (this.context.state.getSnapshot().resources.food < effectiveFoodCost) return;
+            if (snap.resources.food < effectiveFoodCost) return;
+
+            const workforce = this.refreshWorkforceStats();
+            // Severe war exhaustion or urban strain throttles settlement growth to every other tick.
+            if (workforce.migrationPressure <= -0.45) {
+                this.growthThrottleToggle = !this.growthThrottleToggle;
+                if (this.growthThrottleToggle) return;
+            } else {
+                this.growthThrottleToggle = false;
+            }
 
             const houses = this.context.entities.getBuildings().getChildren().filter((b) =>
                 b.getData('def').type === BuildingType.HOUSE && b.getData('owner') === 0
@@ -222,14 +256,23 @@ export class EconomySystem {
             if (spawnSource) {
                 // Subtract food cost for population growth
                 this.context.state.spendResources({ food: effectiveFoodCost });
+                this.spawnArrivingVillager(spawnSource, "A new peasant has arrived.");
 
-                const offsetX = Phaser.Math.Between(-30, 30);
-                const offsetY = Phaser.Math.Between(-30, 30);
-                const spawnX = spawnSource.x + (offsetX >= 0 ? 50 : -50) + offsetX;
-                const spawnY = spawnSource.y + (offsetY >= 0 ? 50 : -50) + offsetY;
-
-                this.context.systems.getVillagerSystem().spawnVillager(spawnX, spawnY, 0);
-                this.context.events.emit('message', "A new peasant has arrived.");
+                // Sustained prosperity (ample housing, food reserves, high morale) draws bonus immigrants.
+                if (workforce.migrationPressure >= 0.35) {
+                    this.migrationAccumulator += workforce.migrationPressure;
+                    if (this.migrationAccumulator >= 1.0) {
+                        const afterSnap = this.context.state.getSnapshot();
+                        const effectivePop = Math.max(afterSnap.population, snap.population + 1);
+                        if (effectivePop + reservedPop < afterSnap.maxPopulation && afterSnap.resources.food >= effectiveFoodCost) {
+                            this.context.state.spendResources({ food: effectiveFoodCost });
+                            this.spawnArrivingVillager(spawnSource, "Prosperity draws a new settler to your town.");
+                            this.migrationAccumulator = Math.max(0, Math.round((this.migrationAccumulator - 1.0) * 100) / 100);
+                        }
+                    }
+                } else {
+                    this.migrationAccumulator = Math.max(0, Math.round((this.migrationAccumulator - 0.15) * 100) / 100);
+                }
             }
         }
     }
@@ -355,6 +398,18 @@ export class EconomySystem {
     }
 
     public tickEconomy() {
+        // Track rolling player military casualties across ticks (ignoring save/reload clock jumps).
+        const currentMilitary = this.countPlayerMilitaryUnits();
+        const tickTime = this.context.state.getSnapshot().gameTime ?? 0;
+        const clockJumped = this.lastEconomyTickGameTime !== null
+            && (tickTime < this.lastEconomyTickGameTime || tickTime - this.lastEconomyTickGameTime > 15000);
+        if (!clockJumped && this.lastPlayerMilitaryCount !== null && currentMilitary < this.lastPlayerMilitaryCount) {
+            this.recordMilitaryCasualty(this.lastPlayerMilitaryCount - currentMilitary);
+        }
+        this.lastPlayerMilitaryCount = currentMilitary;
+        this.lastEconomyTickGameTime = tickTime;
+
+        const workforce = this.refreshWorkforceStats();
         const isLowHappiness = this.context.state.getSnapshot().happiness < 50;
         const efficiency = isLowHappiness ? 0.5 : 1.0;
         const taxGoldPerPop = this.context.state.getSnapshot().taxRate;
@@ -480,6 +535,12 @@ export class EconomySystem {
         const tradeGold = (playerHasMarket && aiHasMarket && isPeaceful) ? TRADE_INCOME * tradeMult : 0;
         goldGen += tradeGold;
 
+        // War exhaustion & over-mobilization reduce urban commerce/tax output without penalizing food.
+        const commerceEfficiency = workforce.commerceEfficiency ?? 1.0;
+        if (commerceEfficiency < 1.0 && goldGen > 0) {
+            goldGen = Math.floor(goldGen * commerceEfficiency);
+        }
+
         // Show floating gold at TC
         if (goldGen > 0) {
             const tcs = this.context.entities.getBuildings().getChildren().filter((b) =>
@@ -548,6 +609,9 @@ export class EconomySystem {
         if (this.context.state.getSnapshot().population > this.context.state.getSnapshot().maxPopulation * 0.8) { happinessChange -= 1; }
         const taxImpact = [0, 0, -1, -3, -6, -10];
         happinessChange += (taxImpact[this.context.state.getSnapshot().taxRate] || 0);
+        if ((workforce.warExhaustion ?? 0) >= 0.35) {
+            happinessChange -= 1;
+        }
 
         // A fed, uncrowded village can recover from a crisis by forgoing taxes.
         // Keep the existing penalties intact while any pressure remains.
@@ -578,6 +642,11 @@ export class EconomySystem {
         if (this.context.state.getSnapshot().gameTime - this.lastEnemyCheck > 5000) {
             this.lastEnemyCheck = this.context.state.getSnapshot().gameTime;
             this.detectEnemyApproaching();
+        }
+
+        // Gradually recover from recent military casualty shock (~12s per casualty).
+        if (this.recentMilitaryCasualties > 0) {
+            this.recentMilitaryCasualties = Math.max(0, Math.round((this.recentMilitaryCasualties - 0.08) * 100) / 100);
         }
 
         this.updateStats();
@@ -672,6 +741,7 @@ export class EconomySystem {
             foodDemand,
             jobDemands,
             currentAge: this.context.state.getSnapshot().currentAge,
+            recentMilitaryCasualties: this.recentMilitaryCasualties,
         });
     }
 
