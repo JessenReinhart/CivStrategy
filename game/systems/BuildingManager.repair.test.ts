@@ -1,12 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('phaser', () => ({ default: {} }));
+vi.mock('phaser', () => ({
+    default: {
+        Math: {
+            Distance: {
+                Between: (x1: number, y1: number, x2: number, y2: number) => Math.hypot(x2 - x1, y2 - y1),
+            },
+        },
+    },
+}));
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
 import type { BuildingDef } from '../../types';
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 import type { MainScene } from '../MainScene';
 import { BuildingManager } from './BuildingManager';
+import { EntityFactory } from './EntityFactory';
 import { REPAIR_DURATION_MS } from '../buildingRepair';
 
 function makeDef(overrides: Partial<BuildingDef> = {}): BuildingDef {
@@ -173,5 +182,169 @@ describe('BuildingManager repair tick (private updateRepairs via public update)'
         (manager as unknown as { updateRepairs(): void }).updateRepairs();
         expect(activeBuilding.getData('repairing')).toBe(false);
         expect(updateStats).toHaveBeenCalledTimes(1);
+    });
+
+    it('steps down and clears damage smoke and tint as repair restores HP past 25% and 50%', () => {
+        const building = makeBuilding({ hp: 40, maxHp: 200, repairing: true, repairLastTick: 0 });
+        const sprite = { setTint: vi.fn() };
+        const visualData = new Map<string, unknown>([['hpBar', building.hpBar]]);
+        const addedChildren: unknown[] = [];
+        const buildingVisual = {
+            list: [sprite],
+            add: vi.fn((child: unknown) => { addedChildren.push(child); }),
+            getData: (key: string) => visualData.get(key),
+            setData: (key: string, value: unknown) => { visualData.set(key, value); return value; },
+        };
+        (building as unknown as { visual: unknown }).visual = buildingVisual;
+
+        const createdEmitters: Array<{ stop: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn>; config: Record<string, unknown> }> = [];
+        const { manager, scene } = makeManager(building, 0);
+        (scene as unknown as Record<string, unknown>).textures = { exists: (k: string) => k === 'smoke' };
+        (scene as unknown as Record<string, unknown>).add = {
+            particles: vi.fn((_x: number, _y: number, _key: string, config: Record<string, unknown>) => {
+                const emitter = { stop: vi.fn(), destroy: vi.fn(), config };
+                createdEmitters.push(emitter);
+                return emitter;
+            }),
+        };
+
+        const entityFactory = Object.create(EntityFactory.prototype) as EntityFactory;
+        Object.assign(entityFactory as unknown as Record<string, unknown>, { context: { scene } });
+        (scene as unknown as Record<string, unknown>).entityFactory = entityFactory;
+
+        // Initial heavily damaged state (20% HP)
+        entityFactory.syncBuildingDamageVisual(building as unknown as Phaser.GameObjects.GameObject);
+        expect(building.getData('_damageState')).toBe('heavy');
+        expect(createdEmitters).toHaveLength(1);
+        expect(sprite.setTint).toHaveBeenLastCalledWith(0x9a7a5a);
+
+        // Repair to 40% HP (+40 HP = 20% of maxHp -> 20% of REPAIR_DURATION_MS)
+        scene.gameTime = REPAIR_DURATION_MS * 0.2;
+        (manager as unknown as { updateRepairs(): void }).updateRepairs();
+        expect(building.getData('hp')).toBeCloseTo(80, 5);
+        expect(building.getData('_damageState')).toBe('light');
+        expect(createdEmitters[0].stop).toHaveBeenCalledTimes(1);
+        expect(createdEmitters[0].destroy).toHaveBeenCalledTimes(1);
+        expect(createdEmitters).toHaveLength(2);
+        expect(sprite.setTint).toHaveBeenLastCalledWith(0xc0a080);
+
+        // Repair past 50% HP (to 60% HP -> +40 HP)
+        scene.gameTime = REPAIR_DURATION_MS * 0.4;
+        (manager as unknown as { updateRepairs(): void }).updateRepairs();
+        expect(building.getData('hp')).toBeCloseTo(120, 5);
+        expect(building.getData('_damageState')).toBe('none');
+        expect(createdEmitters[1].stop).toHaveBeenCalledTimes(1);
+        expect(createdEmitters[1].destroy).toHaveBeenCalledTimes(1);
+        expect(visualData.get('damageSmoke')).toBeUndefined();
+        expect(sprite.setTint).toHaveBeenLastCalledWith(0xffffff);
+    });
+});
+
+describe('BuildingManager.handleRegrowForest', () => {
+    function makeNode(x: number, y: number, data: Record<string, unknown>) {
+        const map = new Map(Object.entries(data));
+        return {
+            x,
+            y,
+            getData: (k: string) => map.get(k),
+            setData: (k: string, v: unknown) => { map.set(k, v); return v; },
+        };
+    }
+
+    function makeLumberCamp(owner = 0) {
+        const def = makeDef({ type: BuildingType.LUMBER_CAMP, name: 'Lumber Camp', effectRadius: 200 });
+        const map = new Map<string, unknown>([['owner', owner], ['def', def]]);
+        return {
+            x: 100,
+            y: 100,
+            getData: (k: string) => map.get(k),
+            setData: (k: string, v: unknown) => { map.set(k, v); return v; },
+        };
+    }
+
+    it('regrows chopped tree stumps while leaving depleted gold mines untouched', () => {
+        const camp = makeLumberCamp(0);
+        const stump = makeNode(130, 120, { isChopped: true, isGoldMine: false });
+        const depletedMine = makeNode(120, 110, { isChopped: true, isGoldMine: true });
+        const updateTreeVisual = vi.fn();
+        const showFloatingText = vi.fn();
+        const updateStats = vi.fn();
+
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+        try {
+            const scene = {
+                currentSeason: Season.SPRING,
+                resources: { wood: 100, food: 100, gold: 100 },
+                trees: { getChildren: () => [stump, depletedMine] },
+                inputManager: { selectedBuilding: camp },
+                entityFactory: { updateTreeVisual },
+                feedbackSystem: { showFloatingText },
+                economySystem: { updateStats },
+            } as unknown as MainScene;
+            const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+            Object.assign(manager as unknown as Record<string, unknown>, { scene });
+
+            (manager as unknown as { handleRegrowForest(): void }).handleRegrowForest();
+
+            expect(updateTreeVisual).toHaveBeenCalledTimes(1);
+            expect(updateTreeVisual).toHaveBeenCalledWith(stump, false);
+            expect(scene.resources.wood).toBe(50);
+            expect(updateStats).toHaveBeenCalledTimes(1);
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    it('refunds wood and reports no stumps when only depleted gold mines are nearby', () => {
+        const camp = makeLumberCamp(0);
+        const depletedMine = makeNode(120, 110, { isChopped: true, isGoldMine: true });
+        const updateTreeVisual = vi.fn();
+        const showFloatingText = vi.fn();
+
+        const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+        try {
+            const scene = {
+                currentSeason: Season.SPRING,
+                resources: { wood: 100, food: 100, gold: 100 },
+                trees: { getChildren: () => [depletedMine] },
+                inputManager: { selectedBuilding: camp },
+                entityFactory: { updateTreeVisual },
+                feedbackSystem: { showFloatingText },
+                economySystem: { updateStats: vi.fn() },
+            } as unknown as MainScene;
+            const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+            Object.assign(manager as unknown as Record<string, unknown>, { scene });
+
+            (manager as unknown as { handleRegrowForest(): void }).handleRegrowForest();
+
+            expect(updateTreeVisual).not.toHaveBeenCalled();
+            expect(scene.resources.wood).toBe(100);
+            expect(showFloatingText).toHaveBeenCalledWith(100, 100, 'No stumps nearby.', '#ffffff');
+        } finally {
+            randomSpy.mockRestore();
+        }
+    });
+
+    it('ignores enemy Lumber Camps without spending player wood', () => {
+        const enemyCamp = makeLumberCamp(1);
+        const stump = makeNode(120, 110, { isChopped: true, isGoldMine: false });
+        const updateTreeVisual = vi.fn();
+
+        const scene = {
+            currentSeason: Season.SPRING,
+            resources: { wood: 100, food: 100, gold: 100 },
+            trees: { getChildren: () => [stump] },
+            inputManager: { selectedBuilding: enemyCamp },
+            entityFactory: { updateTreeVisual },
+            feedbackSystem: { showFloatingText: vi.fn() },
+            economySystem: { updateStats: vi.fn() },
+        } as unknown as MainScene;
+        const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+        Object.assign(manager as unknown as Record<string, unknown>, { scene });
+
+        (manager as unknown as { handleRegrowForest(): void }).handleRegrowForest();
+
+        expect(updateTreeVisual).not.toHaveBeenCalled();
+        expect(scene.resources.wood).toBe(100);
     });
 });
