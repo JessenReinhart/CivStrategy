@@ -39,6 +39,8 @@ export interface HouseholdWorkforceInputs {
   employedCivilians?: number;
   /** Current settlement age (influences baseline occupation distribution). */
   currentAge?: Age;
+  /** Rolling recent player military casualties weighing on urban society. */
+  recentMilitaryCasualties?: number;
 }
 
 export interface BuildingLike {
@@ -218,7 +220,29 @@ export class HouseholdWorkforceModel {
 
     const unemployedWorkforce = Math.max(0, availableWorkforce - employedWorkforce);
 
-    // 5. Migration pressure
+    // 5. War exhaustion & urban commerce impact from military casualties / over-mobilization
+    const recentMilitaryCasualties = typeof inputs.recentMilitaryCasualties === 'number'
+      && Number.isFinite(inputs.recentMilitaryCasualties)
+      ? Math.max(0, Math.round(inputs.recentMilitaryCasualties * 100) / 100)
+      : 0;
+    const mobilizationRate = workingAgePopulation > 0
+      ? militaryPersonnel / workingAgePopulation
+      : 0;
+    const casualtyStress = Math.min(0.7, recentMilitaryCasualties / Math.max(4, workingAgePopulation));
+    const overMobilizationStress = mobilizationRate > 0.5
+      ? Math.min(0.3, (mobilizationRate - 0.5) * 0.6)
+      : 0;
+    const warExhaustion = Math.round(Math.min(1, casualtyStress + overMobilizationStress) * 100) / 100;
+
+    let commercePenalty = warExhaustion * 0.25;
+    if (laborShortfall > 0 && militaryPersonnel > 0) {
+      const totalJobDemand = employedWorkforce + laborShortfall;
+      const shortfallRatio = totalJobDemand > 0 ? laborShortfall / totalJobDemand : 0;
+      commercePenalty += shortfallRatio * 0.15;
+    }
+    const commerceEfficiency = Math.round(Math.max(0.65, 1.0 - commercePenalty) * 100) / 100;
+
+    // 6. Migration pressure
     const migrationPressure = this.computeMigrationPressure({
       population,
       maxPopulation,
@@ -230,6 +254,7 @@ export class HouseholdWorkforceModel {
       availableWorkforce,
       unemployedWorkforce,
       laborShortfall,
+      warExhaustion,
     });
 
     const snapshot: WorkforceStats = {
@@ -243,6 +268,9 @@ export class HouseholdWorkforceModel {
       laborShortfall,
       migrationPressure,
       occupationDistribution,
+      recentMilitaryCasualties,
+      warExhaustion,
+      commerceEfficiency,
     };
 
     this.lastSnapshot = snapshot;
@@ -292,6 +320,7 @@ export class HouseholdWorkforceModel {
     availableWorkforce: number;
     unemployedWorkforce: number;
     laborShortfall: number;
+    warExhaustion: number;
   }): number {
     // 1. Happiness factor (-1.0 to +1.0)
     const happinessFactor = Math.max(-1, Math.min(1, (data.happiness - 50) / 50));
@@ -346,7 +375,8 @@ export class HouseholdWorkforceModel {
       housingFactor * 0.25 +
       foodFactor * 0.20 +
       employmentFactor * 0.10 +
-      warFactor * 0.10
+      warFactor * 0.10 -
+      data.warExhaustion * 0.35
     );
 
     const clamped = Math.max(-1.0, Math.min(1.0, raw));
