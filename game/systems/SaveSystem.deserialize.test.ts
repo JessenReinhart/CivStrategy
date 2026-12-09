@@ -6,7 +6,7 @@ vi.mock('../MainScene', () => ({ MainScene: class {} }));
 import { deserializeGame, sanitizeCameraViewport, serializeGame, type SerializedCameraViewport } from './SaveSystem';
 import { BuildingManager } from './BuildingManager';
 import { REPAIR_DURATION_MS } from '../buildingRepair';
-import { BuildingType, UnitStance, UnitState, UnitType } from '../../types';
+import { BuildingType, FormationType, UnitStance, UnitState, UnitType } from '../../types';
 import {
   ControlGroupRegistry,
   currentControlGroupSummaries,
@@ -1221,6 +1221,87 @@ describe('SaveSystem load continuity', () => {
       expect(applySeasonalTint).toHaveBeenCalledWith('Winter');
       expect(setBloomIntensity).toHaveBeenCalledWith(1.75);
       expect(setSeasonalWind).toHaveBeenCalledWith('Winter');
+    });
+
+    it('round-trips per-unit formation and unitSystem formation/stance across save and reload', () => {
+      const savedUnitData = new Map<string, unknown>([
+        ['unitType', UnitType.PIKESMAN],
+        ['owner', 0],
+        ['hp', 85],
+        ['maxHp', 100],
+        ['stance', UnitStance.AGGRESSIVE],
+        ['formation', FormationType.WEDGE],
+      ]);
+      const sourceUnit = {
+        x: 320,
+        y: 280,
+        state: UnitState.IDLE,
+        getData: (k: string) => savedUnitData.get(k),
+      };
+      const saveScene = createScene({
+        units: { getChildren: () => [sourceUnit] },
+        unitSystem: { currentFormation: FormationType.WEDGE, currentStance: UnitStance.AGGRESSIVE },
+      });
+
+      const save = serializeGame(saveScene);
+      expect(save.currentFormation).toBe(FormationType.WEDGE);
+      expect(save.currentStance).toBe(UnitStance.AGGRESSIVE);
+      expect(save.units[0].formation).toBe(FormationType.WEDGE);
+
+      const restoredData = new Map<string, unknown>();
+      const restoredUnit = {
+        setData: vi.fn((k: string, v: unknown) => { restoredData.set(k, v); }),
+        getData: (k: string) => restoredData.get(k),
+      };
+      const applyFormation = vi.fn();
+      const loadScene = createScene({
+        entityFactory: { spawnBuilding: vi.fn(), spawnUnit: vi.fn(() => restoredUnit) },
+        squadSystem: { applyFormation, syncPositions: vi.fn() },
+        unitSystem: { currentFormation: FormationType.BOX, currentStance: UnitStance.HOLD },
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(restoredData.get('formation')).toBe(FormationType.WEDGE);
+      expect(restoredData.get('stance')).toBe(UnitStance.AGGRESSIVE);
+      expect(applyFormation).toHaveBeenCalledWith(restoredUnit, FormationType.WEDGE);
+      expect(loadScene.unitSystem.currentFormation).toBe(FormationType.WEDGE);
+      expect(loadScene.unitSystem.currentStance).toBe(UnitStance.AGGRESSIVE);
+    });
+
+    it('resets stale unitSystem formation and stance to defaults when loading a legacy save', () => {
+      const restoredData = new Map<string, unknown>();
+      const restoredUnit = {
+        setData: vi.fn((k: string, v: unknown) => { restoredData.set(k, v); }),
+        getData: (k: string) => restoredData.get(k),
+      };
+      const applyFormation = vi.fn();
+      const loadScene = createScene({
+        entityFactory: { spawnBuilding: vi.fn(), spawnUnit: vi.fn(() => restoredUnit) },
+        squadSystem: { applyFormation, syncPositions: vi.fn() },
+        unitSystem: { currentFormation: FormationType.CIRCLE, currentStance: UnitStance.AGGRESSIVE },
+      });
+
+      const legacySave = createSave([
+        {
+          type: UnitType.ARCHER,
+          owner: 0,
+          x: 200,
+          y: 200,
+          hp: 60,
+          maxHp: 60,
+          state: UnitState.IDLE,
+          stance: UnitStance.DEFENSIVE,
+        },
+      ]);
+
+      deserializeGame(loadScene, legacySave);
+
+      expect(restoredData.get('formation')).toBe(FormationType.BOX);
+      expect(restoredData.get('stance')).toBe(UnitStance.DEFENSIVE);
+      expect(applyFormation).toHaveBeenCalledWith(restoredUnit, FormationType.BOX);
+      expect(loadScene.unitSystem.currentFormation).toBe(FormationType.BOX);
+      expect(loadScene.unitSystem.currentStance).toBe(UnitStance.HOLD);
     });
   });
 });
