@@ -438,6 +438,12 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // the world so post-load commands cannot target entities from the old session.
   scene.inputManager?.clearSelection();
   scene.inputManager?.deselectBuilding();
+  // Exit active placement or demolish modes so pre-load cursors/ghosts cannot
+  // carry over into the reloaded world.
+  scene.buildingManager?.cancelBuildMode?.();
+  if (scene.buildingManager?.isDemolishMode) {
+    scene.buildingManager.toggleDemolishMode(false);
+  }
 
   // 1. Destroy all existing entities
   destroyAllEntities(scene);
@@ -455,6 +461,9 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
 
   // 5. Respawn buildings (before units, so pathfinder grid is correct)
   respawnBuildings(scene, save);
+  // Territory borders and effect rings are cached until dirtied; mark dirty so
+  // the reloaded building set redraws on the next frame.
+  scene.buildingManager?.markTerritoryDirty?.();
 
   // Completed building spawns rebuild derived bonuses. Unfinished player Houses
   // are immediately returned to their saved construction state by respawnBuildings,
@@ -586,8 +595,10 @@ function restoreScalarState(scene: MainScene, save: SaveGame): void {
   scene.gameResult = save.gameResult;
   (scene as any).victoryType = save.victoryType;
 
-  // Update pathfinding for restored season
+  // Sync pathfinding, atmosphere, and wind audio to the restored season.
   scene.pathfinder?.updateTerrainCosts(scene.terrainSystem, save.currentSeason);
+  scene.atmosphericSystem?.applySeasonalTint?.(save.currentSeason);
+  scene.proceduralSound?.setSeasonalWind?.(save.currentSeason);
 }
 
 function restoreResourceNodes(scene: MainScene, save: SaveGame): void {
