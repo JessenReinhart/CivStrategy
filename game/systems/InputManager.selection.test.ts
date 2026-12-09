@@ -30,6 +30,7 @@ vi.mock('../MainScene', () => ({ MainScene: class MainScene {} }));
 
 import { InputManager } from './InputManager';
 import { installVillagerWorkforceInput } from './VillagerWorkforceInput';
+import { SELECT_ARMY_EVENT, publishArmyCount, subscribeArmyCount } from './armySelection';
 import { RECALL_CONTROL_GROUP_EVENT, subscribeControlGroupSummaries } from './controlGroups';
 
 describe('InputManager player command selection', () => {
@@ -633,6 +634,63 @@ describe('InputManager player command selection', () => {
         } finally {
             now.mockRestore();
             unsubscribe();
+        }
+    });
+
+    it('F2 / HUD Army button selects the whole map-wide army (no villagers), then jumps the camera on repeat', () => {
+        const hudWindow = new EventTarget();
+        (globalThis as unknown as { window?: unknown }).window = hudWindow;
+        const keyboardHandlers = new Map<string, (event?: unknown) => void>();
+        const makeUnit = (unitType: UnitType, x: number, y: number, owner = 0) => ({
+            active: true,
+            unitType,
+            visual: { x, y },
+            setSelected: vi.fn(),
+            getData: vi.fn((key: string) => key === 'owner' ? owner : undefined),
+        });
+        const pikes = makeUnit(UnitType.PIKESMAN, 100, 100);
+        const ram = makeUnit(UnitType.RAM, 900, 700); // far outside any viewport
+        const villager = makeUnit(UnitType.VILLAGER, 120, 120);
+        const enemy = makeUnit(UnitType.PIKESMAN, 500, 500, 1);
+        const centerOn = vi.fn();
+        const idleKey = { isDown: false };
+        const units = [pikes, ram, villager, enemy];
+        const scene = {
+            input: { keyboard: { on: vi.fn((e: string, h: (event?: unknown) => void) => keyboardHandlers.set(e, h)) }, on: vi.fn(), setDefaultCursor: vi.fn() },
+            game: { events: { emit: vi.fn(), on: vi.fn() } },
+            cameras: { main: { scrollX: 0, scrollY: 0, width: 800, height: 600, zoom: 1, centerOn } },
+            cursors: { left: idleKey, right: idleKey, up: idleKey, down: idleKey },
+            wasd: { A: idleKey, D: idleKey, W: idleKey, S: idleKey },
+            units: { getChildren: vi.fn(() => units) },
+            villagerSystem: { getIdleVillagers: vi.fn(() => []) },
+            buildingManager: { isDemolishMode: false, previewBuildingType: null },
+            proceduralSound: { playUIClick: vi.fn() },
+            add: { graphics: vi.fn(() => ({ setDepth: vi.fn().mockReturnThis() })) },
+            events: { once: vi.fn() },
+        };
+        const counts: number[] = [];
+        const unsubscribe = subscribeArmyCount((count) => counts.push(count));
+        try {
+            const manager = new InputManager(scene as never);
+            manager.selectedUnits = [villager as never];
+
+            manager.update(300);
+            expect(counts).toEqual([2]);
+
+            keyboardHandlers.get('keydown-F2')?.({});
+            expect(manager.selectedUnits).toEqual([pikes, ram]);
+            expect(centerOn).not.toHaveBeenCalled();
+
+            hudWindow.dispatchEvent(new CustomEvent(SELECT_ARMY_EVENT));
+            expect(centerOn).toHaveBeenCalledWith(500, 400);
+            expect(manager.selectedUnits).toEqual([pikes, ram]);
+
+            // F1 stays viewport-scoped and now includes siege.
+            keyboardHandlers.get('keydown-F1')?.({});
+            expect(manager.selectedUnits.length).toBeGreaterThan(0);
+        } finally {
+            unsubscribe();
+            publishArmyCount(0);
         }
     });
 });
