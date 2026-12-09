@@ -475,6 +475,10 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
 
   // 6. Restore AI state (after buildings are respawned so AI building array repopulates)
   restoreAIState(scene, save);
+  // Re-evaluate deterministic age/corner house variants once all buildings and
+  // faction ages are restored so reloaded cities match their pre-save layout.
+  scene.entityFactory?.refreshHouseVariantsForOwner?.(0, save.currentAge);
+  scene.entityFactory?.refreshHouseVariantsForOwner?.(1, save.aiState?.aiCurrentAge ?? save.currentAge);
   // 7. Respawn units (after buildings and AI state)
   const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
 

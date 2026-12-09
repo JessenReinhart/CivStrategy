@@ -260,9 +260,9 @@ export class DayNightSystem {
     return Object.freeze({ ...calculateDayNightState(gameTimeMs) });
   }
 
-  private emitterCacheKey(config: BuildingSpriteVisualConfig): string {
+  private emitterCacheKey(config: BuildingSpriteVisualConfig, textureKey: string = config.key): string {
     const band = config.shadowEmitterScanBand;
-    return `${config.key}:${band.minYNorm}:${band.maxYNorm}`;
+    return `${textureKey}:${band.minYNorm}:${band.maxYNorm}`;
   }
 
   private primeShadowEmitterProfiles(): void {
@@ -271,23 +271,29 @@ export class DayNightSystem {
     }
   }
 
-  private getShadowEmitterProfile(config: BuildingSpriteVisualConfig): ShadowEmitterProfile {
+  private getShadowEmitterProfile(
+    config: BuildingSpriteVisualConfig,
+    textureKey: string = config.key,
+  ): ShadowEmitterProfile {
     if (config.shadowEmitterOverride) return config.shadowEmitterOverride;
 
-    const cacheKey = this.emitterCacheKey(config);
+    const cacheKey = this.emitterCacheKey(config, textureKey);
     const cached = this.shadowEmitterProfiles.get(cacheKey);
     if (cached) return cached;
 
-    const detected = this.detectEmitterFromTexture(config);
+    const detected = this.detectEmitterFromTexture(config, textureKey);
     const profile = detected ?? this.createEmitterFallback(config);
     this.shadowEmitterProfiles.set(cacheKey, profile);
     return profile;
   }
 
-  private detectEmitterFromTexture(config: BuildingSpriteVisualConfig): ShadowEmitterProfile | null {
-    if (!this.scene.textures.exists(config.key)) return null;
+  private detectEmitterFromTexture(
+    config: BuildingSpriteVisualConfig,
+    textureKey: string = config.key,
+  ): ShadowEmitterProfile | null {
+    if (!this.scene.textures.exists(textureKey)) return null;
 
-    const texture = this.scene.textures.get(config.key);
+    const texture = this.scene.textures.get(textureKey);
     const frame = texture.get();
     const width = Math.max(1, Math.round(frame.cutWidth));
     const height = Math.max(1, Math.round(frame.cutHeight));
@@ -521,7 +527,7 @@ export class DayNightSystem {
       const sprite = this.findBuildingSprite(visual, config.key);
       if (!sprite) continue;
 
-      const profile = this.getShadowEmitterProfile(config);
+      const profile = this.getShadowEmitterProfile(config, sprite.texture.key);
       const shadowBase = this.resolveBuildingShadowBase(visual, sprite, profile);
 
       this.stampContact(
@@ -560,6 +566,10 @@ export class DayNightSystem {
     visual: Phaser.GameObjects.Container,
     textureKey: string,
   ): Phaser.GameObjects.Image | null {
+    const tagged = visual.getData?.('buildingSprite');
+    if (tagged instanceof Phaser.GameObjects.Image) {
+      return tagged;
+    }
     for (const child of visual.list) {
       if (child instanceof Phaser.GameObjects.Image && child.texture.key === textureKey) {
         return child;
