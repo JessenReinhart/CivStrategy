@@ -643,11 +643,14 @@ export class InputManager {
     private garrisonUnits(castle: Phaser.GameObjects.GameObject) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const garrison: Record<string, number> = (castle as any).getData('garrison') || {};
+        let garrisonedCount = 0;
 
         for (const unit of this.selectedUnits) {
+            if (unit.active === false) continue;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const unitType = (unit as any).unitType as string;
             garrison[unitType] = (garrison[unitType] || 0) + 1;
+            garrisonedCount++;
 
             // Clean up squad visuals if any
             this.context.systems.getSquadSystem().destroySquad(unit);
@@ -660,10 +663,13 @@ export class InputManager {
             this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
         }
 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (castle as any).setData('garrison', garrison);
         this.selectedUnits = [];
         this.emitSelectionChanged();
+        if (garrisonedCount === 0) return;
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (castle as any).setData('garrison', garrison);
+        this.context.systems.getEconomySystem?.()?.updateStats?.();
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         this.context.systems.getFeedbackSystem()?.showFloatingText((castle as any).x, (castle as any).y - 40, 'Units garrisoned', '#ffd700');
