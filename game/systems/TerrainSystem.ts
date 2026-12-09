@@ -8,6 +8,7 @@ import { TerrainModifiers, SlopeInfo, MapPreset } from '../../types';
 import { toIso, toIsoElev } from '../utils/iso';
 import { LoadingWorkProgress, runBudgetedWork } from '../../utils/gameLoading';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
+import { EmergentRoadSystem, RoadTier } from './EmergentRoadSystem';
 
 export class TerrainSystem {
   private readonly context: GameContext<MainScene>;
@@ -22,6 +23,7 @@ export class TerrainSystem {
   private riverCells: Set<number> = new Set(); // Grid indices of river cells
   private preset: MapPreset;
   private presetConfig: typeof MAP_PRESETS[MapPreset.STANDARD];
+  public readonly emergentRoads: EmergentRoadSystem;
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
     this.context = normalizeGameContext(ctx);
@@ -31,6 +33,7 @@ export class TerrainSystem {
     this.noise = new Noise(seed ? seed * 233280 : Math.random() * 233280);
     this.preset = preset;
     this.presetConfig = MAP_PRESETS[preset];
+    this.emergentRoads = new EmergentRoadSystem(this.context, this, mapWidth, mapHeight);
   }
 
   generateHeightMap(): void {
@@ -184,10 +187,23 @@ export class TerrainSystem {
     };
   }
 
+  getRoadTierAt(wx: number, wy: number): RoadTier {
+    return this.emergentRoads.getRoadTierAt(wx, wy);
+  }
+
+  getRoadSpeedMultiplierAt(wx: number, wy: number): number {
+    return this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
+  }
+
+  updateEmergentRoads(gameTimeMs: number): void {
+    this.emergentRoads.update(gameTimeMs);
+  }
+
   getMovementModifier(wx: number, wy: number): number {
+    const roadMult = this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
     const slopeInfo = this.getSlopeAt(wx, wy);
     if (slopeInfo.slope < TERRAIN_CONFIG.SLOPE_THRESHOLD) {
-      return 1.0; // Flat terrain — no modifier
+      return roadMult; // Flat terrain — apply emergent road speed bonus if present
     }
 
     // Directional check: sample height ahead vs behind
@@ -199,13 +215,13 @@ export class TerrainSystem {
 
     if (diffForward > TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Uphill — slower
-      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY;
+      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY * roadMult;
     } else if (diffForward < -TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Downhill — faster
-      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS;
+      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS * roadMult;
     }
 
-    return 1.0;
+    return roadMult;
   }
 
   getCombatModifiers(attackerX: number, attackerY: number, defenderX: number, defenderY: number): TerrainModifiers {
@@ -918,6 +934,7 @@ export class TerrainSystem {
     return TERRAIN_CONFIG.BIOMES[idx]?.label ?? 'grass';
   }
   destroy(): void {
+    this.emergentRoads.destroy();
     if (this.visualSprite) {
       this.visualSprite.destroy();
       this.visualSprite = null;

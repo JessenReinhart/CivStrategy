@@ -164,8 +164,10 @@ export class VillagerSystem {
                 const dt = delta / 1000;
                 const angle = Phaser.Math.Angle.Between(villager.x, villager.y, next.x, next.y);
                 this.updateFacing(villager, next.x - villager.x, next.y - villager.y);
-                villager.x += Math.cos(angle) * VILLAGER_SPEED * dt;
-                villager.y += Math.sin(angle) * VILLAGER_SPEED * dt;
+                const roadSpeedMult = this.context.systems.getTerrainSystem()?.getRoadSpeedMultiplierAt?.(villager.x, villager.y) ?? 1.0;
+                const moveSpeed = VILLAGER_SPEED * roadSpeedMult;
+                villager.x += Math.cos(angle) * moveSpeed * dt;
+                villager.y += Math.sin(angle) * moveSpeed * dt;
                 this.syncVisual(villager);
             }
             return; // Don't run state logic while following a path
