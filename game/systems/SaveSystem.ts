@@ -53,11 +53,21 @@ type SerializedGoldMineState = {
   depletedAt?: number;
 };
 
+export interface SerializedCameraViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+const CAMERA_MIN_ZOOM = 0.5;
+const CAMERA_MAX_ZOOM = 2;
+
 type SaveGameWithResourceNodes = SaveGame & {
   resourceNodes?: {
     goldMines: SerializedGoldMineState[];
   };
   controlGroups?: SerializedControlGroup[];
+  camera?: SerializedCameraViewport;
 };
 
 const VILLAGER_CARRY_TYPES = new Set<VillagerCarryType>(['wood', 'food', 'gold']);
@@ -91,11 +101,57 @@ function readSerializedVillagerCarry(unit: SerializedUnit): { amount: number; ty
   return amount > 0 && type ? { amount, type } : { amount: 0, type: null };
 }
 
+function clampCameraZoom(zoom: number): number {
+  return Math.min(CAMERA_MAX_ZOOM, Math.max(CAMERA_MIN_ZOOM, zoom));
+}
+
+/**
+ * Captures the camera center in world coordinates matching Phaser's
+ * `Camera.centerOn(x, y)` inverse (`scroll + size / 2`) so the saved viewport
+ * is exact even before a render frame refreshes `midPoint`.
+ */
+function captureCameraViewport(camera: unknown): SerializedCameraViewport | undefined {
+  if (!isRecord(camera)) return undefined;
+  let x: number | undefined;
+  let y: number | undefined;
+
+  if (
+    isFiniteNumber(camera.scrollX)
+    && isFiniteNumber(camera.scrollY)
+    && isFiniteNumber(camera.width)
+    && isFiniteNumber(camera.height)
+  ) {
+    x = camera.scrollX + camera.width * 0.5;
+    y = camera.scrollY + camera.height * 0.5;
+  } else if (isRecord(camera.midPoint) && isFiniteNumber(camera.midPoint.x) && isFiniteNumber(camera.midPoint.y)) {
+    x = camera.midPoint.x;
+    y = camera.midPoint.y;
+  }
+
+  if (x === undefined || y === undefined) return undefined;
+  const rawZoom = isFiniteNumber(camera.zoom) && camera.zoom > 0 ? camera.zoom : 1;
+  return { x, y, zoom: clampCameraZoom(rawZoom) };
+}
+
+/** Untrusted save data: reject non-finite coordinates and clamp zoom to input bounds. */
+export function sanitizeCameraViewport(raw: unknown): SerializedCameraViewport | null {
+  if (!isRecord(raw)) return null;
+  if (!isFiniteNumber(raw.x) || !isFiniteNumber(raw.y) || !isFiniteNumber(raw.zoom) || raw.zoom <= 0) {
+    return null;
+  }
+  return {
+    x: raw.x,
+    y: raw.y,
+    zoom: clampCameraZoom(raw.zoom),
+  };
+}
+
 // ─── Serialize ──────────────────────────────────────────────────────────
 
 export function serializeGame(scene: MainScene): SaveGame {
   const { units, unitIndexMap } = serializeUnits(scene);
   const controlGroups = serializeControlGroups(scene, unitIndexMap);
+  const camera = captureCameraViewport(scene.cameras?.main);
   const save: SaveGameWithResourceNodes = {
     version: SAVE_VERSION,
     timestamp: Date.now(),
@@ -129,6 +185,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     buildings: serializeBuildings(scene),
     resourceNodes: serializeResourceNodes(scene),
     ...(controlGroups.length > 0 ? { controlGroups } : {}),
+    ...(camera ? { camera } : {}),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -413,9 +470,28 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // 9. Recompute economy stats
   scene.economySystem?.updateStats();
 
-  // 10. Force a full update cycle so everything is consistent
-  const center = getIsoCenter(scene);
-  scene.cameras.main.centerOn(center.x, center.y);
+  // 10. Restore saved camera viewport, falling back to map center for legacy saves.
+  const savedCamera = sanitizeCameraViewport((save as SaveGameWithResourceNodes).camera);
+  const mainCam = scene.cameras?.main;
+  if (mainCam) {
+    if (savedCamera) {
+      mainCam.setZoom?.(savedCamera.zoom);
+      mainCam.centerOn(savedCamera.x, savedCamera.y);
+      const uiCam = (scene as any).uiCamera;
+      if (uiCam) {
+        uiCam.zoom = savedCamera.zoom;
+        if (typeof uiCam.centerOn === 'function') {
+          uiCam.centerOn(savedCamera.x, savedCamera.y);
+        } else if (isFiniteNumber(mainCam.scrollX) && isFiniteNumber(mainCam.scrollY)) {
+          uiCam.scrollX = mainCam.scrollX;
+          uiCam.scrollY = mainCam.scrollY;
+        }
+      }
+    } else {
+      const center = getIsoCenter(scene);
+      mainCam.centerOn(center.x, center.y);
+    }
+  }
 }
 
 function destroyAllEntities(scene: MainScene): void {

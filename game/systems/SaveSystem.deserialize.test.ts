@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('phaser', () => ({ default: {} }));
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
-import { deserializeGame, serializeGame } from './SaveSystem';
+import { deserializeGame, sanitizeCameraViewport, serializeGame, type SerializedCameraViewport } from './SaveSystem';
 import { BuildingManager } from './BuildingManager';
 import { REPAIR_DURATION_MS } from '../buildingRepair';
 import { BuildingType, UnitStance, UnitState, UnitType } from '../../types';
@@ -732,6 +732,81 @@ describe('SaveSystem load continuity', () => {
 
       expect(targetInput.registry.recall(1, 100)?.units).toEqual([spawned[0]]);
       expect(targetInput.registry.has(4)).toBe(false);
+    });
+  });
+
+  describe('camera viewport persistence', () => {
+    it('preserves camera center and zoom across save and reload and syncs uiCamera', () => {
+      const saveScene = createScene({
+        faction: 'Rome', enemyFaction: 'Carthage',
+        mapMode: 'fixed', mapWidth: 2048, mapHeight: 2048, isFowEnabled: false,
+        peacefulMode: false, treatyLength: 0, aiDisabled: true, mapSeed: 42, mapPreset: 'standard',
+        gameTime: 25_000, currentAge: 'Village', ageProgress: 0, isAdvancing: false, nextAge: null,
+        currentSeason: 'Spring', seasonTimer: 0, resources: { wood: 200, food: 200, gold: 200 },
+        population: 2, happiness: 70, gameSpeed: 1, taxRate: 0, bloomIntensity: 1,
+        dominanceProgress: 0, playerTerritoryPercent: 0, gameResult: null, victoryType: null,
+        cameras: {
+          main: {
+            scrollX: 420,
+            scrollY: 180,
+            width: 1280,
+            height: 720,
+            zoom: 1.5,
+            centerOn: vi.fn(),
+            setZoom: vi.fn(),
+          },
+        },
+      });
+
+      const save = serializeGame(saveScene) as SaveGame & { camera?: SerializedCameraViewport };
+      expect(save.camera).toEqual({ x: 1060, y: 540, zoom: 1.5 });
+
+      const loadMainCam = {
+        scrollX: 0,
+        scrollY: 0,
+        width: 1280,
+        height: 720,
+        zoom: 1,
+        setZoom: vi.fn(function (this: { zoom: number }, z: number) { this.zoom = z; }),
+        centerOn: vi.fn(function (this: { scrollX: number; scrollY: number; width: number; height: number }, x: number, y: number) {
+          this.scrollX = x - this.width * 0.5;
+          this.scrollY = y - this.height * 0.5;
+        }),
+      };
+      const loadUiCam = { scrollX: 0, scrollY: 0, zoom: 1 };
+      const loadScene = createScene({
+        cameras: { main: loadMainCam },
+        uiCamera: loadUiCam,
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(loadMainCam.setZoom).toHaveBeenCalledWith(1.5);
+      expect(loadMainCam.centerOn).toHaveBeenCalledWith(1060, 540);
+      expect(loadUiCam.zoom).toBe(1.5);
+      expect(loadUiCam.scrollX).toBe(420);
+      expect(loadUiCam.scrollY).toBe(180);
+    });
+
+    it('clamps extreme zoom values and falls back to map center for legacy or malformed camera payloads', () => {
+      expect(sanitizeCameraViewport({ x: 100, y: 200, zoom: 0.1 })).toEqual({ x: 100, y: 200, zoom: 0.5 });
+      expect(sanitizeCameraViewport({ x: 100, y: 200, zoom: 8 })).toEqual({ x: 100, y: 200, zoom: 2 });
+      expect(sanitizeCameraViewport({ x: Number.NaN, y: 200, zoom: 1 })).toBeNull();
+      expect(sanitizeCameraViewport({ x: 100, y: 200, zoom: 0 })).toBeNull();
+      expect(sanitizeCameraViewport(undefined)).toBeNull();
+
+      const legacySave = createSave();
+      const legacyCam = { centerOn: vi.fn(), setZoom: vi.fn() };
+      deserializeGame(createScene({ mapWidth: 2048, mapHeight: 2048, cameras: { main: legacyCam } }), legacySave);
+      expect(legacyCam.setZoom).not.toHaveBeenCalled();
+      expect(legacyCam.centerOn).toHaveBeenCalledWith(0, 1024);
+
+      const malformedSave = createSave() as SaveGame & { camera?: unknown };
+      malformedSave.camera = { x: 100, y: Number.POSITIVE_INFINITY, zoom: -2 };
+      const fallbackCam = { centerOn: vi.fn(), setZoom: vi.fn() };
+      deserializeGame(createScene({ mapWidth: 2048, mapHeight: 2048, cameras: { main: fallbackCam } }), malformedSave);
+      expect(fallbackCam.setZoom).not.toHaveBeenCalled();
+      expect(fallbackCam.centerOn).toHaveBeenCalledWith(0, 1024);
     });
   });
 });
