@@ -18,6 +18,8 @@ export interface WaterBootstrapProgress {
 export interface WaterBootstrapResult {
   waterDepthSprite: Phaser.GameObjects.Sprite | null;
   waterWaveSprite: Phaser.GameObjects.TileSprite | null;
+  /** Masked shoreline foam field; hidden by the Low graphics profile. */
+  waterFoamLayer: Phaser.GameObjects.Container | null;
   waterMaskBounds: Phaser.Geom.Rectangle | null;
   waterShoreChainData: { px: number; py: number; nx: number; ny: number; ph1: number; ph2: number }[][];
 }
@@ -107,6 +109,8 @@ type WaterPoly = {
  */
 export class WaterBootstrap {
   private foamSprites: Phaser.GameObjects.Image[] = [];
+  /** One masked container for the whole foam field (see the foam block in initialize()). */
+  private foamLayer: Phaser.GameObjects.Container | null = null;
   /** Targetless addCounter tweens: killTweensOf cannot reach them, so track explicitly. */
   private foamTweens: Phaser.Tweens.Tween[] = [];
   private foamMaskSprite: Phaser.GameObjects.Sprite | null = null;
@@ -126,6 +130,8 @@ export class WaterBootstrap {
     this.foamTweens = [];
     for (const f of this.foamSprites) f.destroy();
     this.foamSprites = [];
+    this.foamLayer?.destroy();
+    this.foamLayer = null;
     this.foamMaskSprite?.destroy();
     this.foamMaskSprite = null;
     this.waveMaskSprite?.destroy();
@@ -289,6 +295,7 @@ export class WaterBootstrap {
       return {
         waterDepthSprite: null,
         waterWaveSprite: null,
+        waterFoamLayer: null,
         waterMaskBounds: null,
         waterShoreChainData: [],
       };
@@ -484,15 +491,24 @@ export class WaterBootstrap {
       this.foamMaskSprite = foamMaskSprite;
       const foamMask = foamMaskSprite.createBitmapMask();
 
+      // One mask for the whole foam field. Phaser runs a stencil pass per masked
+      // game object, so masking each of the ~100 foam sprites separately cost
+      // seconds per frame on a software rasteriser while the world layer was
+      // hidden and the coast itself was cheap (#378). Masking the container
+      // clips exactly the same pixels in a single pass.
+      const foamLayer = scene.add.container(0, 0).setDepth(-8997);
+      foamLayer.setMask(foamMask);
+      this.foamLayer = foamLayer;
+      scene.worldLayer.add(foamLayer);
+
       for (const points of waterShoreChainData) {
         for (let i = 0; i < points.length; i += foamStride) {
           const p = points[i];
-          const foam = scene.add.image(wb.x + p.px, wb.y + p.py, foamKey).setDepth(-8997);
+          const foam = scene.add.image(wb.x + p.px, wb.y + p.py, foamKey);
           foam.setScale(0.12);
           foam.setAlpha(0);
-          foam.setMask(foamMask);
           foam.setData('baseScale', 0.12);
-          scene.worldLayer.add(foam);
+          foamLayer.add(foam);
           this.foamSprites.push(foam);
           if (scene.tweens) {
             const phase = (i * 37) % 1000;
@@ -540,6 +556,7 @@ export class WaterBootstrap {
     return {
       waterDepthSprite,
       waterWaveSprite,
+      waterFoamLayer: this.foamLayer,
       waterMaskBounds,
       waterShoreChainData,
     };

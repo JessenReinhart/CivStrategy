@@ -296,10 +296,16 @@ export class MainScene extends Phaser.Scene {
   /** Player-facing graphics quality (null in stress harness scenes, which manage layers themselves). */
   public graphicsQuality: GraphicsQualityController | null = null;
 
-  /** The foam overlay spans the whole map; hiding it removes a full layer of fill, not just its scroll. */
+  /**
+   * The grain overlay spans the whole map and the shoreline foam is a
+   * bitmap-masked container (a stencil pass per frame); hiding them removes
+   * that fill/stencil cost, not just their animation. On a software rasteriser
+   * the masked foam alone cost seconds per frame and collapsed sim speed (#378).
+   */
   public setWaterSurfaceEnabled(enabled: boolean): void {
     this.waterAnimationEnabled = enabled;
     this.waterWaveSprite?.setVisible(enabled);
+    this.waterFoamLayer?.setVisible(enabled);
   }
 
   // Age System
@@ -661,6 +667,7 @@ export class MainScene extends Phaser.Scene {
   // Water layer (FIXED map only). Null in INFINITE mode so update() no-ops.
   private waterDepthSprite: Phaser.GameObjects.Sprite | null = null;
   private waterWaveSprite: Phaser.GameObjects.TileSprite | null = null;
+  private waterFoamLayer: Phaser.GameObjects.Container | null = null;
   private waterMaskBounds: Phaser.Geom.Rectangle | null = null;
   private waterAnimFrame: number = 0;
 
