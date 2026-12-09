@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 
 import { AmbientPopulationSystem } from './AmbientPopulationSystem';
-import { AmbientRole, BuildingType, MapMode } from '../../types';
+import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 
 vi.mock('phaser', () => ({
@@ -27,6 +27,7 @@ interface MockSceneOptions {
   waterLevel?: number;
   heightAt?: number;
   buildings?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
+  units?: Array<{ x: number; y: number; active?: boolean; getData: (key: string) => unknown }>;
 }
 
 function makeMockScene(options: MockSceneOptions = {}): MainScene {
@@ -69,6 +70,9 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
     },
     buildings: {
       getChildren: () => options.buildings ?? [],
+    },
+    units: {
+      getChildren: () => options.units ?? [],
     },
     textures: {
       exists: (key: string) => key in textures,
@@ -341,7 +345,106 @@ describe('AmbientPopulationSystem', () => {
       expect(nightFarmer.pauseBonus).toBeGreaterThan(nightCivilian.pauseBonus);
     });
   });
+
+  describe('combat panic and shelter reactions (Living City #436)', () => {
+    function makeUnit(type: UnitType, x: number, y: number, owner: number, hp = 100, extra: Record<string, unknown> = {}) {
+      return {
+        x,
+        y,
+        active: (extra.active as boolean | undefined) ?? true,
+        getData: (key: string) => {
+          if (key === 'unitType') return type;
+          if (key === 'owner') return owner;
+          if (key === 'hp') return hp;
+          return extra[key];
+        },
+      };
+    }
+
+    it('triggers panic when a hostile combat unit enters threat radius and ignores friendly, animal, and dead units', () => {
+      const units: Array<{ x: number; y: number; active?: boolean; getData: (key: string) => unknown }> = [
+        makeUnit(UnitType.HOPLITE, 410, 300, 0, 100), // friendly
+        makeUnit(UnitType.ANIMAL, 405, 300, 1, 50),     // animal
+        makeUnit(UnitType.ARCHER, 405, 305, 1, 0),      // dead (hp 0)
+        makeUnit(UnitType.ARCHER, 405, 305, 1, 100, { _dead: true }), // dead flag
+      ];
+      scene = makeMockScene({
+        population: 20,
+        maxPopulation: 20,
+        buildings: [makeBuilding(BuildingType.HOUSE, 400, 300, 0, 100)],
+        units,
+      });
+      ambient = new AmbientPopulationSystem(scene);
+      tickUpdate(scene, ambient, 16);
+
+      expect(ambient.getPanicStats().panickingCount).toBe(0);
+      expect(ambient.isCitizenPanicking(0)).toBe(false);
+
+      // Now add a live hostile swordsman right next to the player house.
+      units.push(makeUnit(UnitType.HOPLITE, 430, 300, 1, 100));
+      tickUpdate(scene, ambient, 450);
+
+      expect(ambient.getPanicStats().panickingCount).toBeGreaterThan(0);
+      expect(ambient.isCitizenPanicking(0)).toBe(true);
+    });
+
+    it('sprints panicking civilians into a friendly Town Center shelter, hides them offscreen, and re-emerges after all-clear', () => {
+      const hostile = makeUnit(UnitType.HOPLITE, 340, 300, 1, 100);
+      const units = [hostile];
+      scene = makeMockScene({
+        population: 20,
+        maxPopulation: 20,
+        buildings: [
+          makeBuilding(BuildingType.HOUSE, 400, 300, 0, 100),
+          makeBuilding(BuildingType.TOWN_CENTER, 470, 300, 0, 500),
+        ],
+        units,
+      });
+      (scene as any).cameras.main.worldView = {
+        left: -500, top: -500, right: 1500, bottom: 1500, centerX: 400, centerY: 300,
+      };
+      ambient = new AmbientPopulationSystem(scene);
+
+      // Advance several ticks so panicked civilians sprint into the Town Center shelter.
+      for (let step = 0; step < 120; step++) {
+        tickUpdate(scene, ambient, 50);
+      }
+
+      const midRaid = ambient.getPanicStats();
+      expect(midRaid.shelteredCount).toBeGreaterThan(0);
+
+      // Sheltered citizens must not be visited as visible on-screen bobs.
+      let visibleCount = 0;
+      ambient.forEachVisibleCitizen(() => { visibleCount++; });
+      expect(visibleCount).toBeLessThanOrEqual(midRaid.activeCount - midRaid.shelteredCount);
+
+      // Drive the hostile army far away beyond ALL_CLEAR_RADIUS and let shelter cooldown elapse.
+      hostile.x = 1800;
+      hostile.y = 1800;
+      for (let step = 0; step < 220; step++) {
+        tickUpdate(scene, ambient, 50);
+      }
+
+      const afterClear = ambient.getPanicStats();
+      expect(afterClear.panickingCount).toBe(0);
+      expect(afterClear.shelteredCount).toBe(0);
+    });
+
+    it('panics enemy settlement civilians when attacked by player combat units', () => {
+      scene = makeMockScene({
+        population: 20,
+        maxPopulation: 20,
+        buildings: [makeBuilding(BuildingType.MARKET, 400, 300, 1, 200)],
+        units: [makeUnit(UnitType.CAVALRY, 420, 300, 0, 120)],
+      });
+      ambient = new AmbientPopulationSystem(scene);
+      tickUpdate(scene, ambient, 16);
+
+      expect(ambient.getPanicStats().panickingCount).toBeGreaterThan(0);
+    });
+  });
 });
+
 
 function makeBuilding(type: BuildingType, x: number, y: number, owner: number, hp: number) {
   return {

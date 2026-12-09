@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { AmbientRole, BuildingType, MapMode } from '../../types';
+import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -16,6 +16,16 @@ const VIEW_PADDING = 96;
 const NEARBY_ANCHOR_DISTANCE = 320;
 const LOD_NEAR_DISTANCE = 900;
 const LOD_MID_DISTANCE = 1800;
+const THREAT_SCAN_MS = 400;
+const THREAT_RADIUS = 220;
+const THREAT_RADIUS_SQ = THREAT_RADIUS * THREAT_RADIUS;
+const ALL_CLEAR_RADIUS = 300;
+const ALL_CLEAR_RADIUS_SQ = ALL_CLEAR_RADIUS * ALL_CLEAR_RADIUS;
+const PANIC_SPEED_MULTIPLIER = 1.9;
+const SHELTER_ARRIVAL_RADIUS_SQ = 24 * 24;
+const SHELTER_MIN_DURATION_MS = 4500;
+const SHELTER_MAX_DURATION_MS = 8500;
+const FLEE_FALLBACK_DISTANCE = 180;
 
 const SOURCE_TEXTURE_KEY = 'civilian-atlas';
 const TEXTURE_KEY = 'civilian-atlas-world-scale';
@@ -36,6 +46,12 @@ interface ActivityProfile {
   retargetMs: [number, number];
 }
 
+interface ThreatPoint {
+  x: number;
+  y: number;
+  owner: number;
+}
+
 interface AmbientCitizen {
   x: number;
   y: number;
@@ -50,6 +66,9 @@ interface AmbientCitizen {
   role: AmbientRole;
   tier: number;
   frameKey: string;
+  panicking: boolean;
+  shelteredUntil: number;
+  shelterAnchorIndex: number;
 }
 
 interface AnchorConfig {
@@ -89,6 +108,9 @@ export class AmbientPopulationSystem {
   private anchors: AmbientAnchor[] = [];
   private desiredCitizenCount = 0;
   private lastAnchorRefresh = -Infinity;
+  private lastThreatScan = -Infinity;
+  private readonly threats: ThreatPoint[] = [];
+  private threatCount = 0;
   private frameCounter = 0;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -198,6 +220,30 @@ export class AmbientPopulationSystem {
     return this.citizens[i]?.tier ?? 0;
   }
 
+  /** Read-only: whether the citizen at index i is currently fleeing combat. */
+  public isCitizenPanicking(i: number): boolean {
+    return this.citizens[i]?.panicking ?? false;
+  }
+
+  /** Read-only: whether the citizen at index i is currently sheltered indoors. */
+  public isCitizenSheltered(i: number): boolean {
+    return (this.citizens[i]?.shelteredUntil ?? 0) > 0;
+  }
+
+  /** Read-only settlement panic/shelter summary for telemetry and tests. */
+  public getPanicStats(): { activeCount: number; panickingCount: number; shelteredCount: number } {
+    let activeCount = 0;
+    let panickingCount = 0;
+    let shelteredCount = 0;
+    for (const citizen of this.citizens) {
+      if (!citizen.active) continue;
+      activeCount++;
+      if (citizen.panicking) panickingCount++;
+      if (citizen.shelteredUntil > 0) shelteredCount++;
+    }
+    return { activeCount, panickingCount, shelteredCount };
+  }
+
   private ensureTextures(): void {
     if (this.scene.textures.exists(TEXTURE_KEY)) return;
 
@@ -275,10 +321,14 @@ export class AmbientPopulationSystem {
     this.blitter.setVisible(true);
 
     const now = this.scene.gameTime;
-    if (now - this.lastAnchorRefresh >= ANCHOR_REFRESH_MS) {
+    if (now - this.lastAnchorRefresh >= ANCHOR_REFRESH_MS || now < this.lastAnchorRefresh) {
       this.lastAnchorRefresh = now;
       this.refreshAnchors();
       this.reconcileCitizenCount();
+    }
+    if (now - this.lastThreatScan >= THREAT_SCAN_MS || now < this.lastThreatScan) {
+      this.lastThreatScan = now;
+      this.refreshThreats();
     }
 
     if (this.desiredCitizenCount === 0) return;
@@ -298,6 +348,36 @@ export class AmbientPopulationSystem {
     for (let i = 0; i < this.desiredCitizenCount; i++) {
       const citizen = this.citizens[i];
       if (!citizen.active) continue;
+
+      if (citizen.shelteredUntil > 0) {
+        citizen.bob.x = OFFSCREEN_POS;
+        citizen.bob.y = OFFSCREEN_POS;
+        if (now >= citizen.shelteredUntil && !this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ)) {
+          citizen.shelteredUntil = 0;
+          citizen.panicking = false;
+          citizen.shelterAnchorIndex = -1;
+          this.assignTarget(citizen, now);
+        }
+        continue;
+      }
+
+      if (this.threatCount > 0 || citizen.panicking) {
+        const threat = this.findNearestThreat(
+          citizen.x,
+          citizen.y,
+          citizen.owner,
+          citizen.panicking ? ALL_CLEAR_RADIUS_SQ : THREAT_RADIUS_SQ,
+        );
+        if (threat) {
+          if (!citizen.panicking || now >= citizen.retargetAt) {
+            this.assignPanicTarget(citizen, threat, now);
+          }
+        } else if (citizen.panicking) {
+          citizen.panicking = false;
+          citizen.shelterAnchorIndex = -1;
+          this.assignTarget(citizen, now);
+        }
+      }
 
       // Cull before the terrain lookup: cartesian -> iso is cheap, heightmap
       // sampling is not. Inactive/off-screen bobs live far outside the viewport.
@@ -323,20 +403,46 @@ export class AmbientPopulationSystem {
       }
 
       let shouldMove = true;
-      if (tier === 1 && this.frameCounter % 2 !== 0) shouldMove = false;
-      if (tier === 2 && this.frameCounter % 4 !== 0) shouldMove = false;
+      if (!citizen.panicking) {
+        if (tier === 1 && this.frameCounter % 2 !== 0) shouldMove = false;
+        if (tier === 2 && this.frameCounter % 4 !== 0) shouldMove = false;
+      }
 
       if (shouldMove) {
         const dx = citizen.targetX - citizen.x;
         const dy = citizen.targetY - citizen.y;
         const distSq = dx * dx + dy * dy;
 
-        if (distSq < 16 || now >= citizen.retargetAt) {
+        if (citizen.panicking && distSq <= SHELTER_ARRIVAL_RADIUS_SQ) {
+          const shelter = citizen.shelterAnchorIndex >= 0 ? this.anchors[citizen.shelterAnchorIndex] : undefined;
+          const shelterStillStanding = Boolean(
+            shelter
+            && shelter.owner === citizen.owner
+            && Math.abs(shelter.x - citizen.targetX) < 1
+            && Math.abs(shelter.y - citizen.targetY) < 1,
+          );
+          if (shelterStillStanding) {
+            citizen.shelteredUntil = now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
+            citizen.panicking = false;
+            citizen.bob.x = OFFSCREEN_POS;
+            citizen.bob.y = OFFSCREEN_POS;
+            continue;
+          }
+          const threat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ);
+          if (threat) {
+            this.assignPanicTarget(citizen, threat, now);
+          } else {
+            citizen.panicking = false;
+            this.assignTarget(citizen, now);
+          }
+        } else if (!citizen.panicking && (distSq < 16 || now >= citizen.retargetAt)) {
           this.assignTarget(citizen, now);
-        } else if (dtSeconds > 0) {
-          const speedMult = typeof rawSun === 'number'
-            ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
-            : 1.0;
+        } else if (dtSeconds > 0 && distSq > 0.0001) {
+          const speedMult = citizen.panicking
+            ? PANIC_SPEED_MULTIPLIER
+            : (typeof rawSun === 'number'
+              ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
+              : 1.0);
           const distance = Math.sqrt(distSq);
           const step = Math.min(distance, citizen.speed * speedMult * dtSeconds);
           citizen.x += (dx / distance) * step;
@@ -344,7 +450,7 @@ export class AmbientPopulationSystem {
         }
       }
 
-      if (tier === 2 && this.frameCounter % 4 !== 0) {
+      if (!citizen.panicking && tier === 2 && this.frameCounter % 4 !== 0) {
         // Far tier: keep previous position, skip height sampling.
         continue;
       }
@@ -424,6 +530,9 @@ export class AmbientPopulationSystem {
         role: AmbientRole.CIVILIAN,
         tier: 0,
         frameKey: FRAME_NEAR,
+        panicking: false,
+        shelteredUntil: 0,
+        shelterAnchorIndex: -1,
       };
       this.citizens.push(citizen);
     }
@@ -436,6 +545,9 @@ export class AmbientPopulationSystem {
         this.resetCitizen(citizen, this.scene.gameTime);
       } else if (!shouldBeActive && citizen.active) {
         citizen.active = false;
+        citizen.panicking = false;
+        citizen.shelteredUntil = 0;
+        citizen.shelterAnchorIndex = -1;
         citizen.bob.x = OFFSCREEN_POS;
         citizen.bob.y = OFFSCREEN_POS;
       }
@@ -449,6 +561,9 @@ export class AmbientPopulationSystem {
 
     citizen.owner = anchor.owner;
     citizen.anchorIndex = anchorIndex;
+    citizen.panicking = false;
+    citizen.shelteredUntil = 0;
+    citizen.shelterAnchorIndex = -1;
     citizen.speed = 13 + Math.random() * 13;
     citizen.role = this.roleForAnchor(anchor.type);
     this.applyTextureForTier(citizen);
@@ -502,6 +617,116 @@ export class AmbientPopulationSystem {
     } else {
       citizen.retargetAt = now + 1800 + Math.random() * 4200;
     }
+  }
+
+  /**
+   * Budgeted scan of active military units into a reused flat buffer so
+   * ambient citizens react to raids with zero per-frame allocations.
+   */
+  private refreshThreats(): void {
+    this.threatCount = 0;
+    const units = this.scene.units?.getChildren?.();
+    if (!units || units.length === 0) return;
+
+    for (let i = 0; i < units.length; i++) {
+      const unit = units[i] as Phaser.GameObjects.Image & { unitType?: UnitType };
+      if (!unit || unit.active === false) continue;
+      if (unit.getData?.('_dead')) continue;
+      const hp = unit.getData?.('hp') as number | undefined;
+      if (typeof hp === 'number' && hp <= 0) continue;
+      const unitType = (unit.getData?.('unitType') ?? unit.unitType) as UnitType | undefined;
+      if (unitType === UnitType.ANIMAL || unitType === UnitType.VILLAGER) continue;
+      const owner = unit.getData?.('owner') as number | undefined;
+      if (typeof owner !== 'number') continue;
+
+      if (this.threatCount < this.threats.length) {
+        const slot = this.threats[this.threatCount];
+        slot.x = unit.x;
+        slot.y = unit.y;
+        slot.owner = owner;
+      } else {
+        this.threats.push({ x: unit.x, y: unit.y, owner });
+      }
+      this.threatCount++;
+    }
+  }
+
+  private findNearestThreat(x: number, y: number, citizenOwner: number, maxDistSq: number): ThreatPoint | null {
+    let best: ThreatPoint | null = null;
+    let bestDistSq = maxDistSq;
+    for (let i = 0; i < this.threatCount; i++) {
+      const threat = this.threats[i];
+      if (threat.owner === citizenOwner) continue;
+      const dx = threat.x - x;
+      const dy = threat.y - y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = threat;
+      }
+    }
+    return best;
+  }
+
+  private assignPanicTarget(citizen: AmbientCitizen, threat: ThreatPoint, now: number): void {
+    citizen.panicking = true;
+    citizen.retargetAt = now + 1200;
+
+    const citizenThreatDx = citizen.x - threat.x;
+    const citizenThreatDy = citizen.y - threat.y;
+    const citizenThreatDistSq = citizenThreatDx * citizenThreatDx + citizenThreatDy * citizenThreatDy;
+
+    let bestPrimaryIndex = -1;
+    let bestPrimaryDistSq = Infinity;
+    let bestFallbackIndex = -1;
+    let bestFallbackSafetySq = citizenThreatDistSq;
+
+    for (let i = 0; i < this.anchors.length; i++) {
+      const anchor = this.anchors[i];
+      if (anchor.owner !== citizen.owner) continue;
+
+      const atDx = anchor.x - threat.x;
+      const atDy = anchor.y - threat.y;
+      const anchorThreatDistSq = atDx * atDx + atDy * atDy;
+
+      const isStrongShelter = anchor.type === BuildingType.TOWN_CENTER || anchor.type === BuildingType.CASTLE;
+      if (isStrongShelter && anchorThreatDistSq >= citizenThreatDistSq * 0.75) {
+        const acDx = anchor.x - citizen.x;
+        const acDy = anchor.y - citizen.y;
+        const distToCitizenSq = acDx * acDx + acDy * acDy;
+        if (distToCitizenSq < bestPrimaryDistSq) {
+          bestPrimaryDistSq = distToCitizenSq;
+          bestPrimaryIndex = i;
+        }
+      } else if (anchorThreatDistSq > bestFallbackSafetySq) {
+        bestFallbackSafetySq = anchorThreatDistSq;
+        bestFallbackIndex = i;
+      }
+    }
+
+    const chosenIndex = bestPrimaryIndex >= 0 ? bestPrimaryIndex : bestFallbackIndex;
+    if (chosenIndex >= 0) {
+      const shelter = this.anchors[chosenIndex];
+      citizen.shelterAnchorIndex = chosenIndex;
+      citizen.anchorIndex = chosenIndex;
+      citizen.targetX = shelter.x;
+      citizen.targetY = shelter.y;
+      return;
+    }
+
+    // No safer friendly building: flee directly away from the hostile unit.
+    citizen.shelterAnchorIndex = -1;
+    const dist = Math.sqrt(citizenThreatDistSq);
+    const dirX = dist > 0.001 ? citizenThreatDx / dist : 1;
+    const dirY = dist > 0.001 ? citizenThreatDy / dist : 0;
+    let targetX = citizen.x + dirX * FLEE_FALLBACK_DISTANCE;
+    let targetY = citizen.y + dirY * FLEE_FALLBACK_DISTANCE;
+    if (this.scene.mapMode === MapMode.FIXED) {
+      targetX = Math.max(16, Math.min(this.scene.mapWidth - 16, targetX));
+      targetY = Math.max(16, Math.min(this.scene.mapHeight - 16, targetY));
+    }
+    citizen.targetX = targetX;
+    citizen.targetY = targetY;
   }
 
   private pickNearbyAnchor(citizen: AmbientCitizen): number {
@@ -608,6 +833,8 @@ export class AmbientPopulationSystem {
     this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     this.citizens.length = 0;
     this.anchors = [];
+    this.threats.length = 0;
+    this.threatCount = 0;
     this.blitter.destroy();
   }
 }
