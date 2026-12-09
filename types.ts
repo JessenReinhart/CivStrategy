@@ -477,6 +477,8 @@ export interface SaveGame {
   gameSpeed: number;
   taxRate?: number;
   bloomIntensity?: number;
+  currentFormation?: FormationType;
+  currentStance?: UnitStance;
   // Entities
   units: SerializedUnit[];
   buildings: SerializedBuilding[];
@@ -505,6 +507,7 @@ export interface SerializedUnit {
   maxHp: number;
   state: UnitState;
   stance: UnitStance;
+  formation?: FormationType;
 }
 
 export interface SerializedBuilding {

@@ -277,4 +277,32 @@ describe('UnitSystem command override transitions', () => {
         expect(unit.state).toBe(UnitState.IDLE);
         expect(unit.path?.length).toBeGreaterThanOrEqual(2);
     });
+
+    it('applies setFormation immediately to active selected combat units and skips inactive or non-combat units', () => {
+        const applyFormation = vi.fn();
+        const activeSoldier = makeMockUnit(0);
+        const deadSoldier = makeMockUnit(1, { active: false });
+        const villager = makeMockUnit(2, { unitType: UnitType.VILLAGER });
+        villager.setData('unitType', UnitType.VILLAGER);
+
+        const unitSys = Object.create(UnitSystem.prototype) as UnitSystem;
+        Object.assign(unitSys as unknown as Record<string, unknown>, {
+            currentFormation: FormationType.BOX,
+            context: {
+                systems: {
+                    getInputManager: () => ({ selectedUnits: [activeSoldier, deadSoldier, villager] }),
+                    getSquadSystem: () => ({ applyFormation }),
+                },
+            },
+        });
+
+        unitSys.setFormation(FormationType.WEDGE);
+
+        expect(unitSys.currentFormation).toBe(FormationType.WEDGE);
+        expect(activeSoldier.getData('formation')).toBe(FormationType.WEDGE);
+        expect(applyFormation).toHaveBeenCalledTimes(1);
+        expect(applyFormation).toHaveBeenCalledWith(activeSoldier, FormationType.WEDGE);
+        expect(deadSoldier.getData('formation')).toBeUndefined();
+        expect(villager.getData('formation')).toBeUndefined();
+    });
 });
