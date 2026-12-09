@@ -3,6 +3,7 @@ import type { AnimalSystem } from '../systems/AnimalSystem';
 import type { AtmosphericSystem } from '../systems/AtmosphericSystem';
 import type { BuildingManager } from '../systems/BuildingManager';
 import type { ClashSystem } from '../systems/ClashSystem';
+import type { ContextualPropSystem } from '../systems/ContextualPropSystem';
 import type { CullingSystem } from '../systems/CullingSystem';
 import type { DayNightSystem } from '../systems/DayNightSystem';
 import type { EconomySystem } from '../systems/EconomySystem';
@@ -51,6 +52,7 @@ export class SystemRegistry {
   public animalSystem: AnimalSystem = undefined!;
   public proceduralSound: ProceduralSoundSystem = undefined!;
   public ambientSystem: AmbientPopulationSystem = undefined!;
+  public contextualPropSystem: ContextualPropSystem = undefined!;
   public clashSystem: ClashSystem = undefined!;
   public terrainSystem: TerrainSystem = undefined!;
   public researchManager: ResearchManager = undefined!;
@@ -76,6 +78,7 @@ export class SystemRegistry {
   public getAnimalSystem(): AnimalSystem { return this.animalSystem; }
   public getProceduralSound(): ProceduralSoundSystem { return this.proceduralSound; }
   public getAmbientSystem(): AmbientPopulationSystem { return this.ambientSystem; }
+  public getContextualPropSystem(): ContextualPropSystem { return this.contextualPropSystem; }
   public getClashSystem(): ClashSystem { return this.clashSystem; }
   public getTerrainSystem(): TerrainSystem { return this.terrainSystem; }
   public getResearchManager(): ResearchManager { return this.researchManager; }

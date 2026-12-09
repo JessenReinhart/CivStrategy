@@ -1,0 +1,285 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+import { ContextualPropSystem } from './ContextualPropSystem';
+import { BuildingType, MapMode } from '../../types';
+import type { MainScene } from '../MainScene';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scenes: { Events: { UPDATE: 'update', SHUTDOWN: 'shutdown' } },
+  },
+}));
+
+const mockCtx = {
+  fillStyle: '',
+  fillRect: vi.fn(),
+  drawImage: vi.fn(),
+};
+
+interface MockBuilding {
+  x: number;
+  y: number;
+  getData: (key: string) => unknown;
+}
+
+interface MockSceneOptions {
+  mapSeed?: number;
+  waterLevel?: number;
+  heightAt?: (x: number, y: number) => number;
+  buildings?: MockBuilding[];
+  stressTestConfig?: { city?: boolean; density?: string } | null;
+  worldView?: { left: number; top: number; right: number; bottom: number };
+}
+
+function makeBuilding(
+  type: BuildingType,
+  x: number,
+  y: number,
+  owner = 0,
+  hp = 100,
+  extra: Record<string, unknown> = {},
+): MockBuilding {
+  return {
+    x,
+    y,
+    getData: (key: string) => {
+      if (key === 'hp') return hp;
+      if (key === 'owner') return owner;
+      if (key === 'def') return { type, width: extra.width ?? 64 };
+      return extra[key];
+    },
+  };
+}
+
+function makeMockScene(options: MockSceneOptions = {}): MainScene {
+  const bobs: any[] = [];
+  const textures: Record<string, { frames: Record<string, unknown> }> = {};
+  const heightFn = options.heightAt ?? (() => 0.45);
+  const blitter = {
+    visible: true,
+    setDepth: vi.fn(),
+    setVisible: vi.fn(function (this: any, v: boolean) {
+      this.visible = v;
+    }),
+    destroy: vi.fn(),
+    create: vi.fn((x: number, y: number, frame?: string) => {
+      const bob = {
+        x,
+        y,
+        frame: { name: frame ?? '__BASE' },
+        setFrame(name: string) {
+          this.frame.name = name;
+        },
+      };
+      bobs.push(bob);
+      return bob;
+    }),
+  };
+
+  const scene = {
+    gameTime: 0,
+    mapSeed: options.mapSeed ?? 12345,
+    mapMode: MapMode.FIXED,
+    mapWidth: 2048,
+    mapHeight: 2048,
+    stressTestConfig: options.stressTestConfig ?? null,
+    worldLayer: { add: vi.fn() },
+    cameras: {
+      main: {
+        worldView: options.worldView ?? { left: -2000, top: -2000, right: 4000, bottom: 4000 },
+      },
+    },
+    terrainSystem: {
+      getWaterLevel: () => options.waterLevel ?? 0.3,
+      getHeightAt: (x: number, y: number) => heightFn(x, y),
+    },
+    buildings: {
+      getChildren: () => options.buildings ?? [],
+    },
+    textures: {
+      exists: (key: string) => key in textures,
+      addCanvas: vi.fn((key: string, canvas: HTMLCanvasElement) => {
+        if (key in textures) return textures[key];
+        const frames: Record<string, unknown> = {};
+        const texture = {
+          key,
+          source: canvas,
+          frames,
+          add: (name: string, _sourceIndex: number, x: number, y: number, w: number, h: number) => {
+            frames[name] = { name, x, y, width: w, height: h };
+          },
+        };
+        textures[key] = texture;
+        return texture;
+      }),
+    },
+    add: {
+      blitter: vi.fn(() => blitter),
+    },
+    events: {
+      on: vi.fn((event: string, handler: unknown) => {
+        if (!(scene as any).__handlers[event]) (scene as any).__handlers[event] = [];
+        (scene as any).__handlers[event].push(handler);
+      }),
+      once: vi.fn(),
+      off: vi.fn(),
+    },
+  } as unknown as MainScene;
+
+  (scene as any).__bobs = bobs;
+  (scene as any).__blitter = blitter;
+  (scene as any).__handlers = {};
+  return scene;
+}
+
+function tickUpdate(scene: MainScene, system: ContextualPropSystem, deltaMs = 1000) {
+  (scene as any).gameTime += deltaMs;
+  const handler = (scene as any).__handlers['update']?.[0];
+  if (typeof handler === 'function') handler.call(system, scene.gameTime, deltaMs);
+}
+
+describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
+  let scene: MainScene;
+  let props: ContextualPropSystem;
+
+  beforeEach(() => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: () => mockCtx } : {},
+    });
+  });
+
+  afterEach(() => {
+    props?.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  it('places curated contextual props around completed buildings and excludes walls', () => {
+    scene = makeMockScene({
+      buildings: [
+        makeBuilding(BuildingType.MARKET, 500, 500, 0, 200),
+        makeBuilding(BuildingType.FARM, 800, 500, 0, 150),
+        makeBuilding(BuildingType.WALL, 650, 500, 0, 300),
+      ],
+    });
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const snapshot = props.getPropsSnapshot();
+    expect(snapshot.length).toBeGreaterThanOrEqual(6);
+    expect(props.getPropConfig(BuildingType.WALL)).toBeNull();
+    expect(snapshot.some((p) => p.buildingType === BuildingType.WALL)).toBe(false);
+
+    const marketProps = snapshot.filter((p) => p.buildingType === BuildingType.MARKET);
+    const farmProps = snapshot.filter((p) => p.buildingType === BuildingType.FARM);
+    expect(marketProps.length).toBeGreaterThanOrEqual(3);
+    expect(farmProps.length).toBeGreaterThanOrEqual(3);
+    for (const p of marketProps) {
+      expect(p.frameKey).toMatch(/^(sack|crate|barrel|cart)_(01|02)$/);
+    }
+    for (const p of farmProps) {
+      expect(p.frameKey).toMatch(/^(hay|fence|garden|sack)_(01|02)$/);
+    }
+  });
+
+  it('produces identical prop placements across fresh instances with the same buildings and seed (save/reload continuity)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 600, 600, 0, 500),
+      makeBuilding(BuildingType.HOUSE, 760, 600, 0, 120),
+      makeBuilding(BuildingType.LUMBER_CAMP, 600, 780, 0, 150),
+    ];
+
+    const sceneA = makeMockScene({ mapSeed: 987654, buildings });
+    const propsA = new ContextualPropSystem(sceneA);
+    tickUpdate(sceneA, propsA, 1000);
+    const snapA = propsA.getPropsSnapshot();
+    propsA.destroy();
+
+    const sceneB = makeMockScene({ mapSeed: 987654, buildings: [...buildings].reverse() });
+    const propsB = new ContextualPropSystem(sceneB);
+    tickUpdate(sceneB, propsB, 1000);
+    const snapB = propsB.getPropsSnapshot();
+    propsB.destroy();
+
+    expect(snapA.length).toBeGreaterThan(0);
+    expect(snapB).toEqual(snapA);
+  });
+
+  it('skips under-construction and destroyed buildings and cleans up props after demolition', () => {
+    let houseHp = 120;
+    let houseComplete = false;
+    const house: MockBuilding = {
+      x: 500,
+      y: 500,
+      getData: (key: string) => {
+        if (key === 'hp') return houseHp;
+        if (key === 'owner') return 0;
+        if (key === 'constructionComplete') return houseComplete;
+        if (key === 'def') return { type: BuildingType.HOUSE, width: 64 };
+        return undefined;
+      },
+    };
+
+    scene = makeMockScene({ buildings: [house] });
+    props = new ContextualPropSystem(scene);
+
+    // Under construction: zero props.
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropCount()).toBe(0);
+
+    // Construction finishes: props appear on next reconciliation.
+    houseComplete = true;
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropCount()).toBeGreaterThanOrEqual(2);
+
+    // Building is demolished/destroyed: props are cleaned up and moved offscreen.
+    houseHp = 0;
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropCount()).toBe(0);
+    expect(props.getVisiblePropCount()).toBe(0);
+  });
+
+  it('never places props in water and culls offscreen props outside camera worldView', () => {
+    scene = makeMockScene({
+      buildings: [makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120)],
+      waterLevel: 0.3,
+      heightAt: (x) => (x < 500 ? 0.1 : 0.5),
+      worldView: { left: -2000, top: -2000, right: 4000, bottom: 4000 },
+    });
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const snapshot = props.getPropsSnapshot();
+    expect(snapshot.length).toBeGreaterThan(0);
+    for (const p of snapshot) {
+      expect(p.x).toBeGreaterThanOrEqual(500);
+    }
+    expect(props.getVisiblePropCount()).toBe(snapshot.length);
+
+    // Pan camera far away: all props must be culled offscreen.
+    (scene as any).cameras.main.worldView = { left: 9000, top: 9000, right: 9800, bottom: 9600 };
+    tickUpdate(scene, props, 16);
+    expect(props.getVisiblePropCount()).toBe(0);
+  });
+
+  it('enforces the pooled MAX_PROPS budget and respects stressTestConfig.city === false', () => {
+    const manyBuildings: MockBuilding[] = [];
+    for (let i = 0; i < 200; i++) {
+      const gx = 100 + (i % 14) * 140;
+      const gy = 100 + Math.floor(i / 14) * 140;
+      manyBuildings.push(makeBuilding(BuildingType.MARKET, gx, gy, 0, 200));
+    }
+
+    scene = makeMockScene({ buildings: manyBuildings });
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropCount()).toBeLessThanOrEqual(420);
+    expect(props.getPropCount()).toBeGreaterThan(100);
+
+    // Disabling city in stressTestConfig hides the blitter immediately.
+    (scene as any).stressTestConfig = { city: false };
+    tickUpdate(scene, props, 16);
+    expect((scene as any).__blitter.visible).toBe(false);
+  });
+});
