@@ -285,7 +285,7 @@ export class EconomySystem {
                 // Find gold mines near this TC
                 const nearbyMines = this.context.entities.getTreeSpatialHash().query(tc.x, tc.y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
                 const activeMines = nearbyMines.filter((m) =>
-                    m.getData('isGoldMine') && !m.getData('isDepleted') && m.active
+                    m.getData('isGoldMine') && !m.getData('isDepleted') && m.active && !m.getData('assignedWorker')
                 );
 
                 for (const mine of activeMines) {
