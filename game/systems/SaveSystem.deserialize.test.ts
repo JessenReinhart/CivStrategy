@@ -1183,6 +1183,7 @@ describe('SaveSystem load continuity', () => {
       }));
       const markTerritoryDirty = vi.fn();
       const applySeasonalTint = vi.fn();
+      const setBloomIntensity = vi.fn();
       const setSeasonalWind = vi.fn();
       const updateTerrainCosts = vi.fn();
 
@@ -1195,12 +1196,13 @@ describe('SaveSystem load continuity', () => {
           markTerritoryDirty,
         },
         pathfinder: { markGrid: vi.fn(), updateTerrainCosts },
-        atmosphericSystem: { applySeasonalTint },
+        atmosphericSystem: { applySeasonalTint, setBloomIntensity },
         proceduralSound: { setSeasonalWind },
       });
 
       const save = createSave();
       save.currentSeason = 'Winter' as SaveGame['currentSeason'];
+      save.bloomIntensity = 1.75;
       save.buildings = [{
         type: BuildingType.TOWN_CENTER,
         owner: 0,
@@ -1217,6 +1219,7 @@ describe('SaveSystem load continuity', () => {
       expect(spawnBuilding.mock.invocationCallOrder[0]).toBeLessThan(markTerritoryDirty.mock.invocationCallOrder[0]);
       expect(updateTerrainCosts).toHaveBeenCalledWith(scene.terrainSystem, 'Winter');
       expect(applySeasonalTint).toHaveBeenCalledWith('Winter');
+      expect(setBloomIntensity).toHaveBeenCalledWith(1.75);
       expect(setSeasonalWind).toHaveBeenCalledWith('Winter');
     });
   });
