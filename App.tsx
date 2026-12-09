@@ -8,7 +8,7 @@ import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
-import { ActionType, GameStats, BuildingType, MapMode, MapSize, MapPreset, UnitType, FormationType, UnitStance, Age, Season, GameResult, VictoryType } from './types';
+import { FactionType, GameStats, BuildingType, MapMode, MapSize, MapPreset, UnitType, FormationType, UnitStance, Age, Season, GameResult, VictoryType } from './types';
 import { EVENTS, INITIAL_RESOURCES } from './constants';
 import { loadFromLocalStorage, setPendingLoad } from './game/systems/SaveSystem';
 import { SET_GRAPHICS_QUALITY_EVENT } from './game/systems/graphicsQuality';
@@ -38,7 +38,7 @@ const App: React.FC = () => {
   const [faction, setFaction] = useState<FactionType>(FactionType.ROMANS);
   const [mapMode, setMapMode] = useState<MapMode>(MapMode.FIXED);
   const [mapSize, setMapSize] = useState<MapSize>(MapSize.MEDIUM);
-  const [flowEnabled, setFlowEnabled] = useState<boolean>(true);
+  const [fowEnabled, setFowEnabled] = useState<boolean>(true);
   const [peacefulMode, setPeacefulMode] = useState<boolean>(false);
   const [treatyLength, setTreatyLength] = useState<number>(10);
   const [aiDisabled, setAiDisabled] = useState<boolean>(false);
@@ -64,25 +64,26 @@ const App: React.FC = () => {
     tiltShiftEnabled: false,
     tiltShiftBlur: 1.0,
     currentFormation: FormationType.BOX,
-  currentStance: UnitStance.AGGRESSIVE,
-  currentAge: Age.VILLAGE,
-  ageProgress: 0,
-  nextAge: null,
-  currentSeason: Season.SUMMER,
-  notifications: [],
-  activeResearch: null,
-  completedTechs: [],
-  gameResult: GameResult.PLAYING,
-});
-const [selectedCount, setSelectedCount] = useState(0);
-  const [selectedCountDetails, setSelectedCounts] = useState<Record<string, number>>({});
+    currentStance: UnitStance.AGGRESSIVE,
+    currentAge: Age.VILLAGE,
+    ageProgress: 0,
+    nextAge: null,
+    currentSeason: Season.SUMMER,
+    notifications: [],
+    activeResearch: null,
+    completedTechs: [],
+    gameResult: GameResult.PLAYING,
+  });
+  const [selectedCount, setSelectedCount] = useState(0);
+  const [selectedCounts, setSelectedCounts] = useState<Record<string, number>>({});
   const [selectedBuildingType, setSelectedBuildingType] = useState<BuildingType | null>(null);
-  const handleStart = (selectedFaction: FactionType, mode: MapMode, size: MapSize, flow: boolean, peaceful: boolean, treaty: number, disableAI: boolean, seed: number = 0, preset: MapPreset = MapPreset.STANDARD) => {
+
+  const handleStart = (selectedFaction: FactionType, mode: MapMode, size: MapSize, fow: boolean, peaceful: boolean, treaty: number, disableAI: boolean, seed: number = 0, preset: MapPreset = MapPreset.STANDARD) => {
     loadingCompletionDelayRef.current.cancel();
     setFaction(selectedFaction);
     setMapMode(mode);
     setMapSize(size);
-    setFlowEnabled(flow);
+    setFowEnabled(fow);
     setPeacefulMode(peaceful);
     setTreatyLength(treaty);
     setAiDisabled(disableAI);
@@ -99,7 +100,7 @@ const [selectedCount, setSelectedCount] = useState(0);
     setFaction(FactionType.ROMANS);
     setMapMode(MapMode.FIXED);
     setMapSize(MapSize.LARGE);
-    setFlowEnabled(false);
+    setFowEnabled(false);
     setPeacefulMode(!config.enableEnemies);
     setTreatyLength(0);
     setAiDisabled(false);
@@ -134,7 +135,7 @@ const [selectedCount, setSelectedCount] = useState(0);
       tiltShiftEnabled: false,
       tiltShiftBlur: 1.0,
       currentFormation: FormationType.BOX,
-    currentStance: UnitStance.AGGRESSIVE,
+      currentStance: UnitStance.AGGRESSIVE,
       currentAge: Age.VILLAGE,
       ageProgress: 0,
       nextAge: null,
@@ -307,7 +308,7 @@ const [selectedCount, setSelectedCount] = useState(0);
       setFaction(save.faction);
       setMapMode(save.mapMode ?? MapMode.FIXED);
       setMapSize(save.mapSize ?? MapSize.MEDIUM);
-      setFlowEnabled(save.flowEnabled ?? true);
+      setFowEnabled(save.fowEnabled ?? true);
       setPeacefulMode(save.peacefulMode ?? false);
       setTreatyLength(save.treatyLength ?? 10);
       setAiDisabled(save.aiDisabled ?? false);
@@ -408,14 +409,14 @@ const [selectedCount, setSelectedCount] = useState(0);
       {gameState === 'menu' && <MainMenu onStart={handleStart} />}
 
       {(gameState === 'playing' || gameState === 'stress-test') && (
-        <> 
+        <>
           {isGameLoading && <LoadingScreen status={loadStatus} />}
           <PhaserGame
             key={phaserSession}
             faction={faction}
             mapMode={mapMode}
             mapSize={mapSize}
-            flowEnabled={flowEnabled}
+            fowEnabled={fowEnabled}
             peacefulMode={peacefulMode}
             treatyLength={treatyLength}
             aiDisabled={aiDisabled}
@@ -436,7 +437,7 @@ const [selectedCount, setSelectedCount] = useState(0);
                 onRegrowForest={handleRegrowForest}
                 onQuit={handleQuit}
                 selectedCount={selectedCount}
-                selectedCounts={selectedCountDetails}
+                selectedCounts={selectedCounts}
                 selectedBuildingType={selectedBuildingType}
                 onFilterSelection={handleFilterSelection}
                 onDemolishSelected={() => gameInstance?.events.emit(EVENTS.DEMOLISH_SELECTED)}
