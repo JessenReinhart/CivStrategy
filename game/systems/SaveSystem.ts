@@ -735,6 +735,7 @@ function restoreBuildingDamageState(
     building.setData('repairLastTick', scene.gameTime);
   }
   syncHealthBar(building);
+  scene.entityFactory?.syncBuildingDamageVisual?.(building);
 }
 
 function respawnUnits(
