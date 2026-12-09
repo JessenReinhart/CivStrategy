@@ -864,6 +864,7 @@ export class BuildingManager {
                 });
 
                 syncHealthBar(building as unknown as Parameters<typeof syncHealthBar>[0]);
+                this.context.systems.getEntityFactory?.()?.syncBuildingDamageVisual?.(building);
             }
 
             if (result.complete) {
@@ -890,6 +891,7 @@ export class BuildingManager {
     private handleRegrowForest() {
         const b = this.context.systems.getInputManager().selectedBuilding as Phaser.GameObjects.Rectangle;
         if (!b) return;
+        if (b.getData('owner') !== 0) return;
 
         const def = b.getData('def') as BuildingDef;
         if (def.type !== BuildingType.LUMBER_CAMP) return;
@@ -907,7 +909,7 @@ export class BuildingManager {
         const regrowthChance = Math.min(1, SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].treeRegrowth);
         this.context.entities.getTrees().getChildren().forEach((tObj: Phaser.GameObjects.GameObject) => {
             const t = tObj as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-            if (t.getData('isChopped')) {
+            if (t.getData('isChopped') && !t.getData('isGoldMine')) {
                 if (Phaser.Math.Distance.Between(b.x, b.y, t.x, t.y) < (def.effectRadius || 200)) {
                     if (Math.random() < regrowthChance) {
                         this.context.systems.getEntityFactory().updateTreeVisual(t, false);
