@@ -321,7 +321,8 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
   };
 
   // Slot 2 is a control group once the player binds one; the idle finder only owns the bare key.
-  const handleIdleVillagerHotkey = () => {
+  const handleIdleVillagerHotkey = (event?: KeyboardEvent) => {
+    if (event?.ctrlKey || event?.metaKey || event?.shiftKey) return;
     if (scene.inputManager.hasControlGroup?.(2)) return;
     selectNextIdleVillager();
   };

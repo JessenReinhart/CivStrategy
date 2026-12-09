@@ -709,6 +709,9 @@ export class InputManager {
             }
         } else if (buildingVisual) {
             const b = buildingVisual.getData('building');
+            if (this.selectedBuilding && this.selectedBuilding !== b) {
+                this.deselectBuilding();
+            }
             this.selectedUnits.forEach((u) => {
                 if ((u as any).setSelected) (u as any).setSelected(false); // eslint-disable-line @typescript-eslint/no-explicit-any
             });
@@ -747,8 +750,7 @@ export class InputManager {
         this.emitSelectionChanged();
     }
     private isSelectable(type: UnitType) {
-        const combatTypes = [UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.LEGION, UnitType.SLINGER, UnitType.AXEMAN, UnitType.HOPLITE, UnitType.CHARIOT, UnitType.VILLAGER];
-        return combatTypes.includes(type);
+        return isMilitaryUnitType(type) || type === UnitType.VILLAGER;
     }
 
     public clearSelection() {
