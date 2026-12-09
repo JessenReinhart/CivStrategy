@@ -2,6 +2,7 @@
 import { MainScene } from '../MainScene';
 import { toIso } from '../utils/iso';
 import { sanitizeTrainQueue, type TrainJob } from './TrainingQueue';
+import { sanitizeControlGroups, type SerializedControlGroup } from './controlGroups';
 import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
   SaveGame, SerializedUnit, SerializedBuilding, SerializedAIState,
@@ -56,6 +57,7 @@ type SaveGameWithResourceNodes = SaveGame & {
   resourceNodes?: {
     goldMines: SerializedGoldMineState[];
   };
+  controlGroups?: SerializedControlGroup[];
 };
 
 const VILLAGER_CARRY_TYPES = new Set<VillagerCarryType>(['wood', 'food', 'gold']);
@@ -92,6 +94,8 @@ function readSerializedVillagerCarry(unit: SerializedUnit): { amount: number; ty
 // ─── Serialize ──────────────────────────────────────────────────────────
 
 export function serializeGame(scene: MainScene): SaveGame {
+  const { units, unitIndexMap } = serializeUnits(scene);
+  const controlGroups = serializeControlGroups(scene, unitIndexMap);
   const save: SaveGameWithResourceNodes = {
     version: SAVE_VERSION,
     timestamp: Date.now(),
@@ -121,9 +125,10 @@ export function serializeGame(scene: MainScene): SaveGame {
     taxRate: scene.taxRate,
     bloomIntensity: scene.bloomIntensity,
     // Entities
-    units: serializeUnits(scene),
+    units,
     buildings: serializeBuildings(scene),
     resourceNodes: serializeResourceNodes(scene),
+    ...(controlGroups.length > 0 ? { controlGroups } : {}),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -137,8 +142,9 @@ export function serializeGame(scene: MainScene): SaveGame {
   return save;
 }
 
-function serializeUnits(scene: MainScene): SerializedUnit[] {
+function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexMap: Map<unknown, number> } {
   const units: SerializedUnit[] = [];
+  const unitIndexMap = new Map<unknown, number>();
 
   // Military units from scene.units group
   for (const child of scene.units.getChildren()) {
@@ -147,6 +153,7 @@ function serializeUnits(scene: MainScene): SerializedUnit[] {
     if (!type || type === UnitType.ANIMAL) continue;
     const hp: number = u.getData('hp') ?? 0;
     if (hp <= 0) continue;
+    unitIndexMap.set(u, units.length);
     units.push({
       type,
       owner: u.getData('owner') ?? 0,
@@ -191,7 +198,30 @@ function serializeUnits(scene: MainScene): SerializedUnit[] {
     } as SerializedVillagerUnit);
   }
 
-  return units;
+  return { units, unitIndexMap };
+}
+
+function serializeControlGroups(
+  scene: MainScene,
+  unitIndexMap: Map<unknown, number>,
+): SerializedControlGroup[] {
+  const entries = (scene.inputManager as { getControlGroupEntries?: () => Array<{ slot: number; members: unknown[] }> } | undefined)
+    ?.getControlGroupEntries?.() ?? [];
+  const result: SerializedControlGroup[] = [];
+  for (const { slot, members } of entries) {
+    const unitIndices: number[] = [];
+    const seen = new Set<number>();
+    for (const member of members) {
+      const idx = unitIndexMap.get(member);
+      if (idx === undefined || seen.has(idx)) continue;
+      seen.add(idx);
+      unitIndices.push(idx);
+    }
+    if (unitIndices.length > 0) {
+      result.push({ slot, unitIndices });
+    }
+  }
+  return result;
 }
 
 function serializeBuildings(scene: MainScene): SerializedBuilding[] {
@@ -364,11 +394,15 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // 6. Restore AI state (after buildings are respawned so AI building array repopulates)
   restoreAIState(scene, save);
   // 7. Respawn units (after buildings and AI state)
-  const restoredVillagers = respawnUnits(scene, save);
+  const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
 
   // Military Phaser projections are normally synchronized during the simulation
   // frame, but load consumers can observe camera/input state before that frame.
   scene.squadSystem?.syncPositions();
+
+  // Rebuild RTS control groups (or clear stale groups for legacy saves) so the
+  // HUD ControlGroupBar and 1-9 hotkeys match the restored army immediately.
+  restoreControlGroups(scene, save, restoredUnitsByIndex);
 
   // 8. Rebuild durable workforce ownership before ordinary assignment. This
   // keeps saved worker/building relationships stable while still allowing the
@@ -586,8 +620,12 @@ function restoreBuildingDamageState(
   syncHealthBar(building);
 }
 
-function respawnUnits(scene: MainScene, save: SaveGame): RestoredVillager[] {
+function respawnUnits(
+  scene: MainScene,
+  save: SaveGame,
+): { restoredVillagers: RestoredVillager[]; restoredUnitsByIndex: Array<any | null> } {
   const restoredVillagers: RestoredVillager[] = [];
+  const restoredUnitsByIndex: Array<any | null> = [];
   for (const u of save.units) {
     if (u.type === UnitType.VILLAGER) {
       const villager = scene.villagerSystem.spawnVillager(u.x, u.y, u.owner);
@@ -599,6 +637,7 @@ function respawnUnits(scene: MainScene, save: SaveGame): RestoredVillager[] {
       // references are rebuilt separately before normal job assignment.
       villager.state = carry.amount > 0 ? UnitState.CARRYING : normalizeVillagerStateForSaveLoad(u.state);
       restoredVillagers.push({ villager, saved });
+      restoredUnitsByIndex.push(null);
       // VillagerData doesn't have hp or stance, skip
     } else {
       const unit = scene.entityFactory.spawnUnit(u.type, u.x, u.y, u.owner);
@@ -609,9 +648,37 @@ function respawnUnits(scene: MainScene, save: SaveGame): RestoredVillager[] {
         syncHealthBar(unit as any);
         // State is handled by UnitSystem, defaults to IDLE
       }
+      // Only player-owned military units are eligible for RTS control groups.
+      restoredUnitsByIndex.push(unit && u.owner === 0 ? unit : null);
     }
   }
-  return restoredVillagers;
+  return { restoredVillagers, restoredUnitsByIndex };
+}
+
+function restoreControlGroups(
+  scene: MainScene,
+  save: SaveGame,
+  restoredUnitsByIndex: ReadonlyArray<any | null>,
+): void {
+  const inputManager = scene.inputManager as {
+    restoreControlGroups?: (entries: ReadonlyArray<{ slot: number; members: readonly any[] }>) => void;
+  } | undefined;
+  if (!inputManager?.restoreControlGroups) return;
+
+  const sanitized = sanitizeControlGroups(
+    (save as SaveGameWithResourceNodes).controlGroups,
+    restoredUnitsByIndex.length,
+  );
+  const resolved: Array<{ slot: number; members: any[] }> = [];
+  for (const { slot, unitIndices } of sanitized) {
+    const members = unitIndices
+      .map((idx) => restoredUnitsByIndex[idx])
+      .filter((unit): unit is NonNullable<typeof unit> => unit !== null);
+    if (members.length > 0) {
+      resolved.push({ slot, members });
+    }
+  }
+  inputManager.restoreControlGroups(resolved);
 }
 
 function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVillager[]): void {
