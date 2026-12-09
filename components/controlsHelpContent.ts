@@ -19,6 +19,7 @@ export const CONTROL_SECTIONS: ControlSection[] = [
     entries: [
       { keys: 'Left-click / drag', action: 'Pick a unit or building, or box-select units' },
       { keys: 'Double-click a unit', action: 'Select every unit of that type you own' },
+      { keys: 'Shift + click / drag', action: 'Add units to the selection, or remove an already selected unit' },
       { keys: 'F1', action: 'Select all your soldiers on screen' },
       { keys: '2', action: 'Find the next idle villager (until group 2 is bound)' },
       { keys: 'Esc', action: 'Clear the selection and cancel the current mode' },
