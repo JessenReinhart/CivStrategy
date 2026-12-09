@@ -1,0 +1,55 @@
+export interface ControlEntry {
+  keys: string;
+  action: string;
+}
+
+export interface ControlSection {
+  title: string;
+  entries: ControlEntry[];
+}
+
+/**
+ * The controls sheet is the only place a player can learn the hotkey set: every
+ * command here is bound in InputManager / GameUI, so keep the wording in step
+ * with those handlers instead of treating this list as documentation.
+ */
+export const CONTROL_SECTIONS: ControlSection[] = [
+  {
+    title: 'Selection',
+    entries: [
+      { keys: 'Left-click / drag', action: 'Pick a unit or building, or box-select units' },
+      { keys: 'Double-click a unit', action: 'Select every unit of that type you own' },
+      { keys: 'F1', action: 'Select all your soldiers on screen' },
+      { keys: '2', action: 'Find the next idle villager (until group 2 is bound)' },
+      { keys: 'Esc', action: 'Clear the selection and cancel the current mode' },
+    ],
+  },
+  {
+    title: 'Commands',
+    entries: [
+      { keys: 'Right-click', action: 'Move, attack what you click, or put a villager to work' },
+      { keys: 'Right-drag', action: 'Draw a movement path for the selected group' },
+      { keys: 'Shift + right-click', action: 'Queue the order behind the current one' },
+      { keys: 'Barracks + right-click', action: 'Set the rally point for newly trained units' },
+      { keys: 'A, then left-click', action: 'Attack-move: advance while engaging what you meet' },
+      { keys: 'S / H', action: 'Stop, or hold position and fight without chasing' },
+      { keys: 'Castle + right-click', action: 'Garrison the selected units inside' },
+      { keys: 'Q', action: 'Use the selected units\u2019 ability' },
+      { keys: 'Delete', action: 'Demolish the selected building' },
+    ],
+  },
+  {
+    title: 'Groups, camera & game',
+    entries: [
+      { keys: 'Ctrl + 1\u20139', action: 'Bind the selection to a control group' },
+      { keys: '1\u20139', action: 'Recall a group (press the same key twice to jump the camera)' },
+      { keys: 'Shift + 1\u20139', action: 'Add the selection to a control group' },
+      { keys: 'Arrow keys / WASD', action: 'Pan the camera \u00b7 Mouse wheel zooms' },
+      { keys: 'Backspace', action: 'Jump to the latest \u201cunder attack\u201d alert' },
+      { keys: 'Space', action: 'Pause or resume' },
+      { keys: '+ / \u2212', action: 'Change the game speed' },
+      { keys: 'B / Ctrl+S', action: 'Toggle the build menu, save the game' },
+      { keys: 'F4', action: 'Open or close this controls sheet' },
+    ],
+  },
+];
