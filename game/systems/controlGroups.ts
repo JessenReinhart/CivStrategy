@@ -33,6 +33,11 @@ export interface ControlGroupRecall<T extends ControlGroupMember> {
     focusCamera: boolean;
 }
 
+export interface SerializedControlGroup {
+    slot: number;
+    unitIndices: number[];
+}
+
 export class ControlGroupRegistry<T extends ControlGroupMember> {
     private readonly groups = new Map<number, T[]>();
     private lastRecallSlot: number | null = null;
@@ -97,6 +102,19 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
         return result;
     }
 
+    /** Living groups in slot order for save serialization. */
+    entries(): Array<{ slot: number; members: T[] }> {
+        const result: Array<{ slot: number; members: T[] }> = [];
+        for (const slot of CONTROL_GROUP_SLOTS) {
+            if (this.pruneSlot(slot) === 0) continue;
+            const members = this.groups.get(slot);
+            if (members && members.length > 0) {
+                result.push({ slot, members: [...members] });
+            }
+        }
+        return result;
+    }
+
     clear(): void {
         this.groups.clear();
         this.resetDoubleTap();
@@ -118,6 +136,34 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
         this.lastRecallSlot = null;
         this.lastRecallAt = Number.NEGATIVE_INFINITY;
     }
+}
+
+const VALID_CONTROL_GROUP_SLOTS = new Set<number>(CONTROL_GROUP_SLOTS);
+
+/** Save data is untrusted: keep only valid slots 1..9 and in-range unique unit indices. */
+export function sanitizeControlGroups(raw: unknown, unitCount: number): SerializedControlGroup[] {
+    if (!Array.isArray(raw) || unitCount <= 0) return [];
+    const seenSlots = new Set<number>();
+    const result: SerializedControlGroup[] = [];
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') continue;
+        const slot = (entry as SerializedControlGroup).slot;
+        const rawIndices = (entry as SerializedControlGroup).unitIndices;
+        if (typeof slot !== 'number' || !VALID_CONTROL_GROUP_SLOTS.has(slot) || seenSlots.has(slot)) continue;
+        if (!Array.isArray(rawIndices)) continue;
+        const uniqueIndices: number[] = [];
+        const seenIndices = new Set<number>();
+        for (const idx of rawIndices) {
+            if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= unitCount) continue;
+            if (seenIndices.has(idx)) continue;
+            seenIndices.add(idx);
+            uniqueIndices.push(idx);
+        }
+        if (uniqueIndices.length === 0) continue;
+        seenSlots.add(slot);
+        result.push({ slot, unitIndices: uniqueIndices });
+    }
+    return result;
 }
 
 /** Camera focus point for a group: centroid of the members' rendered (iso) positions. */

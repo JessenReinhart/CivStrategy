@@ -788,6 +788,18 @@ export class InputManager {
         return this.controlGroups.has(slot);
     }
 
+    public getControlGroupEntries(): Array<{ slot: number; members: GameUnit[] }> {
+        return this.controlGroups.entries();
+    }
+
+    public restoreControlGroups(entries: ReadonlyArray<{ slot: number; members: readonly GameUnit[] }>): void {
+        this.controlGroups.clear();
+        for (const { slot, members } of entries) {
+            this.controlGroups.assign(slot, members);
+        }
+        this.publishControlGroups();
+    }
+
     private publishControlGroups(): void {
         publishControlGroupSummaries(this.controlGroups.summaries());
     }

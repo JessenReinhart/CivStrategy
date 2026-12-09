@@ -6,7 +6,14 @@ vi.mock('../MainScene', () => ({ MainScene: class {} }));
 import { deserializeGame, serializeGame } from './SaveSystem';
 import { BuildingManager } from './BuildingManager';
 import { REPAIR_DURATION_MS } from '../buildingRepair';
-import { BuildingType, UnitState, UnitType } from '../../types';
+import { BuildingType, UnitStance, UnitState, UnitType } from '../../types';
+import {
+  ControlGroupRegistry,
+  currentControlGroupSummaries,
+  publishControlGroupSummaries,
+  sanitizeControlGroups,
+  type ControlGroupMember,
+} from './controlGroups';
 import type { MainScene } from '../MainScene';
 import type { SaveGame } from '../../types';
 
@@ -552,6 +559,179 @@ describe('SaveSystem load continuity', () => {
       const fullSave = createSave();
       fullSave.buildings = [{ type: BuildingType.HOUSE, owner: 0, x: 300, y: 320, hp: 200, maxHp: 200, workers: 0, repairing: true } as SaveGame['buildings'][number]];
       expect(loadInto(fullSave).restored.getData('repairing')).toBeUndefined();
+    });
+  });
+
+  describe('control group save/load continuity', () => {
+    interface FakeMilitaryUnit extends ControlGroupMember {
+      x: number;
+      y: number;
+      owner: number;
+      unitType: UnitType;
+      active: boolean;
+      state: UnitState;
+      getData: (key: string) => unknown;
+      setData: (key: string, value: unknown) => void;
+    }
+
+    function makeMilitaryUnit(type: UnitType, owner: number, x: number, y: number): FakeMilitaryUnit {
+      const data = new Map<string, unknown>([
+        ['unitType', type],
+        ['owner', owner],
+        ['hp', 100],
+        ['maxHp', 100],
+        ['stance', UnitStance.HOLD],
+      ]);
+      return {
+        x,
+        y,
+        owner,
+        unitType: type,
+        active: true,
+        state: UnitState.IDLE,
+        visual: { x, y, getData: () => undefined } as unknown as { x: number; y: number },
+        getData: (key: string) => data.get(key),
+        setData: (key: string, value: unknown) => {
+          data.set(key, value);
+        },
+      };
+    }
+
+    function makeControlGroupInputManager() {
+      const registry = new ControlGroupRegistry<FakeMilitaryUnit>();
+      return {
+        registry,
+        clearSelection: vi.fn(),
+        deselectBuilding: vi.fn(),
+        getControlGroupEntries: () => registry.entries(),
+        restoreControlGroups: (entries: ReadonlyArray<{ slot: number; members: readonly FakeMilitaryUnit[] }>) => {
+          registry.clear();
+          for (const { slot, members } of entries) {
+            registry.assign(slot, members);
+          }
+          publishControlGroupSummaries(registry.summaries());
+        },
+      };
+    }
+
+    it('preserves player control groups and multi-group memberships across save and reload', () => {
+      const pikesman = makeMilitaryUnit(UnitType.PIKESMAN, 0, 120, 160);
+      const archer = makeMilitaryUnit(UnitType.ARCHER, 0, 150, 180);
+      const enemy = makeMilitaryUnit(UnitType.PIKESMAN, 1, 500, 500);
+      const sourceInput = makeControlGroupInputManager();
+      sourceInput.registry.assign(1, [pikesman, archer]);
+      sourceInput.registry.assign(3, [archer]);
+
+      const saveScene = createScene({
+        faction: 'Rome', enemyFaction: 'Carthage',
+        mapMode: 'fixed', mapWidth: 2048, mapHeight: 2048, isFowEnabled: false,
+        peacefulMode: false, treatyLength: 0, aiDisabled: true, mapSeed: 42, mapPreset: 'standard',
+        gameTime: 15_000, currentAge: 'Village', ageProgress: 0, isAdvancing: false, nextAge: null,
+        currentSeason: 'Spring', seasonTimer: 0, resources: { wood: 200, food: 200, gold: 200 },
+        population: 3, happiness: 70, gameSpeed: 1, taxRate: 0, bloomIntensity: 1,
+        dominanceProgress: 0, playerTerritoryPercent: 0, gameResult: null, victoryType: null,
+        units: { getChildren: () => [pikesman, archer, enemy], remove: vi.fn() },
+        villagerSystem: {
+          getAllVillagers: () => [{ x: 200, y: 200, owner: 0, state: UnitState.IDLE, carryAmount: 0, carryType: null }],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn(),
+        },
+        inputManager: sourceInput,
+      });
+
+      const save = serializeGame(saveScene);
+      expect((save as SaveGame & { controlGroups?: unknown }).controlGroups).toEqual([
+        { slot: 1, unitIndices: [0, 1] },
+        { slot: 3, unitIndices: [1] },
+      ]);
+
+      const spawned: FakeMilitaryUnit[] = [];
+      const targetInput = makeControlGroupInputManager();
+      const loadScene = createScene({
+        entityFactory: {
+          spawnBuilding: vi.fn(),
+          spawnUnit: vi.fn((type: UnitType, x: number, y: number, owner: number) => {
+            const unit = makeMilitaryUnit(type, owner, x, y);
+            spawned.push(unit);
+            return unit;
+          }),
+        },
+        villagerSystem: {
+          getAllVillagers: () => [],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn((x: number, y: number, owner: number) => ({ x, y, owner, state: UnitState.IDLE })),
+        },
+        inputManager: targetInput,
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(targetInput.registry.recall(1, 100)?.units).toEqual([spawned[0], spawned[1]]);
+      expect(targetInput.registry.recall(3, 200)?.units).toEqual([spawned[1]]);
+      expect(currentControlGroupSummaries()).toEqual([
+        { slot: 1, count: 2, leadType: UnitType.PIKESMAN },
+        { slot: 3, count: 1, leadType: UnitType.ARCHER },
+      ]);
+    });
+
+    it('clears stale control groups when loading a legacy save without controlGroups', () => {
+      const targetInput = makeControlGroupInputManager();
+      targetInput.registry.assign(1, [makeMilitaryUnit(UnitType.PIKESMAN, 0, 10, 10)]);
+      publishControlGroupSummaries(targetInput.registry.summaries());
+      expect(currentControlGroupSummaries()).toHaveLength(1);
+
+      const legacySave = createSave();
+      const loadScene = createScene({ inputManager: targetInput });
+      deserializeGame(loadScene, legacySave);
+
+      expect(targetInput.registry.has(1)).toBe(false);
+      expect(currentControlGroupSummaries()).toEqual([]);
+    });
+
+    it('drops invalid slots, out-of-range indices, enemy units, and villagers during restore', () => {
+      expect(sanitizeControlGroups([
+        { slot: 0, unitIndices: [0] },
+        { slot: 10, unitIndices: [0] },
+        { slot: 2, unitIndices: [-1, 1.5, 99, 0, 0] },
+        { slot: 2, unitIndices: [1] },
+      ], 3)).toEqual([
+        { slot: 2, unitIndices: [0] },
+      ]);
+
+      const save = createSave() as SaveGame & { controlGroups?: Array<{ slot: number; unitIndices: number[] }> };
+      save.units = [
+        { type: UnitType.PIKESMAN, owner: 0, x: 100, y: 100, hp: 100, maxHp: 100, state: UnitState.IDLE, stance: UnitStance.HOLD },
+        { type: UnitType.PIKESMAN, owner: 1, x: 200, y: 200, hp: 100, maxHp: 100, state: UnitState.IDLE, stance: UnitStance.HOLD },
+        { type: UnitType.VILLAGER, owner: 0, x: 150, y: 150, hp: 100, maxHp: 100, state: UnitState.IDLE, stance: UnitStance.HOLD },
+      ];
+      save.controlGroups = [
+        { slot: 1, unitIndices: [0, 1, 2, 99] },
+        { slot: 4, unitIndices: [1, 2] },
+      ];
+
+      const spawned: FakeMilitaryUnit[] = [];
+      const targetInput = makeControlGroupInputManager();
+      const loadScene = createScene({
+        entityFactory: {
+          spawnBuilding: vi.fn(),
+          spawnUnit: vi.fn((type: UnitType, x: number, y: number, owner: number) => {
+            const unit = makeMilitaryUnit(type, owner, x, y);
+            spawned.push(unit);
+            return unit;
+          }),
+        },
+        villagerSystem: {
+          getAllVillagers: () => [],
+          destroyVillager: vi.fn(),
+          spawnVillager: vi.fn((x: number, y: number, owner: number) => ({ x, y, owner, state: UnitState.IDLE })),
+        },
+        inputManager: targetInput,
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(targetInput.registry.recall(1, 100)?.units).toEqual([spawned[0]]);
+      expect(targetInput.registry.has(4)).toBe(false);
     });
   });
 });

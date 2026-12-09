@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UnitType } from '../../types';
 import {
-  advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, sanitizeTrainQueue,
+  advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
   TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob,
 } from './TrainingQueue';
 
@@ -83,5 +83,16 @@ describe('Barracks training affordability feedback', () => {
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 60, gold: 50 })?.message).toBe('Need 40 food more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 10 })?.message).toBe('Need 40 gold more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 0, gold: 0 })?.message).toBe('Need 100 food and 50 gold more');
+  });
+});
+
+describe('Walkable unit spawn point resolution', () => {
+  it('returns the requested coordinates when already walkable', () => {
+    expect(resolveWalkableSpawnPoint(260, 360, () => false)).toEqual({ x: 260, y: 360 });
+  });
+
+  it('nudges to the nearest unblocked perimeter tile when the requested point is blocked', () => {
+    const point = resolveWalkableSpawnPoint(260, 360, (cx, cy) => cx >= 260 && cy >= 360);
+    expect(point.x < 260 || point.y < 360).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 
 import Phaser from 'phaser';
 import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
+import { resolveWalkableSpawnPoint } from './TrainingQueue';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -299,6 +300,19 @@ export class EntityFactory {
         if (type === UnitType.ANIMAL) {
             // Delegate to AnimalSystem which handles species, behavior, visuals
             return this.context.systems.getAnimalSystem().spawnAnimal(x, y) as unknown as Phaser.GameObjects.Arc;
+        }
+
+        const pathfinder = this.context.systems.getPathfinder?.();
+        if (pathfinder?.isBlocked) {
+            const mapW = this.context.scene.mapWidth ?? Number.POSITIVE_INFINITY;
+            const mapH = this.context.scene.mapHeight ?? Number.POSITIVE_INFINITY;
+            const resolved = resolveWalkableSpawnPoint(
+                x,
+                y,
+                (cx, cy) => cx < 16 || cy < 16 || cx > mapW - 16 || cy > mapH - 16 || pathfinder.isBlocked(cx, cy),
+            );
+            x = resolved.x;
+            y = resolved.y;
         }
 
         const stats = UNIT_STATS[type];
