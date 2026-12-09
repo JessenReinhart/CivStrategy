@@ -15,6 +15,7 @@ import {
 const VILLAGER_PICK_RADIUS = 22;
 const VILLAGER_DIRECT_PICK_RADIUS = 8;
 const LEFT_DRAG_THRESHOLD = 5;
+const GOLD_MINE_PICK_RADIUS = 28;
 
 type WorkforceBuilding = Phaser.GameObjects.Rectangle & {
   visual?: Phaser.GameObjects.Container;
@@ -145,6 +146,32 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     return nearest;
   };
 
+  const findGoldMineAtPointer = (pointer: Phaser.Input.Pointer): (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null => {
+    const world = getPointerWorld(pointer);
+    const cart = toCartesian(world.x, world.y);
+    const candidates = (
+      scene.treeSpatialHash?.query?.(cart.x, cart.y, 128)
+      ?? scene.trees?.getChildren?.()
+      ?? []
+    ) as Array<Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }>;
+
+    let nearest: (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null = null;
+    let nearestDistance = GOLD_MINE_PICK_RADIUS;
+
+    for (const candidate of candidates) {
+      if (!candidate?.active || !candidate.getData?.('isGoldMine') || candidate.getData?.('isDepleted')) continue;
+      const visual = candidate.visual;
+      if (!visual?.active || !visual.visible) continue;
+      const distance = Phaser.Math.Distance.Between(world.x, world.y, visual.x, visual.y);
+      if (distance <= nearestDistance) {
+        nearest = candidate;
+        nearestDistance = distance;
+      }
+    }
+
+    return nearest;
+  };
+
   const handleLeftPointerDown = (pointer: Phaser.Input.Pointer) => {
     if (pointer.button !== 0) return;
     leftPointerStart = new Phaser.Math.Vector2(pointer.x, pointer.y);
@@ -240,6 +267,35 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       }
 
       scene.villagerSystem.assignJob(selectedVillager, building);
+      scene.proceduralSound.playCommandAck(world.x, world.y);
+      scene.economySystem.updateStats();
+      return;
+    }
+
+    const goldMine = findGoldMineAtPointer(pointer);
+    if (goldMine) {
+      const carryPolicy = getVillagerCarryCommandPolicy(selectedVillager, goldMine);
+      if (carryPolicy === 'keep-current') {
+        scene.proceduralSound.playCommandAck(world.x, world.y);
+        return;
+      }
+      if (carryPolicy === 'defer') {
+        showPendingCarryFeedback();
+        return;
+      }
+
+      const assignedWorker = goldMine.getData('assignedWorker') as VillagerData | undefined;
+      if (assignedWorker && assignedWorker !== selectedVillager) {
+        scene.feedbackSystem.showFloatingText(
+          goldMine.x,
+          goldMine.y,
+          'Already staffed',
+          '#facc15',
+        );
+        return;
+      }
+
+      scene.villagerSystem.assignJob(selectedVillager, goldMine);
       scene.proceduralSound.playCommandAck(world.x, world.y);
       scene.economySystem.updateStats();
       return;

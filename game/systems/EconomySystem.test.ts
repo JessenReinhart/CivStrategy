@@ -115,6 +115,26 @@ describe('EconomySystem worker assignment', () => {
         expect(villagers.filter(v => v.state === IDLE)).toHaveLength(2);
     });
 
+    it('does not double-assign an already-staffed gold mine on subsequent economy ticks', () => {
+        const villagers = [
+            makeVillager('a', 0),
+            makeVillager('b', 10),
+            makeVillager('c', 20),
+            makeVillager('d', 30),
+        ];
+        const { scene, assignJob, mine } = makeAssignmentScene(villagers);
+        const economy = new EconomySystem(scene);
+
+        economy.assignJobs();
+        expect(assignJob).toHaveBeenCalledTimes(1);
+        expect(mine.getData('assignedWorker')).toBe(villagers[3]);
+
+        // Second tick still has 3 idle villagers (> reserve), but the mine is already staffed.
+        economy.assignJobs();
+        expect(assignJob).toHaveBeenCalledTimes(1);
+        expect(mine.getData('assignedWorker')).toBe(villagers[3]);
+    });
+
     it('prioritizes a newly-built player farm before opportunistic gold work', () => {
         const villagers = [makeVillager('a', 0), makeVillager('b', 10)];
         const farm = makeDataObject(30, 0, {

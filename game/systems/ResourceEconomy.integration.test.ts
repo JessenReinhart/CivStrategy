@@ -310,3 +310,66 @@ describe('lumber camp real-time production loop', () => {
         expect(findPath).toHaveBeenCalled();
     });
 });
+
+describe('gold mine real-time production loop', () => {
+    it('hauls mined gold to the Town Center and repeats across multiple loads', () => {
+        const tc = makeDataObject(128, 128, {
+            owner: 0,
+            def: { type: BuildingType.TOWN_CENTER },
+        });
+        const mine = makeDataObject(224, 128, {
+            isChopped: false,
+            isGoldMine: true,
+            isDepleted: false,
+            goldRemaining: 50,
+        });
+        const villagers = [
+            makeVillager('reserve-1', 64, 128),
+            makeVillager('reserve-2', 80, 128),
+            makeVillager('miner', 160, 128),
+        ];
+        const findPath = vi.fn((start: { x: number; y: number }, end: { x: number; y: number }) => [
+            { x: start.x, y: start.y },
+            { x: end.x, y: end.y },
+        ]);
+
+        const resources = { wood: 100, food: 100, gold: 100 };
+        const scene = {
+            resources,
+            population: 3,
+            gameTime: 0,
+            pathfinder: { findPath },
+            treeSpatialHash: { query: () => [mine] },
+            buildings: { getChildren: () => [tc] },
+            researchManager: undefined,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            feedbackSystem: { showFloatingResource: vi.fn() },
+            proceduralSound: { playResourceGather: vi.fn() },
+            add: { rectangle: vi.fn() },
+        } as unknown as MainScene;
+
+        const villagerSystem = new VillagerSystem(scene);
+        (villagerSystem as unknown as { villagers: VillagerData[] }).villagers.push(...villagers);
+        scene.villagerSystem = villagerSystem;
+        const economy = new EconomySystem(scene);
+        vi.spyOn(economy, 'updateStats').mockImplementation(() => {});
+        scene.economySystem = economy;
+
+        economy.assignJobs();
+        const miner = villagers[2];
+        expect(miner.jobBuilding).toBe(mine);
+
+        // Drive two complete gather -> haul to TC -> deposit -> return to mine cycles.
+        let elapsed = 0;
+        while (elapsed < 45_000 && resources.gold < 110) {
+            villagerSystem.update(elapsed, 16);
+            elapsed += 16;
+        }
+
+        expect(resources.gold).toBeGreaterThanOrEqual(110);
+        expect(elapsed).toBeLessThan(45_000);
+        expect(miner.jobBuilding).toBe(mine);
+        expect(mine.getData('goldRemaining')).toBeLessThanOrEqual(40);
+    });
+});

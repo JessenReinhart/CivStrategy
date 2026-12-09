@@ -98,10 +98,12 @@ function makeScene(
     findPath: ReturnType<typeof vi.fn>,
     trees: ReturnType<typeof makeTree>[] = [],
     depositResource: ReturnType<typeof vi.fn> = vi.fn(),
+    buildings: ReturnType<typeof makeBuilding>[] = [],
 ): MainScene {
     return {
         pathfinder: { findPath },
         treeSpatialHash: { query: () => trees },
+        buildings: { getChildren: () => buildings },
         population: 0,
         gameTime: 0,
         economySystem: { depositResource },
@@ -339,5 +341,101 @@ describe('VillagerSystem resource production', () => {
 
         system.update(2501, 500);
         expect(depositResource).toHaveBeenCalledTimes(1);
+    });
+
+    it('hauls gold mined from an assigned gold mine back to the nearest Town Center and loops until depleted', () => {
+        const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
+        const mine = makeGoldMine(100, 0, 20);
+        const villager = makeVillager(100, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn((start: { x: number; y: number }, end: { x: number; y: number }) => (
+            Math.hypot(end.x - start.x, end.y - start.y) <= 20
+                ? [{ x: end.x, y: end.y }]
+                : [{ x: start.x, y: start.y }, { x: end.x, y: end.y }]
+        ));
+        const system = new VillagerSystem(makeScene(findPath, [mine], depositResource, [townCenter]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        system.assignJob(villager, mine as never);
+        expect(villager.state).toBe(GATHERING);
+        expect(villager.jobBuilding).toBe(mine);
+        expect(villager.targetResource).toBe(mine);
+
+        // Gather a full 4-gold load at the mine (4 ticks x 2500ms).
+        for (let i = 0; i < 4; i++) {
+            system.update(i * 2500, 2500);
+        }
+
+        // Must carry back to the Town Center rather than depositing on top of the mine.
+        expect(villager.state).toBe(CARRYING);
+        expect(villager.carryAmount).toBe(4);
+        expect(depositResource).not.toHaveBeenCalled();
+        expect(villager.path?.[villager.path.length - 1]).toEqual({ x: townCenter.x, y: townCenter.y });
+
+        // Walk back to the Town Center and deposit.
+        let t = 10000;
+        while (t < 20000 && depositResource.mock.calls.length === 0) {
+            system.update(t, 16);
+            t += 16;
+        }
+
+        expect(depositResource).toHaveBeenCalledTimes(1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 4, townCenter);
+        expect(villager.carryAmount).toBe(0);
+        expect(villager.state).toBe(GATHERING);
+        expect(villager.jobBuilding).toBe(mine);
+        expect(mine.getData('assignedWorker')).toBe(villager);
+        expect(villager.path?.[villager.path.length - 1]).toEqual({ x: mine.x, y: mine.y });
+    });
+
+    it('clears the gold mine assignment after delivering the final partial load from a depleted mine', () => {
+        const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
+        const mine = makeGoldMine(10, 0, 2);
+        const villager = makeVillager(10, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn((_start, end) => [{ x: end.x, y: end.y }]);
+        const system = new VillagerSystem(makeScene(findPath, [mine], depositResource, [townCenter]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        system.assignJob(villager, mine as never);
+
+        system.update(0, 2500);
+        system.update(2500, 2500);
+        expect(mine.getData('isDepleted')).toBe(true);
+        expect(villager.carryAmount).toBe(2);
+
+        // Next tick sees depletion, delivers partial load to TC, and frees the villager.
+        system.update(5000, 1);
+        expect(depositResource).toHaveBeenCalledTimes(1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 2, townCenter);
+        expect(villager.state).toBe(IDLE);
+        expect(villager.jobBuilding).toBeUndefined();
+        expect(mine.getData('assignedWorker')).toBeUndefined();
+    });
+
+    it('recovers carried gold when the owning Town Center is destroyed mid-return', () => {
+        const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
+        const mine = makeGoldMine(100, 0, 50);
+        const villager = makeVillager(50, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn();
+        const system = new VillagerSystem(makeScene(findPath, [mine], depositResource, [townCenter]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        villager.jobBuilding = mine as never;
+        mine.setData('assignedWorker', villager);
+        villager.state = CARRYING as VillagerData['state'];
+        villager.carryType = 'gold';
+        villager.carryAmount = 5;
+        villager.path = [{ x: townCenter.x, y: townCenter.y }] as never;
+        villager.pathStep = 0;
+        townCenter.active = false;
+
+        system.update(0, 16);
+
+        expect(depositResource).toHaveBeenCalledTimes(1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 5, undefined);
+        expect(villager.state).toBe(IDLE);
+        expect(villager.jobBuilding).toBeUndefined();
     });
 });
