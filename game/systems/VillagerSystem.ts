@@ -663,6 +663,30 @@ export class VillagerSystem {
         }
     }
 
+    /**
+     * Release a villager when their assigned building is demolished or destroyed.
+     * Preserves any already-gathered carry load, removes the carry visual, and
+     * resets stale job/path state so the villager returns to the idle pool cleanly.
+     */
+    public releaseWorkerFromBuilding(villager: VillagerData): void {
+        villager.jobBuilding = undefined;
+        villager.path = undefined;
+        villager.pathStep = 0;
+        villager.targetResource = undefined;
+        (villager as { body?: { setVelocity?(x: number, y: number): void } }).body?.setVelocity?.(0, 0);
+
+        if (villager.carryAmount > 0 && villager.carryType) {
+            this.depositCarry(villager);
+            return;
+        }
+
+        villager.carryAmount = 0;
+        villager.carryType = null;
+        villager.gatherTimer = 0;
+        this.removeCarryVisual(villager);
+        villager.state = UnitState.IDLE;
+    }
+
     public getIdleVillagers(owner: number): VillagerData[] {
         return this.villagers.filter(v =>
             v.owner === owner &&

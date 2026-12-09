@@ -159,4 +159,19 @@ describe('BuildingManager repair tick (private updateRepairs via public update)'
         expect(result.reason).toMatch(/^Need .+ more$/);
         expect(result.reason).toContain('wood');
     });
+
+    it('refreshes economy HUD stats on repair completion and ignores inactive buildings', () => {
+        const activeBuilding = makeBuilding({ hp: 195, maxHp: 200, repairing: true, repairLastTick: 0 });
+        const inactiveBuilding = { ...makeBuilding({ hp: 100, maxHp: 200, repairing: false }), active: false };
+        const updateStats = vi.fn();
+        const { manager, scene } = makeManager(activeBuilding, REPAIR_DURATION_MS * 10);
+        (scene as unknown as Record<string, unknown>).economySystem = { updateStats };
+
+        manager.requestRepair(inactiveBuilding as unknown as Phaser.GameObjects.GameObject);
+        expect(inactiveBuilding.getData('repairing')).toBe(false);
+
+        (manager as unknown as { updateRepairs(): void }).updateRepairs();
+        expect(activeBuilding.getData('repairing')).toBe(false);
+        expect(updateStats).toHaveBeenCalledTimes(1);
+    });
 });

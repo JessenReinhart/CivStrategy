@@ -438,4 +438,33 @@ describe('VillagerSystem resource production', () => {
         expect(villager.state).toBe(IDLE);
         expect(villager.jobBuilding).toBeUndefined();
     });
+
+    it('deposits carried resources and returns the worker to the idle pool on releaseWorkerFromBuilding', () => {
+        const camp = makeBuilding(LUMBER_CAMP, 100, 100);
+        const villager = makeVillager(80, 100);
+        const depositResource = vi.fn();
+        const system = new VillagerSystem(makeScene(vi.fn(), [], depositResource, [camp]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        villager.jobBuilding = camp as never;
+        villager.targetResource = { active: true } as never;
+        villager.path = [{ x: 100, y: 100 }] as never;
+        villager.pathStep = 1;
+        villager.state = CARRYING as VillagerData['state'];
+        villager.carryType = 'wood';
+        villager.carryAmount = 6;
+
+        system.releaseWorkerFromBuilding(villager);
+
+        expect(depositResource).toHaveBeenCalledTimes(1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'wood', 6, undefined);
+        expect(villager.carryAmount).toBe(0);
+        expect(villager.carryType).toBeNull();
+        expect(villager.jobBuilding).toBeUndefined();
+        expect(villager.targetResource).toBeUndefined();
+        expect(villager.path).toBeUndefined();
+        expect(villager.pathStep).toBe(0);
+        expect(villager.state).toBe(IDLE);
+        expect(system.getIdleVillagers(0)).toContain(villager);
+    });
 });

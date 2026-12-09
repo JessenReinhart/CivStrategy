@@ -216,4 +216,24 @@ describe('BuildingManager demolition transaction', () => {
         expect(scene.entityFactory.spawnUnit).not.toHaveBeenCalled();
         expect(garrison).toEqual({ [UnitType.ARCHER]: 2 });
     });
+
+    it('releases the assigned worker even when destroy clears GameObject data and delegates to VillagerSystem', () => {
+        const { building, worker, scene, demolish } = makeHarness();
+        const releaseWorkerFromBuilding = vi.fn();
+        (scene as unknown as Record<string, unknown>).villagerSystem = { releaseWorkerFromBuilding };
+
+        const originalDestroy = building.destroy.getMockImplementation();
+        let dataCleared = false;
+        const originalGetData = building.getData.getMockImplementation();
+        building.getData.mockImplementation((key: string) => (dataCleared ? undefined : originalGetData?.(key)));
+        building.destroy.mockImplementation(() => {
+            originalDestroy?.();
+            dataCleared = true;
+        });
+
+        demolish();
+
+        expect(releaseWorkerFromBuilding).toHaveBeenCalledTimes(1);
+        expect(releaseWorkerFromBuilding).toHaveBeenCalledWith(worker);
+    });
 });
