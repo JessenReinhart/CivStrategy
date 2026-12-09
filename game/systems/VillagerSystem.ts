@@ -117,9 +117,17 @@ export class VillagerSystem {
     }
 
     private updateVillagerLogic(villager: VillagerData, delta: number): void {
-        if (villager.state === UnitState.CARRYING && villager.jobBuilding && !villager.jobBuilding.active) {
-            this.recoverCarryFromDestroyedDropsite(villager);
-            return;
+        if (villager.state === UnitState.CARRYING && villager.jobBuilding) {
+            if (this.isGoldMineObject(villager.jobBuilding)) {
+                const dropsite = this.resolveDropsite(villager);
+                if (!dropsite || !dropsite.active) {
+                    this.recoverCarryFromDestroyedDropsite(villager);
+                    return;
+                }
+            } else if (!villager.jobBuilding.active) {
+                this.recoverCarryFromDestroyedDropsite(villager);
+                return;
+            }
         }
 
         // ── PATH FOLLOWING ──
@@ -209,8 +217,8 @@ export class VillagerSystem {
 
         const def = (bld as Phaser.GameObjects.Image).getData('def') as { type: BuildingType } | undefined;
         // Gold mine resource nodes have no building def — route directly to gold loop
-        if (!def && (bld as Phaser.GameObjects.Image).getData('isGoldMine')) {
-            this.beginGoldLoop(villager);
+        if (!def && this.isGoldMineObject(bld)) {
+            this.beginGoldLoop(villager, bld as Phaser.GameObjects.Image);
             return;
         }
         if (!def) { this.clearJobBuilding(villager); villager.state = UnitState.IDLE; return; }
@@ -268,8 +276,10 @@ export class VillagerSystem {
     //  GOLD MINE carry loop
     // ──────────────────────────────────────────────────────────────────────
 
-    private beginGoldLoop(villager: VillagerData): void {
-        const mine = this.findNearestGoldMine(villager.x, villager.y);
+    private beginGoldLoop(villager: VillagerData, preferredMine?: Phaser.GameObjects.Image): void {
+        const mine = (preferredMine && preferredMine.active && !preferredMine.getData('isDepleted'))
+            ? preferredMine
+            : this.findNearestGoldMine(villager.x, villager.y);
         if (!mine) { this.clearJobBuilding(villager); villager.state = UnitState.IDLE; return; }
 
         villager.targetResource = mine;
@@ -405,6 +415,38 @@ export class VillagerSystem {
         this.depositCarry(villager);
     }
 
+    private isGoldMineObject(obj: Phaser.GameObjects.GameObject | undefined): boolean {
+        return Boolean(obj && (obj as Phaser.GameObjects.Image).getData?.('isGoldMine'));
+    }
+
+    private findNearestTownCenter(x: number, y: number, owner: number): Phaser.GameObjects.Image | null {
+        const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        let best: Phaser.GameObjects.Image | null = null;
+        let bestDist = Infinity;
+
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image;
+            if (!b.active || b.getData?.('owner') !== owner) continue;
+            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+            if (def?.type !== BuildingType.TOWN_CENTER) continue;
+            const d = Phaser.Math.Distance.Between(x, y, b.x, b.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = b;
+            }
+        }
+        return best;
+    }
+
+    private resolveDropsite(villager: VillagerData): Phaser.GameObjects.GameObject | null {
+        const bld = villager.jobBuilding;
+        if (!bld) return null;
+        if (this.isGoldMineObject(bld)) {
+            return this.findNearestTownCenter(villager.x, villager.y, villager.owner);
+        }
+        return bld;
+    }
+
     private resumeCarryToDropsite(villager: VillagerData): void {
         const bld = villager.jobBuilding;
         if (!bld) {
@@ -414,20 +456,21 @@ export class VillagerSystem {
             return;
         }
 
-        if (!bld.active) {
+        const dropsite = this.resolveDropsite(villager);
+        if (!dropsite || !dropsite.active) {
             this.recoverCarryFromDestroyedDropsite(villager);
             return;
         }
 
-        const bx = (bld as Phaser.GameObjects.Image).x;
-        const by = (bld as Phaser.GameObjects.Image).y;
+        const bx = (dropsite as Phaser.GameObjects.Image).x;
+        const by = (dropsite as Phaser.GameObjects.Image).y;
         const dist = Phaser.Math.Distance.Between(villager.x, villager.y, bx, by);
         if (dist < 20) {
             this.depositCarry(villager);
             return;
         }
 
-        const result = this.pathToBuilding(villager, bld);
+        const result = this.pathToBuilding(villager, dropsite);
         if (result === 'arrived') {
             this.depositCarry(villager);
         }
@@ -437,12 +480,13 @@ export class VillagerSystem {
     }
 
     private depositCarry(villager: VillagerData): void {
+        const dropsite = this.resolveDropsite(villager);
         if (villager.carryAmount > 0 && villager.carryType) {
             this.context.systems.getEconomySystem().depositResource(
                 villager.owner,
                 villager.carryType,
                 villager.carryAmount,
-                villager.jobBuilding ?? undefined,
+                dropsite ?? undefined,
             );
         }
 
@@ -453,6 +497,18 @@ export class VillagerSystem {
 
         const bld = villager.jobBuilding;
         if (!bld) { villager.carryType = null; villager.state = UnitState.IDLE; return; }
+
+        if (this.isGoldMineObject(bld)) {
+            const mine = bld as Phaser.GameObjects.Image;
+            if (mine.active && !mine.getData('isDepleted')) {
+                this.beginGoldLoop(villager, mine);
+            } else {
+                this.clearJobBuilding(villager);
+                villager.carryType = null;
+                villager.state = UnitState.IDLE;
+            }
+            return;
+        }
 
         const def = (bld as Phaser.GameObjects.Image).getData('def') as { type: BuildingType } | undefined;
         if (!def) { this.clearJobBuilding(villager); villager.carryType = null; villager.state = UnitState.IDLE; return; }
