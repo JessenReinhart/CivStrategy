@@ -20,6 +20,7 @@ export class ProgressionRuntime {
   private accumulatedPopTime = 0; // 8s population window accumulator
   private autoSaveTickCounter = 0;
   private lastGarrisonFireTime = 0;
+  private finalStatsPublished = false;
 
   update(context: ProgressionContext): void {
     const { services, now, dt } = context;
@@ -46,6 +47,14 @@ export class ProgressionRuntime {
         services.economy.tick();
         services.research.tick(1000);
         services.economy.assignJobs();
+      } else if (!this.finalStatsPublished) {
+        // The session just stopped being PLAYING. The 1s economy tick is the
+        // regular stats publisher, and it stops here, so the final snapshot
+        // (which opens the victory/defeat screen) must be pushed once now.
+        // Publishing here covers every end path: conquest, defeat and
+        // territorial dominance. This flag keeps it to a single emit.
+        services.economy.publishStats?.();
+        this.finalStatsPublished = true;
       }
 
       // Seasonal clock (1-second tick aligned with economy). The scene owns
@@ -75,7 +84,7 @@ export class ProgressionRuntime {
       }
     }
 
-    // ── Per-frame progression while playing ─────────────────────────
+    // ── Per-frame progression while playing ───────────────────────────
     if (services.session.isPlaying) {
       this.accumulatedPopTime += dt;
       let processedPop = 0;
