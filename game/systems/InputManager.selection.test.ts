@@ -31,7 +31,7 @@ vi.mock('../MainScene', () => ({ MainScene: class MainScene {} }));
 import { InputManager } from './InputManager';
 import { installVillagerWorkforceInput } from './VillagerWorkforceInput';
 import { SELECT_ARMY_EVENT, publishArmyCount, subscribeArmyCount } from './armySelection';
-import { RECALL_CONTROL_GROUP_EVENT, subscribeControlGroupSummaries } from './controlGroups';
+import { ControlGroupRegistry, RECALL_CONTROL_GROUP_EVENT, currentControlGroupSummaries, publishControlGroupSummaries, subscribeControlGroupSummaries } from './controlGroups';
 
 describe('InputManager player command selection', () => {
     it('lets a single-clicked player unit immediately receive a move command', () => {
@@ -734,5 +734,100 @@ describe('InputManager player command selection', () => {
         expect(manager.selectedUnits).toEqual([]);
         expect(updateStats).toHaveBeenCalledTimes(1);
         expect(showFloatingText).toHaveBeenCalledWith(300, 160, 'Units garrisoned', '#ffd700');
+    });
+
+    it('destroys garrisoned units, removes them from spatial hash, and prunes control groups', () => {
+        let garrisonStore: Record<string, number> = {};
+        const castle = {
+            x: 300,
+            y: 200,
+            active: true,
+            getData: (key: string) => (key === 'garrison' ? garrisonStore : key === 'hp' ? 800 : undefined),
+            setData: (key: string, value: unknown) => {
+                if (key === 'garrison') garrisonStore = value as Record<string, number>;
+            },
+        };
+        const unitA = { active: true, unitType: UnitType.ARCHER, visual: { destroy: vi.fn() } };
+        const unitB = { active: true, unitType: UnitType.PIKESMAN, visual: { destroy: vi.fn() } };
+        const removeFromHash = vi.fn();
+        const removeUnit = vi.fn();
+        const scene = {
+            population: 6,
+            squadSystem: { destroySquad: vi.fn() },
+            unitSpatialHash: { remove: removeFromHash },
+            units: { remove: removeUnit },
+            economySystem: { updateStats: vi.fn() },
+            feedbackSystem: { showFloatingText: vi.fn() },
+            game: { events: { emit: vi.fn() } },
+        };
+
+        const registry = new ControlGroupRegistry();
+        registry.assign(1, [unitA as never, unitB as never]);
+        registry.assign(2, [unitA as never]);
+        publishControlGroupSummaries(registry.summaries());
+
+        try {
+            const manager = Object.create(InputManager.prototype) as InputManager;
+            Object.defineProperty(manager, 'scene', { value: scene });
+            Object.defineProperty(manager, 'controlGroups', { value: registry });
+            manager.selectedUnits = [unitA] as never[];
+
+            (manager as unknown as { garrisonUnits(c: unknown): void }).garrisonUnits(castle);
+
+            expect(unitA.active).toBe(false);
+            expect(removeFromHash).toHaveBeenCalledTimes(1);
+            expect(removeFromHash).toHaveBeenCalledWith(unitA);
+            expect(removeUnit).toHaveBeenCalledWith(unitA, true, true);
+            expect(registry.has(2)).toBe(false);
+            expect(registry.recall(1, 100)?.units).toEqual([unitB]);
+            expect(currentControlGroupSummaries()).toEqual([
+                { slot: 1, count: 1, leadType: UnitType.PIKESMAN },
+            ]);
+        } finally {
+            publishControlGroupSummaries([]);
+        }
+    });
+
+    it('rejects garrisoning into an inactive or destroyed Castle without consuming units', () => {
+        const deadCastle = {
+            x: 300,
+            y: 200,
+            active: true,
+            getData: (key: string) => (key === 'hp' ? 0 : {}),
+            setData: vi.fn(),
+        };
+        const inactiveCastle = {
+            x: 300,
+            y: 200,
+            active: false,
+            getData: (key: string) => (key === 'hp' ? 800 : {}),
+            setData: vi.fn(),
+        };
+        const unit = { active: true, unitType: UnitType.ARCHER, visual: { destroy: vi.fn() } };
+        const removeUnit = vi.fn();
+        const scene = {
+            population: 5,
+            squadSystem: { destroySquad: vi.fn() },
+            unitSpatialHash: { remove: vi.fn() },
+            units: { remove: removeUnit },
+            economySystem: { updateStats: vi.fn() },
+            feedbackSystem: { showFloatingText: vi.fn() },
+            game: { events: { emit: vi.fn() } },
+        };
+
+        const manager = Object.create(InputManager.prototype) as InputManager;
+        Object.defineProperty(manager, 'scene', { value: scene });
+        manager.selectedUnits = [unit] as never[];
+
+        const garrison = (manager as unknown as { garrisonUnits(c: unknown): void }).garrisonUnits.bind(manager);
+        garrison(deadCastle);
+        garrison(inactiveCastle);
+
+        expect(unit.active).toBe(true);
+        expect(removeUnit).not.toHaveBeenCalled();
+        expect(scene.population).toBe(5);
+        expect(manager.selectedUnits).toEqual([unit]);
+        expect(deadCastle.setData).not.toHaveBeenCalled();
+        expect(inactiveCastle.setData).not.toHaveBeenCalled();
     });
 });
