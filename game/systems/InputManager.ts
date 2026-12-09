@@ -641,6 +641,11 @@ export class InputManager {
     }
 
     private garrisonUnits(castle: Phaser.GameObjects.GameObject) {
+        if (castle.active === false) return;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const castleHp = (castle as any).getData?.('hp') as number | undefined;
+        if (typeof castleHp === 'number' && castleHp <= 0) return;
+
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const garrison: Record<string, number> = (castle as any).getData('garrison') || {};
         let garrisonedCount = 0;
@@ -658,13 +663,19 @@ export class InputManager {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const visual = (unit as any).visual;
             if (visual) visual.destroy();
-            // Remove from units group (triggers spatial hash removal)
-            this.context.entities.getUnits().remove(unit, true);
+            // Explicitly remove from spatial hash and destroy the unit entity so
+            // garrisoned units cannot linger in combat queries or control groups.
+            this.context.entities.getUnitSpatialHash?.()?.remove?.(unit);
+            unit.active = false;
+            this.context.entities.getUnits().remove(unit, true, true);
             this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
         }
 
         this.selectedUnits = [];
         this.emitSelectionChanged();
+        if (this.controlGroups?.pruneInactive()) {
+            this.publishControlGroups();
+        }
         if (garrisonedCount === 0) return;
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
