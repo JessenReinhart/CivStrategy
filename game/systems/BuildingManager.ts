@@ -8,6 +8,7 @@ import { BUILDINGS, EVENTS, TILE_SIZE, TERRAIN_CONFIG, SEASON_CONFIG, FARM_TERRA
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
 import { getResourceShortfall } from './resourceShortfall';
+import { drainTrainQueueRefund, type TrainJob } from './TrainingQueue';
 import { computeRepairTick, REPAIR_DURATION_MS } from '../buildingRepair';
 import { syncHealthBar } from '../healthBar';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
@@ -588,6 +589,7 @@ export class BuildingManager {
         const hadBuildingBenefits = b.getData('constructionComplete') !== false;
         const wasUnderConstruction = b.getData('constructionComplete') === false;
         const constructionCompletesAt = b.getData('constructionCompletesAt') as number | undefined;
+        const queuedTraining = b.getData('trainQueue') as TrainJob[] | undefined;
 
         if (wasSelected) {
             this.context.systems.getInputManager().deselectBuilding();
@@ -606,6 +608,7 @@ export class BuildingManager {
         }
 
         this.releaseAssignedWorker(b);
+        this.refundQueuedTraining(b, { owner: 0, queue: queuedTraining });
 
         this.context.systems.getPathfinder().markGrid(logic.x, logic.y, def.width, def.height, false);
 
@@ -659,6 +662,28 @@ export class BuildingManager {
         worker.jobBuilding = null;
         worker.path = null;
         worker.body?.setVelocity(0, 0);
+    }
+
+    /**
+     * Refund escrowed food/gold for any unspawned training jobs on a player
+     * building being demolished or destroyed in combat. Drains the queue
+     * in-place so repeated teardown calls cannot double-refund.
+     */
+    public refundQueuedTraining(
+        building: Phaser.GameObjects.GameObject,
+        captured?: { owner?: number; queue?: TrainJob[] },
+    ): { food: number; gold: number } {
+        const owner = captured?.owner !== undefined ? captured.owner : building.getData?.('owner');
+        if (owner !== undefined && owner !== 0) return { food: 0, gold: 0 };
+        const queue = captured?.queue !== undefined
+            ? captured.queue
+            : (building.getData?.('trainQueue') as TrainJob[] | undefined);
+        if (!Array.isArray(queue) || queue.length === 0) return { food: 0, gold: 0 };
+        const refund = drainTrainQueueRefund(queue);
+        if (refund.food > 0 || refund.gold > 0) {
+            this.context.state.addResources(refund);
+        }
+        return refund;
     }
 
     public emitExplosionParticles(isoX: number, isoY: number, _buildingWidth: number) {
