@@ -541,6 +541,20 @@ if (spatialHash) {
     }
 
     // ─── Movement Commands ─────────────────────────────────────────────────
+    /**
+     * Clears transient order flags owned by a prior command so a replacement
+     * order cannot be hijacked by a superseded flow-field, attack-move, or hold state.
+     */
+    private clearTransientCommandState(unit: GameUnit): void {
+        unit.flowTarget = undefined;
+        unit.setData('_flowField', undefined);
+        unit.setData('attackMove', false);
+        unit.setData('attackMovePath', undefined);
+        unit.setData('attackMoveEngaging', false);
+        unit.setData('explicitTarget', false);
+        unit.setData('holdGround', false);
+    }
+
     public commandMove(units: Phaser.GameObjects.GameObject[], target: Phaser.Math.Vector2, queue: boolean = false, forceIndividualPaths: boolean = false): void {
         // Attack-move needs resumable per-unit routes; ordinary mass moves retain flow-field scaling.
         if (units.length >= FLOW_FIELD_THRESHOLD && !queue && !forceIndividualPaths) {
@@ -588,6 +602,7 @@ if (spatialHash) {
                 if (queue && unit.path) {
                     unit.path = unit.path.concat(path);
                 } else {
+                    this.clearTransientCommandState(unit);
                     unit.path = path;
                     unit.pathStep = 0;
                     unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
@@ -595,8 +610,6 @@ if (spatialHash) {
                     unit.target = null;
                     (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
                     unit.setData('anchor', { x: target.x, y: target.y });
-                    unit.setData('attackMove', false);
-                    unit.setData('holdGround', false);
                 }
 
             }
@@ -690,6 +703,7 @@ if (spatialHash) {
                 baseOffset.x * Math.sin(rotationAngle) + baseOffset.y * Math.cos(rotationAngle)
             );
 
+            this.clearTransientCommandState(unit);
             unit.flowTarget = { x: target.x + rotatedOffset.x, y: target.y + rotatedOffset.y };
             unit.path = null;
             unit.state = UnitState.IDLE;
@@ -699,7 +713,6 @@ if (spatialHash) {
             unit.setData('_flowField', flowField);
             (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
             unit.setData('anchor', { x: target.x, y: target.y });
-            unit.setData('holdGround', false);
         }
 
         const iso = toIso(target.x, target.y);
@@ -833,6 +846,7 @@ if (spatialHash) {
                 if (queue && unit.path) {
                     unit.path = unit.path.concat(fullPath);
                 } else {
+                    this.clearTransientCommandState(unit);
                     unit.path = fullPath;
                     unit.pathStep = 0;
                     unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
@@ -886,16 +900,10 @@ if (spatialHash) {
     public commandStop(units: Phaser.GameObjects.GameObject[]): void {
         for (const unitObj of units) {
             const unit = unitObj as unknown as GameUnit;
+            this.clearTransientCommandState(unit);
             unit.path = null;
             unit.pathStep = 0;
             unit.target = null;
-            unit.flowTarget = undefined;
-            unit.setData('_flowField', undefined);
-            unit.setData('attackMove', false);
-            unit.setData('attackMovePath', undefined);
-            unit.setData('attackMoveEngaging', false);
-            unit.setData('explicitTarget', false);
-            unit.setData('holdGround', false);
             unit.setData('anchor', { x: unit.x, y: unit.y });
             unit.state = UnitState.IDLE;
             const body = unit.body as Phaser.Physics.Arcade.Body;
@@ -909,15 +917,10 @@ if (spatialHash) {
     public commandHoldPosition(units: Phaser.GameObjects.GameObject[]): void {
         for (const unitObj of units) {
             const unit = unitObj as unknown as GameUnit;
+            this.clearTransientCommandState(unit);
             unit.path = null;
             unit.pathStep = 0;
             unit.target = null;
-            unit.flowTarget = undefined;
-            unit.setData('_flowField', undefined);
-            unit.setData('attackMove', false);
-            unit.setData('attackMovePath', undefined);
-            unit.setData('attackMoveEngaging', false);
-            unit.setData('explicitTarget', false);
             unit.setData('holdGround', true);
             unit.setData('holdPosition', { x: unit.x, y: unit.y });
             unit.setData('anchor', { x: unit.x, y: unit.y });
@@ -952,13 +955,11 @@ if (spatialHash) {
 
 
             if (COMBAT_UNIT_TYPES.includes(unit.unitType)) {
+                this.clearTransientCommandState(unit);
                 unit.target = target as Phaser.GameObjects.Image;
                 unit.state = UnitState.CHASING;
                 unit.path = null;
-                unit.flowTarget = undefined;
-                unit.setData('_flowField', undefined);
                 unit.setData('explicitTarget', true);
-                unit.setData('holdGround', false);
                 unit.setData('_lastPathRecalc', 0);
                 unit.setData('_chaseTargetPos', undefined);
                 (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
