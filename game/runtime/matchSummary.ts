@@ -1,0 +1,86 @@
+import { Age, VictoryType } from '../../types';
+import type { GameContext } from './GameContext';
+
+/**
+ * Result-screen snapshot: what the player built and held when the match ended.
+ * `territoryPercent` is only meaningful for a dominance win, so it stays null
+ * for conquest and defeat.
+ */
+export interface MatchSummary {
+  matchTimeSeconds: number;
+  age: Age;
+  population: number;
+  maxPopulation: number;
+  buildings: number;
+  army: number;
+  villagers: number;
+  territoryPercent: number | null;
+}
+
+/** Window event that carries the summary from the simulation to the React overlay. */
+export const MATCH_SUMMARY_EVENT = 'civstrategy:match-summary';
+
+type EntityView = {
+  active?: boolean;
+  unitType?: string;
+  getData?(key: string): unknown;
+};
+
+function activeEntities(collect: () => unknown): EntityView[] {
+  const group = collect() as { getChildren?: () => unknown[] } | null | undefined;
+  const children = group?.getChildren?.() ?? [];
+  return children.filter(
+    (child): child is EntityView => !!child && typeof child === 'object',
+  );
+}
+
+function ownerOf(entity: EntityView): unknown {
+  return entity.getData?.('owner');
+}
+
+/**
+ * Counts the player's surviving forces from the authoritative entity groups.
+ * Villagers are civilians; every other living owned unit type is army.
+ */
+export function buildMatchSummary(context: GameContext): MatchSummary {
+  const snapshot = context.state.getSnapshot();
+
+  let army = 0;
+  let villagers = 0;
+  for (const entity of activeEntities(() => context.entities.getUnits())) {
+    if (entity.active === false || ownerOf(entity) !== 0) continue;
+    const type = (entity.getData?.('unitType') ?? entity.unitType) as string | undefined;
+    if (type === 'Villager') villagers++;
+    else if (type && type !== 'Animal') army++;
+  }
+
+  const buildings = activeEntities(() => context.entities.getBuildings()).filter(
+    (entity) => entity.active !== false && ownerOf(entity) === 0,
+  ).length;
+
+  return {
+    matchTimeSeconds: Math.round(snapshot.gameTime ?? 0),
+    age: snapshot.currentAge ?? Age.VILLAGE,
+    population: snapshot.population,
+    maxPopulation: snapshot.maxPopulation,
+    buildings,
+    army,
+    villagers,
+    territoryPercent:
+      snapshot.victoryType === VictoryType.DOMINANCE ? snapshot.playerTerritoryPercent : null,
+  };
+}
+
+/** Publishes the summary to the UI once, when the match result is final. */
+export function publishMatchSummary(context: GameContext): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<MatchSummary>(MATCH_SUMMARY_EVENT, { detail: buildMatchSummary(context) }));
+}
+
+/** Subscribes to published summaries. Returns an unsubscribe function. */
+export function subscribeMatchSummary(listener: (summary: MatchSummary) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = (event: Event) => listener((event as CustomEvent<MatchSummary>).detail);
+  window.addEventListener(MATCH_SUMMARY_EVENT, handler);
+  return () => window.removeEventListener(MATCH_SUMMARY_EVENT, handler);
+}

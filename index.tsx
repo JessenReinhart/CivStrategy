@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './src/tailwind.css';
 import App from './App';
+import { MatchSummaryOverlay } from './components/MatchSummaryOverlay';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -14,5 +15,6 @@ root.render(
   // but cleanup logic in PhaserGame handles it. Keeping it for best practices.
   <React.StrictMode>
     <App />
+    <MatchSummaryOverlay />
   </React.StrictMode>
 );
