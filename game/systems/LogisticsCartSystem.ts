@@ -1,0 +1,703 @@
+import Phaser from 'phaser';
+
+import { BuildingType } from '../../types';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import { toIsoElev } from '../utils/iso';
+
+export type SupplyCargoType = 'food' | 'wood' | 'goods' | 'military';
+
+export interface SupplyBuildingNode {
+  readonly x: number;
+  readonly y: number;
+  readonly owner: number;
+  readonly type: BuildingType;
+}
+
+export interface SupplyRoute {
+  readonly id: string;
+  readonly owner: number;
+  readonly cargo: SupplyCargoType;
+  readonly fromX: number;
+  readonly fromY: number;
+  readonly toX: number;
+  readonly toY: number;
+  readonly distance: number;
+}
+
+export interface LogisticsStats {
+  readonly activeRoutes: number;
+  readonly activeCarts: number;
+  readonly disruptedRoutes: number;
+  readonly totalDeliveries: number;
+  readonly totalRaids: number;
+}
+
+interface CartAgent {
+  routeId: string;
+  owner: number;
+  cargo: SupplyCargoType;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  distance: number;
+  progress: number;
+  returning: boolean;
+  x: number;
+  y: number;
+  active: boolean;
+  bob: Phaser.GameObjects.Bob;
+}
+
+interface RaiderUnitPoint {
+  x: number;
+  y: number;
+  owner: number;
+}
+
+export const MAX_LOGISTICS_CARTS = 24;
+export const ROUTE_MIN_DISTANCE = 48;
+export const ROUTE_MAX_DISTANCE = 1100;
+export const ROUTE_SYNC_INTERVAL_MS = 1500;
+export const RAID_SCAN_INTERVAL_MS = 400;
+export const ROAD_STAMP_INTERVAL_MS = 900;
+export const ROUTE_DISRUPTION_MS = 18_000;
+export const RAID_RADIUS = 64;
+export const RAID_RADIUS_SQ = RAID_RADIUS * RAID_RADIUS;
+export const CART_OUTBOUND_SPEED = 34;
+export const CART_RETURN_SPEED = 42;
+export const CART_ROAD_TRAFFIC_HEAT = 0.65;
+export const CART_DELIVERY_BONUS = 1;
+export const CART_RAID_PLUNDER = 3;
+
+const OFFSCREEN_POS = -100000;
+const VIEW_PADDING = 96;
+const FAR_LOD_ZOOM_THRESHOLD = 0.45;
+const LANE_OFFSET_PX = 8;
+const TEXTURE_KEY = '_logistics_cart_atlas';
+
+const CARGO_FRAME_NEAR: Record<SupplyCargoType, string> = {
+  food: 'cart.food.near',
+  wood: 'cart.wood.near',
+  goods: 'cart.goods.near',
+  military: 'cart.military.near',
+};
+
+const CARGO_FRAME_FAR: Record<SupplyCargoType, string> = {
+  food: 'cart.food.far',
+  wood: 'cart.wood.far',
+  goods: 'cart.goods.far',
+  military: 'cart.military.far',
+};
+
+const CARGO_COLORS: Record<SupplyCargoType, { fill: string; highlight: string; resource: 'food' | 'wood' | 'gold'; label: string }> = {
+  food: { fill: '#eab308', highlight: '#fef08a', resource: 'food', label: 'Food' },
+  wood: { fill: '#92400e', highlight: '#d97706', resource: 'wood', label: 'Wood' },
+  goods: { fill: '#b91c1c', highlight: '#facc15', resource: 'gold', label: 'Gold' },
+  military: { fill: '#475569', highlight: '#94a3b8', resource: 'gold', label: 'Gold' },
+};
+
+function dist(ax: number, ay: number, bx: number, by: number): number {
+  return Math.hypot(bx - ax, by - ay);
+}
+
+function findNearestNode(
+  origin: SupplyBuildingNode,
+  candidates: readonly SupplyBuildingNode[],
+): { node: SupplyBuildingNode; distance: number } | null {
+  let best: SupplyBuildingNode | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i];
+    if (cand === origin) continue;
+    const d = dist(origin.x, origin.y, cand.x, cand.y);
+    if (d < ROUTE_MIN_DISTANCE || d > ROUTE_MAX_DISTANCE) continue;
+    if (
+      d < bestDist
+      || (Math.abs(d - bestDist) < 0.01 && best && (cand.x < best.x || (cand.x === best.x && cand.y < best.y)))
+    ) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  return best ? { node: best, distance: bestDist } : null;
+}
+
+/**
+ * Pure deterministic supply-chain route derivation from live settlement buildings.
+ *
+ * Chains modeled (EPIC #116 Phase 5):
+ * - Food:     Farm / Hunter's Lodge -> Market (preferred if nearby) or Town Center
+ * - Timber:   Lumber Camp           -> Town Center or Barracks
+ * - Trade:    Market                -> Town Center or Cathedral
+ * - Military: Town Center / Market  -> Barracks or Castle
+ */
+export function deriveSupplyRoutes(
+  buildings: readonly SupplyBuildingNode[],
+  maxRoutes = MAX_LOGISTICS_CARTS,
+): SupplyRoute[] {
+  if (buildings.length < 2 || maxRoutes <= 0) return [];
+
+  const byOwner = new Map<number, SupplyBuildingNode[]>();
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+    const list = byOwner.get(b.owner);
+    if (list) list.push(b);
+    else byOwner.set(b.owner, [b]);
+  }
+
+  const owners = Array.from(byOwner.keys()).sort((a, b) => a - b);
+  const perOwnerRoutes: SupplyRoute[][] = [];
+
+  for (const owner of owners) {
+    const owned = byOwner.get(owner)!;
+    owned.sort((a, b) => (a.x - b.x) || (a.y - b.y) || a.type.localeCompare(b.type));
+
+    const townCenters = owned.filter((b) => b.type === BuildingType.TOWN_CENTER);
+    const markets = owned.filter((b) => b.type === BuildingType.MARKET);
+    const cathedrals = owned.filter((b) => b.type === BuildingType.CATHEDRAL);
+    const barracks = owned.filter((b) => b.type === BuildingType.BARRACKS);
+    const castles = owned.filter((b) => b.type === BuildingType.CASTLE);
+    const farmsAndHunters = owned.filter(
+      (b) => b.type === BuildingType.FARM || b.type === BuildingType.HUNTERS_LODGE,
+    );
+    const lumberCamps = owned.filter((b) => b.type === BuildingType.LUMBER_CAMP);
+
+    const hubs = [...townCenters, ...markets];
+    if (hubs.length === 0) continue;
+
+    const seen = new Set<string>();
+    const routes: SupplyRoute[] = [];
+
+    const pushRoute = (cargo: SupplyCargoType, from: SupplyBuildingNode, to: SupplyBuildingNode, distance: number) => {
+      const id = `${owner}:${cargo}:${Math.round(from.x)},${Math.round(from.y)}->${Math.round(to.x)},${Math.round(to.y)}`;
+      if (seen.has(id)) return;
+      seen.add(id);
+      routes.push({
+        id,
+        owner,
+        cargo,
+        fromX: from.x,
+        fromY: from.y,
+        toX: to.x,
+        toY: to.y,
+        distance,
+      });
+    };
+
+    // 1. Food chain: Farm / Hunter's Lodge -> Market (preferred if within 1.25x of TC) or Town Center
+    for (const producer of farmsAndHunters) {
+      const nearestMarket = findNearestNode(producer, markets);
+      const nearestTc = findNearestNode(producer, townCenters);
+      let target = nearestTc;
+      if (nearestMarket && (!nearestTc || nearestMarket.distance <= nearestTc.distance * 1.25)) {
+        target = nearestMarket;
+      }
+      if (target) pushRoute('food', producer, target.node, target.distance);
+    }
+
+    // 2. Timber chain: Lumber Camp -> Town Center or Barracks
+    const timberSinks = [...townCenters, ...barracks];
+    for (const camp of lumberCamps) {
+      const target = findNearestNode(camp, timberSinks);
+      if (target) pushRoute('wood', camp, target.node, target.distance);
+    }
+
+    // 3. Trade goods chain: Market -> Town Center or Cathedral
+    const civicSinks = [...townCenters, ...cathedrals];
+    for (const market of markets) {
+      const target = findNearestNode(market, civicSinks);
+      if (target) pushRoute('goods', market, target.node, target.distance);
+    }
+
+    // 4. Military supply chain: Town Center / Market -> Barracks / Castle
+    const militarySinks = [...barracks, ...castles];
+    for (const garrison of militarySinks) {
+      const source = findNearestNode(garrison, hubs);
+      if (source) pushRoute('military', source.node, garrison, source.distance);
+    }
+
+    if (routes.length > 0) {
+      perOwnerRoutes.push(routes);
+    }
+  }
+
+  // Fair round-robin selection across owners up to maxRoutes
+  const result: SupplyRoute[] = [];
+  let cursor = 0;
+  let added = true;
+  while (result.length < maxRoutes && added) {
+    added = false;
+    for (let i = 0; i < perOwnerRoutes.length && result.length < maxRoutes; i++) {
+      const bucket = perOwnerRoutes[i];
+      if (cursor < bucket.length) {
+        result.push(bucket[cursor]);
+        added = true;
+      }
+    }
+    cursor++;
+  }
+
+  return result;
+}
+
+/**
+ * Living City Phase 5 — Pooled, culled, LODed logistics cart system.
+ *
+ * Visually communicates short production and supply chains across the city,
+ * interacts with emergent roads (speed bonus + light road heat stamping),
+ * credits modest delivery throughput, and exposes convoys to hostile raids.
+ *
+ * Performance guardrails:
+ * - Bounded Blitter bob pool (no Arcade bodies, no spatial hash, no pathfinder calls).
+ * - Viewport-culled with near/far zoom LOD.
+ * - Throttled route sync, road heat stamping, and raid scans.
+ */
+export class LogisticsCartSystem {
+  private readonly context: GameContext<MainScene>;
+  private readonly blitter: Phaser.GameObjects.Blitter | null;
+  private readonly carts: CartAgent[] = [];
+  private readonly disruptedUntil = new Map<string, number>();
+  private readonly raiders: RaiderUnitPoint[] = [];
+
+  private lastRouteSyncMs = -Infinity;
+  private lastRaidScanMs = -Infinity;
+  private lastRoadStampMs = -Infinity;
+  private totalDeliveries = 0;
+  private totalRaids = 0;
+  private destroyed = false;
+
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
+    const scene = this.context.scene;
+
+    this.ensureTextures();
+    if (scene?.add?.blitter) {
+      this.blitter = scene.add.blitter(0, 0, TEXTURE_KEY);
+      this.blitter.setDepth(-9997);
+      scene.worldLayer?.add(this.blitter);
+    } else {
+      this.blitter = null;
+    }
+
+    scene?.events?.on?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+  }
+
+  private get scene(): MainScene {
+    return this.context.scene;
+  }
+
+  public getStats(): LogisticsStats {
+    const now = this.getSimulationTimeMs();
+    let activeCarts = 0;
+    let disruptedRoutes = 0;
+    for (let i = 0; i < this.carts.length; i++) {
+      const c = this.carts[i];
+      if (!c.active) continue;
+      if ((this.disruptedUntil.get(c.routeId) ?? 0) > now) {
+        disruptedRoutes++;
+      } else {
+        activeCarts++;
+      }
+    }
+    return {
+      activeRoutes: activeCarts + disruptedRoutes,
+      activeCarts,
+      disruptedRoutes,
+      totalDeliveries: this.totalDeliveries,
+      totalRaids: this.totalRaids,
+    };
+  }
+
+  public getActiveCartSnapshots(): ReadonlyArray<{
+    routeId: string;
+    owner: number;
+    cargo: SupplyCargoType;
+    x: number;
+    y: number;
+    progress: number;
+    returning: boolean;
+  }> {
+    const now = this.getSimulationTimeMs();
+    const out: Array<{
+      routeId: string;
+      owner: number;
+      cargo: SupplyCargoType;
+      x: number;
+      y: number;
+      progress: number;
+      returning: boolean;
+    }> = [];
+    for (let i = 0; i < this.carts.length; i++) {
+      const c = this.carts[i];
+      if (!c.active) continue;
+      if ((this.disruptedUntil.get(c.routeId) ?? 0) > now) continue;
+      out.push({
+        routeId: c.routeId,
+        owner: c.owner,
+        cargo: c.cargo,
+        x: c.x,
+        y: c.y,
+        progress: c.progress,
+        returning: c.returning,
+      });
+    }
+    return out;
+  }
+
+  private getSimulationTimeMs(): number {
+    const snap = this.context.state?.getSnapshot?.();
+    if (typeof snap?.gameTime === 'number' && Number.isFinite(snap.gameTime)) {
+      return snap.gameTime;
+    }
+    const sceneTime = (this.scene as { gameTime?: number } | undefined)?.gameTime;
+    return typeof sceneTime === 'number' && Number.isFinite(sceneTime) ? sceneTime : 0;
+  }
+
+  private ensureTextures(): void {
+    const textures = this.scene?.textures;
+    if (!textures || typeof textures.exists !== 'function' || textures.exists(TEXTURE_KEY)) return;
+    if (typeof textures.createCanvas !== 'function') return;
+
+    // 4 cargo types x 24px wide, 28px tall (top 20px near cart, bottom 8px far LOD dot)
+    const canvasTex = textures.createCanvas(TEXTURE_KEY, 96, 28);
+    if (!canvasTex) return;
+    const ctx = canvasTex.getContext();
+    if (!ctx) return;
+
+    const cargoOrder: SupplyCargoType[] = ['food', 'wood', 'goods', 'military'];
+    for (let i = 0; i < cargoOrder.length; i++) {
+      const cargo = cargoOrder[i];
+      const colors = CARGO_COLORS[cargo];
+      const ox = i * 24;
+
+      // Ground contact shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
+      ctx.beginPath();
+      ctx.ellipse(ox + 12, 16, 8, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Wheels
+      ctx.fillStyle = '#3f2a1d';
+      ctx.fillRect(ox + 6, 13, 3, 4);
+      ctx.fillRect(ox + 15, 13, 3, 4);
+
+      // Wooden cart bed
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(ox + 5, 9, 14, 5);
+      ctx.fillStyle = '#a16207';
+      ctx.fillRect(ox + 6, 10, 12, 2);
+
+      // Cargo mound
+      ctx.fillStyle = colors.fill;
+      ctx.fillRect(ox + 7, 5, 10, 5);
+      ctx.fillStyle = colors.highlight;
+      ctx.fillRect(ox + 8, 5, 8, 2);
+
+      // Far-LOD marker (8x8 at y=20)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fillRect(ox + 1, 21, 6, 6);
+      ctx.fillStyle = colors.fill;
+      ctx.fillRect(ox + 2, 22, 4, 4);
+
+      canvasTex.add(CARGO_FRAME_NEAR[cargo], 0, ox, 0, 24, 20);
+      canvasTex.add(CARGO_FRAME_FAR[cargo], 0, ox, 20, 8, 8);
+    }
+
+    canvasTex.refresh();
+  }
+
+  private collectBuildingNodes(): SupplyBuildingNode[] {
+    const group = this.context.entities?.getBuildings?.();
+    const children = group?.getChildren?.() ?? [];
+    const nodes: SupplyBuildingNode[] = [];
+
+    for (let i = 0; i < children.length; i++) {
+      const b = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
+      if (!b?.active) continue;
+      const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+      const owner = b.getData?.('owner') as number | undefined;
+      if (!def?.type || typeof owner !== 'number') continue;
+      if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+      nodes.push({ x: b.x, y: b.y, owner, type: def.type });
+    }
+
+    return nodes;
+  }
+
+  public syncRoutes(nowMs?: number): void {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    this.lastRouteSyncMs = now;
+
+    // Prune expired disruption cooldowns
+    for (const [routeId, until] of this.disruptedUntil) {
+      if (until <= now) this.disruptedUntil.delete(routeId);
+    }
+
+    const routes = deriveSupplyRoutes(this.collectBuildingNodes(), MAX_LOGISTICS_CARTS);
+    const existingById = new Map<string, CartAgent>();
+    for (let i = 0; i < this.carts.length; i++) {
+      const c = this.carts[i];
+      if (c.active) existingById.set(c.routeId, c);
+    }
+
+    // Deactivate carts whose routes no longer exist
+    const nextRouteIds = new Set(routes.map((r) => r.id));
+    for (let i = 0; i < this.carts.length; i++) {
+      const c = this.carts[i];
+      if (c.active && !nextRouteIds.has(c.routeId)) {
+        c.active = false;
+        c.bob.x = OFFSCREEN_POS;
+        c.bob.y = OFFSCREEN_POS;
+      }
+    }
+
+    // Activate or preserve carts for each derived route
+    for (let i = 0; i < routes.length; i++) {
+      const route = routes[i];
+      if (existingById.has(route.id)) continue;
+
+      let slot = this.carts.find((c) => !c.active);
+      if (!slot && this.carts.length < MAX_LOGISTICS_CARTS) {
+        const bob = this.blitter
+          ? this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, CARGO_FRAME_NEAR[route.cargo])
+          : ({ x: OFFSCREEN_POS, y: OFFSCREEN_POS, alpha: 1, setFrame: () => {} } as unknown as Phaser.GameObjects.Bob);
+        slot = {
+          routeId: route.id,
+          owner: route.owner,
+          cargo: route.cargo,
+          fromX: route.fromX,
+          fromY: route.fromY,
+          toX: route.toX,
+          toY: route.toY,
+          distance: route.distance,
+          progress: (i * 0.37) % 1, // deterministic phase stagger
+          returning: false,
+          x: route.fromX,
+          y: route.fromY,
+          active: true,
+          bob,
+        };
+        this.carts.push(slot);
+      } else if (slot) {
+        slot.routeId = route.id;
+        slot.owner = route.owner;
+        slot.cargo = route.cargo;
+        slot.fromX = route.fromX;
+        slot.fromY = route.fromY;
+        slot.toX = route.toX;
+        slot.toY = route.toY;
+        slot.distance = route.distance;
+        slot.progress = (i * 0.37) % 1;
+        slot.returning = false;
+        slot.active = true;
+      }
+
+      if (slot) {
+        this.updateCartPosition(slot);
+      }
+    }
+  }
+
+  private updateCartPosition(cart: CartAgent): void {
+    const t = cart.returning ? 1 - cart.progress : cart.progress;
+    const dx = cart.toX - cart.fromX;
+    const dy = cart.toY - cart.fromY;
+    const invDist = cart.distance > 0 ? 1 / cart.distance : 0;
+    // Slight perpendicular lane offset so outbound/return carts pass cleanly
+    const laneSign = cart.returning ? -1 : 1;
+    const perpX = -dy * invDist * LANE_OFFSET_PX * laneSign;
+    const perpY = dx * invDist * LANE_OFFSET_PX * laneSign;
+
+    cart.x = cart.fromX + dx * t + perpX;
+    cart.y = cart.fromY + dy * t + perpY;
+  }
+
+  private handleDelivery(cart: CartAgent): void {
+    this.totalDeliveries++;
+    const info = CARGO_COLORS[cart.cargo];
+
+    if (cart.owner === 0) {
+      this.context.state?.addResources?.({ [info.resource]: CART_DELIVERY_BONUS });
+    } else if (cart.owner === 1) {
+      const enemyAI = this.context.systems?.getEnemyAI?.();
+      if (enemyAI?.resources) {
+        enemyAI.resources[info.resource] += CART_DELIVERY_BONUS;
+      }
+    }
+  }
+
+  private scanForRaids(nowMs: number): void {
+    this.lastRaidScanMs = nowMs;
+    const unitsGroup = this.context.entities?.getUnits?.();
+    const children = unitsGroup?.getChildren?.();
+    if (!children || children.length === 0) return;
+
+    this.raiders.length = 0;
+    for (let i = 0; i < children.length; i++) {
+      const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
+      if (!u?.active) continue;
+      const hp = u.getData?.('hp') as number | undefined;
+      if (typeof hp === 'number' && hp <= 0) continue;
+      const owner = u.getData?.('owner') as number | undefined;
+      if (typeof owner !== 'number' || owner < 0) continue;
+      const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
+      if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
+      if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
+      this.raiders.push({ x: u.x, y: u.y, owner });
+    }
+
+    if (this.raiders.length === 0) return;
+
+    for (let i = 0; i < this.carts.length; i++) {
+      const cart = this.carts[i];
+      if (!cart.active || cart.returning) continue;
+      if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) continue;
+
+      for (let r = 0; r < this.raiders.length; r++) {
+        const raider = this.raiders[r];
+        if (raider.owner === cart.owner) continue;
+        const dx = raider.x - cart.x;
+        const dy = raider.y - cart.y;
+        if (dx * dx + dy * dy <= RAID_RADIUS_SQ) {
+          this.handleRaid(cart, raider.owner, nowMs);
+          break;
+        }
+      }
+    }
+  }
+
+  private handleRaid(cart: CartAgent, raiderOwner: number, nowMs: number): void {
+    this.totalRaids++;
+    this.disruptedUntil.set(cart.routeId, nowMs + ROUTE_DISRUPTION_MS);
+    cart.progress = 0;
+    cart.returning = false;
+    cart.bob.x = OFFSCREEN_POS;
+    cart.bob.y = OFFSCREEN_POS;
+
+    const info = CARGO_COLORS[cart.cargo];
+    const feedback = this.context.systems?.getFeedbackSystem?.();
+
+    if (raiderOwner === 0) {
+      this.context.state?.addResources?.({ [info.resource]: CART_RAID_PLUNDER });
+      feedback?.showFloatingResource?.(cart.x, cart.y, CART_RAID_PLUNDER, info.label);
+    } else if (raiderOwner === 1) {
+      const enemyAI = this.context.systems?.getEnemyAI?.();
+      if (enemyAI?.resources) {
+        enemyAI.resources[info.resource] += CART_RAID_PLUNDER;
+      }
+    }
+
+    if (cart.owner === 0) {
+      feedback?.showFloatingText?.(cart.x, cart.y - 16, 'Supply raided!', '#f87171');
+      feedback?.reportPlayerUnderAttack?.('building', cart.x, cart.y, 'Supply Cart');
+    }
+  }
+
+  private readonly handleUpdate = (_time: number, delta: number): void => {
+    if (this.destroyed) return;
+    const scene = this.scene as { isPaused?: boolean; gameSpeed?: number } | undefined;
+    if (scene?.isPaused) return;
+    const speed = typeof scene?.gameSpeed === 'number' && Number.isFinite(scene.gameSpeed)
+      ? Math.max(0, scene.gameSpeed)
+      : 1;
+    if (speed === 0) return;
+
+    const clampedDeltaMs = Math.min(100, Math.max(0, delta)) * speed;
+    this.step(clampedDeltaMs, this.getSimulationTimeMs());
+  };
+
+  /**
+   * Deterministic simulation & render step (callable directly in tests).
+   */
+  public step(deltaMs: number, nowMs: number): void {
+    if (this.destroyed) return;
+
+    if (nowMs - this.lastRouteSyncMs >= ROUTE_SYNC_INTERVAL_MS || this.lastRouteSyncMs > nowMs) {
+      this.syncRoutes(nowMs);
+    }
+
+    const dtSec = Math.max(0, deltaMs) / 1000;
+    const terrain = this.context.systems?.getTerrainSystem?.();
+    const shouldStampRoad = nowMs - this.lastRoadStampMs >= ROAD_STAMP_INTERVAL_MS || this.lastRoadStampMs > nowMs;
+    if (shouldStampRoad) {
+      this.lastRoadStampMs = nowMs;
+    }
+
+    const cam = this.scene?.cameras?.main;
+    const view = cam?.worldView;
+    const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
+
+    for (let i = 0; i < this.carts.length; i++) {
+      const cart = this.carts[i];
+      if (!cart.active) continue;
+
+      if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) {
+        cart.bob.x = OFFSCREEN_POS;
+        cart.bob.y = OFFSCREEN_POS;
+        continue;
+      }
+
+      const roadMult = terrain?.getRoadSpeedMultiplierAt?.(cart.x, cart.y) ?? 1.0;
+      const baseSpeed = cart.returning ? CART_RETURN_SPEED : CART_OUTBOUND_SPEED;
+      const stepDist = baseSpeed * roadMult * dtSec;
+      cart.progress += cart.distance > 0 ? stepDist / cart.distance : 0;
+
+      if (cart.progress >= 1) {
+        cart.progress -= 1;
+        if (!cart.returning) {
+          this.handleDelivery(cart);
+          cart.returning = true;
+        } else {
+          cart.returning = false;
+        }
+      }
+
+      this.updateCartPosition(cart);
+
+      if (shouldStampRoad && terrain?.emergentRoads?.recordTrafficAt) {
+        terrain.emergentRoads.recordTrafficAt(cart.x, cart.y, CART_ROAD_TRAFFIC_HEAT);
+      }
+
+      const elev = terrain?.getHeightAt?.(cart.x, cart.y) ?? 0;
+      const iso = toIsoElev(cart.x, cart.y, Number.isFinite(elev) ? elev : 0);
+
+      if (
+        view
+        && (iso.x < view.x - VIEW_PADDING
+          || iso.x > view.x + view.width + VIEW_PADDING
+          || iso.y < view.y - VIEW_PADDING
+          || iso.y > view.y + view.height + VIEW_PADDING)
+      ) {
+        cart.bob.x = OFFSCREEN_POS;
+        cart.bob.y = OFFSCREEN_POS;
+        continue;
+      }
+
+      const targetFrame = useFarLod ? CARGO_FRAME_FAR[cart.cargo] : CARGO_FRAME_NEAR[cart.cargo];
+      if (typeof cart.bob.setFrame === 'function') {
+        cart.bob.setFrame(targetFrame);
+      }
+      cart.bob.alpha = cart.returning ? 0.65 : 1.0;
+      cart.bob.x = iso.x - (useFarLod ? 4 : 12);
+      cart.bob.y = iso.y - (useFarLod ? 4 : 14);
+    }
+
+    if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
+      this.scanForRaids(nowMs);
+    }
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.scene?.events?.off?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    this.blitter?.destroy();
+    this.carts.length = 0;
+    this.disruptedUntil.clear();
+  }
+}
