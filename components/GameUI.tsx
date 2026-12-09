@@ -4,6 +4,7 @@ import { GraphicsQualityControl } from './GraphicsQualityControl';
 import { useGraphicsQualityStatus } from './useGraphicsQualityStatus';
 import { ControlGroupBar } from './ControlGroupBar';
 import { IdleVillagerButton } from './IdleVillagerButton';
+import { ArmyButton } from './ArmyButton';
 import { useControlGroupSummaries } from './useControlGroupSummaries';
 import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId } from '../types';
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP } from '../constants';
@@ -569,7 +570,10 @@ export const GameUI: React.FC<GameUIProps> = ({
 
             {/* --- BOTTOM LEFT: MAP / RADAR --- */}
             <div className="absolute bottom-6 left-6 pointer-events-auto flex flex-col gap-4">
-                <IdleVillagerButton />
+                <div className="flex gap-2">
+                    <IdleVillagerButton />
+                    <ArmyButton />
+                </div>
                 <ControlGroupBar summaries={controlGroups} />
                 <div className="w-48 h-48 rounded-full relative overflow-hidden group">
 

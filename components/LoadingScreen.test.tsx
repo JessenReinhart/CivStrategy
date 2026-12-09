@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createGameLoadFailureDetail, normalizeGameLoadProgress } from '../utils/gameLoading';
+import { LOADING_TIPS, pickLoadingTip } from './loadingTips';
 import { LoadingScreen } from './LoadingScreen';
 
 describe('LoadingScreen world bootstrap state', () => {
@@ -36,5 +37,52 @@ describe('LoadingScreen world bootstrap state', () => {
         expect(html).toContain('63%');
         expect(html).toContain('Live world generation');
         expect(html).not.toContain('Return to main menu');
+    });
+});
+
+describe('LoadingScreen first-run command tips', () => {
+    it('teaches one command tip with its keycaps while the realm loads', () => {
+        const status = normalizeGameLoadProgress({ progress: 0.1, phase: 'Carving terrain', detail: 'Raising hills' });
+        const html = renderToStaticMarkup(<LoadingScreen status={status} />);
+        const firstTip = LOADING_TIPS[0];
+
+        expect(html).toContain('data-testid="loading-tip"');
+        expect(html).toContain(firstTip.title);
+        expect(html).toContain(firstTip.body);
+        expect(firstTip.keys.length).toBeGreaterThan(0);
+        for (const key of firstTip.keys) expect(html).toContain(`>${key}</kbd>`);
+
+        // Right-click is the first thing a new player needs and the only pointer command taught here.
+        expect(firstTip.body).toContain('Right-click');
+    });
+
+    it('drops the tips from the failure panel so recovery is the only call to action', () => {
+        const status = normalizeGameLoadProgress(createGameLoadFailureDetail(new Error('No memory')));
+        const html = renderToStaticMarkup(<LoadingScreen status={status} />);
+
+        expect(html).not.toContain('data-testid="loading-tip"');
+        expect(html).not.toContain('Commander');
+        expect(html).toContain('Return to main menu');
+    });
+
+    it('rotates through the whole table and wraps both directions', () => {
+        expect(pickLoadingTip(0).id).toBe(LOADING_TIPS[0].id);
+        expect(pickLoadingTip(LOADING_TIPS.length).id).toBe(LOADING_TIPS[0].id);
+        expect(pickLoadingTip(-1).id).toBe(LOADING_TIPS[LOADING_TIPS.length - 1].id);
+        expect(pickLoadingTip(2.7).id).toBe(LOADING_TIPS[2].id);
+        expect(new Set(LOADING_TIPS.map((tip) => tip.id)).size).toBe(LOADING_TIPS.length);
+    });
+
+    it('only advertises keys the input layer binds', () => {
+        // Bindings registered in InputManager.setupInputs plus the pointer/zoom commands.
+        const boundKeys = new Set([
+            'A', 'S', 'H', 'Q', 'B', 'Space', 'Backspace', 'F1',
+            'Ctrl', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+            'Left-click', 'Right-click', 'W', 'Esc',
+        ]);
+        for (const tip of LOADING_TIPS) {
+            for (const key of tip.keys) expect(boundKeys.has(key)).toBe(true);
+            expect(tip.body.length).toBeGreaterThan(0);
+        }
     });
 });
