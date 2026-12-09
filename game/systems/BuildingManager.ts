@@ -589,6 +589,7 @@ export class BuildingManager {
         const hadBuildingBenefits = b.getData('constructionComplete') !== false;
         const wasUnderConstruction = b.getData('constructionComplete') === false;
         const constructionCompletesAt = b.getData('constructionCompletesAt') as number | undefined;
+        const assignedWorker = b.getData('assignedWorker');
         const queuedTraining = b.getData('trainQueue') as TrainJob[] | undefined;
         const garrison = b.getData('garrison') as Record<string, number> | undefined;
 
@@ -608,7 +609,7 @@ export class BuildingManager {
             return;
         }
 
-        this.releaseAssignedWorker(b);
+        this.releaseAssignedWorker(b, assignedWorker);
         this.refundQueuedTraining(b, { owner: 0, queue: queuedTraining });
 
         this.context.systems.getPathfinder().markGrid(logic.x, logic.y, def.width, def.height, false);
@@ -652,17 +653,35 @@ export class BuildingManager {
      * combat-destruction paths so a destroyed building never leaves a worker
      * stranded pointing at a dead job site.
      */
-    public releaseAssignedWorker(building: Phaser.GameObjects.GameObject): void {
-        const worker = building.getData('assignedWorker') as {
+    public releaseAssignedWorker(building: Phaser.GameObjects.GameObject, capturedWorker?: unknown): void {
+        const worker = (capturedWorker !== undefined
+            ? capturedWorker
+            : building.getData?.('assignedWorker')) as {
             state?: UnitState;
             jobBuilding?: Phaser.GameObjects.GameObject | null;
             path?: Phaser.Math.Vector2[] | null;
+            pathStep?: number;
+            gatherTimer?: number;
+            targetResource?: unknown;
             body?: { setVelocity(x: number, y: number): void };
-        } | null;
+        } | null | undefined;
+        if (capturedWorker === undefined) {
+            building.setData?.('assignedWorker', undefined);
+        }
         if (!worker) return;
+
+        const villagerSystem = this.context.systems.getVillagerSystem?.();
+        if (villagerSystem?.releaseWorkerFromBuilding) {
+            villagerSystem.releaseWorkerFromBuilding(worker as never);
+            return;
+        }
+
         worker.state = UnitState.IDLE;
         worker.jobBuilding = null;
         worker.path = null;
+        worker.pathStep = 0;
+        worker.gatherTimer = 0;
+        worker.targetResource = undefined;
         worker.body?.setVelocity(0, 0);
     }
 
@@ -799,6 +818,7 @@ export class BuildingManager {
     }
 
     public requestRepair(building: Phaser.GameObjects.GameObject): void {
+        if (building.active === false) return;
         if (building.getData('owner') !== 0) return;
         if (building.getData('constructionComplete') === false) return;
         const hp = building.getData('hp') as number;
@@ -818,6 +838,7 @@ export class BuildingManager {
 
     private updateRepairs(): void {
         for (const building of this.context.entities.getBuildings().getChildren()) {
+            if (building.active === false) continue;
             if (!building.getData('repairing')) continue;
 
             const hp = building.getData('hp') as number;
@@ -850,6 +871,7 @@ export class BuildingManager {
                 building.setData('_healthWarned', false);
                 const def2 = building.getData('def') as BuildingDef;
                 this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def2?.name ?? 'Building');
+                this.context.systems.getEconomySystem?.()?.updateStats?.();
             }
         }
     }
