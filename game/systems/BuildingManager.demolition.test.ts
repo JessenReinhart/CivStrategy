@@ -4,7 +4,7 @@ vi.mock('phaser', () => ({ default: {} }));
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
 import type { BuildingDef } from '../../types';
-import { BuildingType, UnitState } from '../../types';
+import { BuildingType, UnitState, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 import { BuildingManager } from './BuildingManager';
 
@@ -25,6 +25,7 @@ function makeHarness(options: {
     registered?: boolean;
     destroySucceeds?: boolean;
     assignedWorker?: boolean;
+    trainQueue?: { type: UnitType; remainingMs: number }[];
 } = {}) {
     const owner = options.owner ?? 0;
     const destroySucceeds = options.destroySucceeds ?? true;
@@ -47,6 +48,7 @@ function makeHarness(options: {
             if (key === 'def') return def;
             if (key === 'owner') return owner;
             if (key === 'assignedWorker') return worker;
+            if (key === 'trainQueue') return options.trainQueue;
             return undefined;
         }),
         destroy: vi.fn(),
@@ -153,5 +155,36 @@ describe('BuildingManager demolition transaction', () => {
         stale.demolish();
         expect(stale.scene.resources.wood).toBe(200);
         expect(stale.building.destroy).not.toHaveBeenCalled();
+    });
+
+    it('refunds escrowed training queue food and gold exactly once on demolition', () => {
+        const trainQueue = [
+            { type: UnitType.PIKESMAN, remainingMs: 4000 }, // 100 food, 50 gold
+            { type: UnitType.CAVALRY, remainingMs: 12000 }, // 150 food, 100 gold
+        ];
+        const { scene, demolish } = makeHarness({ trainQueue });
+
+        demolish();
+
+        expect(scene.resources.wood).toBe(275);
+        expect(scene.resources.food).toBe(350);
+        expect(scene.resources.gold).toBe(250);
+        expect(trainQueue).toHaveLength(0);
+
+        // Repeat demolition is a no-op and never double-refunds.
+        demolish();
+        expect(scene.resources.food).toBe(350);
+        expect(scene.resources.gold).toBe(250);
+    });
+
+    it('keeps training queue untouched when demolition teardown is a no-op', () => {
+        const trainQueue = [{ type: UnitType.ARCHER, remainingMs: 8000 }];
+        const { scene, demolish } = makeHarness({ destroySucceeds: false, trainQueue });
+
+        demolish();
+
+        expect(scene.resources.food).toBe(100);
+        expect(scene.resources.gold).toBe(100);
+        expect(trainQueue).toHaveLength(1);
     });
 });

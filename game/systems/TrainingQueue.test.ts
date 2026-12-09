@@ -4,7 +4,7 @@ import { TECH_DEFS } from '../../constants';
 import { getResourceShortfall } from './resourceShortfall';
 import { ResearchManager } from './ResearchManager';
 import {
-  advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
+  advanceTrainQueue, cancelLastTrain, drainTrainQueueRefund, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
   TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob,
 } from './TrainingQueue';
 
@@ -76,6 +76,15 @@ describe('Barracks training queue', () => {
       { type: UnitType.PIKESMAN, remainingMs: 999_999 },
     ])).toEqual([{ type: UnitType.PIKESMAN, remainingMs: UNIT_TRAIN_TIME_MS[UnitType.PIKESMAN] }]);
     expect(sanitizeTrainQueue(undefined)).toEqual([]);
+  });
+
+  it('drains queued training jobs into their full food and gold refund idempotently', () => {
+    const queue: TrainJob[] = [];
+    enqueueTrain(queue, UnitType.PIKESMAN); // 100 food, 50 gold
+    enqueueTrain(queue, UnitType.ARCHER);   // 80 food, 40 gold
+    expect(drainTrainQueueRefund(queue)).toEqual({ food: 180, gold: 90 });
+    expect(queue).toHaveLength(0);
+    expect(drainTrainQueueRefund(queue)).toEqual({ food: 0, gold: 0 });
   });
 });
 
