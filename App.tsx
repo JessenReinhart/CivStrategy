@@ -4,6 +4,7 @@ import { PhaserGame } from './components/PhaserGame';
 import { GameUI } from './components/GameUI';
 import { ControlsHelp } from './components/ControlsHelp';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
+import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
@@ -63,19 +64,20 @@ const App: React.FC = () => {
     tiltShiftEnabled: false,
     tiltShiftBlur: 1.0,
     currentFormation: FormationType.BOX,
-  currentStance: UnitStance.AGGRESSIVE,
-  currentAge: Age.VILLAGE,
-  ageProgress: 0,
-  nextAge: null,
-  currentSeason: Season.SUMMER,
-  notifications: [],
-  activeResearch: null,
-  completedTechs: [],
-  gameResult: GameResult.PLAYING,
-});
-const [selectedCount, setSelectedCount] = useState(0);
+    currentStance: UnitStance.AGGRESSIVE,
+    currentAge: Age.VILLAGE,
+    ageProgress: 0,
+    nextAge: null,
+    currentSeason: Season.SUMMER,
+    notifications: [],
+    activeResearch: null,
+    completedTechs: [],
+    gameResult: GameResult.PLAYING,
+  });
+  const [selectedCount, setSelectedCount] = useState(0);
   const [selectedCounts, setSelectedCounts] = useState<Record<string, number>>({});
   const [selectedBuildingType, setSelectedBuildingType] = useState<BuildingType | null>(null);
+
   const handleStart = (selectedFaction: FactionType, mode: MapMode, size: MapSize, fow: boolean, peaceful: boolean, treaty: number, disableAI: boolean, seed: number = 0, preset: MapPreset = MapPreset.STANDARD) => {
     loadingCompletionDelayRef.current.cancel();
     setFaction(selectedFaction);
@@ -133,7 +135,7 @@ const [selectedCount, setSelectedCount] = useState(0);
       tiltShiftEnabled: false,
       tiltShiftBlur: 1.0,
       currentFormation: FormationType.BOX,
-    currentStance: UnitStance.AGGRESSIVE,
+      currentStance: UnitStance.AGGRESSIVE,
       currentAge: Age.VILLAGE,
       ageProgress: 0,
       nextAge: null,
@@ -449,6 +451,7 @@ const [selectedCount, setSelectedCount] = useState(0);
               />
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
               <GameTimeIndicator gameInstance={gameInstance} />
+              <AudioSettings gameInstance={gameInstance} />
               <ControlsHelp />
             </>
           )}

@@ -3,6 +3,11 @@ import Phaser from 'phaser';
 import { UnitState, type GameUnit } from '../../types';
 import type { MainScene } from '../MainScene';
 import {
+  currentAudioSettings,
+  effectiveMasterVolume,
+  subscribeAudioSettings,
+} from './audioSettings';
+import {
   isPlayerEnemyEngagement,
   MusicStateController,
   resolveAdaptiveCrossfadeMs,
@@ -53,6 +58,11 @@ export class DynamicMusicSystem {
   private pollEvent: Phaser.Time.TimerEvent | null = null;
   private fadeTween: Phaser.Tweens.Tween | null = null;
   private destroyed = false;
+  /** Master audio level (0-1) shared with the other sound engines. */
+  private masterVolume = effectiveMasterVolume(currentAudioSettings());
+  /** Battle track level for the current engagement, before the master scale. */
+  private battleBaseVolume = BATTLE_VOLUME;
+  private unsubscribeAudioSettings: (() => void) | null = null;
 
   private readonly unlockAudio = (): void => {
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
@@ -77,6 +87,11 @@ export class DynamicMusicSystem {
     this.battleTrack = this.createTrack(BATTLE_MUSIC_PATH);
 
     this.installUnlockListeners();
+    // Music follows the device's master audio setting without owning the control.
+    this.unsubscribeAudioSettings = subscribeAudioSettings((settings) => {
+      this.masterVolume = effectiveMasterVolume(settings);
+      this.applyMasterVolume();
+    });
     this.switchMode('idle', true);
     this.pollEvent = scene.time.addEvent({
       delay: MUSIC_POLL_INTERVAL_MS,
@@ -125,9 +140,11 @@ export class DynamicMusicSystem {
     }
     const threatLevel = resolveCombatThreatLevel(engagedCount);
     const crossfadeDurationMs = resolveAdaptiveCrossfadeMs(mode, threatLevel);
-    const nextVolume = mode === 'battle'
+    const baseVolume = mode === 'battle'
       ? resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, engagedCount))
       : IDLE_VOLUME;
+    if (mode === 'battle') this.battleBaseVolume = baseVolume;
+    const nextVolume = baseVolume * this.masterVolume;
 
     if (mode === 'battle') {
       try {
@@ -142,8 +159,8 @@ export class DynamicMusicSystem {
     this.currentMode = mode;
 
     if (immediate) {
-      this.idleTrack.volume = mode === 'idle' ? IDLE_VOLUME : 0;
-      this.battleTrack.volume = mode === 'battle' ? BATTLE_VOLUME : 0;
+      this.idleTrack.volume = mode === 'idle' ? nextVolume : 0;
+      this.battleTrack.volume = mode === 'battle' ? nextVolume : 0;
       if (previous !== next) previous.pause();
       return;
     }
@@ -167,6 +184,21 @@ export class DynamicMusicSystem {
         this.fadeTween = null;
       },
     });
+  }
+
+  /**
+   * Re-apply the master level without restarting the mode. Any in-flight
+   * crossfade is dropped first: `HTMLAudioElement` has no gain node, so the
+   * tween and this method would otherwise both write `volume`.
+   */
+  private applyMasterVolume(): void {
+    if (!this.idleTrack || !this.battleTrack || this.currentMode === null) return;
+    this.fadeTween?.stop();
+    this.fadeTween = null;
+    this.idleTrack.volume = this.currentMode === 'idle' ? IDLE_VOLUME * this.masterVolume : 0;
+    this.battleTrack.volume = this.currentMode === 'battle'
+      ? this.battleBaseVolume * this.masterVolume
+      : 0;
   }
 
   private tryPlay(track: HTMLAudioElement): void {
@@ -211,6 +243,8 @@ export class DynamicMusicSystem {
     this.fadeTween?.stop();
     this.fadeTween = null;
     this.removeUnlockListeners();
+    this.unsubscribeAudioSettings?.();
+    this.unsubscribeAudioSettings = null;
 
     this.scene.events.off(Phaser.Scenes.Events.PAUSE, this.pause, this);
     this.scene.events.off(Phaser.Scenes.Events.SLEEP, this.pause, this);

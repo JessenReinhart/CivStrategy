@@ -1,0 +1,111 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scenes: { Events: { SHUTDOWN: 'shutdown', PAUSE: 'pause', SLEEP: 'sleep', RESUME: 'resume', WAKE: 'wake' } },
+    Math: { Linear: (a: number, b: number, t: number) => a + (b - a) * t },
+  },
+}));
+
+import { DynamicMusicSystem } from './DynamicMusicSystem';
+import { publishAudioSettings } from './audioSettings';
+
+const IDLE_VOLUME = 0.34;
+const BATTLE_VOLUME = 0.4;
+
+class FakeTrack {
+  loop = false;
+  preload = '';
+  volume = 0;
+  currentTime = 0;
+  play = vi.fn(() => Promise.resolve());
+  pause = vi.fn();
+  removeAttribute = vi.fn();
+  load = vi.fn();
+
+  constructor(readonly src: string) {}
+}
+
+function createScene() {
+  return {
+    stressTestConfig: undefined,
+    units: { getChildren: () => [] },
+    time: { now: 0, addEvent: vi.fn(() => ({ remove: vi.fn() })) },
+    tweens: { addCounter: vi.fn(() => ({ stop: vi.fn() })) },
+    game: { canvas: { addEventListener: vi.fn(), removeEventListener: vi.fn() } },
+    events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+  };
+}
+
+type Internals = {
+  idleTrack: FakeTrack;
+  battleTrack: FakeTrack;
+  destroy: () => void;
+};
+
+function createSystem(tracks: FakeTrack[] = []) {
+  vi.stubGlobal('Audio', class {
+    constructor(src: string) {
+      const track = new FakeTrack(src);
+      tracks.push(track);
+      return track;
+    }
+  });
+  const scene = createScene();
+  const system = new DynamicMusicSystem(scene as unknown as ConstructorParameters<typeof DynamicMusicSystem>[0]);
+  return { system, internals: system as unknown as Internals, scene };
+}
+
+describe('DynamicMusicSystem master audio', () => {
+  beforeEach(() => {
+    publishAudioSettings({ volume: 1, muted: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('plays the shipped idle level at 100% master volume', () => {
+    const { internals, scene } = createSystem();
+    expect(scene.time.addEvent).toHaveBeenCalled();
+    expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME);
+    expect(internals.battleTrack.volume).toBe(0);
+  });
+
+  it('follows the master volume and mutes both tracks to silence', () => {
+    const { internals } = createSystem();
+
+    publishAudioSettings({ volume: 0.5, muted: false });
+    expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME * 0.5);
+
+    publishAudioSettings({ volume: 0.5, muted: true });
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.battleTrack.volume).toBe(0);
+
+    publishAudioSettings({ volume: 0.5, muted: false });
+    expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME * 0.5);
+  });
+
+  it('keeps the battle level it resolved for the engagement when the master changes', () => {
+    const { internals, system } = createSystem();
+    // Drive a battle switch the way the per-250ms poll does, then change master.
+    const switchMode = (system as unknown as { switchMode: (mode: 'idle' | 'battle', immediate?: boolean) => void }).switchMode.bind(system);
+    switchMode('battle', true);
+    // No engaged units in this fixture, so the resolved battle level is below BATTLE_VOLUME.
+    const battleAtFullMaster = internals.battleTrack.volume;
+    expect(battleAtFullMaster).toBeGreaterThan(0);
+    expect(battleAtFullMaster).toBeLessThanOrEqual(BATTLE_VOLUME);
+
+    publishAudioSettings({ volume: 0.5, muted: false });
+    expect(internals.battleTrack.volume).toBeCloseTo(battleAtFullMaster * 0.5);
+    expect(internals.idleTrack.volume).toBe(0);
+  });
+
+  it('stops following the setting after it is destroyed', () => {
+    const { internals } = createSystem();
+    internals.destroy();
+
+    publishAudioSettings({ volume: 0.2, muted: true });
+    expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME);
+  });
+});
