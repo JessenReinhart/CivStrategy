@@ -7,6 +7,7 @@ import { BuildingType, BuildingDef, UnitState } from '../../types';
 import { BUILDINGS, EVENTS, TILE_SIZE, TERRAIN_CONFIG, SEASON_CONFIG, FARM_TERRAIN_YIELD } from '../../constants';
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
+import { getResourceShortfall } from './resourceShortfall';
 import { computeRepairTick, REPAIR_DURATION_MS } from '../buildingRepair';
 import { syncHealthBar } from '../healthBar';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
@@ -412,8 +413,9 @@ export class BuildingManager {
         const requireTerritory = opts?.requireTerritory !== undefined ? opts.requireTerritory : (owner === 0);
 
         if (checkResources) {
-            if (this.context.state.getSnapshot().resources.wood < def.cost.wood || this.context.state.getSnapshot().resources.food < def.cost.food || this.context.state.getSnapshot().resources.gold < def.cost.gold) {
-                return { valid: false, reason: "Not enough resources" };
+            const shortfall = getResourceShortfall(def.cost, this.context.state.getSnapshot().resources);
+            if (shortfall) {
+                return { valid: false, reason: shortfall.message };
             }
         }
 

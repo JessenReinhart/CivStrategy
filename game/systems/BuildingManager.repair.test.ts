@@ -142,4 +142,21 @@ describe('BuildingManager repair tick (private updateRepairs via public update)'
         expect(building.getData('hp')).toBe(50);
         expect(scene.resources.wood).toBe(1000);
     });
+
+    it('names the exact missing resources when canPlace refuses an unaffordable building', () => {
+        const building = makeBuilding({ hp: 200, maxHp: 200 });
+        const { manager, scene } = makeManager(building, 0);
+        scene.resources.wood = 70;
+        scene.resources.food = 0;
+        scene.resources.gold = 20;
+
+        const result = manager.canPlace(BuildingType.BARRACKS, 200, 200, 0, {
+            checkResources: true,
+            requireTerritory: false,
+        });
+
+        expect(result.valid).toBe(false);
+        expect(result.reason).toMatch(/^Need .+ more$/);
+        expect(result.reason).toContain('wood');
+    });
 });

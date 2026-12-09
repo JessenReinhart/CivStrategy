@@ -1,4 +1,5 @@
 import { UnitType } from '../../types';
+import { getResourceShortfall } from './resourceShortfall';
 
 /**
  * Barracks production queue rules. Pure data + functions so the pacing,
@@ -88,14 +89,9 @@ export function getTrainShortfall(
   type: UnitType,
   resources: { food: number; gold: number },
 ): { food: number; gold: number; message: string } | null {
-  const cost = UNIT_TRAIN_COST[type];
-  const food = Math.max(0, cost.food - resources.food);
-  const gold = Math.max(0, cost.gold - resources.gold);
-  if (food === 0 && gold === 0) return null;
-  const parts: string[] = [];
-  if (food > 0) parts.push(`${Math.ceil(food)} food`);
-  if (gold > 0) parts.push(`${Math.ceil(gold)} gold`);
-  return { food, gold, message: `Need ${parts.join(' and ')} more` };
+  const shortfall = getResourceShortfall(UNIT_TRAIN_COST[type], resources);
+  if (!shortfall) return null;
+  return { food: shortfall.food, gold: shortfall.gold, message: shortfall.message };
 }
 
 export function isTrainBlocked(queue: readonly TrainJob[]): boolean {

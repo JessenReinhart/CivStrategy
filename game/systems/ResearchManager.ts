@@ -10,6 +10,7 @@ import {
   TechId,
 } from '../../types';
 import { EVENTS, TECH_DEFS } from '../../constants';
+import { getResourceShortfall } from './resourceShortfall';
 
 /**
  * Sole mutator for per-player tech state.
@@ -158,9 +159,9 @@ export class ResearchManager {
       if (!this.isCompleted(playerId, pre)) return { ok: false, reason: 'Missing prerequisite: ' + pre };
     }
     if (checkResources && playerId === 0) {
-      const res = this.scene.resources;
-      if (res.wood < def.cost.wood || res.food < def.cost.food || res.gold < def.cost.gold) {
-        return { ok: false, reason: 'Not enough resources' };
+      const shortfall = getResourceShortfall(def.cost, this.scene.resources);
+      if (shortfall) {
+        return { ok: false, reason: shortfall.message };
       }
     }
     return { ok: true };

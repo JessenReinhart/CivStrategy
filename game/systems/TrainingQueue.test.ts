@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { UnitType } from '../../types';
+import { TECH_DEFS } from '../../constants';
+import { getResourceShortfall } from './resourceShortfall';
+import { ResearchManager } from './ResearchManager';
 import {
   advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
   TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob,
@@ -76,13 +79,35 @@ describe('Barracks training queue', () => {
   });
 });
 
-describe('Barracks training affordability feedback', () => {
-  it('reports exactly which resources are short, and nothing when affordable', () => {
+describe('Resource shortfall affordability feedback', () => {
+  it('reports exact shortfalls across wood, food, and gold, rounding fractional deficits up', () => {
+    expect(getResourceShortfall({ wood: 100, food: 50, gold: 25 }, { wood: 100, food: 50, gold: 25 })).toBeNull();
+    expect(getResourceShortfall({ wood: 100 }, { wood: 69.2 })?.message).toBe('Need 31 wood more');
+    expect(getResourceShortfall({ wood: 100, gold: 50 }, { wood: 70, gold: 40 })?.message).toBe('Need 30 wood and 10 gold more');
+    expect(getResourceShortfall({ wood: 100, food: 80, gold: 40 }, { wood: 50, food: 20, gold: 10 })?.message)
+      .toBe('Need 50 wood, 60 food, and 30 gold more');
+  });
+
+  it('reports exact training shortfalls and nothing when affordable', () => {
     // Pikesman: 100 food, 50 gold.
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 50 })).toBeNull();
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 60, gold: 50 })?.message).toBe('Need 40 food more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 10 })?.message).toBe('Need 40 gold more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 0, gold: 0 })?.message).toBe('Need 100 food and 50 gold more');
+  });
+
+  it('names missing resources when ResearchManager refuses an unaffordable tech', () => {
+    const tech = Object.values(TECH_DEFS).find((t) => t.prereqs.length === 0 && (t.cost.wood + t.cost.food + t.cost.gold) > 0);
+    expect(tech).toBeDefined();
+    const rm = new ResearchManager({
+      resources: { wood: 0, food: 0, gold: 0 },
+      game: { events: { emit: () => {} } },
+    } as never);
+    const check = rm.tryStart(0, tech!.id, tech!.requiredAge, tech!.hostBuildingTypes[0]);
+    expect(check.ok).toBe(false);
+    if (!check.ok) {
+      expect(check.reason).toMatch(/^Need .+ more$/);
+    }
   });
 });
 
