@@ -598,6 +598,7 @@ function restoreScalarState(scene: MainScene, save: SaveGame): void {
   // Sync pathfinding, atmosphere, and wind audio to the restored season.
   scene.pathfinder?.updateTerrainCosts(scene.terrainSystem, save.currentSeason);
   scene.atmosphericSystem?.applySeasonalTint?.(save.currentSeason);
+  scene.atmosphericSystem?.setBloomIntensity?.(scene.bloomIntensity);
   scene.proceduralSound?.setSeasonalWind?.(save.currentSeason);
 }
 
