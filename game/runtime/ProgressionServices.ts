@@ -97,7 +97,7 @@ function normalizeProgressionContext(
 
 /**
  * Builds progression services from the authoritative GameContext.
- * Decoupled from Main;Scene per Phase 8 GameContext migration.
+ * Decoupled from MainScene per Phase 8 GameContext migration.
  */
 export function createProgressionServices(
   contextOrScene: GameContext | MainScene | ProgressionSceneView | any, // eslint-disable-line @typescript-eslint/no-explicit-any
