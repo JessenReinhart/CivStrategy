@@ -1,0 +1,57 @@
+name: Apply additive selection patch
+
+on:
+  push:
+    branches:
+      - fix/shift-additive-selection
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Patch InputManager selection handling
+        shell: bash
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = 'game/systems/InputManager.ts';
+          let src = fs.readFileSync(path, 'utf8');
+          function rep(from, to) {
+            if (src.includes(to)) return;
+            if (!src.includes(from)) throw new Error('anchor not found: ' + from.split('\n')[0]);
+            src = src.replace(from, to);
+          }
+          rep(
+            '        const buildingVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData(\'building\'));\n\n        this.clearSelection();',
+            '        const buildingVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData(\'building\'));\n\n        // Shift preserves the current group: players assemble mixed armies by\n        // adding clicks, not by re-boxing every unit type.\n        const additive = pointer.event?.shiftKey === true;\n        if (additive && unitVisual) {\n            const unit = unitVisual.getData(\'unit\');\n            const type = (unit as any).unitType; // eslint-disable-line @typescript-eslint/no-explicit-any\n            // eslint-disable-next-line @typescript-eslint/no-explicit-any\n            if (unit && (unit as any).getData(\'owner\') === 0 && this.isSelectable(type)) {\n                this.toggleUnitSelection(unit);\n            }\n            return;\n        }\n        // A Shift-click that hits no selectable unit keeps the group intact.\n        if (additive && !buildingVisual) return;\n\n        this.clearSelection();',
+          );
+          rep(
+            '    private selectUnitsInIsoRect(rect: Phaser.Geom.Rectangle) {\n        this.clearSelection();\n        this.deselectBuilding();\n',
+            '    /** Shift-click add/remove: an already selected unit leaves the group. */\n    private toggleUnitSelection(unit: Phaser.GameObjects.GameObject): void {\n        const index = this.selectedUnits.indexOf(unit);\n        if (index >= 0) {\n            (unit as any).setSelected(false); // eslint-disable-line @typescript-eslint/no-explicit-any\n            this.selectedUnits.splice(index, 1);\n        } else {\n            this.deselectBuilding();\n            (unit as any).setSelected(true); // eslint-disable-line @typescript-eslint/no-explicit-any\n            this.selectedUnits.push(unit);\n        }\n        this.context.systems.getProceduralSound().playUIClick();\n        this.emitSelectionChanged();\n    }\n\n    private selectUnitsInIsoRect(rect: Phaser.Geom.Rectangle, additive = false) {\n        if (additive) {\n            this.deselectBuilding();\n        } else {\n            this.clearSelection();\n            this.deselectBuilding();\n        }\n        const alreadySelected = new Set(this.selectedUnits);\n',
+          );
+          rep(
+            '                const inside = rect.contains(visual.x, visual.y);\n                if (inside) {',
+            '                const inside = rect.contains(visual.x, visual.y);\n                if (inside && !alreadySelected.has(u)) {',
+          );
+          rep(
+            '                this.selectUnitsInIsoRect(this.dragRect);',
+            '                this.selectUnitsInIsoRect(this.dragRect, pointer.event?.shiftKey === true);',
+          );
+          fs.writeFileSync(path, src);
+          NODE
+
+      - name: Commit and remove this patch workflow
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/apply-selection-patch.yml
+          git add game/systems/InputManager.ts
+          git commit -m "fix(input): make Shift additive for click and box selection (#448)"
+          git push origin HEAD:fix/shift-additive-selection
