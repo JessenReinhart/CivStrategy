@@ -122,3 +122,31 @@ export function sanitizeTrainQueue(raw: unknown): TrainJob[] {
   }
   return jobs;
 }
+
+/**
+ * Finds the nearest unblocked walkable spawn point around `(x, y)`. Returns
+ * `(x, y)` unchanged when already walkable; otherwise searches outward in rings
+ * so units trained beside water, cliffs, or buildings never spawn trapped.
+ */
+export function resolveWalkableSpawnPoint(
+  x: number,
+  y: number,
+  isBlocked: (cx: number, cy: number) => boolean,
+): { x: number; y: number } {
+  if (!isBlocked(x, y)) return { x, y };
+
+  const radii = [24, 48, 72, 96, 128];
+  const directions = [
+    [1, 1], [1, 0], [0, 1], [-1, 1],
+    [1, -1], [-1, 0], [0, -1], [-1, -1],
+  ] as const;
+  for (const r of radii) {
+    for (const [dx, dy] of directions) {
+      const len = Math.hypot(dx, dy);
+      const cx = Math.round(x + (dx / len) * r);
+      const cy = Math.round(y + (dy / len) * r);
+      if (!isBlocked(cx, cy)) return { x: cx, y: cy };
+    }
+  }
+  return { x, y };
+}
