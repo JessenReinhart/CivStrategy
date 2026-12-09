@@ -936,6 +936,18 @@ if (spatialHash) {
 
     public setFormation(type: FormationType): void {
         this.currentFormation = type;
+        const selected = this.context.systems.getInputManager?.()?.selectedUnits;
+        if (!selected || selected.length === 0) return;
+
+        const squadSystem = this.context.systems.getSquadSystem?.();
+        for (const obj of selected) {
+            const u = obj as unknown as GameUnit;
+            if (u.active === false) continue;
+            const unitType = (u.getData?.('unitType') as UnitType | undefined) ?? u.unitType;
+            if (!COMBAT_UNIT_TYPES.includes(unitType)) continue;
+            u.setData('formation', type);
+            squadSystem?.applyFormation?.(obj, type);
+        }
     }
 
     // ─── Attack Commands ───────────────────────────────────────────────────
