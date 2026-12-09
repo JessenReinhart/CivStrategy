@@ -830,4 +830,135 @@ describe('InputManager player command selection', () => {
         expect(deadCastle.setData).not.toHaveBeenCalled();
         expect(inactiveCastle.setData).not.toHaveBeenCalled();
     });
+
+    it('allows single-click and box-selection of Battering Rams (UnitType.RAM) while excluding animals', () => {
+        const emit = vi.fn();
+        const ram = {
+            unitType: UnitType.RAM,
+            visual: { x: 120, y: 140 },
+            setSelected: vi.fn(),
+            getData: vi.fn((key: string) => (key === 'owner' ? 0 : undefined)),
+        };
+        const animal = {
+            unitType: UnitType.ANIMAL,
+            visual: { x: 130, y: 150 },
+            setSelected: vi.fn(),
+            getData: vi.fn((key: string) => (key === 'owner' ? 0 : undefined)),
+        };
+        const ramVisual = { getData: vi.fn((key: string) => (key === 'unit' ? ram : undefined)) };
+        const hitTestPointer = vi.fn().mockReturnValueOnce([ramVisual]);
+        const scene = {
+            input: { hitTestPointer },
+            game: { events: { emit } },
+            proceduralSound: { playUIClick: vi.fn() },
+            units: { getChildren: vi.fn(() => [ram, animal]) },
+        };
+        const manager = Object.create(InputManager.prototype) as InputManager;
+        (manager as unknown as { context: unknown }).context = {
+            scene,
+            entities: { getUnits: () => scene.units },
+            systems: { getProceduralSound: () => scene.proceduralSound },
+        };
+        manager.selectedUnits = [];
+        manager.selectedBuilding = null;
+        (manager as unknown as { attackMoveArmed: boolean }).attackMoveArmed = false;
+
+        (manager as unknown as { handleSingleSelection(p: unknown): void }).handleSingleSelection({ x: 120, y: 140 });
+        expect(manager.selectedUnits).toEqual([ram]);
+        expect(ram.setSelected).toHaveBeenCalledWith(true);
+
+        (manager as unknown as { selectUnitsInIsoRect(r: unknown): void }).selectUnitsInIsoRect({
+            contains: () => true,
+        });
+        expect(manager.selectedUnits).toEqual([ram]);
+        expect(animal.setSelected).not.toHaveBeenCalled();
+    });
+
+    it('deselects the previous building when clicking directly onto a different building', () => {
+        const emit = vi.fn();
+        const makeBuilding = (type: string) => {
+            const ring = { visible: false };
+            const b = {
+                setSelected: vi.fn(),
+                visual: { getData: (key: string) => (key === 'ring' ? ring : undefined) },
+                getData: (key: string) => (key === 'def' ? { type } : undefined),
+            };
+            const hit = { getData: (key: string) => (key === 'building' ? b : undefined) };
+            return { b, ring, hit };
+        };
+        const first = makeBuilding('Barracks');
+        const second = makeBuilding('Town Center');
+
+        const hitTestPointer = vi.fn()
+            .mockReturnValueOnce([first.hit])
+            .mockReturnValueOnce([second.hit]);
+        const scene = {
+            input: { hitTestPointer },
+            game: { events: { emit } },
+        };
+        const manager = Object.create(InputManager.prototype) as InputManager;
+        (manager as unknown as { context: unknown }).context = {
+            scene,
+            entities: { getUnits: () => ({ getChildren: () => [] }) },
+            systems: { getProceduralSound: () => ({ playUIClick: vi.fn() }) },
+        };
+        manager.selectedUnits = [];
+        manager.selectedBuilding = null;
+        (manager as unknown as { attackMoveArmed: boolean }).attackMoveArmed = false;
+
+        const handleSingle = (manager as unknown as { handleSingleSelection(p: unknown): void }).handleSingleSelection.bind(manager);
+        handleSingle({ x: 100, y: 100 });
+        expect(manager.selectedBuilding).toBe(first.b);
+        expect(first.ring.visible).toBe(true);
+
+        handleSingle({ x: 200, y: 200 });
+        expect(first.b.setSelected).toHaveBeenCalledWith(false);
+        expect(first.ring.visible).toBe(false);
+        expect(manager.selectedBuilding).toBe(second.b);
+        expect(second.ring.visible).toBe(true);
+    });
+
+    it('ignores Ctrl+2 and Shift+2 in VillagerWorkforceInput so control-group binding does not jump to an idle villager', () => {
+        const hudWindow = new EventTarget();
+        (globalThis as unknown as { window?: unknown }).window = hudWindow;
+        const keyboardHandlers = new Map<string, (event?: unknown) => void>();
+        const centerOn = vi.fn();
+        const idleVillager = {
+            id: 'v-1',
+            owner: 0,
+            x: 240,
+            y: 360,
+            visual: { active: true, visible: true, x: 240, y: 360, getData: vi.fn(), setData: vi.fn(), addAt: vi.fn() },
+        };
+        const scene = {
+            input: {
+                on: vi.fn(),
+                off: vi.fn(),
+                keyboard: {
+                    on: vi.fn((e: string, h: (event?: unknown) => void) => keyboardHandlers.set(e, h)),
+                    off: vi.fn(),
+                },
+            },
+            game: { events: { emit: vi.fn(), on: vi.fn(), off: vi.fn() } },
+            events: { on: vi.fn(), off: vi.fn(), once: vi.fn() },
+            cameras: { main: { centerOn } },
+            villagerSystem: { getIdleVillagers: vi.fn(() => [idleVillager]), getVillagersByOwner: vi.fn(() => [idleVillager]) },
+            inputManager: { clearSelection: vi.fn(), deselectBuilding: vi.fn(), hasControlGroup: vi.fn(() => false) },
+            proceduralSound: { playUIClick: vi.fn() },
+            add: { ellipse: vi.fn(() => ({ setStrokeStyle: vi.fn().mockReturnThis(), destroy: vi.fn() })) },
+        };
+
+        installVillagerWorkforceInput(scene as never);
+        const handler = keyboardHandlers.get('keydown-TWO');
+        expect(handler).toBeTypeOf('function');
+
+        handler?.({ ctrlKey: true });
+        handler?.({ metaKey: true });
+        handler?.({ shiftKey: true });
+        expect(centerOn).not.toHaveBeenCalled();
+
+        handler?.({});
+        expect(centerOn).toHaveBeenCalledOnce();
+        expect(centerOn).toHaveBeenCalledWith(240, 360);
+    });
 });
