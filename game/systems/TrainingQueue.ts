@@ -56,6 +56,25 @@ export function cancelLastTrain(queue: TrainJob[]): TrainJob | undefined {
 }
 
 /**
+ * Drains all unspawned jobs from a Barracks queue and returns their full
+ * escrowed food and gold cost. Mutating the queue in-place guarantees
+ * idempotency if teardown runs more than once.
+ */
+export function drainTrainQueueRefund(queue: TrainJob[]): { food: number; gold: number } {
+  let food = 0;
+  let gold = 0;
+  while (queue.length > 0) {
+    const job = queue.pop()!;
+    const cost = UNIT_TRAIN_COST[job.type];
+    if (cost) {
+      food += cost.food;
+      gold += cost.gold;
+    }
+  }
+  return { food, gold };
+}
+
+/**
  * Advances only the head job (FIFO). A finished job stays at 0 until
  * `trySpawn` accepts it, so lost housing stalls production instead of
  * overflowing the population cap. Returns how many units were produced.

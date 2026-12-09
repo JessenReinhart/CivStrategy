@@ -47,7 +47,17 @@ function makeHarness(options: {
         enemyAI: { sendTauntOnBuildingDestroyed: vi.fn() },
         proceduralSound: { playDemolition: vi.fn() },
         pathfinder: { markGrid: vi.fn() },
-        buildingManager: { emitExplosionParticles: vi.fn(), releaseAssignedWorker: vi.fn() },
+        inputManager: {
+            selectedBuilding: null as unknown,
+            deselectBuilding: vi.fn(),
+        },
+        economySystem: { updateStats: vi.fn() },
+        buildingManager: {
+            emitExplosionParticles: vi.fn(),
+            releaseAssignedWorker: vi.fn(),
+            refundQueuedTraining: vi.fn(),
+            markTerritoryDirty: vi.fn(),
+        },
     } as unknown as MainScene;
     const factory = new EntityFactory(scene);
     const destroyByDamage = () => (factory as unknown as {
@@ -94,5 +104,26 @@ describe('EntityFactory building benefit teardown', () => {
 
         expect(scene.buildingManager.releaseAssignedWorker).toHaveBeenCalledTimes(1);
         expect(scene.buildingManager.releaseAssignedWorker).toHaveBeenCalledWith(entity);
+    });
+
+    it('deselects a selected building before destroy, refunds queued training, marks territory dirty, and refreshes HUD', () => {
+        const { entity, scene, destroyByDamage } = makeHarness({ constructionComplete: true });
+        const order: string[] = [];
+        scene.inputManager.selectedBuilding = entity as never;
+        (scene.inputManager.deselectBuilding as ReturnType<typeof vi.fn>).mockImplementation(() => {
+            order.push('deselect');
+            scene.inputManager.selectedBuilding = null;
+        });
+        entity.destroy.mockImplementation(() => {
+            order.push('destroy');
+        });
+
+        destroyByDamage();
+
+        expect(scene.inputManager.deselectBuilding).toHaveBeenCalledTimes(1);
+        expect(order).toEqual(['deselect', 'destroy']);
+        expect(scene.buildingManager.refundQueuedTraining).toHaveBeenCalledWith(entity);
+        expect(scene.buildingManager.markTerritoryDirty).toHaveBeenCalledTimes(1);
+        expect(scene.economySystem.updateStats).toHaveBeenCalledTimes(1);
     });
 });

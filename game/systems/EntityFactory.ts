@@ -583,12 +583,25 @@ export class EntityFactory {
                 const iso = toIso((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
                 this.context.systems.getBuildingManager().emitExplosionParticles(iso.x, iso.y, def.width);
 
-                // Release any assigned worker so combat destruction does not
-                // strand it on a dead job site (mirrors demolition).
-                this.context.systems.getBuildingManager().releaseAssignedWorker(entity);
+                // Deselect before destroying so HUD inspector & selection beam
+                // never point at a dead building (mirrors demolition).
+                const inputManager = this.context.systems.getInputManager?.();
+                if (inputManager?.selectedBuilding === entity) {
+                    inputManager.deselectBuilding();
+                }
+
+                // Release any assigned worker and refund escrowed training jobs
+                // so combat destruction does not strand workers or eat resources.
+                const buildingManager = this.context.systems.getBuildingManager();
+                buildingManager.releaseAssignedWorker(entity);
+                buildingManager.refundQueuedTraining?.(entity);
+                buildingManager.markTerritoryDirty?.();
             }
             if (visual) visual.destroy();
             entity.destroy();
+            if (!isUnit) {
+                this.context.systems.getEconomySystem?.()?.updateStats?.();
+            }
         }
     }
 
