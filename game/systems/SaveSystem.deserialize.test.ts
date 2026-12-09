@@ -1130,4 +1130,94 @@ describe('SaveSystem load continuity', () => {
       expect(tc.getData('assignedWorker')).toBeUndefined();
     });
   });
+
+  describe('in-session reload world sync', () => {
+    it('cancels active build and demolish modes before replacing world entities', () => {
+      const cancelBuildMode = vi.fn();
+      const toggleDemolishMode = vi.fn();
+      const destroyVillager = vi.fn();
+      const scene = createScene({
+        buildingManager: {
+          isDemolishMode: true,
+          cancelBuildMode,
+          toggleDemolishMode,
+          markTerritoryDirty: vi.fn(),
+        },
+        villagerSystem: {
+          getAllVillagers: () => [{ id: 'old-v' }],
+          destroyVillager,
+          spawnVillager: vi.fn(),
+        },
+      });
+
+      deserializeGame(scene, createSave());
+
+      expect(cancelBuildMode).toHaveBeenCalledTimes(1);
+      expect(toggleDemolishMode).toHaveBeenCalledWith(false);
+      expect(cancelBuildMode.mock.invocationCallOrder[0]).toBeLessThan(destroyVillager.mock.invocationCallOrder[0]);
+      expect(toggleDemolishMode.mock.invocationCallOrder[0]).toBeLessThan(destroyVillager.mock.invocationCallOrder[0]);
+    });
+
+    it('does not toggle demolish mode when it is already inactive on reload', () => {
+      const toggleDemolishMode = vi.fn();
+      const scene = createScene({
+        buildingManager: {
+          isDemolishMode: false,
+          cancelBuildMode: vi.fn(),
+          toggleDemolishMode,
+          markTerritoryDirty: vi.fn(),
+        },
+      });
+
+      deserializeGame(scene, createSave());
+
+      expect(toggleDemolishMode).not.toHaveBeenCalled();
+    });
+
+    it('marks territory dirty after respawning buildings and syncs seasonal tint and wind', () => {
+      const spawnBuilding = vi.fn(() => ({
+        x: 200,
+        y: 200,
+        setData: vi.fn(),
+        getData: vi.fn(),
+      }));
+      const markTerritoryDirty = vi.fn();
+      const applySeasonalTint = vi.fn();
+      const setSeasonalWind = vi.fn();
+      const updateTerrainCosts = vi.fn();
+
+      const scene = createScene({
+        entityFactory: { spawnBuilding, spawnUnit: vi.fn() },
+        buildingManager: {
+          isDemolishMode: false,
+          cancelBuildMode: vi.fn(),
+          toggleDemolishMode: vi.fn(),
+          markTerritoryDirty,
+        },
+        pathfinder: { markGrid: vi.fn(), updateTerrainCosts },
+        atmosphericSystem: { applySeasonalTint },
+        proceduralSound: { setSeasonalWind },
+      });
+
+      const save = createSave();
+      save.currentSeason = 'Winter' as SaveGame['currentSeason'];
+      save.buildings = [{
+        type: BuildingType.TOWN_CENTER,
+        owner: 0,
+        x: 200,
+        y: 200,
+        hp: 1000,
+        maxHp: 1000,
+        workers: 0,
+      }];
+
+      deserializeGame(scene, save);
+
+      expect(markTerritoryDirty).toHaveBeenCalledTimes(1);
+      expect(spawnBuilding.mock.invocationCallOrder[0]).toBeLessThan(markTerritoryDirty.mock.invocationCallOrder[0]);
+      expect(updateTerrainCosts).toHaveBeenCalledWith(scene.terrainSystem, 'Winter');
+      expect(applySeasonalTint).toHaveBeenCalledWith('Winter');
+      expect(setSeasonalWind).toHaveBeenCalledWith('Winter');
+    });
+  });
 });
