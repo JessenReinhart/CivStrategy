@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { BuildingType } from '../../types';
 import { toCartesian, toIso } from '../utils/iso';
 import {
     formatBuildingPlacementFeedback,
+    resolveBuildingRoadOrientation,
     resolveCursorAlignedPlacement,
+    snapBuildingToAdjacentNeighbor,
     snapWallToAdjacentSegment,
 } from './buildingPlacementSnap';
 const GRID = 16;
@@ -85,5 +88,70 @@ describe('snapWallToAdjacentSegment', () => {
         expect(result.snapped).toBe(false);
         expect(result.x).toBe(250);
         expect(result.y).toBe(250);
+    });
+});
+
+describe('snapBuildingToAdjacentNeighbor (Living City Phase 3 #450)', () => {
+    it('snaps urban row buildings flush edge-to-edge without artificial gaps', () => {
+        const existing = [
+            { x: 112, y: 112, width: 32, height: 32, type: BuildingType.HOUSE },
+        ];
+        // Hover slightly offset from exact flush east edge (144, 112)
+        const result = snapBuildingToAdjacentNeighbor(156, 118, 32, 32, BuildingType.HOUSE, existing, GRID, 22);
+        expect(result.snapped).toBe(true);
+        expect(result.centerX).toBe(144);
+        expect(result.centerY).toBe(112);
+        expect(finalManagerCenter(result.inputWorldX, result.inputWorldY, 32, 32)).toEqual({ x: 144, y: 112 });
+    });
+
+    it('snaps farms flush with neighboring farms but ignores incompatible building types', () => {
+        const houseOnly = [
+            { x: 112, y: 112, width: 32, height: 32, type: BuildingType.HOUSE },
+        ];
+        const nearHouse = snapBuildingToAdjacentNeighbor(162, 112, 64, 64, BuildingType.FARM, houseOnly, GRID, 22);
+        expect(nearHouse.snapped).toBe(false);
+
+        const farmNeighbor = [
+            { x: 128, y: 128, width: 64, height: 64, type: BuildingType.FARM },
+        ];
+        const nearFarm = snapBuildingToAdjacentNeighbor(202, 134, 64, 64, BuildingType.FARM, farmNeighbor, GRID, 22);
+        expect(nearFarm.snapped).toBe(true);
+        expect(nearFarm.centerX).toBe(192);
+        expect(nearFarm.centerY).toBe(128);
+    });
+
+    it('rejects flush snap candidates that would overlap another existing structure', () => {
+        const existing = [
+            { x: 112, y: 112, width: 32, height: 32, type: BuildingType.HOUSE },
+            { x: 144, y: 112, width: 32, height: 32, type: BuildingType.HOUSE },
+        ];
+        // Hovering near (144, 112) cannot snap onto the occupied east slot of the first house
+        const result = snapBuildingToAdjacentNeighbor(142, 114, 32, 32, BuildingType.HOUSE, existing, GRID, 22);
+        if (result.snapped) {
+            expect(result.centerX === 144 && result.centerY === 112).toBe(false);
+        }
+    });
+});
+
+describe('resolveBuildingRoadOrientation (Living City Phase 3 #450)', () => {
+    it('defaults deterministically to south with flipX false when no road is nearby', () => {
+        const orientation = resolveBuildingRoadOrientation(200, 200, 32, 32, () => 0);
+        expect(orientation.entranceSide).toBe('south');
+        expect(orientation.flipX).toBe(false);
+        expect(orientation.adjacentRoadTier).toBe(0);
+        expect(orientation.entrancePoint).toEqual({ x: 200, y: 228 });
+    });
+
+    it('orients toward the highest-tier adjacent emergent road and flips facade for east/north streets', () => {
+        // Worn trail (tier 1) on south, Paved road (tier 3) on east -> chooses east + flipX: true
+        const orientation = resolveBuildingRoadOrientation(200, 200, 32, 32, (wx, wy) => {
+            if (wx > 220 && Math.abs(wy - 200) < 10) return 3;
+            if (wy > 220 && Math.abs(wx - 200) < 10) return 1;
+            return 0;
+        });
+        expect(orientation.entranceSide).toBe('east');
+        expect(orientation.flipX).toBe(true);
+        expect(orientation.adjacentRoadTier).toBe(3);
+        expect(orientation.entrancePoint).toEqual({ x: 228, y: 200 });
     });
 });
