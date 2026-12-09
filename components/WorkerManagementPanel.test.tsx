@@ -1,0 +1,78 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({ default: {} }));
+
+import { Occupation, type WorkforceStats } from '../types';
+import { SocietySummarySection } from './WorkerManagementPanel';
+
+const baseWorkforce: WorkforceStats = {
+  households: 6,
+  workingAgePopulation: 16,
+  dependents: 8,
+  militaryPersonnel: 4,
+  availableWorkforce: 12,
+  employedWorkforce: 10,
+  unemployedWorkforce: 2,
+  laborShortfall: 0,
+  migrationPressure: 0.52,
+  occupationDistribution: {
+    [Occupation.FARMER]: 4,
+    [Occupation.LABORER]: 3,
+    [Occupation.ARTISAN]: 2,
+    [Occupation.MERCHANT]: 1,
+    [Occupation.SPECIALIST]: 0,
+  },
+  recentMilitaryCasualties: 0,
+  warExhaustion: 0,
+  commerceEfficiency: 1,
+};
+
+describe('WorkerManagementPanel society summary', () => {
+  it.each([
+    [0.6, 'Booming'],
+    [0.25, 'Growing'],
+    [0, 'Stable'],
+    [-0.25, 'Stagnant'],
+    [-0.6, 'Strained'],
+  ])('renders migration trend %f as %s', (migrationPressure, expectedLabel) => {
+    const markup = renderToStaticMarkup(
+      <SocietySummarySection workforce={{ ...baseWorkforce, migrationPressure }} />,
+    );
+    expect(markup).toContain(expectedLabel);
+  });
+
+  it('renders households, mobilized manpower, migration trend, and active occupations', () => {
+    const markup = renderToStaticMarkup(<SocietySummarySection workforce={baseWorkforce} />);
+
+    expect(markup).toContain('6 hearths');
+    expect(markup).toContain('4 mobilized');
+    expect(markup).toContain('Booming');
+    expect(markup).toContain('Farmers 4');
+    expect(markup).toContain('Laborers 3');
+    expect(markup).toContain('Artisans 2');
+    expect(markup).toContain('Merchants 1');
+    expect(markup).not.toContain('Specialists');
+    expect(markup).not.toContain('War strain');
+  });
+
+  it('surfaces war strain, recent losses, and commerce impact when casualties hit', () => {
+    const markup = renderToStaticMarkup(
+      <SocietySummarySection
+        workforce={{
+          ...baseWorkforce,
+          migrationPressure: -0.5,
+          recentMilitaryCasualties: 5,
+          warExhaustion: 0.42,
+          commerceEfficiency: 0.89,
+        }}
+      />,
+    );
+
+    expect(markup).toContain('Strained');
+    expect(markup).toContain('War strain (42%)');
+    expect(markup).toContain('5 recent losses');
+    expect(markup).toContain('Commerce 89%');
+  });
+});
