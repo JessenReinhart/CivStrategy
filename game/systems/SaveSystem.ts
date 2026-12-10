@@ -193,6 +193,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     resourceNodes: serializeResourceNodes(scene),
     ...(controlGroups.length > 0 ? { controlGroups } : {}),
     ...(camera ? { camera } : {}),
+    ...(() => { const names = ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.getCustomNames?.(); return names && Object.keys(names).length > 0 ? { districtCustomNames: names } : {}; })(),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -481,6 +482,7 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   scene.entityFactory?.refreshHouseVariantsForOwner?.(1, save.aiState?.aiCurrentAge ?? save.currentAge);
   scene.terrainSystem?.updateEmergentRoads?.(save.gameTime ?? 0);
   scene.entityFactory?.refreshRoadFacingBuildings?.();
+  ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.restoreCustomNames?.(save.districtCustomNames);
   // 7. Respawn units (after buildings and AI state)
   const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
 

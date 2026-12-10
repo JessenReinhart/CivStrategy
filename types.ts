@@ -58,7 +58,7 @@ export enum FormationType {
   BOX = 'Box',
   LINE = 'Line',
   CIRCLE = 'Circle',
-  SKIRMISH = 'SkIRMISH',
+  SKIRMISH = 'Skirmish',
   WEDGE = 'Wedge'
 }
 
