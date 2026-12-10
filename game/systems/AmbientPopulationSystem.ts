@@ -6,6 +6,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso, toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
+import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
 
 const MAX_CITIZENS = 220;
 const MIN_CITIZENS = 8;
@@ -77,11 +78,12 @@ interface AnchorConfig {
   profile: ActivityProfile;
 }
 
+// Subtle warm sunlit variations so painted Roman sprites retain full detail under multiplicative tinting.
 const ROLE_TINTS: Record<AmbientRole, number[]> = {
-  [AmbientRole.CIVILIAN]: [0xd8c7a2, 0xb88a62, 0x8c7055, 0xc2b7a3, 0x9c8064, 0xe0d2b8],
-  [AmbientRole.WORKER]: [0x9a8a72, 0x7a6a55, 0x6b5d4a, 0x8a7a62],
-  [AmbientRole.MERCHANT]: [0xa05a4a, 0x4a6a8a, 0x7a4a5a, 0x5a7a6a],
-  [AmbientRole.FARMER]: [0x8a9a5a, 0x7a8a4a, 0x6a7a4a, 0x9aaa6a],
+  [AmbientRole.CIVILIAN]: [0xffffff, 0xfbf3e6, 0xf3e8d8, 0xece6dc, 0xf7eee2, 0xf0e4d2],
+  [AmbientRole.WORKER]: [0xffffff, 0xf7efe4, 0xeee4d6, 0xf3eadc],
+  [AmbientRole.MERCHANT]: [0xffffff, 0xfaf0ea, 0xf2eaf2, 0xf6eee4],
+  [AmbientRole.FARMER]: [0xffffff, 0xf4f6e8, 0xedf2e2, 0xf8f3e4],
 };
 
 function distanceBetween(x1: number, y1: number, x2: number, y2: number): number {
@@ -112,6 +114,7 @@ export class AmbientPopulationSystem {
   private readonly threats: ThreatPoint[] = [];
   private threatCount = 0;
   private frameCounter = 0;
+  private destroyed = false;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
@@ -250,18 +253,11 @@ export class AmbientPopulationSystem {
     if (this.scene.textures.exists(SOURCE_TEXTURE_KEY)) {
       const sourceTexture = this.scene.textures.get(SOURCE_TEXTURE_KEY);
       const source = sourceTexture.getSourceImage() as CanvasImageSource & { width: number; height: number };
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(source.width * WORLD_CHARACTER_SCALE));
-      canvas.height = Math.max(1, Math.round(source.height * WORLD_CHARACTER_SCALE));
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.imageSmoothingEnabled = true;
-        ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
-        const scaledTexture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
-        if (scaledTexture) {
-          this.addCivilianFrames(scaledTexture, WORLD_CHARACTER_SCALE);
-          return;
+      if (source && this.buildScaledAtlasTexture(source)) {
+        if (source.width < CIVILIAN_ATLAS_META.width) {
+          this.loadPaintedAtlasAsync();
         }
+        return;
       }
     }
 
@@ -295,6 +291,51 @@ export class AmbientPopulationSystem {
       texture.add(`${role}.mid`, 0, 7, 0, 3, 3);
       texture.add(`${role}.far`, 0, 7, 4, 2, 2);
     }
+    this.loadPaintedAtlasAsync();
+  }
+
+  private buildScaledAtlasTexture(source: CanvasImageSource & { width: number; height: number }): boolean {
+    if (typeof document === 'undefined' || source.width <= 0 || source.height <= 0) {
+      return false;
+    }
+    // Normalize high-res painted atlases (4x supersampled 224x640) back to the canonical
+    // legacy world-space footprint so bob sizes stay consistent with WORLD_CHARACTER_SCALE.
+    const resolutionRatio = Math.max(1, source.width / CIVILIAN_ATLAS_META.legacyWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round((source.width / resolutionRatio) * WORLD_CHARACTER_SCALE));
+    canvas.height = Math.max(1, Math.round((source.height / resolutionRatio) * WORLD_CHARACTER_SCALE));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
+    if (this.scene.textures.exists(TEXTURE_KEY)) {
+      this.scene.textures.remove(TEXTURE_KEY);
+    }
+    const scaledTexture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
+    if (!scaledTexture) return false;
+    this.addCivilianFrames(scaledTexture, WORLD_CHARACTER_SCALE);
+    return true;
+  }
+
+  private loadPaintedAtlasAsync(): void {
+    if (typeof Image === 'undefined' || typeof CIVILIAN_ATLAS_DATA_URI !== 'string' || !CIVILIAN_ATLAS_DATA_URI) {
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      if (this.destroyed || !this.scene.textures) return;
+      if (!this.buildScaledAtlasTexture(img)) return;
+      this.blitter?.setTexture(TEXTURE_KEY);
+      for (let i = 0; i < this.citizens.length; i++) {
+        const citizen = this.citizens[i];
+        const frame = this.blitter?.texture?.get(citizen.frameKey);
+        if (frame) {
+          citizen.bob.setFrame(frame);
+        }
+      }
+    };
+    img.src = CIVILIAN_ATLAS_DATA_URI;
   }
 
   /** Register scaled LOD frames for every role in the derived citizen atlas. */
@@ -830,6 +871,7 @@ export class AmbientPopulationSystem {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     this.citizens.length = 0;
     this.anchors = [];
