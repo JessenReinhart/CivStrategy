@@ -1,0 +1,26 @@
+name: apply-gold-miner-relay
+
+on:
+  push:
+    branches: [fix/gold-miner-relay]
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/gold-miner-relay
+      - name: Apply relay patch
+        run: python3 scripts/apply-gold-miner-relay.py
+      - name: Commit and remove one-shot files
+        run: |
+          git config user.name "civstrategy-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git rm -q .github/workflows/apply-gold-miner-relay.yml scripts/apply-gold-miner-relay.py
+          git add game/systems/VillagerSystem.ts game/systems/VillagerSystem.test.ts
+          git commit -q -m "fix(economy): relay gold miners to the next live mine (#494)"
+          git push origin HEAD:fix/gold-miner-relay
