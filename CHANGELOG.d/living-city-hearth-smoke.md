@@ -1,0 +1,1 @@
+- Added pooled, wind-drifting Living City hearth & workshop chimney smoke plumes in `AtmosphericSystem` for healthy in-view Houses, Town Centers, Lumber Camps, Hunter's Lodges, Barracks, Castles, Markets, and Bonfires, with seasonal cadence scaling, zoom LOD culling, and strict 48-sprite pooling.
