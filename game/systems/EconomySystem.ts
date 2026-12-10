@@ -210,6 +210,14 @@ export class EconomySystem {
         return this.recentMilitaryCasualties;
     }
 
+    public setRecentMilitaryCasualties(count: number): void {
+        if (!Number.isFinite(count) || count <= 0) {
+            this.recentMilitaryCasualties = 0;
+            return;
+        }
+        this.recentMilitaryCasualties = Math.round(count * 100) / 100;
+    }
+
     private spawnArrivingVillager(spawnSource: Phaser.GameObjects.Rectangle, message: string): void {
         const offsetX = Phaser.Math.Between(-30, 30);
         const offsetY = Phaser.Math.Between(-30, 30);
@@ -490,6 +498,7 @@ export class EconomySystem {
                             nearbyAnimals.push(animal);
                         }
                     }
+
                     if (animalsNearby > 0) {
                         // Use species-specific food value from nearest animal
                         const nearest = nearbyAnimals[0];

@@ -232,4 +232,38 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     roads.destroy();
     expect(ctx._blitters.every((b: { destroyed: boolean }) => b.destroyed)).toBe(true);
   });
+
+  it('round-trips earned road tiers via sparse serialization and clears stale roads on legacy saves', () => {
+    const terrain = {
+      getHeightAt: (wx: number) => (wx > 800 ? 0.1 : 0.6),
+      getWaterLevel: () => 0.3,
+      getSlopeAt: () => ({ slope: 0.05, isBuildable: true }),
+    };
+    const source = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN }), terrain, 1024, 1024);
+    source.recordTrafficAt(120, 120, 4.0, Age.TOWN);   // WORN_TRAIL
+    source.recordTrafficAt(240, 240, 12.0, Age.TOWN);  // DIRT_ROAD
+    source.recordTrafficAt(360, 360, 28.0, Age.TOWN);  // PAVED_ROAD
+
+    const snapshot = source.serializeState();
+    expect(snapshot.cells).toHaveLength(3);
+
+    const restored = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN, withBlitter: true }), terrain, 1024, 1024);
+    // Inject a malformed water cell and out-of-bounds cell to verify defensive sanitization.
+    const dirtySnapshot = {
+      ...snapshot,
+      cells: [...snapshot.cells, [-1, 30] as [number, number], [999999, 30] as [number, number]],
+    };
+    expect(restored.restoreState(dirtySnapshot, Age.TOWN)).toBe(true);
+    expect(restored.getRoadTierAt(120, 120)).toBe(RoadTier.WORN_TRAIL);
+    expect(restored.getRoadTierAt(240, 240)).toBe(RoadTier.DIRT_ROAD);
+    expect(restored.getRoadTierAt(360, 360)).toBe(RoadTier.PAVED_ROAD);
+    expect(restored.getRoadSpeedMultiplierAt(360, 360)).toBe(ROAD_SPEED_MULTIPLIERS[RoadTier.PAVED_ROAD]);
+
+    // Legacy save with undefined road payload clears stale roads and returns false so desire-path seeding can run.
+    expect(restored.restoreState(undefined, Age.TOWN)).toBe(false);
+    expect(restored.getStats().totalActiveCells).toBe(0);
+
+    source.destroy();
+    restored.destroy();
+  });
 });

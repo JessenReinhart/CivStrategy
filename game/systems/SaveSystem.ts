@@ -194,6 +194,9 @@ export function serializeGame(scene: MainScene): SaveGame {
     ...(controlGroups.length > 0 ? { controlGroups } : {}),
     ...(camera ? { camera } : {}),
     ...(() => { const names = ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.getCustomNames?.(); return names && Object.keys(names).length > 0 ? { districtCustomNames: names } : {}; })(),
+    ...(() => { const roads = scene.terrainSystem?.emergentRoads?.serializeState?.(); return roads && roads.cells.length > 0 ? { emergentRoads: roads } : {}; })(),
+    ...(() => { const logistics = ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.serializeState?.(scene.gameTime); return logistics && (logistics.totalDeliveries > 0 || logistics.totalRaids > 0 || logistics.disruptedRoutes.length > 0) ? { logisticsState: logistics } : {}; })(),
+    ...(() => { const casualties = scene.economySystem?.getRecentMilitaryCasualties?.() ?? 0; return Number.isFinite(casualties) && casualties > 0 ? { recentMilitaryCasualties: casualties } : {}; })(),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -480,8 +483,13 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // faction ages are restored so reloaded cities match their pre-save layout.
   scene.entityFactory?.refreshHouseVariantsForOwner?.(0, save.currentAge);
   scene.entityFactory?.refreshHouseVariantsForOwner?.(1, save.aiState?.aiCurrentAge ?? save.currentAge);
-  scene.terrainSystem?.updateEmergentRoads?.(save.gameTime ?? 0);
+  const restoredRoads = scene.terrainSystem?.emergentRoads?.restoreState?.(save.emergentRoads, save.currentAge) === true;
+  if (!restoredRoads) {
+    scene.terrainSystem?.updateEmergentRoads?.(save.gameTime ?? 0);
+  }
   scene.entityFactory?.refreshRoadFacingBuildings?.();
+  // Restore logistics disruptions before recomputing districts/realm so raided satellite routes appear immediately.
+  ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.restoreState?.(save.logisticsState, save.gameTime ?? 0);
   ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.restoreCustomNames?.(save.districtCustomNames);
   // 7. Respawn units (after buildings and AI state)
   const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
@@ -500,7 +508,8 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   reconnectVillagerJobs(scene, restoredVillagers);
   scene.economySystem?.assignJobs?.();
 
-  // 9. Recompute economy stats
+  // 9. Restore demographic casualty memory and recompute economy stats
+  scene.economySystem?.setRecentMilitaryCasualties?.(save.recentMilitaryCasualties ?? 0);
   scene.economySystem?.updateStats();
 
   // 10. Restore saved camera viewport, falling back to map center for legacy saves.
@@ -1050,6 +1059,7 @@ export function isCurrentSaveShape(value: unknown): value is SaveGame {
     && isOptionalFiniteNumber(value.bloomIntensity)
     && isOptionalString(value.currentFormation)
     && isOptionalString(value.currentStance)
+    && isOptionalFiniteNumber(value.recentMilitaryCasualties)
     && Array.isArray(value.units)
     && value.units.every(isSerializedUnitShape)
     && Array.isArray(value.buildings)

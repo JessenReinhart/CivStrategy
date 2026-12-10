@@ -1304,4 +1304,103 @@ describe('SaveSystem load continuity', () => {
       expect(loadScene.unitSystem.currentStance).toBe(UnitStance.HOLD);
     });
   });
+
+  describe('Living City save/reload continuity (Acceptance Scenario 10)', () => {
+    it('round-trips emergent roads, logistics disruptions, demographic casualties, and district names in deterministic order', () => {
+      const roadPayload = { cellSize: 48, cols: 22, rows: 22, cells: [[12, 26.5] as [number, number]] };
+      const logisticsPayload = {
+        totalDeliveries: 7,
+        totalRaids: 2,
+        disruptedRoutes: [{ routeId: 'regional:0:food:1800,400->400,400', remainingMs: 14_000 }],
+      };
+      const districtNames = { district_0_civic_2_2: 'Imperial Forum' };
+
+      const saveScene = createScene({
+        gameTime: 45_000,
+        terrainSystem: {
+          emergentRoads: { serializeState: () => roadPayload },
+        },
+        logisticsCartSystem: {
+          serializeState: vi.fn(() => logisticsPayload),
+        },
+        emergentDistrictSystem: {
+          getCustomNames: () => districtNames,
+        },
+        economySystem: {
+          assignJobs: vi.fn(),
+          updateStats: vi.fn(),
+          getRecentMilitaryCasualties: () => 4.5,
+        },
+      });
+
+      const save = serializeGame(saveScene);
+      expect(save.emergentRoads).toEqual(roadPayload);
+      expect(save.logisticsState).toEqual(logisticsPayload);
+      expect(save.recentMilitaryCasualties).toBe(4.5);
+      expect(save.districtCustomNames).toEqual(districtNames);
+
+      const callOrder: string[] = [];
+      const updateEmergentRoads = vi.fn(() => { callOrder.push('updateEmergentRoads'); });
+      const restoreRoads = vi.fn(() => { callOrder.push('restoreRoads'); return true; });
+      const restoreLogistics = vi.fn(() => { callOrder.push('restoreLogistics'); });
+      const restoreDistricts = vi.fn(() => { callOrder.push('restoreDistricts'); });
+      const setCasualties = vi.fn(() => { callOrder.push('setCasualties'); });
+      const updateStats = vi.fn(() => { callOrder.push('updateStats'); });
+
+      const loadScene = createScene({
+        terrainSystem: {
+          emergentRoads: { restoreState: restoreRoads },
+          updateEmergentRoads,
+        },
+        logisticsCartSystem: { restoreState: restoreLogistics },
+        emergentDistrictSystem: { restoreCustomNames: restoreDistricts },
+        economySystem: {
+          assignJobs: vi.fn(),
+          setRecentMilitaryCasualties: setCasualties,
+          updateStats,
+        },
+      });
+
+      deserializeGame(loadScene, save);
+
+      expect(restoreRoads).toHaveBeenCalledWith(roadPayload, save.currentAge);
+      expect(updateEmergentRoads).not.toHaveBeenCalled();
+      expect(restoreLogistics).toHaveBeenCalledWith(logisticsPayload, 45_000);
+      expect(restoreDistricts).toHaveBeenCalledWith(districtNames);
+      expect(setCasualties).toHaveBeenCalledWith(4.5);
+      expect(callOrder.indexOf('restoreLogistics')).toBeLessThan(callOrder.indexOf('restoreDistricts'));
+      expect(callOrder.indexOf('setCasualties')).toBeLessThan(callOrder.indexOf('updateStats'));
+    });
+
+    it('clears stale Living City state and falls back to desire-path seeding on legacy saves', () => {
+      const updateEmergentRoads = vi.fn();
+      const restoreRoads = vi.fn(() => false);
+      const restoreLogistics = vi.fn();
+      const restoreDistricts = vi.fn();
+      const setCasualties = vi.fn();
+
+      const loadScene = createScene({
+        terrainSystem: {
+          emergentRoads: { restoreState: restoreRoads },
+          updateEmergentRoads,
+        },
+        logisticsCartSystem: { restoreState: restoreLogistics },
+        emergentDistrictSystem: { restoreCustomNames: restoreDistricts },
+        economySystem: {
+          assignJobs: vi.fn(),
+          setRecentMilitaryCasualties: setCasualties,
+          updateStats: vi.fn(),
+        },
+      });
+
+      const legacySave = createSave([]);
+      deserializeGame(loadScene, legacySave);
+
+      expect(restoreRoads).toHaveBeenCalledWith(undefined, legacySave.currentAge);
+      expect(updateEmergentRoads).toHaveBeenCalledWith(legacySave.gameTime);
+      expect(restoreLogistics).toHaveBeenCalledWith(undefined, legacySave.gameTime);
+      expect(restoreDistricts).toHaveBeenCalledWith(undefined);
+      expect(setCasualties).toHaveBeenCalledWith(0);
+    });
+  });
 });

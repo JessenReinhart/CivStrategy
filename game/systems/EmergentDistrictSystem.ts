@@ -261,13 +261,16 @@ export class EmergentDistrictSystem {
 
   public restoreCustomNames(names: Record<string, string> | undefined): void {
     this.customNames.clear();
-    if (!names) return;
-    for (const [id, name] of Object.entries(names)) {
-      const trimmed = name.trim().slice(0, 32);
-      if (trimmed.length > 0) {
-        this.customNames.set(id, trimmed);
+    if (names && typeof names === 'object') {
+      for (const [id, name] of Object.entries(names)) {
+        if (typeof name !== 'string') continue;
+        const trimmed = name.trim().slice(0, 32);
+        if (trimmed.length > 0) {
+          this.customNames.set(id, trimmed);
+        }
       }
     }
+    // Always recompute so legacy saves clear prior-session districts/realm immediately.
     this.recompute();
   }
 

@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { BuildingType } from '../../types';
+import { BuildingType, type SerializedLogisticsState } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -736,6 +736,64 @@ export class LogisticsCartSystem {
       if (until > now) activeIds.add(routeId);
     }
     return activeIds;
+  }
+
+  public serializeState(nowMs?: number): SerializedLogisticsState {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    const disruptedRoutes: Array<{ routeId: string; remainingMs: number }> = [];
+    for (const [routeId, until] of this.disruptedUntil) {
+      if (until > now) {
+        disruptedRoutes.push({
+          routeId,
+          remainingMs: Math.min(ROUTE_DISRUPTION_MS, Math.round(until - now)),
+        });
+      }
+    }
+    return {
+      totalDeliveries: this.totalDeliveries,
+      totalRaids: this.totalRaids,
+      disruptedRoutes,
+    };
+  }
+
+  public restoreState(state: SerializedLogisticsState | undefined, nowMs?: number): void {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    this.disruptedUntil.clear();
+    this.lastRouteSyncMs = -ROUTE_SYNC_INTERVAL_MS;
+    this.lastRaidScanMs = now;
+
+    if (state) {
+      this.totalDeliveries = typeof state.totalDeliveries === 'number'
+        && Number.isFinite(state.totalDeliveries)
+        && state.totalDeliveries > 0
+        ? Math.floor(state.totalDeliveries)
+        : 0;
+      this.totalRaids = typeof state.totalRaids === 'number'
+        && Number.isFinite(state.totalRaids)
+        && state.totalRaids > 0
+        ? Math.floor(state.totalRaids)
+        : 0;
+
+      if (Array.isArray(state.disruptedRoutes)) {
+        for (const entry of state.disruptedRoutes) {
+          if (
+            entry
+            && typeof entry.routeId === 'string'
+            && entry.routeId.length > 0
+            && typeof entry.remainingMs === 'number'
+            && Number.isFinite(entry.remainingMs)
+            && entry.remainingMs > 0
+          ) {
+            this.disruptedUntil.set(entry.routeId, now + Math.min(ROUTE_DISRUPTION_MS, entry.remainingMs));
+          }
+        }
+      }
+    } else {
+      this.totalDeliveries = 0;
+      this.totalRaids = 0;
+    }
+
+    this.syncRoutes(now);
   }
 
   public destroy(): void {
