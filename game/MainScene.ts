@@ -17,14 +17,7 @@ import marketImg from '../assets/textures/market.png';
 import cathedralImg from '../assets/textures/cathedral.png';
 import castleImg from '../assets/textures/castle.png';
 import wallImg from '../assets/textures/wall.png';
-import terrainSandImg from '../assets/textures/terrain_sand.png';
-import terrainSwampImg from '../assets/textures/terrain_swamp.png';
-import terrainGrassImg from '../assets/textures/terrain_grass.png';
-import terrainJungleImg from '../assets/textures/terrain_jungle.png';
-import terrainForestImg from '../assets/textures/terrain_forest.png';
-import terrainTundraImg from '../assets/textures/terrain_tundra.png';
-import terrainScrubImg from '../assets/textures/terrain_scrub.png';
-import terrainStoneImg from '../assets/textures/terrain_stone.png';
+import { TERRAIN_BIOME_TEXTURES } from '../assets/textures/generated/terrain';
 import waterFoamImg from '../assets/textures/water-foam.jpg';
 import pikesmanImg from '../assets/textures/units/pikesman-faction.png';
 import cavalryImg from '../assets/textures/units/cavalry-faction.png';
@@ -820,9 +813,9 @@ export class MainScene extends Phaser.Scene {
     this.load.image('flare', flareImg);
     this.load.image('tree', treeImg);
     this.load.image('stump', stumpImg);
-    this.load.image('terrain_sand', terrainSandImg);
-    this.load.image('terrain_swamp', terrainSwampImg);
-    this.load.image('terrain_grass', terrainGrassImg);
+    this.load.image('terrain_sand', TERRAIN_BIOME_TEXTURES.terrain_sand);
+    this.load.image('terrain_swamp', TERRAIN_BIOME_TEXTURES.terrain_swamp);
+    this.load.image('terrain_grass', TERRAIN_BIOME_TEXTURES.terrain_grass);
     // Unit sprites (48x48, white base for faction tinting)
     this.load.image('unit_pikesman', pikesmanImg);
     this.load.image('unit_cavalry', cavalryImg);
@@ -840,11 +833,11 @@ export class MainScene extends Phaser.Scene {
     this.load.image('villager_east', villagerEastImg);
     this.load.image('villager_west', villagerWestImg);
     this.load.image('civilian-atlas', civilianAtlasImg);
-    this.load.image('terrain_jungle', terrainJungleImg);
-    this.load.image('terrain_forest', terrainForestImg);
-    this.load.image('terrain_tundra', terrainTundraImg);
-    this.load.image('terrain_scrub', terrainScrubImg);
-    this.load.image('terrain_stone', terrainStoneImg);
+    this.load.image('terrain_jungle', TERRAIN_BIOME_TEXTURES.terrain_jungle);
+    this.load.image('terrain_forest', TERRAIN_BIOME_TEXTURES.terrain_forest);
+    this.load.image('terrain_tundra', TERRAIN_BIOME_TEXTURES.terrain_tundra);
+    this.load.image('terrain_scrub', TERRAIN_BIOME_TEXTURES.terrain_scrub);
+    this.load.image('terrain_stone', TERRAIN_BIOME_TEXTURES.terrain_stone);
     this.load.image('house', houseImg);
     this.load.image('barracks', barracksImg);
     this.load.image('lodge', lodgeImg);
@@ -2102,7 +2095,6 @@ export class MainScene extends Phaser.Scene {
     if (!this.gameState) return;
     this.gameState.assertValid(this.snapshotGameState());
   }
-
 
 
 
