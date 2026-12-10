@@ -70,6 +70,9 @@ const ARCHETYPE_BASE_NAME: Record<DistrictArchetype, string> = {
 const ARCHETYPE_WEIGHT: Partial<Record<BuildingType, { archetype: DistrictArchetype; weight: number }>> = {
   [BuildingType.TOWN_CENTER]: { archetype: 'civic', weight: 4.0 },
   [BuildingType.CATHEDRAL]: { archetype: 'civic', weight: 3.0 },
+  [BuildingType.AMPHITHEATER]: { archetype: 'civic', weight: 3.2 },
+  [BuildingType.BATHHOUSE]: { archetype: 'civic', weight: 2.4 },
+  [BuildingType.TAVERN]: { archetype: 'civic', weight: 1.8 },
   [BuildingType.SMALL_PARK]: { archetype: 'civic', weight: 1.5 },
   [BuildingType.BONFIRE]: { archetype: 'civic', weight: 1.2 },
   [BuildingType.MARKET]: { archetype: 'market', weight: 3.2 },
@@ -261,6 +264,9 @@ export function detectEmergentDistricts(
       if (b.hasWorker) staffedCount++;
       if (
         b.type === BuildingType.SMALL_PARK
+        || b.type === BuildingType.TAVERN
+        || b.type === BuildingType.BATHHOUSE
+        || b.type === BuildingType.AMPHITHEATER
         || b.type === BuildingType.CATHEDRAL
         || b.type === BuildingType.BONFIRE
         || b.type === BuildingType.MARKET

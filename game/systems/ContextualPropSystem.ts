@@ -159,6 +159,27 @@ const BUILDING_PROP_CONFIG: Partial<Record<BuildingType, PropPlacementConfig>> =
     minRadius: 38,
     maxRadius: 68,
   },
+  [BuildingType.TAVERN]: {
+    kinds: ['barrel', 'crate', 'fence'],
+    minCount: 2,
+    maxCount: 3,
+    minRadius: 40,
+    maxRadius: 70,
+  },
+  [BuildingType.BATHHOUSE]: {
+    kinds: ['garden', 'fence', 'barrel'],
+    minCount: 2,
+    maxCount: 3,
+    minRadius: 48,
+    maxRadius: 82,
+  },
+  [BuildingType.AMPHITHEATER]: {
+    kinds: ['garden', 'fence', 'cart'],
+    minCount: 2,
+    maxCount: 4,
+    minRadius: 56,
+    maxRadius: 96,
+  },
   [BuildingType.BONFIRE]: {
     kinds: ['barrel', 'crate'],
     minCount: 1,

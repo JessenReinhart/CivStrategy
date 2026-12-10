@@ -279,10 +279,22 @@ export enum BuildingType {
   HUNTERS_LODGE = 'Hunter\'s Lodge',
   BONFIRE = 'Bonfire',
   SMALL_PARK = 'Small Park',
+  TAVERN = 'Tavern',
+  BATHHOUSE = 'Bathhouse',
+  AMPHITHEATER = 'Amphitheater',
   MARKET = 'Market',
   WALL = 'Wall',
   CATHEDRAL = 'Cathedral',
   CASTLE = 'Castle'
+}
+
+export type MarketTradeResource = 'wood' | 'food';
+export type MarketTradeAction = 'buy' | 'sell';
+
+export interface MarketTradeRequest {
+  action: MarketTradeAction;
+  resource: MarketTradeResource;
+  amount?: number;
 }
 
 export interface BuildingDef {
