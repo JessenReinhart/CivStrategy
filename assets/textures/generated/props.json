@@ -1,7 +1,7 @@
 {
   "frames": [
     {
-      "height": 32,
+      "height": 128,
       "key": "barrel_01",
       "kind": "barrel",
       "seed": 1727715667,
@@ -14,12 +14,12 @@
         "wood"
       ],
       "variant": 1,
-      "width": 32,
+      "width": 128,
       "x": 0,
       "y": 0
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "barrel_02",
       "kind": "barrel",
       "seed": 1221687654,
@@ -32,12 +32,12 @@
         "wood"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 32,
+      "width": 128,
+      "x": 128,
       "y": 0
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "cart_01",
       "kind": "cart",
       "seed": 2770455338,
@@ -50,12 +50,12 @@
         "wood"
       ],
       "variant": 1,
-      "width": 32,
-      "x": 64,
+      "width": 128,
+      "x": 256,
       "y": 0
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "cart_02",
       "kind": "cart",
       "seed": 2410399499,
@@ -68,12 +68,12 @@
         "wood"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 96,
+      "width": 128,
+      "x": 384,
       "y": 0
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "crate_01",
       "kind": "crate",
       "seed": 83422963,
@@ -86,12 +86,12 @@
         "wood"
       ],
       "variant": 1,
-      "width": 32,
+      "width": 128,
       "x": 0,
-      "y": 32
+      "y": 128
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "crate_02",
       "kind": "crate",
       "seed": 2271099452,
@@ -104,12 +104,12 @@
         "wood"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 32,
-      "y": 32
+      "width": 128,
+      "x": 128,
+      "y": 128
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "fence_01",
       "kind": "fence",
       "seed": 1110728646,
@@ -122,12 +122,12 @@
         "wood"
       ],
       "variant": 1,
-      "width": 32,
-      "x": 64,
-      "y": 32
+      "width": 128,
+      "x": 256,
+      "y": 128
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "fence_02",
       "kind": "fence",
       "seed": 611978616,
@@ -140,12 +140,12 @@
         "wood"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 96,
-      "y": 32
+      "width": 128,
+      "x": 384,
+      "y": 128
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "garden_01",
       "kind": "garden",
       "seed": 485066201,
@@ -158,12 +158,12 @@
         "prop"
       ],
       "variant": 1,
-      "width": 32,
+      "width": 128,
       "x": 0,
-      "y": 64
+      "y": 256
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "garden_02",
       "kind": "garden",
       "seed": 2775833372,
@@ -176,12 +176,12 @@
         "prop"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 32,
-      "y": 64
+      "width": 128,
+      "x": 128,
+      "y": 256
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "hay_01",
       "kind": "hay",
       "seed": 583925822,
@@ -194,12 +194,12 @@
         "storage"
       ],
       "variant": 1,
-      "width": 32,
-      "x": 64,
-      "y": 64
+      "width": 128,
+      "x": 256,
+      "y": 256
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "hay_02",
       "kind": "hay",
       "seed": 3236862530,
@@ -212,12 +212,12 @@
         "storage"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 96,
-      "y": 64
+      "width": 128,
+      "x": 384,
+      "y": 256
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "sack_01",
       "kind": "sack",
       "seed": 2495459527,
@@ -230,12 +230,12 @@
         "storage"
       ],
       "variant": 1,
-      "width": 32,
+      "width": 128,
       "x": 0,
-      "y": 96
+      "y": 384
     },
     {
-      "height": 32,
+      "height": 128,
       "key": "sack_02",
       "kind": "sack",
       "seed": 2601905876,
@@ -248,12 +248,13 @@
         "storage"
       ],
       "variant": 2,
-      "width": 32,
-      "x": 32,
-      "y": 96
+      "width": 128,
+      "x": 128,
+      "y": 384
     }
   ],
-  "height": 128,
+  "height": 512,
   "seed": 1366990129,
-  "width": 128
+  "source": "assets/textures/generated/propsAtlasData.ts",
+  "width": 512
 }
