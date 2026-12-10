@@ -17,6 +17,17 @@ import { Season } from '../../types';
  */
 
 const CELL = 32; // Must match MapGenerationSystem's tree collision grid
+export const PATHFINDER_COST_SCALE = 20;
+
+/**
+ * Converts an emergent road speed multiplier (>= 1.0) into a traversal-cost
+ * factor (<= 1.0) so flow-field armies naturally favor trails, dirt roads,
+ * and paved avenues as military movement corridors.
+ */
+export function computeRoadCostFactor(roadSpeedMult: number): number {
+    if (!Number.isFinite(roadSpeedMult) || roadSpeedMult <= 1.0) return 1.0;
+    return Math.max(0.55, 1 / Math.pow(roadSpeedMult, 1.5));
+}
 
 // ─── Priority Queue (Min-Heap) ────────────────────────────────────────────
 class MinHeap<T> {
@@ -101,7 +112,8 @@ export class Pathfinder {
     private mapHeight: number;
     private gridRows: number;
 
-    // Cost map (for terrain weighting, initially all 1 = walkable)
+    // Fixed-point terrain cost maps (PATHFINDER_COST_SCALE = 20 for flat grass)
+    private baseTerrainCosts: Uint8Array;
     private costs: Uint8Array;
 
     // A* node tracking (recycled to avoid GC)
@@ -148,8 +160,10 @@ export class Pathfinder {
         
         this.blocked = new Uint8Array(total);
         this.waterBlocked = new Uint8Array(total);
+        this.baseTerrainCosts = new Uint8Array(total);
+        this.baseTerrainCosts.fill(PATHFINDER_COST_SCALE);
         this.costs = new Uint8Array(total);
-        this.costs.fill(1); // All cells walkable by default
+        this.costs.fill(PATHFINDER_COST_SCALE); // Flat grass baseline
         
         // Recycled A* arrays
         this.nodeG = new Float64Array(total);
@@ -164,15 +178,23 @@ export class Pathfinder {
     }
 
     // ─── Terrain Cost Layer ─────────────────────────────────────────────────
-    /** Recompute per-cell path costs from biome + seasonal multiplier. */
+    /** Recompute per-cell path costs from biome, season, river, and emergent road tiers. */
     public updateTerrainCosts(
-        terrainSystem: { getBiomeAt(wx: number, wy: number): string; isRiverAt?(wx: number, wy: number): boolean },
+        terrainSystem: {
+            getBiomeAt(wx: number, wy: number): string;
+            isRiverAt?(wx: number, wy: number): boolean;
+            getRoadSpeedMultiplierAt?(wx: number, wy: number): number;
+        },
         currentSeason?: Season
     ): void {
         const halfCell = CELL / 2;
         const seasonMult = currentSeason != null
             ? SEASON_CONFIG[currentSeason].movementCostMult
             : 1.0;
+        const getRoadSpeed = typeof terrainSystem.getRoadSpeedMultiplierAt === 'function'
+            ? (wx: number, wy: number) => terrainSystem.getRoadSpeedMultiplierAt!(wx, wy)
+            : null;
+
         for (let gy = 0; gy < this.gridRows; gy++) {
             for (let gx = 0; gx < this.gridCols; gx++) {
                 const wx = gx * CELL + halfCell;
@@ -181,11 +203,53 @@ export class Pathfinder {
                 const baseCost = BIOME_PATH_COSTS[biome] ?? 1.0;
                 // Apply river crossing penalty if terrain system supports it
                 const riverMult = terrainSystem.isRiverAt?.(wx, wy) ? TERRAIN_CONFIG.RIVER_PATH_COST : 1.0;
-                const raw = baseCost * seasonMult * riverMult;
-                this.costs[this.idx(gx, gy)] = Math.min(255, Math.max(1, Math.round(raw)));
+                const rawBase = baseCost * seasonMult * riverMult * PATHFINDER_COST_SCALE;
+                const clampedBase = Math.min(255, Math.max(1, Math.round(rawBase)));
+                const cellIdx = this.idx(gx, gy);
+                this.baseTerrainCosts[cellIdx] = clampedBase;
+
+                const roadFactor = getRoadSpeed ? computeRoadCostFactor(getRoadSpeed(wx, wy)) : 1.0;
+                this.costs[cellIdx] = Math.min(255, Math.max(1, Math.round(clampedBase * roadFactor)));
             }
         }
         this.invalidateFlowFields();
+    }
+
+    /**
+     * Refreshes road-modulated traversal costs in place without recomputing biomes
+     * or seasons. Invalidates cached flow fields only if at least one cell changed.
+     */
+    public syncRoadCosts(
+        terrainSystem: { getRoadSpeedMultiplierAt?(wx: number, wy: number): number }
+    ): boolean {
+        if (typeof terrainSystem.getRoadSpeedMultiplierAt !== 'function') return false;
+        const halfCell = CELL / 2;
+        let changed = false;
+        for (let gy = 0; gy < this.gridRows; gy++) {
+            for (let gx = 0; gx < this.gridCols; gx++) {
+                const cellIdx = this.idx(gx, gy);
+                const wx = gx * CELL + halfCell;
+                const wy = gy * CELL + halfCell;
+                const roadFactor = computeRoadCostFactor(terrainSystem.getRoadSpeedMultiplierAt(wx, wy));
+                const nextCost = Math.min(255, Math.max(1, Math.round(this.baseTerrainCosts[cellIdx] * roadFactor)));
+                if (this.costs[cellIdx] !== nextCost) {
+                    this.costs[cellIdx] = nextCost;
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            this.invalidateFlowFields();
+        }
+        return changed;
+    }
+
+    /** Returns the current fixed-point traversal cost at a world position (20 = flat grass). */
+    public getCellCost(worldX: number, worldY: number): number {
+        const gx = this.gridX(worldX);
+        const gy = this.gridY(worldY);
+        if (!this.isValid(gx, gy)) return 255;
+        return this.costs[this.idx(gx, gy)];
     }
 
     // ─── Grid Indexing ────────────────────────────────────────────────────
@@ -644,10 +708,11 @@ export class Pathfinder {
                 const ny = tgy + Pathfinder.DY[d];
                 if (this.isWalkable(nx, ny)) {
                     const nIdx = this.idx(nx, ny);
-                    integration[nIdx] = 1;
+                    const seedCost = this.costs[nIdx];
+                    integration[nIdx] = seedCost;
                     dirX[nIdx] = -Pathfinder.DX[d];
                     dirY[nIdx] = -Pathfinder.DY[d];
-                    queue.push(1, nIdx);
+                    queue.push(seedCost, nIdx);
                 }
             }
         }
