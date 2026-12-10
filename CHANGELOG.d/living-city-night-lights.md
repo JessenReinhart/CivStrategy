@@ -1,0 +1,1 @@
+- Added pooled, camera-culled dusk and night lantern/window glow in `LightingEffectsSystem` and `lightingMath` for healthy in-view Town Centers, Castles, Cathedrals, Markets, Barracks, Houses, Hunter's Lodges, and Lumber Camps, with landmark prioritization and a strict 40-light cap.
