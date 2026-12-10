@@ -1,0 +1,1 @@
+- Rewarded active regional satellite convoys in `ProductionChainSystem` with `2×` link throughput (bounded by existing caps), `+2` Provisions happiness stability, and `1.3×` Armaments training speed, falling back cleanly when regional convoys are raided.
