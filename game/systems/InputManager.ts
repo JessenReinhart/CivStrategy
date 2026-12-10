@@ -20,6 +20,19 @@ import {
     controlGroupFocusPoint,
     publishControlGroupSummaries,
 } from './controlGroups';
+import {
+    CAMERA_FOCUS_PAN_DURATION_MS,
+    CAMERA_PAN_DAMPING_PER_SEC,
+    CAMERA_PAN_RELEASE_DAMPING_PER_SEC,
+    CAMERA_PAN_SPEED,
+    CAMERA_PAN_VELOCITY_EPSILON,
+    CAMERA_ZOOM_MIN,
+    CAMERA_ZOOM_SNAP_EPSILON,
+    damp as dampCameraValue,
+    dampZoom,
+    nextZoomTarget,
+    scrollForZoomStep,
+} from './CameraSmoothing';
 
 /** Hotkeys must not fire while the player types into a HUD text field. */
 function isTextEntryTarget(target: EventTarget | null | undefined): boolean {
@@ -51,6 +64,15 @@ export class InputManager {
     public selectedBuilding: Phaser.GameObjects.GameObject | null = null;
 
     private lastGameSpeed = 0.5;
+    // Smoothed camera state. The zoom target stays null until the first wheel
+    // event so the live camera zoom seeds it lazily; undefined fields on
+    // Object.create-based test doubles behave the same way.
+    private cameraTargetZoom: number | null = null;
+    private cameraVelocityX = 0;
+    private cameraVelocityY = 0;
+    private cameraAnchorX = 0;
+    private cameraAnchorY = 0;
+    private cameraHasAnchor = false;
     private isRightDragging = false;
     private rightDragMoved = false;
     private rightDragScreenStart = new Phaser.Math.Vector2();
@@ -114,8 +136,8 @@ export class InputManager {
         this.context.scene.input.on('pointerdown', this.handlePointerDown, this);
         this.context.scene.input.on('pointermove', this.handlePointerMove, this);
         this.context.scene.input.on('pointerup', this.handlePointerUp, this);
-        this.context.scene.input.on('wheel', (_pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number, _deltaZ: number) => {
-            this.handleZoom(deltaY);
+        this.context.scene.input.on('wheel', (pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number, _deltaZ: number) => {
+            this.handleZoom(deltaY, pointer?.x, pointer?.y);
         });
 
         this.context.scene.game.events.on('filter-selection', (type: UnitType) => {
@@ -216,7 +238,7 @@ export class InputManager {
                 return;
             }
             const focus = controlGroupFocusPoint(army);
-            if (focus) this.context.scene.cameras.main.centerOn(focus.x, focus.y);
+            if (focus) this.focusCameraOn(focus.x, focus.y);
         };
         kb.on('keydown-F2', (event?: KeyboardEvent) => {
             if (isTextEntryTarget(event?.target)) return;
@@ -336,17 +358,131 @@ export class InputManager {
         this.emitSelectionChanged();
     }
 
-    private handleZoom(deltaY: number) {
-        const newZoom = Phaser.Math.Clamp(this.context.scene.cameras.main.zoom - deltaY * 0.001, 0.5, 2);
-        this.context.scene.cameras.main.setZoom(newZoom);
+    private handleZoom(deltaY: number, pointerX?: number, pointerY?: number) {
+        if (!Number.isFinite(deltaY) || deltaY === 0) return;
+        const cam = this.context.scene.cameras.main;
+        const currentTarget = this.cameraTargetZoom ?? cam.zoom;
+        this.cameraTargetZoom = nextZoomTarget(currentTarget, deltaY);
+
+        // Remember where the cursor is so the damped zoom stays anchored to
+        // the world point under it (applied in handleCameraMovement).
+        if (Number.isFinite(pointerX) && Number.isFinite(pointerY)) {
+            this.cameraAnchorX = pointerX ?? 0;
+            this.cameraAnchorY = pointerY ?? 0;
+            this.cameraHasAnchor = true;
+        }
+    }
+
+    /**
+     * Glide the camera to a world point instead of snapping. Used by focus
+     * shortcuts (control-group double-tap, F2 army focus, idle villager) that
+     * previously called `camera.centerOn` directly. Cancels any in-flight
+     * wheel zoom so the two animations do not fight. Falls back to an instant
+     * centerOn when the camera has no pan effect (lightweight test doubles).
+     */
+    public focusCameraOn(worldX: number, worldY: number): void {
+        const cam = this.context.scene.cameras.main;
+        this.cameraTargetZoom = null;
+        this.cameraVelocityX = 0;
+        this.cameraVelocityY = 0;
+        this.cameraHasAnchor = false;
+        if (typeof cam.pan === 'function') {
+            cam.pan(worldX, worldY, CAMERA_FOCUS_PAN_DURATION_MS, 'Sine.easeInOut');
+        } else {
+            cam.centerOn(worldX, worldY);
+        }
+    }
+
+    /** Stop scripted camera motion so direct manipulation (minimap drag) wins. */
+    public cancelCameraMotion(): void {
+        const cam = this.context.scene.cameras.main;
+        this.cameraTargetZoom = null;
+        this.cameraVelocityX = 0;
+        this.cameraVelocityY = 0;
+        this.cameraHasAnchor = false;
+        cam.panEffect?.reset?.();
     }
 
     private handleCameraMovement(delta: number) {
-        const speed = 1.0 * delta / this.context.scene.cameras.main.zoom;
-        if (this.context.scene.cursors.left.isDown || this.context.scene.wasd.A.isDown) this.context.scene.cameras.main.scrollX -= speed;
-        if (this.context.scene.cursors.right.isDown || this.context.scene.wasd.D.isDown) this.context.scene.cameras.main.scrollX += speed;
-        if (this.context.scene.cursors.up.isDown || this.context.scene.wasd.W.isDown) this.context.scene.cameras.main.scrollY -= speed;
-        if (this.context.scene.cursors.down.isDown || this.context.scene.wasd.S.isDown) this.context.scene.cameras.main.scrollY += speed;
+        const cam = this.context.scene.cameras.main;
+        const cursors = this.context.scene.cursors;
+        const wasd = this.context.scene.wasd;
+        const left = Boolean(cursors?.left?.isDown || wasd?.A?.isDown);
+        const right = Boolean(cursors?.right?.isDown || wasd?.D?.isDown);
+        const up = Boolean(cursors?.up?.isDown || wasd?.W?.isDown);
+        const down = Boolean(cursors?.down?.isDown || wasd?.S?.isDown);
+        const hasPanInput = left || right || up || down;
+
+        // A scripted focus pan owns the scroll until it finishes; a fresh
+        // keypress interrupts it so manual input always wins.
+        let panEffectRunning = cam.panEffect?.isRunning === true;
+        if (panEffectRunning && hasPanInput) {
+            cam.panEffect?.reset?.();
+            panEffectRunning = false;
+        }
+
+        const zoom = cam.zoom;
+        const scrollX = cam.scrollX;
+        const scrollY = cam.scrollY;
+
+        // --- Zoom: damp toward the wheel target, anchored at the cursor ---
+        let nextZoom = zoom;
+        let nextScrollX = scrollX;
+        let nextScrollY = scrollY;
+        if (this.cameraTargetZoom !== null && Number.isFinite(this.cameraTargetZoom) && delta > 0) {
+            const targetZoom = this.cameraTargetZoom;
+            nextZoom = dampZoom(zoom, targetZoom, delta);
+            if (Math.abs(targetZoom - nextZoom) <= CAMERA_ZOOM_SNAP_EPSILON) {
+                nextZoom = targetZoom;
+                this.cameraTargetZoom = null;
+                this.cameraHasAnchor = false;
+            }
+            if (this.cameraHasAnchor && Number.isFinite(cam.width) && Number.isFinite(cam.height)) {
+                const anchored = scrollForZoomStep(
+                    scrollX, scrollY,
+                    this.cameraAnchorX, this.cameraAnchorY,
+                    cam.width, cam.height,
+                    zoom, nextZoom,
+                );
+                nextScrollX = anchored.x;
+                nextScrollY = anchored.y;
+            }
+        }
+
+        // --- Pan: velocity ramps up while keys hold and glides to rest on release ---
+        let velocityX = this.cameraVelocityX ?? 0;
+        let velocityY = this.cameraVelocityY ?? 0;
+        if (panEffectRunning) {
+            velocityX = 0;
+            velocityY = 0;
+        } else if (hasPanInput) {
+            const speed = CAMERA_PAN_SPEED / Math.max(nextZoom, CAMERA_ZOOM_MIN);
+            let dirX = (right ? 1 : 0) - (left ? 1 : 0);
+            let dirY = (down ? 1 : 0) - (up ? 1 : 0);
+            if (dirX !== 0 && dirY !== 0) {
+                dirX *= Math.SQRT1_2;
+                dirY *= Math.SQRT1_2;
+            }
+            velocityX = dampCameraValue(velocityX, dirX * speed, CAMERA_PAN_DAMPING_PER_SEC, delta);
+            velocityY = dampCameraValue(velocityY, dirY * speed, CAMERA_PAN_DAMPING_PER_SEC, delta);
+        } else {
+            velocityX = dampCameraValue(velocityX, 0, CAMERA_PAN_RELEASE_DAMPING_PER_SEC, delta);
+            velocityY = dampCameraValue(velocityY, 0, CAMERA_PAN_RELEASE_DAMPING_PER_SEC, delta);
+            if (Math.abs(velocityX) < CAMERA_PAN_VELOCITY_EPSILON) velocityX = 0;
+            if (Math.abs(velocityY) < CAMERA_PAN_VELOCITY_EPSILON) velocityY = 0;
+        }
+
+        if (!panEffectRunning) {
+            nextScrollX += velocityX * delta;
+            nextScrollY += velocityY * delta;
+        }
+
+        this.cameraVelocityX = velocityX;
+        this.cameraVelocityY = velocityY;
+
+        if (nextZoom !== zoom && typeof cam.setZoom === 'function') cam.setZoom(nextZoom);
+        if (nextScrollX !== scrollX) cam.scrollX = nextScrollX;
+        if (nextScrollY !== scrollY) cam.scrollY = nextScrollY;
     }
 
     private getMainPointerWorld(pointer: Phaser.Input.Pointer): Phaser.Math.Vector2 {
@@ -897,7 +1033,7 @@ export class InputManager {
 
         if (recall.focusCamera) {
             const focus = controlGroupFocusPoint(recall.units);
-            if (focus) this.context.scene.cameras.main.centerOn(focus.x, focus.y);
+            if (focus) this.focusCameraOn(focus.x, focus.y);
         }
     }
 }

@@ -941,9 +941,9 @@ describe('InputManager player command selection', () => {
             },
             game: { events: { emit: vi.fn(), on: vi.fn(), off: vi.fn() } },
             events: { on: vi.fn(), off: vi.fn(), once: vi.fn() },
-            cameras: { main: { centerOn } },
+            cameras: { main: { centerOn, pan: vi.fn() } },
             villagerSystem: { getIdleVillagers: vi.fn(() => [idleVillager]), getVillagersByOwner: vi.fn(() => [idleVillager]) },
-            inputManager: { clearSelection: vi.fn(), deselectBuilding: vi.fn(), hasControlGroup: vi.fn(() => false) },
+            inputManager: { clearSelection: vi.fn(), deselectBuilding: vi.fn(), hasControlGroup: vi.fn(() => false), focusCameraOn: vi.fn() },
             proceduralSound: { playUIClick: vi.fn() },
             add: { ellipse: vi.fn(() => ({ setStrokeStyle: vi.fn().mockReturnThis(), destroy: vi.fn() })) },
         };
@@ -958,7 +958,10 @@ describe('InputManager player command selection', () => {
         expect(centerOn).not.toHaveBeenCalled();
 
         handler?.({});
-        expect(centerOn).toHaveBeenCalledOnce();
-        expect(centerOn).toHaveBeenCalledWith(240, 360);
+        // Idle-villager focus now glides through InputManager.focusCameraOn
+        // instead of snapping with centerOn.
+        expect((scene.inputManager as { focusCameraOn: ReturnType<typeof vi.fn> }).focusCameraOn).toHaveBeenCalledOnce();
+        expect((scene.inputManager as { focusCameraOn: ReturnType<typeof vi.fn> }).focusCameraOn).toHaveBeenCalledWith(240, 360);
+        expect(centerOn).not.toHaveBeenCalled();
     });
 });

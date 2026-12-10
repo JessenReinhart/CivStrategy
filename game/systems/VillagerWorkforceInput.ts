@@ -329,7 +329,14 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     lastIdleSelectedId = idleVillager?.id ?? null;
     selectWorkforceVillager(idleVillager);
     const visual = idleVillager?.visual;
-    if (visual?.active) scene.cameras.main.centerOn(visual.x, visual.y);
+    if (visual?.active) {
+      // Glide instead of snap; fall back to centerOn for lightweight scene doubles.
+      if (typeof scene.inputManager?.focusCameraOn === 'function') {
+        scene.inputManager.focusCameraOn(visual.x, visual.y);
+      } else {
+        scene.cameras.main.centerOn(visual.x, visual.y);
+      }
+    }
   };
 
   // Slot 2 is a control group once the player binds one; the idle finder only owns the bare key.

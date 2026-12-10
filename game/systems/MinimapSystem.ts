@@ -517,6 +517,9 @@ export class MinimapSystem {
         const mini = this.screenToMinimap(screenX, screenY);
         const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
         const iso = toIso(worldPos.x, worldPos.y);
+        // Direct minimap drag stays instant; cancel any in-flight eased pan so
+        // the scripted motion does not fight the drag.
+        this.context.scene.inputManager?.cancelCameraMotion?.();
         this.context.scene.cameras.main.centerOn(iso.x, iso.y);
     }
 
