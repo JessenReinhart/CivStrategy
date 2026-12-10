@@ -9,7 +9,7 @@ import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
 import { getResourceShortfall } from './resourceShortfall';
 import { drainTrainQueueRefund, type TrainJob } from './TrainingQueue';
-import { computeRepairTick, REPAIR_DURATION_MS } from '../buildingRepair';
+import { computeRepairTick, getRepairShortfall, REPAIR_DURATION_MS, REPAIR_STALL_FEEDBACK_INTERVAL_MS } from '../buildingRepair';
 import { syncHealthBar } from '../healthBar';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 
@@ -865,17 +865,43 @@ export class BuildingManager {
 
                 syncHealthBar(building as unknown as Parameters<typeof syncHealthBar>[0]);
                 this.context.systems.getEntityFactory?.()?.syncBuildingDamageVisual?.(building);
+            } else if (result.resourceStarved) {
+                this.warnRepairStalled(building, def);
             }
 
             if (result.complete) {
                 building.setData('repairing', false);
                 building.setData('_healthWarned', false);
+                building.setData('repairStallWarnedAt', undefined);
                 const def2 = building.getData('def') as BuildingDef;
                 const rPos = building as Phaser.GameObjects.Rectangle;
                 this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def2?.name ?? 'Building', rPos.x, rPos.y);
                 this.context.systems.getEconomySystem?.()?.updateStats?.();
             }
         }
+    }
+
+    /**
+     * A repair that cannot afford its next tick otherwise sits on "Repairing…"
+     * with no HP movement and no explanation. Say what is missing, throttled so
+     * a permanently starved building does not flood the floating-text layer.
+     */
+    private warnRepairStalled(building: Phaser.GameObjects.GameObject, def: BuildingDef): void {
+        const gameTime = this.context.state.getSnapshot().gameTime;
+        const lastWarnedAt = building.getData('repairStallWarnedAt') as number | undefined;
+        if (typeof lastWarnedAt === 'number' && gameTime - lastWarnedAt < REPAIR_STALL_FEEDBACK_INTERVAL_MS) return;
+
+        const shortfall = getRepairShortfall({
+            hp: building.getData('hp') as number,
+            maxHp: building.getData('maxHp') as number,
+            cost: def.cost,
+            resources: this.context.state.getSnapshot().resources,
+        });
+        if (!shortfall) return;
+
+        building.setData('repairStallWarnedAt', gameTime);
+        const pos = building as Phaser.GameObjects.Rectangle;
+        this.context.systems.getFeedbackSystem()?.showFloatingText(pos.x, pos.y - 30, `Repair: ${shortfall.message}`, '#facc15');
     }
 
     private handleDemolishSelected() {
