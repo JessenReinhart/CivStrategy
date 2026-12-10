@@ -1,0 +1,1 @@
+- Double-clicking a unit now selects only the same unit type inside the camera view, so far-away garrisons no longer join the selection and follow the next move order.
