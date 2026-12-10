@@ -61,6 +61,18 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         return neighbors;
     }
 
+    private getTerrainHeightSampler(): ((x: number, y: number) => number) | undefined {
+        const terrain = this.ghostScene?.terrainSystem;
+        if (!terrain) return undefined;
+        if (typeof terrain.getHeightInterpolated === 'function') {
+            return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+        }
+        if (typeof terrain.getHeightAt === 'function') {
+            return (x: number, y: number) => terrain.getHeightAt(x, y);
+        }
+        return undefined;
+    }
+
     private resolvePlayerAge(): Age {
         return this.ghostScene?.currentAge ?? Age.VILLAGE;
     }
@@ -108,6 +120,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             def.width,
             def.height,
             BUILD_PLACEMENT_GRID_SIZE,
+            this.getTerrainHeightSampler(),
         );
         if (neighbors.length === 0) {
             return { ...base, snapped: false };
