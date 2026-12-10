@@ -13,7 +13,7 @@ import {
     publishArmyCount,
 } from './armySelection';
 import { addAbilityWindowListener } from '../../utils/abilityWindowListener';
-import { toCartesian, toIso, toIsoElev } from '../utils/iso';
+import { toCartesianElev, toIsoElev, type TerrainHeightSampler } from '../utils/iso';
 import {
     ControlGroupRegistry,
     RECALL_CONTROL_GROUP_EVENT,
@@ -87,7 +87,7 @@ export class InputManager {
     private issueAttackMove(pointer: Phaser.Input.Pointer): void {
         if (this.selectedUnits.length === 0) return;
         const pointerWorld = this.getMainPointerWorld(pointer);
-        const cart = toCartesian(pointerWorld.x, pointerWorld.y);
+        const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
         this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
         this.context.systems.getUnitSystem().commandAttackMove(
             this.selectedUnits,
@@ -356,6 +356,18 @@ export class InputManager {
         return new Phaser.Math.Vector2(pointer.worldX, pointer.worldY);
     }
 
+    private getTerrainHeightSampler(): TerrainHeightSampler | undefined {
+        const terrain = this.context.systems?.getTerrainSystem?.();
+        if (!terrain) return undefined;
+        if (typeof terrain.getHeightInterpolated === 'function') {
+            return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+        }
+        if (typeof terrain.getHeightAt === 'function') {
+            return (x: number, y: number) => terrain.getHeightAt(x, y);
+        }
+        return undefined;
+    }
+
     private handlePointerDown(pointer: Phaser.Input.Pointer) {
         // Minimap click-to-move: consume clicks on the minimap
         if (this.context.systems.getMinimapSystem()?.isPointerOnMinimap(pointer)) return;
@@ -376,7 +388,7 @@ export class InputManager {
                 this.rightDragScreenStart.set(pointer.x, pointer.y);
                 this.rightDragPoints = [];
                 const pointerWorld = this.getMainPointerWorld(pointer);
-                const cart = toCartesian(pointerWorld.x, pointerWorld.y);
+                const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
                 this.rightDragPoints.push(new Phaser.Math.Vector2(cart.x, cart.y));
             } else {
                 this.handleRightClick(pointer);
@@ -396,7 +408,8 @@ export class InputManager {
         }
 
         if (this.context.systems.getBuildingManager().previewBuildingType) {
-            this.context.systems.getBuildingManager().tryBuild(pointer.worldX, pointer.worldY);
+            const pointerWorld = this.getMainPointerWorld(pointer);
+            this.context.systems.getBuildingManager().tryBuild(pointerWorld.x, pointerWorld.y);
         } else {
             // DOUBLE CLICK DETECTION
             const now = this.context.scene.time.now;
@@ -497,7 +510,7 @@ export class InputManager {
             if (screenDist > 10) {
                 this.rightDragMoved = true;
                 const pointerWorld = this.getMainPointerWorld(pointer);
-                const cart = toCartesian(pointerWorld.x, pointerWorld.y);
+                const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
                 const lastPoint = this.rightDragPoints[this.rightDragPoints.length - 1];
                 const dist = Phaser.Math.Distance.Between(lastPoint.x, lastPoint.y, cart.x, cart.y);
 
@@ -509,7 +522,8 @@ export class InputManager {
         }
 
         if (this.context.systems.getBuildingManager().previewBuildingType) {
-            this.context.systems.getBuildingManager().updatePreview(pointer.worldX, pointer.worldY);
+            const pointerWorld = this.getMainPointerWorld(pointer);
+            this.context.systems.getBuildingManager().updatePreview(pointerWorld.x, pointerWorld.y);
         }
     }
 
@@ -517,13 +531,16 @@ export class InputManager {
         this.rightDragGraphics.clear();
         if (this.rightDragPoints.length < 2) return;
 
+        const getHeight = this.getTerrainHeightSampler();
         this.rightDragGraphics.lineStyle(3, 0x00ff00, 0.8);
         this.rightDragGraphics.beginPath();
-        const startIso = toIso(this.rightDragPoints[0].x, this.rightDragPoints[0].y);
+        const startPt = this.rightDragPoints[0];
+        const startIso = toIsoElev(startPt.x, startPt.y, getHeight ? getHeight(startPt.x, startPt.y) : 0);
         this.rightDragGraphics.moveTo(startIso.x, startIso.y);
 
         for (let i = 1; i < this.rightDragPoints.length; i++) {
-            const iso = toIso(this.rightDragPoints[i].x, this.rightDragPoints[i].y);
+            const pt = this.rightDragPoints[i];
+            const iso = toIsoElev(pt.x, pt.y, getHeight ? getHeight(pt.x, pt.y) : 0);
             this.rightDragGraphics.lineTo(iso.x, iso.y);
         }
         this.rightDragGraphics.strokePath();
@@ -564,7 +581,7 @@ export class InputManager {
                 && this.selectedBuilding.getData('owner') === 0
                 && this.selectedBuilding.getData('def').type === BuildingType.BARRACKS
             ) {
-                const cart = toCartesian(pointerWorld.x, pointerWorld.y);
+                const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
                 (this.selectedBuilding as any).setWaypoint(cart.x, cart.y); // eslint-disable-line @typescript-eslint/no-explicit-any
             }
             return;
@@ -635,7 +652,7 @@ export class InputManager {
         }
 
         // Standard Move
-        const cart = toCartesian(pointerWorld.x, pointerWorld.y);
+        const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
         this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
         this.context.systems.getUnitSystem().commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey);
     }
