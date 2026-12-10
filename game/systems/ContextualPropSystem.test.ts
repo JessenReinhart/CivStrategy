@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { ContextualPropSystem } from './ContextualPropSystem';
+import { ContextualPropSystem, computeDesiredPropCount, resolveBuildingHealthTier, resolveProsperityTier } from './ContextualPropSystem';
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { BuildingType, MapMode } from '../../types';
@@ -306,5 +306,110 @@ describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
     const canvas = addCanvasCall[1] as { width: number; height: number };
     expect(canvas.width).toBe(Math.round(PROPS_ATLAS_META.legacyWidth * WORLD_CHARACTER_SCALE));
     expect(canvas.height).toBe(Math.round(PROPS_ATLAS_META.legacyHeight * WORLD_CHARACTER_SCALE));
+  });
+
+  it('computes health tiers, prosperity tiers, and desired prop counts deterministically', () => {
+    expect(resolveBuildingHealthTier(undefined, undefined)).toBe('healthy');
+    expect(resolveBuildingHealthTier(80, 100)).toBe('healthy');
+    expect(resolveBuildingHealthTier(50, 100)).toBe('damaged');
+    expect(resolveBuildingHealthTier(25, 100)).toBe('critical');
+
+    expect(resolveProsperityTier(undefined)).toBe('steady');
+    expect(resolveProsperityTier(25)).toBe('struggling');
+    expect(resolveProsperityTier(55)).toBe('steady');
+    expect(resolveProsperityTier(80)).toBe('thriving');
+
+    expect(computeDesiredPropCount(3, BuildingType.MARKET, 'healthy', 'steady')).toBe(3);
+    expect(computeDesiredPropCount(3, BuildingType.MARKET, 'healthy', 'thriving')).toBe(4);
+    expect(computeDesiredPropCount(3, BuildingType.MARKET, 'healthy', 'struggling')).toBe(2);
+    expect(computeDesiredPropCount(4, BuildingType.MARKET, 'damaged', 'steady')).toBe(2);
+    expect(computeDesiredPropCount(4, BuildingType.MARKET, 'critical', 'thriving')).toBe(0);
+  });
+
+  it('keeps emergent road cells clear and prefers roadside shoulders around markets', () => {
+    // Horizontal paved avenue running south of the Market at y in [545, 575]
+    const isRoad = (_x: number, y: number) => y >= 545 && y <= 575;
+    scene = makeMockScene({
+      buildings: [makeBuilding(BuildingType.MARKET, 500, 500, 0, 200, { maxHp: 200 })],
+    });
+    (scene as any).terrainSystem.getRoadTierAt = (x: number, y: number) => (isRoad(x, y) ? 3 : 0);
+    (scene as any).terrainSystem.emergentRoads = {
+      getStats: () => ({ wornCells: 0, dirtCells: 0, pavedCells: 12 }),
+    };
+
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const snapshot = props.getPropsSnapshot();
+    expect(snapshot.length).toBeGreaterThan(0);
+    for (const p of snapshot) {
+      expect(isRoad(p.x, p.y)).toBe(false);
+    }
+    // At least one market prop should frame the roadside shoulder adjacent to the avenue
+    const hasRoadsideProp = snapshot.some((p) => Math.abs(p.y - 545) <= 32 || Math.abs(p.y - 575) <= 32);
+    expect(hasRoadsideProp).toBe(true);
+  });
+
+  it('sheds props under siege damage and restores them deterministically when repaired', () => {
+    let marketHp = 200;
+    const market: MockBuilding = {
+      x: 500,
+      y: 500,
+      getData: (key: string) => {
+        if (key === 'hp') return marketHp;
+        if (key === 'maxHp') return 200;
+        if (key === 'owner') return 0;
+        if (key === 'def') return { type: BuildingType.MARKET, width: 64, hp: 200 };
+        return undefined;
+      },
+    };
+    scene = makeMockScene({ buildings: [market] });
+    props = new ContextualPropSystem(scene);
+
+    tickUpdate(scene, props, 1000);
+    const healthySnap = props.getPropsSnapshot();
+    expect(healthySnap.length).toBeGreaterThanOrEqual(3);
+
+    // Damaged (<= 50% HP): sheds props
+    marketHp = 90;
+    tickUpdate(scene, props, 1000);
+    const damagedCount = props.getPropCount();
+    expect(damagedCount).toBeGreaterThanOrEqual(1);
+    expect(damagedCount).toBeLessThan(healthySnap.length);
+
+    // Critical (<= 25% HP): clears decorative clutter
+    marketHp = 40;
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropCount()).toBe(0);
+
+    // Repaired back to healthy: deterministically restores the exact same props
+    marketHp = 200;
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropsSnapshot()).toEqual(healthySnap);
+  });
+
+  it('scales player settlement prop richness with prosperity/happiness tiers', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 500, 500, 0, 500, { maxHp: 500 }),
+      makeBuilding(BuildingType.MARKET, 720, 500, 0, 200, { maxHp: 200 }),
+      makeBuilding(BuildingType.HOUSE, 500, 720, 0, 120, { maxHp: 120 }),
+    ];
+
+    scene = makeMockScene({ mapSeed: 4242, buildings });
+    (scene as any).happiness = 25;
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+    const strugglingCount = props.getPropCount();
+
+    (scene as any).happiness = 55;
+    tickUpdate(scene, props, 1000);
+    const steadyCount = props.getPropCount();
+
+    (scene as any).happiness = 85;
+    tickUpdate(scene, props, 1000);
+    const thrivingCount = props.getPropCount();
+
+    expect(strugglingCount).toBeLessThan(steadyCount);
+    expect(steadyCount).toBeLessThan(thrivingCount);
   });
 });

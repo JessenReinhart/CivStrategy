@@ -1,0 +1,1 @@
+- Made `ContextualPropSystem` keep emergent road cells uncluttered, prefer roadside shoulders around civic and commercial buildings, shed decorative props as buildings take siege damage (restoring on repair), and scale prop richness with settlement prosperity.

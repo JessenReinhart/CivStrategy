@@ -16,12 +16,76 @@ const VIEW_PADDING = 96;
 const MIN_PROP_SEPARATION_SQ = 22 * 22;
 const DEFAULT_BUILDING_CLEARANCE = 30;
 const PLACEMENT_ATTEMPTS = 8;
+const ROADSIDE_PROBE_OFFSET = 28;
 
 const SOURCE_TEXTURE_KEY = 'props-atlas';
 const TEXTURE_KEY = 'props-atlas-world-scale';
 const DEFAULT_FRAME = 'crate_01';
 
 export type PropKind = 'barrel' | 'cart' | 'crate' | 'fence' | 'garden' | 'hay' | 'sack';
+export type BuildingHealthTier = 'healthy' | 'damaged' | 'critical';
+export type SettlementProsperityTier = 'struggling' | 'steady' | 'thriving';
+
+const PROSPERITY_BONUS_BUILDINGS = new Set<BuildingType>([
+  BuildingType.MARKET,
+  BuildingType.TOWN_CENTER,
+  BuildingType.HOUSE,
+  BuildingType.FARM,
+  BuildingType.TAVERN,
+  BuildingType.BATHHOUSE,
+  BuildingType.AMPHITHEATER,
+]);
+
+const ROADSIDE_PREFERRED_BUILDINGS = new Set<BuildingType>([
+  BuildingType.MARKET,
+  BuildingType.TOWN_CENTER,
+  BuildingType.TAVERN,
+  BuildingType.HOUSE,
+]);
+
+export function resolveBuildingHealthTier(hp?: number, maxHp?: number): BuildingHealthTier {
+  if (
+    typeof hp !== 'number' ||
+    typeof maxHp !== 'number' ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0
+  ) {
+    return 'healthy';
+  }
+  const ratio = hp / maxHp;
+  if (ratio <= 0.25) return 'critical';
+  if (ratio <= 0.5) return 'damaged';
+  return 'healthy';
+}
+
+export function resolveProsperityTier(happiness?: number): SettlementProsperityTier {
+  if (typeof happiness !== 'number' || !Number.isFinite(happiness)) {
+    return 'steady';
+  }
+  if (happiness >= 75) return 'thriving';
+  if (happiness < 40) return 'struggling';
+  return 'steady';
+}
+
+export function computeDesiredPropCount(
+  baseCount: number,
+  buildingType: BuildingType,
+  healthTier: BuildingHealthTier,
+  prosperityTier: SettlementProsperityTier,
+): number {
+  if (healthTier === 'critical') return 0;
+  let count = Math.max(0, Math.floor(baseCount));
+  if (prosperityTier === 'thriving' && PROSPERITY_BONUS_BUILDINGS.has(buildingType)) {
+    count += 1;
+  } else if (prosperityTier === 'struggling' && count > 1) {
+    count -= 1;
+  }
+  if (healthTier === 'damaged') {
+    return Math.max(1, Math.floor(count * 0.5));
+  }
+  return count;
+}
 
 export interface PropPlacementConfig {
   readonly kinds: readonly PropKind[];
@@ -53,6 +117,7 @@ interface ActiveBuildingRecord {
   readonly owner: number;
   readonly type: BuildingType;
   readonly clearance: number;
+  readonly healthTier: BuildingHealthTier;
 }
 
 interface PlacedProp {
@@ -213,9 +278,10 @@ function createMulberry32(seed: number): () => number {
  *
  * Procedurally decorates completed settlements with non-blocking barrels,
  * crates, carts, sacks, fences, hay, and gardens from the generated prop atlas.
- * Props are rendered through a single Phaser Blitter with pooled bobs, zero
- * Arcade bodies, zero selection/pathfinding cost, deterministic save/reload
- * continuity, and camera frustum culling.
+ * Props keep emergent roads clear, prefer roadside shoulders around civic and
+ * commercial buildings, shed under siege damage, and scale with settlement
+ * prosperity—rendered through a single Phaser Blitter with pooled bobs, zero
+ * Arcade bodies, deterministic save/reload continuity, and frustum culling.
  */
 export class ContextualPropSystem {
   private readonly context: GameContext<MainScene>;
@@ -391,10 +457,41 @@ export class ContextualPropSystem {
     }
   }
 
+  private getPlayerProsperityTier(): SettlementProsperityTier {
+    const sceneHappiness = (this.scene as MainScene & { happiness?: number }).happiness;
+    const happiness = typeof sceneHappiness === 'number'
+      ? sceneHappiness
+      : this.context.state?.getSnapshot?.().happiness;
+    return resolveProsperityTier(happiness);
+  }
+
+  private getRoadFingerprint(): string {
+    const stats = this.scene.terrainSystem?.emergentRoads?.getStats?.();
+    if (!stats) return '0';
+    return `${stats.wornCells}:${stats.dirtCells}:${stats.pavedCells}`;
+  }
+
+  private isOnEmergentRoad(x: number, y: number): boolean {
+    const tier = this.scene.terrainSystem?.getRoadTierAt?.(x, y) ?? 0;
+    return tier >= 1;
+  }
+
+  private isAdjacentToEmergentRoad(x: number, y: number): boolean {
+    const terrain = this.scene.terrainSystem;
+    if (typeof terrain?.getRoadTierAt !== 'function') return false;
+    return (
+      terrain.getRoadTierAt(x + ROADSIDE_PROBE_OFFSET, y) >= 1 ||
+      terrain.getRoadTierAt(x - ROADSIDE_PROBE_OFFSET, y) >= 1 ||
+      terrain.getRoadTierAt(x, y + ROADSIDE_PROBE_OFFSET) >= 1 ||
+      terrain.getRoadTierAt(x, y - ROADSIDE_PROBE_OFFSET) >= 1
+    );
+  }
+
   private reconcileProps(): boolean {
     const buildings = this.scene.buildings?.getChildren?.() ?? [];
     const activeBuildings: ActiveBuildingRecord[] = [];
-    let fingerprint = `${this.scene.mapSeed ?? 0}|`;
+    const playerProsperity = this.getPlayerProsperityTier();
+    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${this.getRoadFingerprint()}|`;
 
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
@@ -402,16 +499,18 @@ export class ContextualPropSystem {
       if (typeof hp === 'number' && hp <= 0) continue;
       if (building.getData?.('constructionComplete') === false) continue;
 
-      const def = building.getData?.('def') as { type?: BuildingType; width?: number } | undefined;
+      const def = building.getData?.('def') as { type?: BuildingType; width?: number; hp?: number } | undefined;
       const type = def?.type;
       if (!type) continue;
 
       const owner = (building.getData?.('owner') as number | undefined) ?? 0;
+      const maxHp = (building.getData?.('maxHp') as number | undefined) ?? def?.hp;
+      const healthTier = resolveBuildingHealthTier(hp, maxHp);
       const clearance = typeof def?.width === 'number'
         ? Math.max(DEFAULT_BUILDING_CLEARANCE, def.width * 0.42)
         : DEFAULT_BUILDING_CLEARANCE;
 
-      activeBuildings.push({ x: building.x, y: building.y, owner, type, clearance });
+      activeBuildings.push({ x: building.x, y: building.y, owner, type, clearance, healthTier });
     }
 
     activeBuildings.sort((a, b) =>
@@ -423,7 +522,7 @@ export class ContextualPropSystem {
 
     for (let i = 0; i < activeBuildings.length; i++) {
       const bld = activeBuildings[i];
-      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner};`;
+      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier};`;
     }
 
     if (fingerprint === this.lastBuildingFingerprint) {
@@ -443,7 +542,9 @@ export class ContextualPropSystem {
       const buildingKey = `${bld.type}:${Math.round(bld.x)}:${Math.round(bld.y)}:${bld.owner}`;
       const rng = createMulberry32(hashString(mapSeed, buildingKey));
       const countSpan = config.maxCount - config.minCount + 1;
-      const desired = config.minCount + Math.floor(rng() * countSpan);
+      const baseDesired = config.minCount + Math.floor(rng() * countSpan);
+      const prosperityTier = bld.owner === 0 ? playerProsperity : 'steady';
+      const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier);
 
       for (let p = 0; p < desired && nextIndex < MAX_PROPS; p++) {
         const kind = config.kinds[Math.floor(rng() * config.kinds.length)];
@@ -498,6 +599,11 @@ export class ContextualPropSystem {
     waterLevel: number,
     rng: () => number,
   ): { x: number; y: number } | null {
+    const preferRoadside =
+      ROADSIDE_PREFERRED_BUILDINGS.has(anchor.type) &&
+      typeof this.scene.terrainSystem?.getRoadTierAt === 'function';
+    let fallback: { x: number; y: number } | null = null;
+
     for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt++) {
       const angle = rng() * Math.PI * 2;
       const radius = config.minRadius + rng() * (config.maxRadius - config.minRadius);
@@ -511,6 +617,10 @@ export class ContextualPropSystem {
       }
 
       if (this.scene.terrainSystem.getHeightAt(x, y) <= waterLevel + 0.015) {
+        continue;
+      }
+
+      if (this.isOnEmergentRoad(x, y)) {
         continue;
       }
 
@@ -537,9 +647,14 @@ export class ContextualPropSystem {
       }
       if (blocked) continue;
 
-      return { x, y };
+      if (!preferRoadside || this.isAdjacentToEmergentRoad(x, y)) {
+        return { x, y };
+      }
+      if (!fallback) {
+        fallback = { x, y };
+      }
     }
-    return null;
+    return fallback;
   }
 
   private getOrCreateSlot(index: number): PlacedProp {
