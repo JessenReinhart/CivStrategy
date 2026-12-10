@@ -413,6 +413,39 @@ describe('VillagerSystem resource production', () => {
         expect(mine.getData('assignedWorker')).toBeUndefined();
     });
 
+    it('relays a miner to the nearest live mine after the assigned mine runs dry', () => {
+        const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
+        const dryMine = makeGoldMine(10, 0, 1);
+        const nextMine = makeGoldMine(60, 0, 40);
+        const villager = makeVillager(10, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn((start: { x: number; y: number }, end: { x: number; y: number }) => (
+            Math.hypot(end.x - start.x, end.y - start.y) <= 20
+                ? [{ x: end.x, y: end.y }]
+                : [{ x: start.x, y: start.y }, { x: end.x, y: end.y }]
+        ));
+        const system = new VillagerSystem(makeScene(findPath, [dryMine, nextMine], depositResource, [townCenter]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        system.assignJob(villager, dryMine as never);
+
+        system.update(0, 2500);
+        expect(dryMine.getData('isDepleted')).toBe(true);
+        expect(villager.carryAmount).toBe(1);
+
+        // The partial load is delivered, then the worker must keep mining gold
+        // at the next live node instead of joining the idle pool.
+        system.update(2500, 1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 1, townCenter);
+        expect(villager.jobBuilding).toBe(nextMine);
+        expect(villager.targetResource).toBe(nextMine);
+        expect(villager.carryType).toBe('gold');
+        expect(villager.state).toBe(GATHERING);
+        expect(dryMine.getData('assignedWorker')).toBeUndefined();
+        expect(nextMine.getData('assignedWorker')).toBe(villager);
+        expect(system.getIdleVillagers(0)).not.toContain(villager);
+    });
+
     it('recovers carried gold when the owning Town Center is destroyed mid-return', () => {
         const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
         const mine = makeGoldMine(100, 0, 50);

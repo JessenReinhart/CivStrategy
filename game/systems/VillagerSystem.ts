@@ -506,9 +506,18 @@ export class VillagerSystem {
             if (mine.active && !mine.getData('isDepleted')) {
                 this.beginGoldLoop(villager, mine);
             } else {
+                // An exhausted mine must not strand its miner: relay to the next
+                // live node, mirroring how the lumber loop picks the next tree.
                 this.clearJobBuilding(villager);
-                villager.carryType = null;
-                villager.state = UnitState.IDLE;
+                const next = this.findNearestGoldMine(villager.x, villager.y);
+                if (next) {
+                    villager.jobBuilding = next;
+                    next.setData('assignedWorker', villager);
+                    this.beginGoldLoop(villager, next);
+                } else {
+                    villager.carryType = null;
+                    villager.state = UnitState.IDLE;
+                }
             }
             return;
         }
