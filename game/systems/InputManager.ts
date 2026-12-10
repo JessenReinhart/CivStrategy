@@ -21,6 +21,11 @@ import {
     publishControlGroupSummaries,
 } from './controlGroups';
 import {
+    collectUnitsOfTypeInView,
+    unitTypeKey,
+    type ScreenSelectionUnit,
+} from './screenUnitSelection';
+import {
     CAMERA_FOCUS_PAN_DURATION_MS,
     CAMERA_PAN_DAMPING_PER_SEC,
     CAMERA_PAN_RELEASE_DAMPING_PER_SEC,
@@ -573,11 +578,10 @@ export class InputManager {
         const unitVisual = targets.find((obj: Phaser.GameObjects.GameObject) => obj.getData && obj.getData('unit'));
 
         if (unitVisual) {
-            const unit = unitVisual.getData('unit');
-            const type = (unit as any).unitType; // eslint-disable-line @typescript-eslint/no-explicit-any
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            if ((unit as any).getData('owner') === 0 && this.isSelectable(type)) { // Fix: Owner 0 is Player
-                this.selectAllOfType(type);
+            const unit = unitVisual.getData('unit') as unknown as ScreenSelectionUnit;
+            const type = unitTypeKey(unit);
+            if (unit.getData('owner') === 0 && type && this.isSelectable(type as UnitType)) {
+                this.selectAllOfType(type as UnitType);
                 return;
             }
         }
@@ -587,13 +591,28 @@ export class InputManager {
         this.clearSelection();
         this.deselectBuilding();
 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.context.entities.getUnits().getChildren().forEach((u: any) => { // Fix: Cast to Unit type
-            if (u.getData('owner') === 0 && u.unitType === type) { // Fix: Owner 0 is Player
-                u.setSelected(true);
-                this.selectedUnits.push(u);
-            }
-        });
+        // Double-click selects the same unit type the player can see. Selecting
+        // the whole map also grabbed garrisons parked far from the camera, and
+        // the next move order dragged them across the map unnoticed.
+        const camera = this.context.scene.cameras?.main;
+        const worldView = camera?.worldView;
+        const view = worldView
+            ? { left: worldView.left, right: worldView.right, top: worldView.top, bottom: worldView.bottom }
+            : null;
+        const sampler = this.getTerrainHeightSampler();
+        const project = (x: number, y: number) => toIsoElev(x, y, sampler?.(x, y) ?? 0);
+
+        const matches = collectUnitsOfTypeInView(
+            this.context.entities.getUnits().getChildren() as unknown as ScreenSelectionUnit[],
+            type,
+            0,
+            view,
+            project,
+        );
+        for (const unit of matches) {
+            unit.setSelected(true);
+            this.selectedUnits.push(unit as unknown as Phaser.GameObjects.GameObject);
+        }
         this.emitSelectionChanged();
     }
 
