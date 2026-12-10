@@ -5,6 +5,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
+import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 
 export type SupplyCargoType = 'food' | 'wood' | 'goods' | 'military';
 
@@ -24,6 +25,8 @@ export interface SupplyRoute {
   readonly toX: number;
   readonly toY: number;
   readonly distance: number;
+  readonly isRegional?: boolean;
+  readonly routeLabel?: string;
 }
 
 export interface LogisticsStats {
@@ -43,6 +46,8 @@ interface CartAgent {
   toX: number;
   toY: number;
   distance: number;
+  isRegional: boolean;
+  routeLabel?: string;
   progress: number;
   returning: boolean;
   x: number;
@@ -70,7 +75,9 @@ export const CART_OUTBOUND_SPEED = 34;
 export const CART_RETURN_SPEED = 42;
 export const CART_ROAD_TRAFFIC_HEAT = 0.65;
 export const CART_DELIVERY_BONUS = 1;
+export const REGIONAL_CART_DELIVERY_BONUS = 3;
 export const CART_RAID_PLUNDER = 3;
+export const REGIONAL_CART_RAID_PLUNDER = 6;
 
 const OFFSCREEN_POS = -100000;
 const VIEW_PADDING = 96;
@@ -218,6 +225,27 @@ export function deriveSupplyRoutes(
     for (const garrison of militarySinks) {
       const source = findNearestNode(garrison, hubs);
       if (source) pushRoute('military', source.node, garrison, source.distance);
+    }
+
+    // 5. Inter-settlement regional supply routes (EPIC #116 Phase 7):
+    // Connect detached satellite settlements (villages, farms, mining outposts, forts, ports)
+    // to the capital up to REGIONAL_ROUTE_MAX_DISTANCE (2600px).
+    const realm = detectRealmOverview(owned, [], { owner });
+    for (const regional of realm.regionalRoutes) {
+      if (seen.has(regional.id)) continue;
+      seen.add(regional.id);
+      routes.push({
+        id: regional.id,
+        owner,
+        cargo: regional.cargo,
+        fromX: regional.fromX,
+        fromY: regional.fromY,
+        toX: regional.toX,
+        toY: regional.toY,
+        distance: regional.distance,
+        isRegional: true,
+        routeLabel: `${regional.fromName} → ${regional.toName}`,
+      });
     }
 
     if (routes.length > 0) {
@@ -475,6 +503,8 @@ export class LogisticsCartSystem {
           toX: route.toX,
           toY: route.toY,
           distance: route.distance,
+          isRegional: Boolean(route.isRegional),
+          routeLabel: route.routeLabel,
           progress: (i * 0.37) % 1, // deterministic phase stagger
           returning: false,
           x: route.fromX,
@@ -492,6 +522,8 @@ export class LogisticsCartSystem {
         slot.toX = route.toX;
         slot.toY = route.toY;
         slot.distance = route.distance;
+        slot.isRegional = Boolean(route.isRegional);
+        slot.routeLabel = route.routeLabel;
         slot.progress = (i * 0.37) % 1;
         slot.returning = false;
         slot.active = true;
@@ -520,13 +552,14 @@ export class LogisticsCartSystem {
   private handleDelivery(cart: CartAgent): void {
     this.totalDeliveries++;
     const info = CARGO_COLORS[cart.cargo];
+    const bonus = cart.isRegional ? REGIONAL_CART_DELIVERY_BONUS : CART_DELIVERY_BONUS;
 
     if (cart.owner === 0) {
-      this.context.state?.addResources?.({ [info.resource]: CART_DELIVERY_BONUS });
+      this.context.state?.addResources?.({ [info.resource]: bonus });
     } else if (cart.owner === 1) {
       const enemyAI = this.context.systems?.getEnemyAI?.();
       if (enemyAI?.resources) {
-        enemyAI.resources[info.resource] += CART_DELIVERY_BONUS;
+        enemyAI.resources[info.resource] += bonus;
       }
     }
   }
@@ -582,19 +615,23 @@ export class LogisticsCartSystem {
     const info = CARGO_COLORS[cart.cargo];
     const feedback = this.context.systems?.getFeedbackSystem?.();
 
+    const plunder = cart.isRegional ? REGIONAL_CART_RAID_PLUNDER : CART_RAID_PLUNDER;
     if (raiderOwner === 0) {
-      this.context.state?.addResources?.({ [info.resource]: CART_RAID_PLUNDER });
-      feedback?.showFloatingResource?.(cart.x, cart.y, CART_RAID_PLUNDER, info.label);
+      this.context.state?.addResources?.({ [info.resource]: plunder });
+      feedback?.showFloatingResource?.(cart.x, cart.y, plunder, info.label);
     } else if (raiderOwner === 1) {
       const enemyAI = this.context.systems?.getEnemyAI?.();
       if (enemyAI?.resources) {
-        enemyAI.resources[info.resource] += CART_RAID_PLUNDER;
+        enemyAI.resources[info.resource] += plunder;
       }
     }
 
     if (cart.owner === 0) {
-      feedback?.showFloatingText?.(cart.x, cart.y - 16, 'Supply raided!', '#f87171');
-      feedback?.reportPlayerUnderAttack?.('building', cart.x, cart.y, 'Supply Cart');
+      const alertLabel = cart.isRegional
+        ? (cart.routeLabel ? `Regional Convoy (${cart.routeLabel})` : 'Regional Convoy')
+        : 'Supply Cart';
+      feedback?.showFloatingText?.(cart.x, cart.y - 16, cart.isRegional ? 'Convoy raided!' : 'Supply raided!', '#f87171');
+      feedback?.reportPlayerUnderAttack?.('building', cart.x, cart.y, alertLabel);
     }
   }
 
@@ -690,6 +727,15 @@ export class LogisticsCartSystem {
     if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
       this.scanForRaids(nowMs);
     }
+  }
+
+  public getDisruptedRouteIds(nowMs?: number): ReadonlySet<string> {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    const activeIds = new Set<string>();
+    for (const [routeId, until] of this.disruptedUntil) {
+      if (until > now) activeIds.add(routeId);
+    }
+    return activeIds;
   }
 
   public destroy(): void {

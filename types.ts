@@ -58,7 +58,7 @@ export enum FormationType {
   BOX = 'Box',
   LINE = 'Line',
   CIRCLE = 'Circle',
-  SKIRMISH = 'Skirmish',
+  SKIRMISH = 'SkIRMISH',
   WEDGE = 'Wedge'
 }
 
@@ -511,6 +511,7 @@ export interface SaveGame {
   bloomIntensity?: number;
   currentFormation?: FormationType;
   currentStance?: UnitStance;
+  districtCustomNames?: Record<string, string>;
   // Entities
   units: SerializedUnit[];
   buildings: SerializedBuilding[];
