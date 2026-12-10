@@ -2,11 +2,122 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { Season } from '../../types';
+import { BuildingDef, BuildingType, Season } from '../../types';
+import { toIsoElev } from '../utils/iso';
 
 const TILT_SHIFT_CONTRAST = 1.0;
 const TILT_SHIFT_MAX_BLUR = 2.0;
 const TILT_SHIFT_EPSILON = 0.0001;
+
+const MAX_HEARTH_PUFFS = 48;
+const HEARTH_MIN_ZOOM = 0.45;
+const HEARTH_VIEW_PAD = 96;
+const HEARTH_DAMAGE_THRESHOLD = 0.5;
+const HEARTH_MAX_DELTA_MS = 250;
+
+interface HearthSmokeProfile {
+    offsetX: number;
+    offsetY: number;
+    baseAlpha: number;
+    scaleStart: number;
+    scaleEnd: number;
+    riseSpeed: number;
+    tint: number;
+}
+
+interface HearthSmokePuff {
+    sprite: Phaser.GameObjects.Sprite;
+    active: boolean;
+    age: number;
+    lifespan: number;
+    baseAlpha: number;
+    scaleStart: number;
+    scaleEnd: number;
+    riseSpeed: number;
+    rotation: number;
+}
+
+interface HearthCandidate {
+    isoX: number;
+    isoY: number;
+    depth: number;
+    profile: HearthSmokeProfile;
+}
+
+const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> = {
+    [BuildingType.HOUSE]: {
+        offsetX: 8,
+        offsetY: -32,
+        baseAlpha: 0.34,
+        scaleStart: 0.35,
+        scaleEnd: 1.05,
+        riseSpeed: 18,
+        tint: 0xe6e2dc,
+    },
+    [BuildingType.TOWN_CENTER]: {
+        offsetX: 14,
+        offsetY: -54,
+        baseAlpha: 0.40,
+        scaleStart: 0.45,
+        scaleEnd: 1.35,
+        riseSpeed: 21,
+        tint: 0xe2ddd4,
+    },
+    [BuildingType.LUMBER_CAMP]: {
+        offsetX: -10,
+        offsetY: -28,
+        baseAlpha: 0.32,
+        scaleStart: 0.38,
+        scaleEnd: 1.15,
+        riseSpeed: 19,
+        tint: 0xd9d4cc,
+    },
+    [BuildingType.HUNTERS_LODGE]: {
+        offsetX: 8,
+        offsetY: -28,
+        baseAlpha: 0.30,
+        scaleStart: 0.32,
+        scaleEnd: 0.98,
+        riseSpeed: 17,
+        tint: 0xe5dfd6,
+    },
+    [BuildingType.BARRACKS]: {
+        offsetX: -12,
+        offsetY: -40,
+        baseAlpha: 0.38,
+        scaleStart: 0.42,
+        scaleEnd: 1.25,
+        riseSpeed: 20,
+        tint: 0xcfcac2,
+    },
+    [BuildingType.CASTLE]: {
+        offsetX: 16,
+        offsetY: -60,
+        baseAlpha: 0.42,
+        scaleStart: 0.48,
+        scaleEnd: 1.45,
+        riseSpeed: 22,
+        tint: 0xd6d2cc,
+    },
+    [BuildingType.BONFIRE]: {
+        offsetX: 0,
+        offsetY: -22,
+        baseAlpha: 0.46,
+        scaleStart: 0.40,
+        scaleEnd: 1.30,
+        riseSpeed: 24,
+        tint: 0xf0dfca,
+    },
+    [BuildingType.MARKET]: {
+        offsetX: -6,
+        offsetY: -34,
+        baseAlpha: 0.28,
+        scaleStart: 0.34,
+        scaleEnd: 1.05,
+        riseSpeed: 17,
+        tint: 0xeae4da,
+    },
+};
 
 export class AtmosphericSystem {
     private readonly context: GameContext<MainScene>;
@@ -26,6 +137,14 @@ export class AtmosphericSystem {
     private cloudTextureKey = 'cloud-puff';
     private cloudCount = 0;
 
+    // Pooled Living City hearth & workshop chimney smoke
+    private readonly hearthSmokeTextureKey = 'hearth-smoke-puff';
+    private hearthSmokePool: HearthSmokePuff[] = [];
+    private hearthCandidateScratch: HearthCandidate[] = [];
+    private hearthEmitAccumulator: number = 0;
+    private hearthEmitIndex: number = 0;
+    private currentSeason: Season = Season.SPRING;
+
     // Store user's desired bloom multiplier so adaptive logic doesn't overwrite it
     private userBloomMultiplier: number = 1.0;
     // PostFX enabled/disabled toggle (user performance setting)
@@ -42,6 +161,7 @@ export class AtmosphericSystem {
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
         this.createCloudTexture();
+        this.createHearthSmokeTexture();
         this.createClouds();
         this.setupBloom();
         this.createSeasonalTint();
@@ -59,6 +179,7 @@ export class AtmosphericSystem {
         this.context.scene.worldLayer?.add(this.seasonalTint);
         this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             this.seasonalTint?.destroy();
+            this.destroyHearthSmokePool();
         });
     }
     private createCloudTexture() {
@@ -75,6 +196,24 @@ export class AtmosphericSystem {
         grd.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
         grd.addColorStop(0.35, 'rgba(0, 0, 0, 0.24)');
         grd.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        ctx.fillStyle = grd;
+        ctx.fillRect(0, 0, size, size);
+
+        canvas.refresh();
+    }
+
+    private createHearthSmokeTexture() {
+        if (this.context.scene.textures?.exists?.(this.hearthSmokeTextureKey)) return;
+        const size = 32;
+        const canvas = this.context.scene.textures.createCanvas(this.hearthSmokeTextureKey, size, size);
+        if (!canvas) return;
+
+        const ctx = canvas.context;
+        const grd = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+        grd.addColorStop(0, 'rgba(255, 250, 242, 0.85)');
+        grd.addColorStop(0.45, 'rgba(232, 226, 218, 0.42)');
+        grd.addColorStop(1, 'rgba(220, 216, 210, 0)');
 
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, size, size);
@@ -206,6 +345,18 @@ export class AtmosphericSystem {
         return this.userTiltShiftBlur;
     }
 
+    public getActiveHearthSmokeCount(): number {
+        let count = 0;
+        for (let i = 0; i < this.hearthSmokePool.length; i++) {
+            if (this.hearthSmokePool[i].active) count++;
+        }
+        return count;
+    }
+
+    public getHearthSmokePoolSize(): number {
+        return this.hearthSmokePool.length;
+    }
+
     /** Toggle PostFX (bloom/vignette) — full-screen GPU passes that dominate frame cost on iGPU. */
     public setPostFXEnabled(enabled: boolean): void {
         this.postFXEnabled = enabled;
@@ -239,8 +390,9 @@ export class AtmosphericSystem {
                 (this.colorGradeEffect as unknown as Phaser.FX.Controller).destroy?.();
                 this.colorGradeEffect = null;
             }
-            // Hide clouds when PostFX disabled to save CPU update
+            // Hide clouds & hearth smoke when PostFX disabled to save CPU/fillrate
             this.clouds.forEach(c => c.setVisible(false));
+            this.hideAllHearthSmoke();
         } else {
             if (!this.bloomEffect || !this.vignetteEffect || !this.colorGradeEffect) {
                 this.setupBloom();
@@ -366,7 +518,7 @@ export class AtmosphericSystem {
             }
         }
 
-        // --- Cloud Logic (skipped when postFX disabled — no overhead) ---
+        // --- Cloud & Hearth Chimney Smoke Logic (skipped when postFX disabled — no overhead) ---
         if (this.postFXEnabled) {
             // Expand wrap bounds well beyond the camera view to avoid popping
             const pad = 500;
@@ -393,10 +545,209 @@ export class AtmosphericSystem {
                     cloud.y = wrapBounds.bottom;
                 }
             });
+
+            this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH);
         }
     }
 
+    private getSeasonalHearthCadence(): { intervalMs: number; alphaMult: number } {
+        switch (this.currentSeason) {
+            case Season.WINTER:
+                return { intervalMs: 170, alphaMult: 1.25 };
+            case Season.AUTUMN:
+                return { intervalMs: 220, alphaMult: 1.10 };
+            case Season.SUMMER:
+                return { intervalMs: 360, alphaMult: 0.78 };
+            case Season.SPRING:
+            default:
+                return { intervalMs: 270, alphaMult: 1.00 };
+        }
+    }
+
+    private updateHearthSmoke(
+        time: number,
+        delta: number,
+        cam: Phaser.Cameras.Scene2D.Camera,
+        viewX: number,
+        viewY: number,
+        viewW: number,
+        viewH: number,
+    ): void {
+        if (cam.zoom < HEARTH_MIN_ZOOM) {
+            this.hideAllHearthSmoke();
+            return;
+        }
+
+        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
+        const dtSec = clampedDelta / 1000;
+
+        // 1. Advance active pooled puffs
+        for (let i = 0; i < this.hearthSmokePool.length; i++) {
+            const puff = this.hearthSmokePool[i];
+            if (!puff.active) continue;
+
+            puff.age += clampedDelta;
+            if (puff.age >= puff.lifespan) {
+                puff.active = false;
+                puff.sprite.setVisible(false);
+                continue;
+            }
+
+            const progress = puff.age / puff.lifespan;
+            const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
+            puff.sprite.y -= puff.riseSpeed * dtSec;
+            puff.sprite.x += (12 * this.cloudSpeedMult + sway * 90) * dtSec;
+
+            const fadeIn = Math.min(1, progress / 0.18);
+            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.25) / 0.75);
+            puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
+
+            const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
+            puff.sprite.setScale(scale, scale * 0.85);
+            puff.sprite.setRotation(puff.rotation + sway * 1.5);
+        }
+
+        // 2. Throttled emission from healthy in-view hearth/workshop buildings
+        const { intervalMs, alphaMult } = this.getSeasonalHearthCadence();
+        this.hearthEmitAccumulator += clampedDelta;
+        if (this.hearthEmitAccumulator < intervalMs) return;
+
+        this.hearthEmitAccumulator = Math.min(this.hearthEmitAccumulator - intervalMs, intervalMs);
+        this.collectVisibleHearthCandidates(viewX, viewY, viewW, viewH);
+        const candidateCount = this.hearthCandidateScratch.length;
+        if (candidateCount === 0) return;
+
+        const candidate = this.hearthCandidateScratch[this.hearthEmitIndex % candidateCount];
+        this.hearthEmitIndex = (this.hearthEmitIndex + 1) % candidateCount;
+
+        const puff = this.acquireHearthSmokePuff();
+        if (!puff) return;
+
+        const jitterX = Phaser.Math.FloatBetween(-3, 3);
+        const jitterY = Phaser.Math.FloatBetween(-2, 2);
+        const spawnX = candidate.isoX + candidate.profile.offsetX + jitterX;
+        const spawnY = candidate.isoY + candidate.profile.offsetY + jitterY;
+
+        puff.active = true;
+        puff.age = 0;
+        puff.lifespan = Phaser.Math.FloatBetween(2200, 3200);
+        puff.baseAlpha = Phaser.Math.Clamp(candidate.profile.baseAlpha * alphaMult, 0.08, 0.65);
+        puff.scaleStart = candidate.profile.scaleStart;
+        puff.scaleEnd = candidate.profile.scaleEnd;
+        puff.riseSpeed = candidate.profile.riseSpeed * Phaser.Math.FloatBetween(0.9, 1.12);
+        puff.rotation = Phaser.Math.FloatBetween(-0.4, 0.4);
+
+        puff.sprite.x = spawnX;
+        puff.sprite.y = spawnY;
+        puff.sprite.setDepth(candidate.depth + 2);
+        puff.sprite.setAlpha(0.01);
+        puff.sprite.setScale(puff.scaleStart, puff.scaleStart * 0.85);
+        puff.sprite.setRotation(puff.rotation);
+        puff.sprite.setTint?.(candidate.profile.tint);
+        puff.sprite.setVisible(true);
+    }
+
+    private collectVisibleHearthCandidates(
+        viewX: number,
+        viewY: number,
+        viewW: number,
+        viewH: number,
+    ): void {
+        this.hearthCandidateScratch.length = 0;
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.();
+        if (!buildings || buildings.length === 0) return;
+
+        const terrain = this.context.systems?.getTerrainSystem?.();
+        const minX = viewX - HEARTH_VIEW_PAD;
+        const maxX = viewX + viewW + HEARTH_VIEW_PAD;
+        const minY = viewY - HEARTH_VIEW_PAD;
+        const maxY = viewY + viewH + HEARTH_VIEW_PAD;
+
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image | undefined;
+            if (!b || b.active === false) continue;
+            if (b.getData?.('constructionComplete') === false) continue;
+
+            const def = b.getData?.('def') as BuildingDef | undefined;
+            if (!def?.type) continue;
+            const profile = HEARTH_SMOKE_PROFILES[def.type];
+            if (!profile) continue;
+
+            const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+            const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+            if (maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD) continue;
+
+            const visual = b.getData?.('visual') as { x?: number; y?: number; depth?: number; visible?: boolean } | undefined;
+            if (visual && visual.visible === false) continue;
+
+            let isoX: number;
+            let isoY: number;
+            let depth: number;
+            if (visual && typeof visual.x === 'number' && typeof visual.y === 'number') {
+                isoX = visual.x;
+                isoY = visual.y;
+                depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
+            } else {
+                const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
+                const iso = toIsoElev(b.x, b.y, h);
+                isoX = iso.x;
+                isoY = iso.y;
+                depth = isoY + 80;
+            }
+
+            if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
+
+            this.hearthCandidateScratch.push({ isoX, isoY, depth, profile });
+        }
+    }
+
+    private acquireHearthSmokePuff(): HearthSmokePuff | null {
+        for (let i = 0; i < this.hearthSmokePool.length; i++) {
+            if (!this.hearthSmokePool[i].active) {
+                return this.hearthSmokePool[i];
+            }
+        }
+        if (this.hearthSmokePool.length >= MAX_HEARTH_PUFFS) {
+            return null;
+        }
+        const sprite = this.context.scene.add.sprite(0, 0, this.hearthSmokeTextureKey);
+        this.context.scene.worldLayer?.add(sprite);
+        sprite.setVisible(false);
+        const puff: HearthSmokePuff = {
+            sprite,
+            active: false,
+            age: 0,
+            lifespan: 2600,
+            baseAlpha: 0.34,
+            scaleStart: 0.35,
+            scaleEnd: 1.05,
+            riseSpeed: 18,
+            rotation: 0,
+        };
+        this.hearthSmokePool.push(puff);
+        return puff;
+    }
+
+    private hideAllHearthSmoke(): void {
+        for (let i = 0; i < this.hearthSmokePool.length; i++) {
+            const puff = this.hearthSmokePool[i];
+            if (puff.active) {
+                puff.active = false;
+                puff.sprite.setVisible(false);
+            }
+        }
+    }
+
+    private destroyHearthSmokePool(): void {
+        for (let i = 0; i < this.hearthSmokePool.length; i++) {
+            this.hearthSmokePool[i].sprite?.destroy?.();
+        }
+        this.hearthSmokePool = [];
+        this.hearthCandidateScratch.length = 0;
+    }
+
     public applySeasonalTint(season: Season): void {
+        this.currentSeason = season;
         switch (season) {
             case Season.SPRING:
                 this.seasonalTintTarget = { color: 0x88CC88, alpha: 0.04 };
@@ -452,5 +803,6 @@ export class AtmosphericSystem {
         this.vignetteEffect = null;
         this.tiltShiftEffect = null;
         this.colorGradeEffect = null;
+        this.destroyHearthSmokePool();
     }
 }

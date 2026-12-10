@@ -26,8 +26,82 @@ vi.mock('../MainScene', () => ({
     MainScene: class {},
 }));
 
-import { Season } from '../../types';
+import { BuildingType, Season } from '../../types';
 import { AtmosphericSystem } from './AtmosphericSystem';
+
+function createMockSprite() {
+    const sprite: any = {
+        x: 0,
+        y: 0,
+        depth: 0,
+        alpha: 1,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        visible: true,
+        tint: 0xffffff,
+        setDepth: vi.fn((d: number) => {
+            sprite.depth = d;
+            return sprite;
+        }),
+        setAlpha: vi.fn((a: number) => {
+            sprite.alpha = a;
+            return sprite;
+        }),
+        setScale: vi.fn((sx: number, sy?: number) => {
+            sprite.scaleX = sx;
+            sprite.scaleY = sy ?? sx;
+            return sprite;
+        }),
+        setRotation: vi.fn((r: number) => {
+            sprite.rotation = r;
+            return sprite;
+        }),
+        setTint: vi.fn((t: number) => {
+            sprite.tint = t;
+            return sprite;
+        }),
+        setVisible: vi.fn((v: boolean) => {
+            sprite.visible = v;
+            return sprite;
+        }),
+        destroy: vi.fn(),
+    };
+    return sprite;
+}
+
+function createMockBuilding(opts: {
+    type: BuildingType;
+    isoX: number;
+    isoY: number;
+    hp?: number;
+    maxHp?: number;
+    active?: boolean;
+    constructionComplete?: boolean;
+    visualVisible?: boolean;
+    depth?: number;
+}) {
+    const maxHp = opts.maxHp ?? 100;
+    const hp = opts.hp ?? maxHp;
+    const data: Record<string, any> = {
+        def: { type: opts.type, maxHp },
+        hp,
+        maxHp,
+        constructionComplete: opts.constructionComplete ?? true,
+        visual: {
+            x: opts.isoX,
+            y: opts.isoY,
+            depth: opts.depth ?? opts.isoY + 40,
+            visible: opts.visualVisible ?? true,
+        },
+    };
+    return {
+        x: opts.isoX,
+        y: opts.isoY,
+        active: opts.active ?? true,
+        getData: (key: string) => data[key],
+    };
+}
 
 describe('AtmosphericSystem - Tilt-shift effect', () => {
     let mockScene: any;
@@ -82,14 +156,7 @@ describe('AtmosphericSystem - Tilt-shift effect', () => {
                 }),
             },
             add: {
-                sprite: vi.fn().mockReturnValue({
-                    setDepth: vi.fn(),
-                    setAlpha: vi.fn(),
-                    setScale: vi.fn(),
-                    setRotation: vi.fn(),
-                    setVisible: vi.fn(),
-                    destroy: vi.fn(),
-                }),
+                sprite: vi.fn().mockImplementation(() => createMockSprite()),
                 graphics: vi.fn().mockReturnValue(mockGraphics),
             },
             worldLayer: {
@@ -244,5 +311,202 @@ describe('AtmosphericSystem - Tilt-shift effect', () => {
         );
 
         expect(winterPeak).toBeGreaterThan(summerPeak);
+    });
+});
+
+describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () => {
+    let mockScene: any;
+    let mockCamera: any;
+    let spawnedSprites: any[];
+    let buildings: any[];
+
+    beforeEach(() => {
+        spawnedSprites = [];
+        buildings = [];
+
+        const mockPostFX = {
+            addBloom: vi.fn().mockReturnValue({ destroy: vi.fn(), strength: 0.04 }),
+            addVignette: vi.fn().mockReturnValue({ destroy: vi.fn() }),
+            addColorMatrix: vi.fn().mockReturnValue({
+                saturate: vi.fn(),
+                brightness: vi.fn(),
+                multiply: vi.fn(),
+                destroy: vi.fn(),
+            }),
+            remove: vi.fn(),
+        };
+
+        mockCamera = {
+            zoom: 1.0,
+            worldView: { x: 0, y: 0, width: 800, height: 600 },
+            postFX: mockPostFX,
+        };
+
+        mockScene = {
+            textures: {
+                exists: vi.fn().mockReturnValue(false),
+                createCanvas: vi.fn().mockReturnValue({
+                    context: {
+                        createRadialGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),
+                        fillStyle: '',
+                        fillRect: vi.fn(),
+                    },
+                    refresh: vi.fn(),
+                }),
+            },
+            add: {
+                sprite: vi.fn().mockImplementation(() => {
+                    const s = createMockSprite();
+                    spawnedSprites.push(s);
+                    return s;
+                }),
+                graphics: vi.fn().mockReturnValue({
+                    setDepth: vi.fn(),
+                    clear: vi.fn(),
+                    fillStyle: vi.fn(),
+                    fillRect: vi.fn(),
+                    destroy: vi.fn(),
+                }),
+            },
+            worldLayer: {
+                add: vi.fn(),
+                postFX: mockPostFX,
+            },
+            cameras: {
+                main: mockCamera,
+            },
+            events: {
+                once: vi.fn(),
+            },
+            buildings: {
+                getChildren: () => buildings,
+            },
+        };
+    });
+
+    it('emits rising, wind-drifting smoke from healthy in-view hearth buildings and recycles pooled sprites', () => {
+        buildings.push(
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260 }),
+            createMockBuilding({ type: BuildingType.BONFIRE, isoX: 420, isoY: 300 }),
+        );
+        const system = new AtmosphericSystem(mockScene);
+
+        // Advance enough to emit at least one puff (Spring interval = 270ms)
+        system.update(100, 150);
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+
+        system.update(260, 160);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+        expect(system.getHearthSmokePoolSize()).toBe(1);
+
+        const puffSprite = spawnedSprites[0];
+        const startX = puffSprite.x;
+        const startY = puffSprite.y;
+
+        // Advance simulation: puff should rise (y decreases) and drift downwind (x increases)
+        system.update(460, 200);
+        expect(puffSprite.y).toBeLessThan(startY);
+        expect(puffSprite.x).toBeGreaterThan(startX);
+        expect(puffSprite.visible).toBe(true);
+
+        // Advance well past max lifespan (3200ms) with no buildings so puff expires cleanly
+        buildings.length = 0;
+        for (let t = 660; t <= 4200; t += 200) {
+            system.update(t, 200);
+        }
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+        expect(puffSprite.visible).toBe(false);
+
+        // Re-add building and verify existing pooled sprite is reused without growing pool unnecessarily
+        buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260 }));
+        system.update(4500, 200);
+        system.update(4700, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+        expect(system.getHearthSmokePoolSize()).toBe(1);
+    });
+
+    it('skips damaged (<= 50% HP), under-construction, off-screen, and non-hearth buildings', () => {
+        buildings.push(
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260, hp: 50, maxHp: 100 }),
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 320, isoY: 260, constructionComplete: false }),
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 2500, isoY: 2500 }), // off-screen
+            createMockBuilding({ type: BuildingType.FARM, isoX: 350, isoY: 280 }),
+            createMockBuilding({ type: BuildingType.WALL, isoX: 380, isoY: 280 }),
+            createMockBuilding({ type: BuildingType.SMALL_PARK, isoX: 400, isoY: 280 }),
+        );
+        const system = new AtmosphericSystem(mockScene);
+
+        for (let t = 0; t < 1200; t += 200) {
+            system.update(t, 200);
+        }
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+        expect(system.getHearthSmokePoolSize()).toBe(0);
+    });
+
+    it('enforces the 48-sprite pool cap under heavy settlement density', () => {
+        for (let i = 0; i < 20; i++) {
+            buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 100 + i * 25, isoY: 250 }));
+        }
+        const system = new AtmosphericSystem(mockScene);
+        system.applySeasonalTint(Season.WINTER); // fastest 170ms cadence
+
+        // Emit 80 cycles over short steps so many puffs stay alive concurrently
+        for (let i = 0; i < 80; i++) {
+            system.update(i * 180, 180);
+        }
+        expect(system.getHearthSmokePoolSize()).toBeLessThanOrEqual(48);
+        expect(system.getActiveHearthSmokeCount()).toBeLessThanOrEqual(48);
+    });
+
+    it('emits more frequently in WINTER than in SUMMER', () => {
+        buildings.push(createMockBuilding({ type: BuildingType.TOWN_CENTER, isoX: 400, isoY: 300 }));
+
+        const winterSystem = new AtmosphericSystem(mockScene);
+        winterSystem.applySeasonalTint(Season.WINTER);
+        for (let i = 1; i <= 10; i++) {
+            winterSystem.update(i * 100, 100);
+        }
+        const winterActive = winterSystem.getActiveHearthSmokeCount();
+
+        const summerSystem = new AtmosphericSystem(mockScene);
+        summerSystem.applySeasonalTint(Season.SUMMER);
+        for (let i = 1; i <= 10; i++) {
+            summerSystem.update(i * 100, 100);
+        }
+        const summerActive = summerSystem.getActiveHearthSmokeCount();
+
+        expect(winterActive).toBeGreaterThan(summerActive);
+    });
+
+    it('hides puffs when PostFX is disabled or camera zooms out below LOD threshold, and destroys pool on destroy()', () => {
+        buildings.push(createMockBuilding({ type: BuildingType.CASTLE, isoX: 400, isoY: 300 }));
+        const system = new AtmosphericSystem(mockScene);
+
+        system.update(200, 200);
+        system.update(400, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+
+        // Zoom out below 0.45 LOD threshold -> active puffs hidden
+        mockCamera.zoom = 0.35;
+        system.update(600, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+
+        // Zoom back in -> emits again
+        mockCamera.zoom = 1.0;
+        system.update(900, 200);
+        system.update(1100, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+
+        // Disable PostFX -> hides active puffs
+        system.setPostFXEnabled(false);
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+
+        // Destroy -> destroys all pooled sprites and clears pool
+        const spritesBeforeDestroy = [...spawnedSprites];
+        system.destroy();
+        expect(system.getHearthSmokePoolSize()).toBe(0);
+        for (const s of spritesBeforeDestroy) {
+            expect(s.destroy).toHaveBeenCalled();
+        }
     });
 });
