@@ -1,0 +1,1 @@
+- **Economy**: A villager whose assigned gold mine runs dry now delivers the partial load and walks to the nearest live gold mine instead of standing idle, matching the lumber loop's next-tree behaviour (#494).
