@@ -6,6 +6,7 @@ import { ControlsHelp } from './components/ControlsHelp';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
 import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
+import { DistrictPanel } from './components/DistrictPanel';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
 import { FactionType, GameStats, BuildingType, MapMode, MapSize, MapPreset, UnitType, FormationType, UnitStance, Age, Season, GameResult, VictoryType } from './types';
@@ -449,6 +450,7 @@ const App: React.FC = () => {
                 ageProgress={stats.ageProgress}
                 nextAge={stats.nextAge}
               />
+              {gameInstance && <DistrictPanel gameInstance={gameInstance} />}
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
               <GameTimeIndicator gameInstance={gameInstance} />
               <AudioSettings gameInstance={gameInstance} />

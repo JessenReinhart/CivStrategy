@@ -159,11 +159,15 @@ export class AttackAlertLog {
   }
 }
 
-export function attackAlertMessage(alert: Pick<AttackAlert, 'kind' | 'label'>): string {
+export function attackAlertMessage(
+  alert: Pick<AttackAlert, 'kind' | 'label'>,
+  districtName?: string | null,
+): string {
+  const location = districtName ? ` in ${districtName}` : '';
   const subject = alert.kind === 'building'
-    ? `${alert.label} is under attack!`
+    ? `${alert.label} is under attack${location}!`
     : alert.kind === 'villager'
-      ? 'Villagers are under attack!'
-      : 'Your army is under attack!';
+      ? `Villagers are under attack${location}!`
+      : `Your army is under attack${location}!`;
   return `⚔️ ${subject} Press Backspace to view.`;
 }

@@ -1,0 +1,274 @@
+import React, { useEffect, useState } from 'react';
+import Phaser from 'phaser';
+import { Check, Eye, EyeOff, MapPin, Pencil, X } from 'lucide-react';
+
+import type { DistrictStatus, EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
+import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
+
+interface DistrictPanelProps {
+  gameInstance: Phaser.Game;
+}
+
+const EMPTY_SNAPSHOT: DistrictSnapshot = {
+  districts: [],
+  labelsVisible: true,
+};
+
+const STATUS_BADGE: Record<DistrictStatus, { label: string; className: string }> = {
+  thriving: {
+    label: 'Thriving',
+    className: 'bg-emerald-950/80 text-emerald-300 ring-1 ring-emerald-500/35',
+  },
+  stable: {
+    label: 'Stable',
+    className: 'bg-stone-800/80 text-stone-300 ring-1 ring-stone-600/40',
+  },
+  damaged: {
+    label: 'Damaged',
+    className: 'bg-amber-950/80 text-amber-300 ring-1 ring-amber-500/35',
+  },
+  under_attack: {
+    label: 'Under Attack',
+    className: 'bg-red-950/85 text-red-300 ring-1 ring-red-500/45',
+  },
+};
+
+export function DistrictListContent({
+  districts,
+  editingId,
+  draftName,
+  onStartEdit,
+  onDraftChange,
+  onCommitEdit,
+  onCancelEdit,
+  onFocus,
+}: {
+  districts: readonly EmergentDistrict[];
+  editingId?: string | null;
+  draftName?: string;
+  onStartEdit?: (district: EmergentDistrict) => void;
+  onDraftChange?: (value: string) => void;
+  onCommitEdit?: (id: string) => void;
+  onCancelEdit?: () => void;
+  onFocus?: (id: string) => void;
+}) {
+  if (districts.length === 0) {
+    return (
+      <div className="px-4 py-7 text-center text-xs text-stone-500">
+        Build clusters of 2+ structures to form named city districts.
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-h-[min(360px,calc(100vh-16rem))] overflow-y-auto p-2">
+      {districts.map((district) => {
+        const badge = STATUS_BADGE[district.status];
+        const isEditing = editingId === district.id;
+
+        return (
+          <div
+            key={district.id}
+            className="mb-1.5 rounded border border-stone-700/55 bg-stone-900/50 px-3 py-2 last:mb-0"
+          >
+            <div className="flex items-center justify-between gap-2">
+              {isEditing ? (
+                <form
+                  className="flex flex-1 items-center gap-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    onCommitEdit?.(district.id);
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={draftName ?? ''}
+                    maxLength={32}
+                    autoFocus
+                    onChange={(e) => onDraftChange?.(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') onCancelEdit?.();
+                    }}
+                    className="w-full rounded border border-amber-400/50 bg-stone-950 px-1.5 py-0.5 text-xs text-stone-100 outline-none"
+                    aria-label="Rename district"
+                  />
+                  <button
+                    type="submit"
+                    title="Save name"
+                    className="rounded p-1 text-emerald-300 hover:bg-emerald-950/60"
+                  >
+                    <Check size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Cancel"
+                    onClick={() => onCancelEdit?.()}
+                    className="rounded p-1 text-stone-400 hover:bg-stone-800"
+                  >
+                    <X size={13} />
+                  </button>
+                </form>
+              ) : (
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onFocus?.(district.id)}
+                    title="Focus camera on district"
+                    className="truncate text-left text-xs font-bold text-stone-100 transition hover:text-amber-300"
+                  >
+                    {district.name}
+                  </button>
+                  <button
+                    type="button"
+                    title="Rename district"
+                    onClick={() => onStartEdit?.(district)}
+                    className="rounded p-0.5 text-stone-500 transition hover:bg-stone-800 hover:text-amber-200"
+                  >
+                    <Pencil size={11} />
+                  </button>
+                </div>
+              )}
+
+              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${badge.className}`}>
+                {badge.label}
+              </span>
+            </div>
+
+            <div className="mt-1.5 flex items-center justify-between text-[10px] tabular-nums text-stone-400">
+              <span>
+                {district.buildingCount} {district.buildingCount === 1 ? 'building' : 'buildings'} · Prosperity {district.prosperity}%
+              </span>
+              <span className="uppercase tracking-wider text-stone-500">
+                {district.archetype}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) => {
+  const [snapshot, setSnapshot] = useState<DistrictSnapshot>(EMPTY_SNAPSHOT);
+  const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+
+  useEffect(() => {
+    const handleSnapshot = (next: DistrictSnapshot) => {
+      setSnapshot(next ?? EMPTY_SNAPSHOT);
+    };
+    gameInstance.events.on(DISTRICT_EVENTS.SNAPSHOT, handleSnapshot);
+    gameInstance.events.emit(DISTRICT_EVENTS.REQUEST_SNAPSHOT);
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (event.key === 'n' || event.key === 'N') {
+        setOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      gameInstance.events.off(DISTRICT_EVENTS.SNAPSHOT, handleSnapshot);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [gameInstance]);
+
+  const underAttackCount = snapshot.districts.filter((d) => d.status === 'under_attack').length;
+
+  const handleStartEdit = (district: EmergentDistrict) => {
+    setEditingId(district.id);
+    setDraftName(district.name);
+  };
+
+  const handleCommitEdit = (id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.RENAME, { id, name: draftName });
+    setEditingId(null);
+    setDraftName('');
+  };
+
+  const handleFocus = (id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_DISTRICT, id);
+  };
+
+  const handleToggleLabels = () => {
+    gameInstance.events.emit(DISTRICT_EVENTS.TOGGLE_LABELS, !snapshot.labelsVisible);
+  };
+
+  return (
+    <div className="pointer-events-none fixed bottom-6 right-[236px] z-[80] flex flex-col-reverse items-end gap-2 font-sans text-stone-100">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="pointer-events-auto flex min-w-[168px] items-center gap-2.5 rounded-md border border-stone-500/40 bg-stone-950/90 px-3 py-2 text-left shadow-xl backdrop-blur-md transition hover:border-amber-400/50 hover:bg-stone-900/95"
+      >
+        <div className="flex h-8 w-8 items-center justify-center rounded bg-amber-950/70 text-amber-300 ring-1 ring-amber-500/25">
+          <MapPin size={16} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-stone-400">
+            <span>Districts</span>
+            <span className="rounded border border-stone-700/80 bg-stone-900/90 px-1 py-0.2 text-[9px] font-mono text-stone-300">[N]</span>
+          </div>
+          <div className="mt-0.5 flex items-baseline gap-2">
+            <span className="text-sm font-bold tabular-nums text-stone-100">
+              {snapshot.districts.length} {snapshot.districts.length === 1 ? 'quarter' : 'quarters'}
+            </span>
+          </div>
+        </div>
+        {underAttackCount > 0 && (
+          <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-300 ring-1 ring-red-400/35">
+            {underAttackCount} RAID
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <section className="pointer-events-auto w-[330px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-md border border-stone-500/40 bg-[#171512]/95 shadow-2xl backdrop-blur-xl">
+          <header className="flex items-center gap-2.5 border-b border-stone-700/70 bg-stone-950/70 px-3.5 py-2.5">
+            <MapPin size={16} className="text-amber-300" />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-stone-100">City Districts</h2>
+              <p className="mt-0.5 text-[10px] text-stone-400">Emergent quarters — click to pan or rename.</p>
+            </div>
+            <button
+              type="button"
+              title={snapshot.labelsVisible ? 'Hide map labels' : 'Show map labels'}
+              onClick={handleToggleLabels}
+              className="rounded p-1.5 text-stone-400 transition hover:bg-stone-800 hover:text-amber-200"
+            >
+              {snapshot.labelsVisible ? <Eye size={15} /> : <EyeOff size={15} />}
+            </button>
+            <button
+              type="button"
+              title="Close"
+              onClick={() => setOpen(false)}
+              className="rounded p-1.5 text-stone-400 transition hover:bg-stone-800 hover:text-stone-100"
+            >
+              <X size={15} />
+            </button>
+          </header>
+
+          <DistrictListContent
+            districts={snapshot.districts}
+            editingId={editingId}
+            draftName={draftName}
+            onStartEdit={handleStartEdit}
+            onDraftChange={setDraftName}
+            onCommitEdit={handleCommitEdit}
+            onCancelEdit={() => {
+              setEditingId(null);
+              setDraftName('');
+            }}
+            onFocus={handleFocus}
+          />
+        </section>
+      )}
+    </div>
+  );
+};

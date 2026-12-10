@@ -1,0 +1,400 @@
+import { BuildingType } from '../../types';
+
+export type DistrictArchetype =
+  | 'civic'
+  | 'market'
+  | 'craftsmen'
+  | 'farmlands'
+  | 'residential'
+  | 'military';
+
+export type DistrictStatus = 'thriving' | 'stable' | 'damaged' | 'under_attack';
+
+export interface DistrictBuildingInput {
+  readonly id?: string;
+  readonly type: BuildingType;
+  readonly x: number;
+  readonly y: number;
+  readonly owner: number;
+  readonly active?: boolean;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly hasWorker?: boolean;
+}
+
+export interface DistrictEnemyInput {
+  readonly x: number;
+  readonly y: number;
+  readonly owner: number;
+  readonly active?: boolean;
+  readonly hp?: number;
+}
+
+export interface EmergentDistrict {
+  readonly id: string;
+  readonly archetype: DistrictArchetype;
+  readonly defaultName: string;
+  readonly name: string;
+  readonly isCustomNamed: boolean;
+  readonly centroid: { readonly x: number; readonly y: number };
+  readonly radius: number;
+  readonly buildingCount: number;
+  readonly avgHpRatio: number;
+  readonly prosperity: number;
+  readonly status: DistrictStatus;
+}
+
+export interface DistrictDetectionOptions {
+  readonly clusterRadius?: number;
+  readonly minBuildings?: number;
+  readonly threatRadius?: number;
+  readonly compassThreshold?: number;
+  readonly previousDistricts?: readonly EmergentDistrict[];
+  readonly customNames?: ReadonlyMap<string, string>;
+}
+
+export const DISTRICT_CLUSTER_RADIUS = 320;
+export const DISTRICT_MIN_BUILDINGS = 2;
+export const DISTRICT_THREAT_RADIUS = 240;
+export const DISTRICT_COMPASS_THRESHOLD = 220;
+
+const ARCHETYPE_BASE_NAME: Record<DistrictArchetype, string> = {
+  civic: 'Civic Quarter',
+  market: 'Market District',
+  craftsmen: 'Craftsmen Quarter',
+  farmlands: 'Farmlands',
+  residential: 'Old Quarter',
+  military: 'Military Quarter',
+};
+
+const ARCHETYPE_WEIGHT: Partial<Record<BuildingType, { archetype: DistrictArchetype; weight: number }>> = {
+  [BuildingType.TOWN_CENTER]: { archetype: 'civic', weight: 4.0 },
+  [BuildingType.CATHEDRAL]: { archetype: 'civic', weight: 3.0 },
+  [BuildingType.SMALL_PARK]: { archetype: 'civic', weight: 1.5 },
+  [BuildingType.BONFIRE]: { archetype: 'civic', weight: 1.2 },
+  [BuildingType.MARKET]: { archetype: 'market', weight: 3.2 },
+  [BuildingType.LUMBER_CAMP]: { archetype: 'craftsmen', weight: 2.2 },
+  [BuildingType.FARM]: { archetype: 'farmlands', weight: 2.2 },
+  [BuildingType.HUNTERS_LODGE]: { archetype: 'farmlands', weight: 2.0 },
+  [BuildingType.HOUSE]: { archetype: 'residential', weight: 1.6 },
+  [BuildingType.BARRACKS]: { archetype: 'military', weight: 2.8 },
+  [BuildingType.CASTLE]: { archetype: 'military', weight: 3.5 },
+  [BuildingType.WALL]: { archetype: 'military', weight: 0.9 },
+};
+
+const ARCHETYPE_PRIORITY: readonly DistrictArchetype[] = [
+  'civic',
+  'market',
+  'military',
+  'craftsmen',
+  'farmlands',
+  'residential',
+];
+
+function classifyCluster(cluster: readonly DistrictBuildingInput[]): DistrictArchetype {
+  const scores: Record<DistrictArchetype, number> = {
+    civic: 0,
+    market: 0,
+    craftsmen: 0,
+    farmlands: 0,
+    residential: 0,
+    military: 0,
+  };
+
+  let hasTownCenter = false;
+  for (let i = 0; i < cluster.length; i++) {
+    const b = cluster[i];
+    if (b.type === BuildingType.TOWN_CENTER) hasTownCenter = true;
+    const entry = ARCHETYPE_WEIGHT[b.type];
+    if (entry) {
+      scores[entry.archetype] += entry.weight;
+    }
+  }
+
+  // A cluster anchored by the Town Center remains the Civic Quarter unless
+  // heavily specialized by another archetype (e.g., 3+ markets/barracks).
+  if (hasTownCenter) {
+    scores.civic += 1.5;
+  }
+
+  let best: DistrictArchetype = 'residential';
+  let bestScore = -1;
+  for (const archetype of ARCHETYPE_PRIORITY) {
+    if (scores[archetype] > bestScore) {
+      bestScore = scores[archetype];
+      best = archetype;
+    }
+  }
+  return best;
+}
+
+function compassPrefix(
+  cx: number,
+  cy: number,
+  anchorX: number,
+  anchorY: number,
+  threshold: number,
+): string {
+  const dx = cx - anchorX;
+  const dy = cy - anchorY;
+  const dist = Math.hypot(dx, dy);
+  if (dist < threshold) return '';
+
+  // In CivStrategy's isometric projection, -y/-x trends north-west and +y/+x south-east,
+  // while cartesian axes still provide clear cardinal labels relative to the town center.
+  if (Math.abs(dy) >= Math.abs(dx)) {
+    return dy < 0 ? 'North ' : 'South ';
+  }
+  return dx < 0 ? 'West ' : 'East ';
+}
+
+function makeStableId(archetype: DistrictArchetype, cx: number, cy: number): string {
+  // Quantize to 200px grid cells for deterministic fallback IDs across reloads.
+  const gx = Math.round(cx / 200);
+  const gy = Math.round(cy / 200);
+  return `district_${archetype}_${gx}_${gy}`;
+}
+
+/**
+ * Pure deterministic district detector (EPIC #116 Phase 6).
+ *
+ * Groups active player buildings into emergent spatial districts, classifies
+ * each cluster by functional identity, assigns stable IDs so player renames
+ * survive incremental expansion, and computes prosperity & combat status.
+ */
+export function detectEmergentDistricts(
+  buildings: readonly DistrictBuildingInput[],
+  enemies: readonly DistrictEnemyInput[] = [],
+  options: DistrictDetectionOptions = {},
+): EmergentDistrict[] {
+  const clusterRadius = options.clusterRadius ?? DISTRICT_CLUSTER_RADIUS;
+  const minBuildings = options.minBuildings ?? DISTRICT_MIN_BUILDINGS;
+  const threatRadius = options.threatRadius ?? DISTRICT_THREAT_RADIUS;
+  const compassThreshold = options.compassThreshold ?? DISTRICT_COMPASS_THRESHOLD;
+  const previousDistricts = options.previousDistricts ?? [];
+  const customNames = options.customNames;
+
+  const activePlayerBuildings: DistrictBuildingInput[] = [];
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (b.active === false || b.owner !== 0) continue;
+    activePlayerBuildings.push(b);
+  }
+
+  if (activePlayerBuildings.length < minBuildings) {
+    return [];
+  }
+
+  // Anchor for compass naming: player's first Town Center, or settlement centroid.
+  let anchorX = 0;
+  let anchorY = 0;
+  const townCenter = activePlayerBuildings.find((b) => b.type === BuildingType.TOWN_CENTER);
+  if (townCenter) {
+    anchorX = townCenter.x;
+    anchorY = townCenter.y;
+  } else {
+    for (let i = 0; i < activePlayerBuildings.length; i++) {
+      anchorX += activePlayerBuildings[i].x;
+      anchorY += activePlayerBuildings[i].y;
+    }
+    anchorX /= activePlayerBuildings.length;
+    anchorY /= activePlayerBuildings.length;
+  }
+
+  // Deterministic connected-component clustering within clusterRadius.
+  const visited = new Uint8Array(activePlayerBuildings.length);
+  const r2 = clusterRadius * clusterRadius;
+  const rawClusters: DistrictBuildingInput[][] = [];
+
+  for (let i = 0; i < activePlayerBuildings.length; i++) {
+    if (visited[i]) continue;
+    visited[i] = 1;
+    const queue = [i];
+    const cluster: DistrictBuildingInput[] = [];
+
+    while (queue.length > 0) {
+      const idx = queue.pop()!;
+      const curr = activePlayerBuildings[idx];
+      cluster.push(curr);
+
+      for (let j = 0; j < activePlayerBuildings.length; j++) {
+        if (visited[j]) continue;
+        const other = activePlayerBuildings[j];
+        const dx = curr.x - other.x;
+        const dy = curr.y - other.y;
+        if (dx * dx + dy * dy <= r2) {
+          visited[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+
+    if (cluster.length >= minBuildings) {
+      rawClusters.push(cluster);
+    }
+  }
+
+  // Collect active hostile units once for threat checks.
+  const activeEnemies: DistrictEnemyInput[] = [];
+  for (let i = 0; i < enemies.length; i++) {
+    const e = enemies[i];
+    if (e.active === false || e.owner === 0 || e.owner < 0) continue;
+    if (e.hp !== undefined && e.hp <= 0) continue;
+    activeEnemies.push(e);
+  }
+
+  // Sort clusters deterministically (largest first, then top-left to bottom-right)
+  // so naming and ID matching are completely reproducible.
+  const analyzed = rawClusters.map((cluster) => {
+    let sumX = 0;
+    let sumY = 0;
+    let hpRatioSum = 0;
+    let staffedCount = 0;
+    let amenityBonus = 0;
+
+    for (let i = 0; i < cluster.length; i++) {
+      const b = cluster[i];
+      sumX += b.x;
+      sumY += b.y;
+      const ratio = b.maxHp > 0 ? Math.max(0, Math.min(1, b.hp / b.maxHp)) : 1;
+      hpRatioSum += ratio;
+      if (b.hasWorker) staffedCount++;
+      if (
+        b.type === BuildingType.SMALL_PARK
+        || b.type === BuildingType.CATHEDRAL
+        || b.type === BuildingType.BONFIRE
+        || b.type === BuildingType.MARKET
+      ) {
+        amenityBonus += 8;
+      }
+    }
+
+    const cx = Math.round(sumX / cluster.length);
+    const cy = Math.round(sumY / cluster.length);
+    let maxDist = 0;
+    for (let i = 0; i < cluster.length; i++) {
+      const d = Math.hypot(cluster[i].x - cx, cluster[i].y - cy);
+      if (d > maxDist) maxDist = d;
+    }
+    const radius = Math.round(Math.max(90, maxDist + 60));
+    const avgHpRatio = Math.round((hpRatioSum / cluster.length) * 100) / 100;
+    const archetype = classifyCluster(cluster);
+
+    // Threat check: any enemy within radius + threatRadius of district centroid.
+    const effectiveThreatR2 = (radius + threatRadius) * (radius + threatRadius);
+    let underAttack = false;
+    for (let i = 0; i < activeEnemies.length; i++) {
+      const dx = activeEnemies[i].x - cx;
+      const dy = activeEnemies[i].y - cy;
+      if (dx * dx + dy * dy <= effectiveThreatR2) {
+        underAttack = true;
+        break;
+      }
+    }
+
+    const densityBonus = Math.min(20, (cluster.length - 1) * 5);
+    const workerBonus = Math.min(15, staffedCount * 5);
+    const threatPenalty = underAttack ? 28 : 0;
+    const rawProsperity = Math.round(
+      avgHpRatio * 65 + densityBonus + workerBonus + Math.min(16, amenityBonus) - threatPenalty,
+    );
+    const prosperity = Math.max(0, Math.min(100, rawProsperity));
+
+    let status: DistrictStatus = 'stable';
+    if (underAttack) {
+      status = 'under_attack';
+    } else if (avgHpRatio < 0.75) {
+      status = 'damaged';
+    } else if (prosperity >= 75 && cluster.length >= 3) {
+      status = 'thriving';
+    }
+
+    return {
+      archetype,
+      cx,
+      cy,
+      radius,
+      buildingCount: cluster.length,
+      avgHpRatio,
+      prosperity,
+      status,
+    };
+  });
+
+  analyzed.sort((a, b) => (
+    b.buildingCount - a.buildingCount
+    || a.cx - b.cx
+    || a.cy - b.cy
+  ));
+
+  const usedPreviousIds = new Set<string>();
+  const usedDefaultNames = new Map<string, number>();
+
+  return analyzed.map((item) => {
+    // Match closest unclaimed previous district within 260px so custom names & IDs stick.
+    let matchedId: string | null = null;
+    let bestPrevDist = 260;
+    for (let i = 0; i < previousDistricts.length; i++) {
+      const prev = previousDistricts[i];
+      if (usedPreviousIds.has(prev.id)) continue;
+      const d = Math.hypot(prev.centroid.x - item.cx, prev.centroid.y - item.cy);
+      if (d < bestPrevDist) {
+        bestPrevDist = d;
+        matchedId = prev.id;
+      }
+    }
+
+    const id = matchedId ?? makeStableId(item.archetype, item.cx, item.cy);
+    usedPreviousIds.add(id);
+
+    const prefix = item.archetype === 'civic'
+      ? ''
+      : compassPrefix(item.cx, item.cy, anchorX, anchorY, compassThreshold);
+    const baseDefault = `${prefix}${ARCHETYPE_BASE_NAME[item.archetype]}`;
+    const seenCount = usedDefaultNames.get(baseDefault) ?? 0;
+    usedDefaultNames.set(baseDefault, seenCount + 1);
+    const defaultName = seenCount === 0 ? baseDefault : `${baseDefault} ${seenCount + 1}`;
+
+    const custom = customNames?.get(id)?.trim();
+    const isCustomNamed = Boolean(custom);
+    const name = isCustomNamed ? custom! : defaultName;
+
+    return {
+      id,
+      archetype: item.archetype,
+      defaultName,
+      name,
+      isCustomNamed,
+      centroid: { x: item.cx, y: item.cy },
+      radius: item.radius,
+      buildingCount: item.buildingCount,
+      avgHpRatio: item.avgHpRatio,
+      prosperity: item.prosperity,
+      status: item.status,
+    };
+  });
+}
+
+/**
+ * Finds the emergent district covering cartesian (x, y), if any.
+ * Used by combat/attack alerts and event notifications.
+ */
+export function findDistrictAt(
+  districts: readonly EmergentDistrict[],
+  x: number,
+  y: number,
+  margin = 140,
+): EmergentDistrict | null {
+  let best: EmergentDistrict | null = null;
+  let bestDist = Infinity;
+
+  for (let i = 0; i < districts.length; i++) {
+    const d = districts[i];
+    const dist = Math.hypot(x - d.centroid.x, y - d.centroid.y);
+    if (dist <= d.radius + margin && dist < bestDist) {
+      bestDist = dist;
+      best = d;
+    }
+  }
+  return best;
+}

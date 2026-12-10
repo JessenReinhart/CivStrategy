@@ -129,7 +129,8 @@ export class FeedbackSystem {
         const now = scene.time?.now ?? Date.now();
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
         if (!alert) return null;
-        this.addNotification(attackAlertMessage(alert), 'danger', 6000);
+        const districtName = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictNameAt?.(x, y) ?? null;
+        this.addNotification(attackAlertMessage(alert, districtName), 'danger', 6000);
         try {
             this.context.systems.getProceduralSound?.()?.playAttackAlert?.();
         } catch { /* audio is optional feedback */ }
