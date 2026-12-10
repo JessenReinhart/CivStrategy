@@ -7,9 +7,12 @@ import { UnitType, AnimalSpecies } from '../../types';
 import { Noise } from '../utils/Noise';
 import {
     computeExploredMaskLayout,
+    decodeExploredMemory,
+    encodeExploredMemory,
     isoToMaskPixel,
     maskDrawTransform,
     type ExploredMaskLayout,
+    type SerializedExploredMemory,
 } from '../utils/fogExploredMemory';
 
 /** Snapshot of internal FogOfWarSystem profiling for the last update() call. */
@@ -564,4 +567,44 @@ export class FogOfWarSystem {
         this.context.scene.scale.off('resize', this.handleResize, this);
         this.context.events.off(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
     }
+    /**
+     * Capture the explored memory for a save. The lifted shroud is durable
+     * player knowledge: without it a reload drops the player back into a fully
+     * unknown map and every scouted mine, forest, and enemy camp is lost.
+     */
+    public serializeExplored(): SerializedExploredMemory | null {
+        if (!this.exploredTexture || !this.exploredLayout) return null;
+        const { width, height } = this.exploredLayout;
+        if (width <= 0 || height <= 0) return null;
+
+        const pixels = this.exploredTexture.context.getImageData(0, 0, width, height).data;
+        const explored = new Uint8Array(width * height);
+        for (let i = 0; i < explored.length; i++) {
+            if (pixels[i * 4 + 3] > 0) explored[i] = 1;
+        }
+        return encodeExploredMemory(explored, width, height);
+    }
+
+    /** Repaint the explored mask from a save. Returns false for a missing or unusable payload. */
+    public restoreExplored(raw: unknown): boolean {
+        if (!this.exploredTexture || !this.exploredLayout) return false;
+        const { width, height } = this.exploredLayout;
+        const explored = decodeExploredMemory(raw, width, height);
+        if (!explored) return false;
+
+        const image = this.exploredTexture.context.createImageData(width, height);
+        for (let i = 0; i < explored.length; i++) {
+            if (!explored[i]) continue;
+            const pixel = i * 4;
+            image.data[pixel] = 255;
+            image.data[pixel + 1] = 255;
+            image.data[pixel + 2] = 255;
+            image.data[pixel + 3] = 255;
+        }
+        this.exploredTexture.context.putImageData(image, 0, 0);
+        this.exploredTexture.refresh();
+        this.exploredDirty = false;
+        return true;
+    }
+
 }
