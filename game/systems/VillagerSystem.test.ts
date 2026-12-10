@@ -467,4 +467,32 @@ describe('VillagerSystem resource production', () => {
         expect(villager.state).toBe(IDLE);
         expect(system.getIdleVillagers(0)).toContain(villager);
     });
+
+    it('routes gold miners to a closer player Market dropsite while ignoring enemy Markets', () => {
+        const distantTc = makeBuilding(TOWN_CENTER, 0, 0);
+        const nearbyPlayerMarket = makeBuilding('Market', 280, 0);
+        const closerEnemyMarket = makeBuilding('Market', 295, 0);
+        closerEnemyMarket.setData('owner', 1);
+        const mine = makeGoldMine(300, 0, 50);
+        const villager = makeVillager(290, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn();
+        const system = new VillagerSystem(
+            makeScene(findPath, [mine], depositResource, [distantTc, nearbyPlayerMarket, closerEnemyMarket]),
+        );
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        villager.jobBuilding = mine as never;
+        mine.setData('assignedWorker', villager);
+        villager.state = CARRYING as VillagerData['state'];
+        villager.carryType = 'gold';
+        villager.carryAmount = 10;
+
+        // Villager is 10px from nearbyPlayerMarket (< 20px deposit threshold) and 290px from distantTc.
+        system.update(0, 600);
+
+        expect(depositResource).toHaveBeenCalledTimes(1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 10, nearbyPlayerMarket);
+        expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 290, y: 0 }), expect.objectContaining({ x: 300, y: 0 }));
+    });
 });

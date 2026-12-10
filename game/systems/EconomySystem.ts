@@ -81,6 +81,7 @@ function adaptTestContext(ctx: GameContext<MainScene>): GameContext<MainScene> {
         getAtmosphericSystem: () => rawScene?.atmosphericSystem,
         getUnitSystem: () => rawScene?.unitSystem,
         getInputManager: () => rawScene?.inputManager,
+        getLogisticsCartSystem: () => rawScene?.systems?.logisticsCartSystem,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
@@ -100,9 +101,10 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, SelectedBuildingInfo } from '../../types';
+import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo } from '../../types';
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
+import { calculateSettlementStorage, getBuildingStorageContribution } from '../runtime/SettlementStorageModel';
 
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
@@ -752,6 +754,12 @@ export class EconomySystem {
         return this.refreshWorkforceStats();
     }
 
+    public getStorageStats(): StorageStats {
+        const buildings = this.getPlayerBuildingsForWorkforce();
+        const resources = this.context.state.getSnapshot().resources ?? { wood: 0, food: 0, gold: 0 };
+        return calculateSettlementStorage(buildings, resources);
+    }
+
     /**
      * Get the underlying HouseholdWorkforceModel instance.
      */
@@ -832,6 +840,8 @@ export class EconomySystem {
             victoryType: this.context.state.getSnapshot().victoryType,
             mapSeed: this.context.state.getSnapshot().mapSeed,
             workforce: this.getWorkforceStats(),
+            storage: this.getStorageStats(),
+            logistics: this.context.systems.getLogisticsCartSystem?.()?.getStats(),
             queuedPopulation: (this.context.scene as unknown as { getQueuedTrainingPopulation?: () => number }).getQueuedTrainingPopulation?.() ?? 0,
         };
 
@@ -891,7 +901,8 @@ export class EconomySystem {
                 };
             }
 
-            stats.selectedBuildingInfo = { type: def.type, hasWorker, nearbyResources, resourceLabel, garrisonCount, production, hp, maxHp, isRepairing, training };
+            const storage = getBuildingStorageContribution(def.type) ?? undefined;
+            stats.selectedBuildingInfo = { type: def.type, hasWorker, nearbyResources, resourceLabel, garrisonCount, production, storage, hp, maxHp, isRepairing, training };
         }
 
         // Reap production records for destroyed buildings to prevent map leaks.

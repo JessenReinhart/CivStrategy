@@ -75,4 +75,30 @@ describe('WorkerManagementPanel society summary', () => {
     expect(markup).toContain('5 recent losses');
     expect(markup).toContain('Commerce 89%');
   });
+
+  it('renders logistics cart counts, raided route warnings, and storage hub capacity', () => {
+    const markup = renderToStaticMarkup(
+      <SocietySummarySection
+        workforce={baseWorkforce}
+        storage={{
+          capacity: { wood: 1400, food: 1475, gold: 1400 },
+          used: { wood: 300, food: 500, gold: 200 },
+          utilization: { wood: 0.21, food: 0.34, gold: 0.14 },
+          hubCount: 2,
+          storageBonusMult: 1.05,
+        }}
+        logistics={{
+          activeRoutes: 5,
+          activeCarts: 4,
+          disruptedRoutes: 1,
+          totalDeliveries: 12,
+          totalRaids: 1,
+        }}
+      />,
+    );
+
+    expect(markup).toContain('4 supply carts');
+    expect(markup).toContain('1 raided');
+    expect(markup).toContain('2 hubs · 1475 cap');
+  });
 });

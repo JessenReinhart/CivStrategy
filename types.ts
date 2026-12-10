@@ -126,6 +126,29 @@ export interface BuildingProduction {
   perTick: number;
 }
 
+export interface StorageContribution {
+  wood: number;
+  food: number;
+  gold: number;
+  isDropsite: boolean;
+}
+
+export interface StorageStats {
+  capacity: Resources;
+  used: Resources;
+  utilization: Resources;
+  hubCount: number;
+  storageBonusMult: number;
+}
+
+export interface LogisticsSummary {
+  activeRoutes: number;
+  activeCarts: number;
+  disruptedRoutes: number;
+  totalDeliveries: number;
+  totalRaids: number;
+}
+
 export interface SelectedBuildingInfo {
   type: BuildingType;
   hasWorker: boolean;
@@ -133,6 +156,7 @@ export interface SelectedBuildingInfo {
   resourceLabel: string;
   garrisonCount?: number;
   production?: BuildingProduction;
+  storage?: StorageContribution;
   hp: number;
   maxHp: number;
   isRepairing: boolean;
@@ -180,6 +204,8 @@ export interface GameStats {
   aiTaunt?: { senderName: string; message: string; personality: string } | null;
   mapSeed?: number;
   workforce?: WorkforceStats;
+  storage?: StorageStats;
+  logistics?: LogisticsSummary;
   /** Population slots reserved by units still in Barracks queues. */
   queuedPopulation?: number;
 }
