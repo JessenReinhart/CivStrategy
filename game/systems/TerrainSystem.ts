@@ -24,6 +24,8 @@ export class TerrainSystem {
   private preset: MapPreset;
   private presetConfig: typeof MAP_PRESETS[MapPreset.STANDARD];
   public readonly emergentRoads: EmergentRoadSystem;
+  private lastRoadCostSyncSignature = -1;
+  private lastRoadCostSyncTime = -4000;
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
     this.context = normalizeGameContext(ctx);
@@ -197,6 +199,13 @@ export class TerrainSystem {
 
   updateEmergentRoads(gameTimeMs: number): void {
     this.emergentRoads.update(gameTimeMs);
+    if (gameTimeMs - this.lastRoadCostSyncTime < 4000) return;
+    const stats = this.emergentRoads.getStats();
+    const signature = stats.wornCells + stats.dirtCells * 4096 + stats.pavedCells * 16777216;
+    if (signature === this.lastRoadCostSyncSignature) return;
+    this.lastRoadCostSyncSignature = signature;
+    this.lastRoadCostSyncTime = gameTimeMs;
+    this.scene?.pathfinder?.syncRoadCosts?.(this);
   }
 
   getMovementModifier(wx: number, wy: number): number {
