@@ -7,6 +7,10 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
+import {
+  LOGISTICS_CART_ATLAS_DATA_URI,
+  LOGISTICS_CART_ATLAS_META,
+} from '../../assets/textures/generated/logisticsCartAtlasData';
 
 export type SupplyCargoType = 'food' | 'wood' | 'goods' | 'military';
 
@@ -55,6 +59,7 @@ interface CartAgent {
   x: number;
   y: number;
   active: boolean;
+  frameKey: string;
   bob: Phaser.GameObjects.Bob;
 }
 
@@ -87,11 +92,25 @@ const FAR_LOD_ZOOM_THRESHOLD = 0.45;
 const LANE_OFFSET_PX = 8;
 const TEXTURE_KEY = '_logistics_cart_atlas';
 
-const CARGO_FRAME_NEAR: Record<SupplyCargoType, string> = {
+const CARGO_ORDER: readonly SupplyCargoType[] = ['food', 'wood', 'goods', 'military'];
+const WORLD_CART_W = LOGISTICS_CART_ATLAS_META.worldWidth;
+const WORLD_CART_H = LOGISTICS_CART_ATLAS_META.worldHeight;
+const FAR_BADGE_SIZE = LOGISTICS_CART_ATLAS_META.farSize;
+const ATLAS_CANVAS_W = WORLD_CART_W * CARGO_ORDER.length;
+const ATLAS_CANVAS_H = WORLD_CART_H * 2 + FAR_BADGE_SIZE;
+
+const CARGO_FRAME_NEAR_RIGHT: Record<SupplyCargoType, string> = {
   food: 'cart.food.near',
   wood: 'cart.wood.near',
   goods: 'cart.goods.near',
   military: 'cart.military.near',
+};
+
+const CARGO_FRAME_NEAR_LEFT: Record<SupplyCargoType, string> = {
+  food: 'cart.food.near.left',
+  wood: 'cart.wood.near.left',
+  goods: 'cart.goods.near.left',
+  military: 'cart.military.near.left',
 };
 
 const CARGO_FRAME_FAR: Record<SupplyCargoType, string> = {
@@ -100,6 +119,34 @@ const CARGO_FRAME_FAR: Record<SupplyCargoType, string> = {
   goods: 'cart.goods.far',
   military: 'cart.military.far',
 };
+
+/**
+ * Pure directional helper: determines whether a cart is traveling left in isometric
+ * screen space (`isoX = x - y`), flipping when returning along the same corridor.
+ */
+export function isCartFacingLeft(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  returning: boolean,
+): boolean {
+  const isoDx = (toX - fromX) - (toY - fromY);
+  const travelIsoDx = returning ? -isoDx : isoDx;
+  return travelIsoDx < -0.01;
+}
+
+/**
+ * Pure frame selector for near directional frames vs. far-LOD badges.
+ */
+export function resolveCartFrame(
+  cargo: SupplyCargoType,
+  useFarLod: boolean,
+  facingLeft: boolean,
+): string {
+  if (useFarLod) return CARGO_FRAME_FAR[cargo];
+  return facingLeft ? CARGO_FRAME_NEAR_LEFT[cargo] : CARGO_FRAME_NEAR_RIGHT[cargo];
+}
 
 const CARGO_COLORS: Record<SupplyCargoType, { fill: string; highlight: string; resource: 'food' | 'wood' | 'gold'; label: string }> = {
   food: { fill: '#eab308', highlight: '#fef08a', resource: 'food', label: 'Food' },
@@ -409,57 +456,150 @@ export class LogisticsCartSystem {
     return typeof sceneTime === 'number' && Number.isFinite(sceneTime) ? sceneTime : 0;
   }
 
+  private registerCartFrames(tex: Phaser.Textures.Texture | Phaser.Textures.CanvasTexture): void {
+    const farY = WORLD_CART_H * 2;
+    for (let i = 0; i < CARGO_ORDER.length; i++) {
+      const cargo = CARGO_ORDER[i];
+      const ox = i * WORLD_CART_W;
+      tex.add(CARGO_FRAME_NEAR_RIGHT[cargo], 0, ox, 0, WORLD_CART_W, WORLD_CART_H);
+      tex.add(CARGO_FRAME_NEAR_LEFT[cargo], 0, ox, WORLD_CART_H, WORLD_CART_W, WORLD_CART_H);
+      tex.add(CARGO_FRAME_FAR[cargo], 0, ox, farY, FAR_BADGE_SIZE, FAR_BADGE_SIZE);
+    }
+  }
+
+  private drawFarLodBadges(ctx: CanvasRenderingContext2D): void {
+    const farY = WORLD_CART_H * 2;
+    for (let i = 0; i < CARGO_ORDER.length; i++) {
+      const cargo = CARGO_ORDER[i];
+      const colors = CARGO_COLORS[cargo];
+      const ox = i * WORLD_CART_W;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fillRect(ox + 1, farY + 1, 6, 6);
+      ctx.fillStyle = colors.fill;
+      ctx.fillRect(ox + 2, farY + 2, 4, 4);
+    }
+  }
+
   private ensureTextures(): void {
     const textures = this.scene?.textures;
     if (!textures || typeof textures.exists !== 'function' || textures.exists(TEXTURE_KEY)) return;
     if (typeof textures.createCanvas !== 'function') return;
 
-    // 4 cargo types x 24px wide, 28px tall (top 20px near cart, bottom 8px far LOD dot)
-    const canvasTex = textures.createCanvas(TEXTURE_KEY, 96, 28);
+    // Synchronous procedural fallback so frame 0 and headless tests render immediately.
+    const canvasTex = textures.createCanvas(TEXTURE_KEY, ATLAS_CANVAS_W, ATLAS_CANVAS_H);
     if (!canvasTex) return;
     const ctx = canvasTex.getContext();
     if (!ctx) return;
 
-    const cargoOrder: SupplyCargoType[] = ['food', 'wood', 'goods', 'military'];
-    for (let i = 0; i < cargoOrder.length; i++) {
-      const cargo = cargoOrder[i];
+    const drawProceduralCart = (ox: number, oy: number, cargo: SupplyCargoType, mirror: boolean): void => {
       const colors = CARGO_COLORS[cargo];
-      const ox = i * 24;
-
+      ctx.save();
+      if (mirror) {
+        ctx.translate(ox + WORLD_CART_W, oy);
+        ctx.scale(-1, 1);
+      } else {
+        ctx.translate(ox, oy);
+      }
       // Ground contact shadow
       ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
       ctx.beginPath();
-      ctx.ellipse(ox + 12, 16, 8, 3.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(20, 26, 13, 5, 0, 0, Math.PI * 2);
       ctx.fill();
-
       // Wheels
       ctx.fillStyle = '#3f2a1d';
-      ctx.fillRect(ox + 6, 13, 3, 4);
-      ctx.fillRect(ox + 15, 13, 3, 4);
-
+      ctx.fillRect(10, 21, 5, 6);
+      ctx.fillRect(25, 21, 5, 6);
       // Wooden cart bed
       ctx.fillStyle = '#78350f';
-      ctx.fillRect(ox + 5, 9, 14, 5);
+      ctx.fillRect(8, 15, 24, 8);
       ctx.fillStyle = '#a16207';
-      ctx.fillRect(ox + 6, 10, 12, 2);
-
+      ctx.fillRect(10, 16, 20, 3);
       // Cargo mound
       ctx.fillStyle = colors.fill;
-      ctx.fillRect(ox + 7, 5, 10, 5);
+      ctx.fillRect(11, 8, 18, 8);
       ctx.fillStyle = colors.highlight;
-      ctx.fillRect(ox + 8, 5, 8, 2);
+      ctx.fillRect(13, 8, 14, 3);
+      ctx.restore();
+    };
 
-      // Far-LOD marker (8x8 at y=20)
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-      ctx.fillRect(ox + 1, 21, 6, 6);
-      ctx.fillStyle = colors.fill;
-      ctx.fillRect(ox + 2, 22, 4, 4);
+    for (let i = 0; i < CARGO_ORDER.length; i++) {
+      const cargo = CARGO_ORDER[i];
+      const ox = i * WORLD_CART_W;
+      drawProceduralCart(ox, 0, cargo, false);
+      drawProceduralCart(ox, WORLD_CART_H, cargo, true);
+    }
+    this.drawFarLodBadges(ctx);
+    this.registerCartFrames(canvasTex);
+    canvasTex.refresh();
 
-      canvasTex.add(CARGO_FRAME_NEAR[cargo], 0, ox, 0, 24, 20);
-      canvasTex.add(CARGO_FRAME_FAR[cargo], 0, ox, 20, 8, 8);
+    this.loadPaintedAtlasAsync();
+  }
+
+  private buildPaintedAtlasTexture(source: CanvasImageSource & { width: number; height: number }): boolean {
+    const textures = this.scene?.textures;
+    if (!textures || typeof document === 'undefined' || source.width <= 0 || source.height <= 0) {
+      return false;
     }
 
-    canvasTex.refresh();
+    const canvas = document.createElement('canvas');
+    canvas.width = ATLAS_CANVAS_W;
+    canvas.height = ATLAS_CANVAS_H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    const srcFrameW = source.width / CARGO_ORDER.length;
+    const srcFrameH = source.height;
+
+    for (let i = 0; i < CARGO_ORDER.length; i++) {
+      const sx = i * srcFrameW;
+      const ox = i * WORLD_CART_W;
+      // Row 0: right-facing painted Roman cart (downsampled from 4x supersampled WebP)
+      ctx.drawImage(source, sx, 0, srcFrameW, srcFrameH, ox, 0, WORLD_CART_W, WORLD_CART_H);
+      // Row 1: pre-mirrored left-facing painted Roman cart
+      ctx.save();
+      ctx.translate(ox + WORLD_CART_W, WORLD_CART_H);
+      ctx.scale(-1, 1);
+      ctx.drawImage(source, sx, 0, srcFrameW, srcFrameH, 0, 0, WORLD_CART_W, WORLD_CART_H);
+      ctx.restore();
+    }
+
+    this.drawFarLodBadges(ctx);
+
+    if (typeof textures.remove === 'function' && textures.exists(TEXTURE_KEY)) {
+      textures.remove(TEXTURE_KEY);
+    }
+    if (typeof textures.addCanvas !== 'function') return false;
+    const paintedTex = textures.addCanvas(TEXTURE_KEY, canvas);
+    if (!paintedTex) return false;
+    this.registerCartFrames(paintedTex);
+    return true;
+  }
+
+  private loadPaintedAtlasAsync(): void {
+    if (
+      typeof Image === 'undefined'
+      || typeof LOGISTICS_CART_ATLAS_DATA_URI !== 'string'
+      || !LOGISTICS_CART_ATLAS_DATA_URI
+    ) {
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      if (this.destroyed || !this.scene?.textures) return;
+      if (!this.buildPaintedAtlasTexture(img)) return;
+      this.blitter?.setTexture?.(TEXTURE_KEY);
+      for (let i = 0; i < this.carts.length; i++) {
+        const cart = this.carts[i];
+        const frame = this.blitter?.texture?.get?.(cart.frameKey);
+        if (frame && typeof cart.bob.setFrame === 'function') {
+          cart.bob.setFrame(frame);
+        }
+      }
+    };
+    img.src = LOGISTICS_CART_ATLAS_DATA_URI;
   }
 
   private collectBuildingNodes(): SupplyBuildingNode[] {
@@ -514,8 +654,13 @@ export class LogisticsCartSystem {
 
       let slot = this.carts.find((c) => !c.active);
       if (!slot && this.carts.length < MAX_LOGISTICS_CARTS) {
+        const initialFrame = resolveCartFrame(
+          route.cargo,
+          false,
+          isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false),
+        );
         const bob = this.blitter
-          ? this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, CARGO_FRAME_NEAR[route.cargo])
+          ? this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, initialFrame)
           : ({ x: OFFSCREEN_POS, y: OFFSCREEN_POS, alpha: 1, setFrame: () => {} } as unknown as Phaser.GameObjects.Bob);
         slot = {
           routeId: route.id,
@@ -533,6 +678,7 @@ export class LogisticsCartSystem {
           x: route.fromX,
           y: route.fromY,
           active: true,
+          frameKey: initialFrame,
           bob,
         };
         this.carts.push(slot);
@@ -550,6 +696,11 @@ export class LogisticsCartSystem {
         slot.progress = (i * 0.37) % 1;
         slot.returning = false;
         slot.active = true;
+        slot.frameKey = resolveCartFrame(
+          route.cargo,
+          false,
+          isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false),
+        );
       }
 
       if (slot) {
@@ -738,13 +889,18 @@ export class LogisticsCartSystem {
         continue;
       }
 
-      const targetFrame = useFarLod ? CARGO_FRAME_FAR[cart.cargo] : CARGO_FRAME_NEAR[cart.cargo];
-      if (typeof cart.bob.setFrame === 'function') {
-        cart.bob.setFrame(targetFrame);
+      const facingLeft = isCartFacingLeft(cart.fromX, cart.fromY, cart.toX, cart.toY, cart.returning);
+      const targetFrame = resolveCartFrame(cart.cargo, useFarLod, facingLeft);
+      if (cart.frameKey !== targetFrame) {
+        cart.frameKey = targetFrame;
+        if (typeof cart.bob.setFrame === 'function') {
+          cart.bob.setFrame(targetFrame);
+        }
       }
-      cart.bob.alpha = cart.returning ? 0.65 : 1.0;
-      cart.bob.x = iso.x - (useFarLod ? 4 : 12);
-      cart.bob.y = iso.y - (useFarLod ? 4 : 14);
+      const rollBounce = useFarLod ? 0 : Math.sin(cart.progress * cart.distance * 0.14) * 0.8;
+      cart.bob.alpha = cart.returning ? 0.78 : 1.0;
+      cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
+      cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
     }
 
     if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
