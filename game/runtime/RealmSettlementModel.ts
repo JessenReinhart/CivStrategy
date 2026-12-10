@@ -163,7 +163,14 @@ function classifySatelliteRole(
     } else if (type === BuildingType.HOUSE || type === BuildingType.TOWN_CENTER) {
       residential += 2.0;
       hasPortAnchor = true;
-    } else if (type === BuildingType.CATHEDRAL || type === BuildingType.SMALL_PARK || type === BuildingType.BONFIRE) {
+    } else if (
+      type === BuildingType.CATHEDRAL
+      || type === BuildingType.AMPHITHEATER
+      || type === BuildingType.BATHHOUSE
+      || type === BuildingType.TAVERN
+      || type === BuildingType.SMALL_PARK
+      || type === BuildingType.BONFIRE
+    ) {
       residential += 1.2;
     }
   }

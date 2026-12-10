@@ -89,6 +89,9 @@ const BUILDING_JOB_REQUIREMENTS: Partial<Record<BuildingType, { occupation: Occu
   [BuildingType.MARKET]: { occupation: Occupation.MERCHANT, count: 2 },
   [BuildingType.TOWN_CENTER]: { occupation: Occupation.MERCHANT, count: 1 },
   [BuildingType.CATHEDRAL]: { occupation: Occupation.SPECIALIST, count: 2 },
+  [BuildingType.TAVERN]: { occupation: Occupation.MERCHANT, count: 1 },
+  [BuildingType.BATHHOUSE]: { occupation: Occupation.SPECIALIST, count: 1 },
+  [BuildingType.AMPHITHEATER]: { occupation: Occupation.SPECIALIST, count: 2 },
 };
 
 /**
