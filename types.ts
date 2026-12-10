@@ -511,6 +511,7 @@ export interface SaveGame {
   bloomIntensity?: number;
   currentFormation?: FormationType;
   currentStance?: UnitStance;
+  districtCustomNames?: Record<string, string>;
   // Entities
   units: SerializedUnit[];
   buildings: SerializedBuilding[];

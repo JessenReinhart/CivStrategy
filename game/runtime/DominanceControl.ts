@@ -10,6 +10,7 @@ import type { MainScene } from '../MainScene';
 
 const DOMINANCE_SAMPLE_SIZE = 128;
 const DEFAULT_BUILDING_INFLUENCE_RADIUS = 256;
+export const MILITARY_CONTROL_RADIUS = 160;
 const DISTANCE_TIE_EPSILON = 0.0001;
 
 type InfluenceBuilding = {
@@ -197,6 +198,84 @@ export function checkSpatialDominance(target: DominanceTarget): void {
           Math.abs(distanceSq - nearest) <= DISTANCE_TIE_EPSILON &&
           ownerBySample[index] !== owner
         ) {
+          ownerBySample[index] = -1;
+        }
+      }
+    }
+  }
+
+  // EPIC #116 Phase 7: Active military presence contributes tactical territorial
+  // control on frontier land and can contest undefended opposing territory.
+  const unitGroup =
+    asContext.entities?.units ??
+    (target as { units?: Phaser.GameObjects.Group | null }).units ??
+    (sceneAccessor?.units as Phaser.GameObjects.Group | null | undefined);
+
+  if (unitGroup) {
+    const militaryUnits = (unitGroup.getChildren() as unknown as InfluenceBuilding[]).filter((unit) => {
+      const active = (unit as { active?: boolean }).active;
+      if (active === false) return false;
+      const owner = unit.getData('owner');
+      const hp = unit.getData('hp');
+      const unitType = unit.getData('unitType') as string | undefined;
+      return (
+        (owner === 0 || owner === 1)
+        && typeof hp === 'number'
+        && hp > 0
+        && unitType !== 'Villager'
+        && unitType !== 'Animal'
+      );
+    });
+
+    if (militaryUnits.length > 0) {
+      const milOwnerBySample = new Int8Array(sampleCount);
+      milOwnerBySample.fill(-1);
+      const milNearestDistSq = new Float64Array(sampleCount);
+      milNearestDistSq.fill(Number.POSITIVE_INFINITY);
+      const milRadiusSq = MILITARY_CONTROL_RADIUS * MILITARY_CONTROL_RADIUS;
+
+      for (let uIndex = 0; uIndex < militaryUnits.length; uIndex++) {
+        const unit = militaryUnits[uIndex];
+        const owner = unit.getData('owner') as 0 | 1;
+        const minCol = Math.max(0, Math.floor((unit.x - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+        const maxCol = Math.min(cols - 1, Math.floor((unit.x + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+        const minRow = Math.max(0, Math.floor((unit.y - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+        const maxRow = Math.min(rows - 1, Math.floor((unit.y + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+
+        for (let gy = minRow; gy <= maxRow; gy++) {
+          const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+          for (let gx = minCol; gx <= maxCol; gx++) {
+            const index = gy * cols + gx;
+            if (!land[index]) continue;
+            const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+            const dx = x - unit.x;
+            const dy = y - unit.y;
+            const distanceSq = dx * dx + dy * dy;
+            if (distanceSq > milRadiusSq) continue;
+
+            const nearest = milNearestDistSq[index];
+            if (distanceSq + DISTANCE_TIE_EPSILON < nearest) {
+              milNearestDistSq[index] = distanceSq;
+              milOwnerBySample[index] = owner;
+            } else if (
+              Math.abs(distanceSq - nearest) <= DISTANCE_TIE_EPSILON
+              && milOwnerBySample[index] !== owner
+            ) {
+              milOwnerBySample[index] = -1;
+            }
+          }
+        }
+      }
+
+      for (let index = 0; index < sampleCount; index++) {
+        if (!land[index]) continue;
+        const milOwner = milOwnerBySample[index];
+        if (milOwner === -1) continue;
+        if (ownerBySample[index] === -1) {
+          // Unclaimed frontier land is secured by the closest military force.
+          ownerBySample[index] = milOwner;
+        } else if (ownerBySample[index] !== milOwner) {
+          // Hostile military presence inside undefended territory contests control.
           ownerBySample[index] = -1;
         }
       }

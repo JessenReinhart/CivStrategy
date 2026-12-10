@@ -17,6 +17,8 @@ import type { GameContext } from '../runtime/GameContext';
 import {
   CART_DELIVERY_BONUS,
   CART_RAID_PLUNDER,
+  REGIONAL_CART_DELIVERY_BONUS,
+  REGIONAL_CART_RAID_PLUNDER,
   deriveSupplyRoutes,
   LogisticsCartSystem,
   MAX_LOGISTICS_CARTS,
@@ -339,5 +341,53 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     expect(env.addResources).toHaveBeenCalledWith({ wood: CART_RAID_PLUNDER });
     expect(env.showFloatingResource).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), CART_RAID_PLUNDER, 'Wood');
     expect(env.reportPlayerUnderAttack).not.toHaveBeenCalled();
+  });
+
+  it('derives inter-settlement regional supply routes beyond 1100px with higher delivery bonus and raid plunder', () => {
+    const nodes: SupplyBuildingNode[] = [
+      { x: 400, y: 400, owner: 0, type: BuildingType.TOWN_CENTER },
+      { x: 460, y: 420, owner: 0, type: BuildingType.HOUSE },
+      // Distant farming settlement 1400px east (>1100px local cap, <=2600px regional cap)
+      { x: 1800, y: 400, owner: 0, type: BuildingType.FARM },
+      { x: 1860, y: 420, owner: 0, type: BuildingType.FARM },
+    ];
+
+    const routes = deriveSupplyRoutes(nodes);
+    const regional = routes.find((r) => r.isRegional);
+    expect(regional).toBeDefined();
+    expect(regional?.cargo).toBe('food');
+    expect(regional?.distance).toBeGreaterThan(1100);
+
+    // Verify regional convoy delivery credits REGIONAL_CART_DELIVERY_BONUS and raiding awards REGIONAL_CART_RAID_PLUNDER
+    const buildings = nodes.map((n) => makeBuildingObj(n.x, n.y, n.owner, n.type));
+    const harness = makeMockContext({ buildings });
+    const sys = new LogisticsCartSystem(harness.ctx);
+    sys.syncRoutes(0);
+
+    // Advance until delivery occurs
+    for (let t = 500; t <= 60_000; t += 500) {
+      sys.step(500, t);
+      if (harness.addResources.mock.calls.length > 0) break;
+    }
+    expect(harness.addResources).toHaveBeenCalledWith({ food: REGIONAL_CART_DELIVERY_BONUS });
+
+    // Now test enemy cavalry raiding the regional convoy
+    const raiderUnits = [makeUnitObj(1800, 400, 1, 'Knight', 100)];
+    const raidHarness = makeMockContext({ buildings, units: raiderUnits });
+    const raidSys = new LogisticsCartSystem(raidHarness.ctx);
+    raidSys.syncRoutes(0);
+    // Step past raid scan interval while cart starts near origin
+    raidSys.step(500, 500);
+    expect(raidHarness.enemyAI.resources.food).toBe(50 + REGIONAL_CART_RAID_PLUNDER);
+    expect(raidSys.getDisruptedRouteIds(500).size).toBe(1);
+    expect(raidHarness.reportPlayerUnderAttack).toHaveBeenCalledWith(
+      'building',
+      expect.any(Number),
+      expect.any(Number),
+      expect.stringContaining('Regional Convoy'),
+    );
+
+    sys.destroy();
+    raidSys.destroy();
   });
 });

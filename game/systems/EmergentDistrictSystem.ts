@@ -11,19 +11,36 @@ import {
   type DistrictEnemyInput,
   type EmergentDistrict,
 } from '../runtime/EmergentDistrictModel';
+import {
+  detectRealmOverview,
+  type RealmOverview,
+  type RealmUnitInput,
+} from '../runtime/RealmSettlementModel';
+import { MAP_PRESETS } from '../../constants';
+import { MapPreset } from '../../types';
 
 export const DISTRICT_EVENTS = {
   SNAPSHOT: 'districts:snapshot',
   REQUEST_SNAPSHOT: 'districts:request-snapshot',
   RENAME: 'districts:rename',
   FOCUS_DISTRICT: 'districts:focus',
+  FOCUS_SETTLEMENT: 'districts:focus-settlement',
   TOGGLE_LABELS: 'districts:toggle-labels',
 } as const;
 
 export interface DistrictSnapshot {
   readonly districts: readonly EmergentDistrict[];
+  readonly realm?: RealmOverview;
   readonly labelsVisible: boolean;
 }
+
+const EMPTY_REALM: RealmOverview = {
+  settlements: [],
+  regionalRoutes: [],
+  satelliteCount: 0,
+  connectedSatellites: 0,
+  raidedRoutes: 0,
+};
 
 const DISTRICT_UPDATE_INTERVAL_MS = 1000;
 const FORMATION_NOTIFY_GRACE_MS = 5000;
@@ -47,6 +64,7 @@ const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
 export class EmergentDistrictSystem {
   private readonly context: GameContext<MainScene>;
   private districts: EmergentDistrict[] = [];
+  private realm: RealmOverview = EMPTY_REALM;
   private readonly customNames = new Map<string, string>();
   private readonly announcedIds = new Set<string>();
   private labelPool: Phaser.GameObjects.Text[] = [];
@@ -60,6 +78,7 @@ export class EmergentDistrictSystem {
   private readonly onRequestSnapshot: () => void;
   private readonly onRename: (payload: { id?: string; name?: string }) => void;
   private readonly onFocusDistrict: (districtId: string) => void;
+  private readonly onFocusSettlement: (settlementId: string) => void;
   private readonly onToggleLabels: (visible?: boolean) => void;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -78,6 +97,11 @@ export class EmergentDistrictSystem {
         this.focusDistrict(districtId);
       }
     };
+    this.onFocusSettlement = (settlementId) => {
+      if (settlementId) {
+        this.focusSettlement(settlementId);
+      }
+    };
     this.onToggleLabels = (visible) => {
       this.setLabelsVisible(typeof visible === 'boolean' ? visible : !this.labelsVisible);
     };
@@ -90,6 +114,7 @@ export class EmergentDistrictSystem {
     gameEvents?.on?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
     gameEvents?.on?.(DISTRICT_EVENTS.RENAME, this.onRename);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
+    gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.on?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
   }
 
@@ -136,6 +161,17 @@ export class EmergentDistrictSystem {
     }
 
     this.districts = next;
+    const terrain = this.context.systems?.getTerrainSystem?.();
+    const mapPreset = this.context.state?.getSnapshot?.().mapPreset ?? MapPreset.STANDARD;
+    const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
+    const disruptedRouteIds = this.context.systems?.getLogisticsCartSystem?.()?.getDisruptedRouteIds?.();
+    this.realm = detectRealmOverview(buildingInputs, this.collectRealmUnits(), {
+      owner: 0,
+      isWaterAt: terrain?.getHeightAt
+        ? (x, y) => terrain.getHeightAt(x, y) < waterLevel
+        : undefined,
+      disruptedRouteIds,
+    });
     this.syncWorldLabels();
     this.emitSnapshot();
     return this.districts;
@@ -143,6 +179,10 @@ export class EmergentDistrictSystem {
 
   public getDistricts(): readonly EmergentDistrict[] {
     return this.districts;
+  }
+
+  public getRealmOverview(): RealmOverview {
+    return this.realm;
   }
 
   public getDistrictAt(x: number, y: number): EmergentDistrict | null {
@@ -190,6 +230,17 @@ export class EmergentDistrictSystem {
     return true;
   }
 
+  public focusSettlement(id: string): boolean {
+    const settlement = this.realm.settlements.find((s) => s.id === id);
+    const cam = this.context.scene?.cameras?.main;
+    if (!settlement || !cam?.centerOn) return false;
+
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(settlement.centroid.x, settlement.centroid.y) ?? 0;
+    const iso = toIsoElev(settlement.centroid.x, settlement.centroid.y, h);
+    cam.centerOn(iso.x, iso.y);
+    return true;
+  }
+
   public setLabelsVisible(visible: boolean): void {
     this.labelsVisible = visible;
     this.syncWorldLabels();
@@ -232,6 +283,7 @@ export class EmergentDistrictSystem {
     gameEvents?.off?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
     gameEvents?.off?.(DISTRICT_EVENTS.RENAME, this.onRename);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
+    gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.off?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
 
     for (let i = 0; i < this.labelPool.length; i++) {
@@ -243,6 +295,7 @@ export class EmergentDistrictSystem {
   private emitSnapshot(): void {
     const snapshot: DistrictSnapshot = {
       districts: this.districts,
+      realm: this.realm,
       labelsVisible: this.labelsVisible,
     };
     this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);
@@ -291,6 +344,25 @@ export class EmergentDistrictSystem {
       if (hp <= 0) continue;
 
       list.push({ x: u.x, y: u.y, owner, active: true, hp });
+    }
+    return list;
+  }
+
+  private collectRealmUnits(): RealmUnitInput[] {
+    const children = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
+    const list: RealmUnitInput[] = [];
+
+    for (let i = 0; i < children.length; i++) {
+      const u = children[i] as Phaser.GameObjects.Image;
+      if (!u || u.active === false) continue;
+      const owner = u.getData?.('owner') as number | undefined;
+      if (owner === undefined || owner < 0) continue;
+      const hp = (u.getData?.('hp') as number | undefined) ?? 1;
+      if (hp <= 0) continue;
+      const unitType = u.getData?.('unitType') as string | undefined;
+      if (unitType === 'Animal') continue;
+      const isMilitary = unitType !== 'Villager';
+      list.push({ x: u.x, y: u.y, owner, active: true, hp, isMilitary });
     }
     return list;
   }
