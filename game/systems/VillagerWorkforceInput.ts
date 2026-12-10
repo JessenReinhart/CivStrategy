@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import { EVENTS } from '../../constants';
 import { BuildingDef, UnitType, VillagerData } from '../../types';
 import { MainScene } from '../MainScene';
-import { toCartesian } from '../utils/iso';
+import { toCartesianElev, type TerrainHeightSampler } from '../utils/iso';
 import { getVillagerCarryCommandPolicy } from './villagerCommandPolicy';
 import {
   IDLE_COUNT_PUBLISH_INTERVAL_MS,
@@ -146,9 +146,21 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     return nearest;
   };
 
+  const getTerrainHeightSampler = (): TerrainHeightSampler | undefined => {
+    const terrain = scene.terrainSystem;
+    if (!terrain) return undefined;
+    if (typeof terrain.getHeightInterpolated === 'function') {
+      return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+    }
+    if (typeof terrain.getHeightAt === 'function') {
+      return (x: number, y: number) => terrain.getHeightAt(x, y);
+    }
+    return undefined;
+  };
+
   const findGoldMineAtPointer = (pointer: Phaser.Input.Pointer): (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null => {
     const world = getPointerWorld(pointer);
-    const cart = toCartesian(world.x, world.y);
+    const cart = toCartesianElev(world.x, world.y, getTerrainHeightSampler());
     const candidates = (
       scene.treeSpatialHash?.query?.(cart.x, cart.y, 128)
       ?? scene.trees?.getChildren?.()
@@ -306,7 +318,7 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       return;
     }
 
-    const cart = toCartesian(world.x, world.y);
+    const cart = toCartesianElev(world.x, world.y, getTerrainHeightSampler());
     scene.villagerSystem.sendToRallyPoint(selectedVillager, cart.x, cart.y);
     scene.proceduralSound.playCommandAck(world.x, world.y);
   };

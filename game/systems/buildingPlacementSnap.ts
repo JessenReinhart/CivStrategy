@@ -1,5 +1,5 @@
 import { BuildingType } from '../../types';
-import { toCartesian, toIso } from '../utils/iso';
+import { toCartesianElev, toIso, type TerrainHeightSampler } from '../utils/iso';
 
 export interface CursorAlignedPlacement {
     inputWorldX: number;
@@ -20,8 +20,9 @@ export function resolveCursorAlignedPlacement(
     width: number,
     height: number,
     gridSize: number,
+    getHeight?: TerrainHeightSampler,
 ): CursorAlignedPlacement {
-    const cart = toCartesian(worldX, worldY);
+    const cart = toCartesianElev(worldX, worldY, getHeight);
     const centerX = Math.round((cart.x - width / 2) / gridSize) * gridSize + width / 2;
     const centerY = Math.round((cart.y - height / 2) / gridSize) * gridSize + height / 2;
 
