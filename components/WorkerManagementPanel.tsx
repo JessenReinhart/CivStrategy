@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, Minus, Plus, Shield, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
-import { Occupation, type GameStats, type WorkforceStats } from '../types';
+import { Occupation, type GameStats, type LogisticsSummary, type StorageStats, type WorkforceStats } from '../types';
 import {
   WORKFORCE_EVENTS,
   type WorkforceBuildingSnapshot,
@@ -54,7 +54,7 @@ function describeMigrationTrend(pressure: number): MigrationTrendDescriptor {
   return { label: 'Strained', toneClass: 'bg-red-950/80 text-red-300 ring-1 ring-red-500/35' };
 }
 
-export function SocietySummarySection({ workforce }: { workforce: WorkforceStats }) {
+export function SocietySummarySection({ workforce, storage, logistics }: { workforce: WorkforceStats; storage?: StorageStats | null; logistics?: LogisticsSummary | null }) {
   const trend = describeMigrationTrend(workforce.migrationPressure);
   const warExhaustion = workforce.warExhaustion ?? 0;
   const commercePct = Math.round((workforce.commerceEfficiency ?? 1) * 100);
@@ -104,6 +104,24 @@ export function SocietySummarySection({ workforce }: { workforce: WorkforceStats
           <span className="font-bold tabular-nums">Commerce {commercePct}%</span>
         </div>
       )}
+
+      {(storage || logistics) && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-stone-700/50 bg-stone-900/70 px-2 py-1 text-[10px] text-stone-300">
+          <span className="tabular-nums">
+            {logistics
+              ? `${logistics.activeCarts} supply ${logistics.activeCarts === 1 ? 'cart' : 'carts'}`
+              : 'Supply lines'}
+            {logistics && logistics.disruptedRoutes > 0 ? (
+              <span className="ml-1.5 font-semibold text-amber-300">• {logistics.disruptedRoutes} raided</span>
+            ) : null}
+          </span>
+          {storage && (
+            <span className="font-semibold tabular-nums text-stone-200" title="Settlement storage hub capacity">
+              {storage.hubCount} {storage.hubCount === 1 ? 'hub' : 'hubs'} · {storage.capacity.food} cap
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -141,6 +159,8 @@ function WorkerSlots({ workplace }: { workplace: WorkforceBuildingSnapshot }) {
 export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ gameInstance }) => {
   const [snapshot, setSnapshot] = useState<WorkforceSnapshot>(EMPTY_SNAPSHOT);
   const [society, setSociety] = useState<WorkforceStats | null>(null);
+  const [storage, setStorage] = useState<StorageStats | null>(null);
+  const [logistics, setLogistics] = useState<LogisticsSummary | null>(null);
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
@@ -148,6 +168,8 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
     const update = (next: WorkforceSnapshot) => setSnapshot(next ?? EMPTY_SNAPSHOT);
     const updateStats = (stats: GameStats) => {
       if (stats?.workforce) setSociety(stats.workforce);
+      if (stats?.storage) setStorage(stats.storage);
+      if (stats?.logistics) setLogistics(stats.logistics);
     };
     gameInstance.events.on(WORKFORCE_EVENTS.SNAPSHOT, update);
     gameInstance.events.on(EVENTS.UPDATE_STATS, updateStats);
@@ -251,7 +273,7 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
                 </div>
               </div>
 
-              {society && <SocietySummarySection workforce={society} />}
+              {society && <SocietySummarySection workforce={society} storage={storage} logistics={logistics} />}
 
               <div className="max-h-[min(420px,calc(100vh-16rem))] overflow-y-auto p-2">
                 {snapshot.buildings.length === 0 ? (
