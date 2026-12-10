@@ -101,4 +101,34 @@ describe('WorkerManagementPanel society summary', () => {
     expect(markup).toContain('1 raided');
     expect(markup).toContain('2 hubs · 1475 cap');
   });
+
+  it('renders active and raided production chain badges in the logistics summary', () => {
+    const markup = renderToStaticMarkup(
+      <SocietySummarySection
+        workforce={baseWorkforce}
+        logistics={{
+          activeRoutes: 4,
+          activeCarts: 3,
+          disruptedRoutes: 1,
+          totalDeliveries: 10,
+          totalRaids: 1,
+          productionChains: {
+            chains: [
+              { id: 'provisions', label: 'Provisions', status: 'active', activeLinks: 2, disruptedLinks: 0 },
+              { id: 'crafted_goods', label: 'Goods', status: 'disrupted', activeLinks: 0, disruptedLinks: 1 },
+              { id: 'armaments', label: 'Armaments', status: 'active', activeLinks: 1, disruptedLinks: 0 },
+            ],
+            foodBonusPerTick: 4,
+            goldBonusPerTick: 0,
+            happinessBonus: 1,
+            trainingSpeedMultiplier: 1.2,
+          },
+        }}
+      />,
+    );
+
+    expect(markup).toContain('Provisions +4f');
+    expect(markup).toContain('Goods · raided');
+    expect(markup).toContain('Armaments +20%');
+  });
 });

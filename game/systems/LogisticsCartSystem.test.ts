@@ -428,4 +428,47 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     sourceSys.destroy();
     reloadedSys.destroy();
   });
+
+  it('derives live production chains from settlement routes and flips chains to disrupted on raid', () => {
+    const buildings = [
+      makeBuildingObj(200, 200, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(360, 200, 0, BuildingType.MARKET),
+      makeBuildingObj(460, 220, 0, BuildingType.FARM),
+      makeBuildingObj(80, 200, 0, BuildingType.LUMBER_CAMP),
+      makeBuildingObj(200, 560, 0, BuildingType.BARRACKS),
+    ];
+    const raider = makeUnitObj(5000, 5000, 1, 'Cavalry', 100);
+    const env = makeMockContext({ buildings, units: [raider] });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    sys.step(100, 100);
+    const activeSummary = sys.getStats().productionChains;
+    expect(activeSummary.chains.map((c) => [c.id, c.status])).toEqual([
+      ['provisions', 'active'],
+      ['crafted_goods', 'active'],
+      ['armaments', 'active'],
+    ]);
+    expect(activeSummary.foodBonusPerTick).toBeGreaterThan(0);
+    expect(activeSummary.goldBonusPerTick).toBeGreaterThan(0);
+    expect(activeSummary.trainingSpeedMultiplier).toBeGreaterThan(1);
+
+    // Advance carts so the military cart is well separated from the Town Center hub before raiding it
+    for (let t = 200; t <= 4000; t += 200) {
+      sys.step(200, t);
+    }
+
+    // Intercept the military supply cart -> Armaments chain flips to disrupted while others stay active
+    const militaryCart = sys.getActiveCartSnapshots().find((c) => c.cargo === 'military');
+    expect(militaryCart).toBeDefined();
+    raider.x = militaryCart!.x;
+    raider.y = militaryCart!.y;
+    sys.step(100, 4600);
+
+    const raidedSummary = sys.getProductionChains(0, 4600);
+    expect(raidedSummary.chains.find((c) => c.id === 'armaments')?.status).toBe('disrupted');
+    expect(raidedSummary.trainingSpeedMultiplier).toBe(1.0);
+    expect(raidedSummary.chains.find((c) => c.id === 'provisions')?.status).toBe('active');
+
+    sys.destroy();
+  });
 });

@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, Minus, Plus, Shield, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
-import { Occupation, type GameStats, type LogisticsSummary, type StorageStats, type WorkforceStats } from '../types';
+import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
 import {
   WORKFORCE_EVENTS,
   type WorkforceBuildingSnapshot,
@@ -52,6 +52,37 @@ function describeMigrationTrend(pressure: number): MigrationTrendDescriptor {
     return { label: 'Stagnant', toneClass: 'bg-amber-950/80 text-amber-300 ring-1 ring-amber-500/35' };
   }
   return { label: 'Strained', toneClass: 'bg-red-950/80 text-red-300 ring-1 ring-red-500/35' };
+}
+
+function formatChainBadge(
+  chain: ProductionChainState,
+  summary: NonNullable<LogisticsSummary['productionChains']>,
+): { text: string; title: string } {
+  if (chain.status === 'disrupted') {
+    return {
+      text: `${chain.label} · raided`,
+      title: `${chain.label} chain disrupted by enemy raid`,
+    };
+  }
+  switch (chain.id) {
+    case 'provisions':
+      return {
+        text: `${chain.label} +${summary.foodBonusPerTick}f`,
+        title: `Farm/Lodge → Market → Town: +${summary.foodBonusPerTick} food/tick, +${summary.happinessBonus} happiness`,
+      };
+    case 'crafted_goods':
+      return {
+        text: `${chain.label} +${summary.goldBonusPerTick}g`,
+        title: `Lumber → Market/Town → Commerce: +${summary.goldBonusPerTick} gold/tick`,
+      };
+    case 'armaments': {
+      const pct = Math.round((summary.trainingSpeedMultiplier - 1) * 100);
+      return {
+        text: `${chain.label} +${pct}%`,
+        title: `Supply Hub → Barracks/Castle: +${pct}% Barracks training speed`,
+      };
+    }
+  }
 }
 
 export function SocietySummarySection({ workforce, storage, logistics }: { workforce: WorkforceStats; storage?: StorageStats | null; logistics?: LogisticsSummary | null }) {
@@ -106,19 +137,45 @@ export function SocietySummarySection({ workforce, storage, logistics }: { workf
       )}
 
       {(storage || logistics) && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-stone-700/50 bg-stone-900/70 px-2 py-1 text-[10px] text-stone-300">
-          <span className="tabular-nums">
-            {logistics
-              ? `${logistics.activeCarts} supply ${logistics.activeCarts === 1 ? 'cart' : 'carts'}`
-              : 'Supply lines'}
-            {logistics && logistics.disruptedRoutes > 0 ? (
-              <span className="ml-1.5 font-semibold text-amber-300">• {logistics.disruptedRoutes} raided</span>
-            ) : null}
-          </span>
-          {storage && (
-            <span className="font-semibold tabular-nums text-stone-200" title="Settlement storage hub capacity">
-              {storage.hubCount} {storage.hubCount === 1 ? 'hub' : 'hubs'} · {storage.capacity.food} cap
+        <div className="mt-2 rounded border border-stone-700/50 bg-stone-900/70 px-2 py-1 text-[10px] text-stone-300">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="tabular-nums">
+              {logistics
+                ? `${logistics.activeCarts} supply ${logistics.activeCarts === 1 ? 'cart' : 'carts'}`
+                : 'Supply lines'}
+              {logistics && logistics.disruptedRoutes > 0 ? (
+                <span className="ml-1.5 font-semibold text-amber-300">• {logistics.disruptedRoutes} raided</span>
+              ) : null}
             </span>
+            {storage && (
+              <span className="font-semibold tabular-nums text-stone-200" title="Settlement storage hub capacity">
+                {storage.hubCount} {storage.hubCount === 1 ? 'hub' : 'hubs'} · {storage.capacity.food} cap
+              </span>
+            )}
+          </div>
+          {logistics?.productionChains && logistics.productionChains.chains.some((c) => c.status !== 'inactive') && (
+            <div className="mt-1.5 flex flex-wrap gap-1 border-t border-stone-800/80 pt-1.5">
+              {logistics.productionChains.chains
+                .filter((chain) => chain.status !== 'inactive')
+                .map((chain) => {
+                  const summary = logistics.productionChains!;
+                  const badge = formatChainBadge(chain, summary);
+                  return (
+                    <span
+                      key={chain.id}
+                      title={badge.title}
+                      className={[
+                        'rounded px-1.5 py-0.5 text-[9px] font-semibold tabular-nums',
+                        chain.status === 'active'
+                          ? 'bg-emerald-950/75 text-emerald-300 ring-1 ring-emerald-500/30'
+                          : 'bg-red-950/75 text-red-300 ring-1 ring-red-500/35',
+                      ].join(' ')}
+                    >
+                      {badge.text}
+                    </span>
+                  );
+                })}
+            </div>
           )}
         </div>
       )}

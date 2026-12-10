@@ -1,11 +1,12 @@
 import Phaser from 'phaser';
 
-import { BuildingType, type SerializedLogisticsState } from '../../types';
+import { BuildingType, type ProductionChainSummary, type SerializedLogisticsState } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
+import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
 
 export type SupplyCargoType = 'food' | 'wood' | 'goods' | 'military';
 
@@ -35,6 +36,7 @@ export interface LogisticsStats {
   readonly disruptedRoutes: number;
   readonly totalDeliveries: number;
   readonly totalRaids: number;
+  readonly productionChains: ProductionChainSummary;
 }
 
 interface CartAgent {
@@ -319,6 +321,26 @@ export class LogisticsCartSystem {
     return this.context.scene;
   }
 
+  public getRouteStatuses(nowMs?: number): SupplyRouteStatus[] {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    const statuses: SupplyRouteStatus[] = [];
+    for (let i = 0; i < this.carts.length; i++) {
+      const c = this.carts[i];
+      if (!c.active) continue;
+      statuses.push({
+        owner: c.owner,
+        cargo: c.cargo,
+        disrupted: (this.disruptedUntil.get(c.routeId) ?? 0) > now,
+        isRegional: c.isRegional,
+      });
+    }
+    return statuses;
+  }
+
+  public getProductionChains(owner = 0, nowMs?: number): ProductionChainSummary {
+    return evaluateProductionChains(this.getRouteStatuses(nowMs), owner);
+  }
+
   public getStats(): LogisticsStats {
     const now = this.getSimulationTimeMs();
     let activeCarts = 0;
@@ -338,6 +360,7 @@ export class LogisticsCartSystem {
       disruptedRoutes,
       totalDeliveries: this.totalDeliveries,
       totalRaids: this.totalRaids,
+      productionChains: this.getProductionChains(0, now),
     };
   }
 
