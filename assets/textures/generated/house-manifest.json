@@ -1,13 +1,13 @@
 {
   "seed": 116,
-  "sourceDefinition": "HouseFamily",
+  "sourceDefinition": "PaintedIsometricRomanHouses",
   "frames": [
     {
       "key": "house_roman_village_01",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 116,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -17,10 +17,10 @@
     },
     {
       "key": "house_roman_village_02",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 117,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -30,10 +30,10 @@
     },
     {
       "key": "house_roman_village_03",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 118,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -43,10 +43,10 @@
     },
     {
       "key": "house_roman_town_01",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 132,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -56,10 +56,10 @@
     },
     {
       "key": "house_roman_town_02",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 133,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -69,10 +69,10 @@
     },
     {
       "key": "house_roman_town_03",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 134,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -82,10 +82,10 @@
     },
     {
       "key": "house_roman_town_corner_01",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 148,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",
@@ -95,10 +95,10 @@
     },
     {
       "key": "house_roman_town_corner_02",
-      "width": 128,
-      "height": 128,
+      "width": 192,
+      "height": 192,
       "seed": 149,
-      "sourceDefinition": "HouseFamily",
+      "sourceDefinition": "PaintedIsometricRomanHouses",
       "tags": [
         "building",
         "house",

@@ -13,6 +13,7 @@ import {
     applyBuildingSpriteTexture,
     ensureHouseVariantTexture,
     isCornerHousePlacement,
+    preloadHouseVariantTextures,
     resolveHouseVariantKey,
     type NeighborPoint,
 } from './HouseVariantResolver';
@@ -32,6 +33,7 @@ export class EntityFactory {
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        preloadHouseVariantTextures(this.context.scene?.textures);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
         this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
