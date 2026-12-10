@@ -390,4 +390,42 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     sys.destroy();
     raidSys.destroy();
   });
+
+  it('preserves delivery/raid totals and game-time-relative route disruptions across save/reload', () => {
+    const nodes: SupplyBuildingNode[] = [
+      { x: 400, y: 400, owner: 0, type: BuildingType.TOWN_CENTER },
+      { x: 460, y: 420, owner: 0, type: BuildingType.HOUSE },
+      { x: 1800, y: 400, owner: 0, type: BuildingType.FARM },
+      { x: 1860, y: 420, owner: 0, type: BuildingType.FARM },
+    ];
+    const buildings = nodes.map((n) => makeBuildingObj(n.x, n.y, n.owner, n.type));
+    const raiderUnits = [makeUnitObj(1800, 400, 1, 'Knight', 100)];
+    const sourceHarness = makeMockContext({ buildings, units: raiderUnits });
+    const sourceSys = new LogisticsCartSystem(sourceHarness.ctx);
+    sourceSys.syncRoutes(10_000);
+    sourceSys.step(500, 10_500);
+
+    const serialized = sourceSys.serializeState(10_500);
+    expect(serialized.totalRaids).toBe(1);
+    expect(serialized.disruptedRoutes).toHaveLength(1);
+    expect(serialized.disruptedRoutes[0].remainingMs).toBeGreaterThan(0);
+
+    // Reload into a fresh LogisticsCartSystem at the saved gameTime.
+    const reloadedHarness = makeMockContext({ buildings });
+    const reloadedSys = new LogisticsCartSystem(reloadedHarness.ctx);
+    reloadedSys.restoreState(serialized, 10_500);
+
+    expect(reloadedSys.getStats().totalRaids).toBe(1);
+    expect(reloadedSys.getDisruptedRouteIds(10_500).size).toBe(1);
+    // Disruption expires once remainingMs elapses in simulation time.
+    expect(reloadedSys.getDisruptedRouteIds(10_500 + serialized.disruptedRoutes[0].remainingMs + 100).size).toBe(0);
+
+    // Legacy save clears stale logistics state.
+    reloadedSys.restoreState(undefined, 10_500);
+    expect(reloadedSys.getStats().totalRaids).toBe(0);
+    expect(reloadedSys.getDisruptedRouteIds(10_500).size).toBe(0);
+
+    sourceSys.destroy();
+    reloadedSys.destroy();
+  });
 });

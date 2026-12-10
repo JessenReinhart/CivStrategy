@@ -18,24 +18,35 @@ vi.mock('phaser', () => ({
 
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
-import { BuildingType } from '../../types';
+import { Age, BuildingType } from '../../types';
 import { toIso } from '../utils/iso';
 import { BuildingManager } from './BuildingManager';
 import { SpriteGhostBuildingManager } from './SpriteGhostBuildingManager';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
+import { resolveHouseVariantKey } from './HouseVariantResolver';
 
 function makePreviewManager(
     isValid: boolean,
     opts: {
         buildings?: Array<{ x: number; y: number; active: boolean; getData: (k: string) => unknown }>;
         getRoadTierAt?: (wx: number, wy: number) => number;
+        textures?: { exists: (k: string) => boolean };
+        mapSeed?: number;
+        currentAge?: Age;
     } = {},
 ) {
     const updatePreview = vi.spyOn(BuildingManager.prototype, 'updatePreview').mockImplementation(() => undefined);
     const tryBuild = vi.spyOn(BuildingManager.prototype, 'tryBuild').mockImplementation(() => undefined);
 
+    const dataStore = new Map<string, unknown>([['placementGhostSprite', true]]);
     const ghost = {
-        getData: vi.fn((key: string) => key === 'placementGhostSprite'),
+        active: true,
+        width: 192,
+        texture: { key: 'house' },
+        getData: vi.fn((key: string) => dataStore.get(key)),
+        setData: vi.fn((key: string, val: unknown) => { dataStore.set(key, val); return ghost; }),
+        setTexture: vi.fn((key: string) => { ghost.texture = { key }; return ghost; }),
+        setScale: vi.fn().mockReturnThis(),
         setTint: vi.fn().mockReturnThis(),
         setAlpha: vi.fn().mockReturnThis(),
         setFlipX: vi.fn().mockReturnThis(),
@@ -44,6 +55,9 @@ function makePreviewManager(
     const manager = Object.create(SpriteGhostBuildingManager.prototype) as SpriteGhostBuildingManager;
     Object.assign(manager as unknown as Record<string, unknown>, {
         ghostScene: {
+            mapSeed: opts.mapSeed ?? 0,
+            currentAge: opts.currentAge ?? Age.VILLAGE,
+            textures: opts.textures,
             buildings: { getChildren: () => opts.buildings ?? [] },
             terrainSystem: opts.getRoadTierAt ? { getRoadTierAt: opts.getRoadTierAt } : undefined,
         },
@@ -104,5 +118,28 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(checkBuildValidity).toHaveBeenCalledWith(144, 112, BuildingType.HOUSE);
         expect(updatePreview.mock.calls[0]).toEqual(tryBuild.mock.calls[0]);
         expect(ghost.setFlipX).toHaveBeenCalledWith(true);
+    });
+
+    it('uses the exact deterministic Roman house variant sprite in preview instead of the legacy house sprite', () => {
+        const mapSeed = 42;
+        const { manager, ghost } = makePreviewManager(true, {
+            mapSeed,
+            currentAge: Age.TOWN,
+            textures: { exists: () => true },
+        });
+
+        const cursorIso = toIso(240, 160);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+
+        const expectedVariant = resolveHouseVariantKey({
+            mapSeed,
+            x: 240,
+            y: 160,
+            owner: 0,
+            age: Age.TOWN,
+            isCorner: false,
+        });
+        expect(ghost.setTexture).toHaveBeenCalledWith(expectedVariant);
+        expect(ghost.setScale).toHaveBeenCalled();
     });
 });

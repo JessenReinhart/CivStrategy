@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
-import { Age } from '../../types';
+import { Age, type SerializedEmergentRoads } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
 
@@ -36,6 +36,7 @@ export const ROAD_CELL_SIZE = 48;
 export const ROAD_SAMPLE_INTERVAL_MS = 500;
 export const ROAD_DECAY_INTERVAL_MS = 10_000;
 export const ROAD_MIN_MOVE_DIST_SQ = 64; // 8px movement required to stamp traffic
+export const MAX_SERIALIZED_ROAD_CELLS = 2000;
 
 export const ROAD_HEAT_THRESHOLDS = {
   WORN_TRAIL: 3.0,
@@ -362,6 +363,82 @@ export class EmergentRoadSystem {
         this.dirtyVisuals = true;
       }
     }
+  }
+
+  public serializeState(): SerializedEmergentRoads {
+    const cells: [number, number][] = [];
+    for (let i = 0; i < this.heatGrid.length; i++) {
+      const heat = this.heatGrid[i];
+      if (heat < ROAD_HEAT_THRESHOLDS.WORN_TRAIL) continue;
+      cells.push([i, Math.round(heat * 100) / 100]);
+    }
+    if (cells.length > MAX_SERIALIZED_ROAD_CELLS) {
+      cells.sort((a, b) => (b[1] - a[1]) || (a[0] - b[0]));
+      cells.length = MAX_SERIALIZED_ROAD_CELLS;
+    }
+    return {
+      cellSize: ROAD_CELL_SIZE,
+      cols: this.cols,
+      rows: this.rows,
+      cells,
+    };
+  }
+
+  /**
+   * Restores sparse road traffic heat from a save snapshot.
+   * Returns true when saved road cells were applied (suppressing one-time desire-path
+   * seeding so earned paved/dirt corridors are preserved verbatim), or false for legacy
+   * saves so normal desire-path seeding can run.
+   */
+  public restoreState(state: SerializedEmergentRoads | undefined, ageOverride?: Age): boolean {
+    this.heatGrid.fill(0);
+    this.tierGrid.fill(RoadTier.NONE);
+    this.lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
+    this.lastDecayTimeMs = 0;
+    this.dirtyVisuals = false;
+
+    const validShape = Boolean(
+      state
+      && state.cellSize === ROAD_CELL_SIZE
+      && state.cols === this.cols
+      && state.rows === this.rows
+      && Array.isArray(state.cells)
+      && state.cells.length > 0,
+    );
+
+    if (!validShape || !state) {
+      this.seededFromBuildings = false;
+      this.rebuildVisualLayers();
+      return false;
+    }
+
+    const age = ageOverride ?? this.getCurrentAge();
+    const limit = Math.min(state.cells.length, MAX_SERIALIZED_ROAD_CELLS);
+    let restoredAny = false;
+
+    for (let i = 0; i < limit; i++) {
+      const entry = state.cells[i];
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const idx = entry[0];
+      const rawHeat = entry[1];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= this.heatGrid.length) continue;
+      if (typeof rawHeat !== 'number' || !Number.isFinite(rawHeat) || rawHeat <= 0) continue;
+
+      const gx = idx % this.cols;
+      const gy = (idx - gx) / this.cols;
+      const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      if (!this.isWalkableCellCenter(cx, cy)) continue;
+
+      const heat = Math.min(MAX_CELL_HEAT, rawHeat);
+      this.heatGrid[idx] = heat;
+      this.tierGrid[idx] = resolveRoadTierForHeat(heat, age);
+      restoredAny = true;
+    }
+
+    this.seededFromBuildings = restoredAny;
+    this.rebuildVisualLayers();
+    return restoredAny;
   }
 
   public getStats(): EmergentRoadStats {

@@ -512,6 +512,9 @@ export interface SaveGame {
   currentFormation?: FormationType;
   currentStance?: UnitStance;
   districtCustomNames?: Record<string, string>;
+  emergentRoads?: SerializedEmergentRoads;
+  logisticsState?: SerializedLogisticsState;
+  recentMilitaryCasualties?: number;
   // Entities
   units: SerializedUnit[];
   buildings: SerializedBuilding[];
@@ -529,6 +532,21 @@ export interface SaveGame {
   playerTerritoryPercent: number;
   gameResult: GameResult;
   victoryType: VictoryType;
+}
+
+export interface SerializedEmergentRoads {
+  cellSize: number;
+  cols: number;
+  rows: number;
+  /** Sparse [cellIndex, heat] tuples for active emergent road cells. */
+  cells: [number, number][];
+}
+
+export interface SerializedLogisticsState {
+  totalDeliveries: number;
+  totalRaids: number;
+  /** Active raid disruptions stored as remaining game-time ms so wall-clock time never expires them. */
+  disruptedRoutes: Array<{ routeId: string; remainingMs: number }>;
 }
 
 export interface SerializedUnit {
