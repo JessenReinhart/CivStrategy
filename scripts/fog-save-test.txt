@@ -1,0 +1,32 @@
+
+describe('SaveSystem explored fog memory', () => {
+  it('captures explored fog memory so a save keeps the scouted map', () => {
+    const fogExplored = { bits: 'AQ==', width: 1, height: 1 };
+    const scene = createScene({ fogOfWar: { serializeExplored: () => fogExplored } });
+
+    const save = serializeGame(scene);
+
+    expect((save as SaveGame & { fogExplored?: unknown }).fogExplored).toEqual(fogExplored);
+  });
+
+  it('repaints saved explored fog when the game is loaded', () => {
+    const restoreExplored = vi.fn(() => true);
+    const scene = createScene({ fogOfWar: { restoreExplored } });
+    const save = createSave();
+    const fogExplored = { bits: 'AQ==', width: 1, height: 1 };
+    (save as SaveGame & { fogExplored?: unknown }).fogExplored = fogExplored;
+
+    deserializeGame(scene, save);
+
+    expect(restoreExplored).toHaveBeenCalledWith(fogExplored);
+  });
+
+  it('leaves the fog system alone for saves without explored memory', () => {
+    const restoreExplored = vi.fn(() => true);
+    const scene = createScene({ fogOfWar: { restoreExplored } });
+
+    deserializeGame(scene, createSave());
+
+    expect(restoreExplored).not.toHaveBeenCalled();
+  });
+});
