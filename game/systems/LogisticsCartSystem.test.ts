@@ -20,7 +20,9 @@ import {
   REGIONAL_CART_DELIVERY_BONUS,
   REGIONAL_CART_RAID_PLUNDER,
   deriveSupplyRoutes,
+  isCartFacingLeft,
   LogisticsCartSystem,
+  resolveCartFrame,
   MAX_LOGISTICS_CARTS,
   ROUTE_DISRUPTION_MS,
   type SupplyBuildingNode,
@@ -469,6 +471,76 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     expect(raidedSummary.trainingSpeedMultiplier).toBe(1.0);
     expect(raidedSummary.chains.find((c) => c.id === 'provisions')?.status).toBe('active');
 
+    sys.destroy();
+  });
+
+  it('selects directional left/right near frames along isometric travel and flips on return (#475)', () => {
+    // Route from Farm (400, 100) -> Town Center (100, 100): isoDx = -300 -> facing left outbound, right returning
+    expect(isCartFacingLeft(400, 100, 100, 100, false)).toBe(true);
+    expect(isCartFacingLeft(400, 100, 100, 100, true)).toBe(false);
+    expect(resolveCartFrame('food', false, true)).toBe('cart.food.near.left');
+    expect(resolveCartFrame('food', false, false)).toBe('cart.food.near');
+    expect(resolveCartFrame('military', true, true)).toBe('cart.military.far');
+
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(200, 100, 0, BuildingType.FARM),
+    ];
+    const env = makeMockContext({ buildings, zoom: 1.0 });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    // Outbound from Farm(200,100) to TC(100,100) travels left in iso screen space
+    sys.step(100, 100);
+    expect(env.bobs).toHaveLength(1);
+    expect(env.bobs[0].frame).toBe('cart.food.near.left');
+    expect(env.bobs[0].alpha).toBe(1.0);
+
+    // Complete delivery so cart reverses and returns right toward Farm
+    sys.step(3500, 3600);
+    expect(env.bobs[0].frame).toBe('cart.food.near');
+    expect(env.bobs[0].alpha).toBeCloseTo(0.78, 2);
+
+    sys.destroy();
+  });
+
+  it('registers all 12 directional near and far frames on the procedural fallback canvas (#475)', () => {
+    const addedFrames: string[] = [];
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      beginPath: vi.fn(),
+      ellipse: vi.fn(),
+      fill: vi.fn(),
+      fillRect: vi.fn(),
+      fillStyle: '',
+    };
+    const fakeCanvasTex = {
+      getContext: () => fakeCtx,
+      add: (name: string) => addedFrames.push(name),
+      refresh: vi.fn(),
+    };
+    const env = makeMockContext();
+    (env.scene.textures as unknown as { exists: () => boolean; createCanvas: ReturnType<typeof vi.fn> }).exists = () => false;
+    (env.scene.textures as unknown as { createCanvas: ReturnType<typeof vi.fn> }).createCanvas = vi.fn(() => fakeCanvasTex);
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    expect(addedFrames).toEqual([
+      'cart.food.near',
+      'cart.food.near.left',
+      'cart.food.far',
+      'cart.wood.near',
+      'cart.wood.near.left',
+      'cart.wood.far',
+      'cart.goods.near',
+      'cart.goods.near.left',
+      'cart.goods.far',
+      'cart.military.near',
+      'cart.military.near.left',
+      'cart.military.far',
+    ]);
+    expect(fakeCanvasTex.refresh).toHaveBeenCalledTimes(1);
     sys.destroy();
   });
 });
