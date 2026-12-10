@@ -4,6 +4,7 @@ import { BuildingType } from '../../types';
 import { toCartesian, toIso } from '../utils/iso';
 import {
     formatBuildingPlacementFeedback,
+    formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
     resolveCursorAlignedPlacement,
     snapBuildingToAdjacentNeighbor,
@@ -69,6 +70,22 @@ describe('formatBuildingPlacementFeedback', () => {
 
     it('shows default click-to-place instruction for other valid buildings', () => {
         expect(formatBuildingPlacementFeedback({ valid: true })).toBe('Click to place');
+    });
+
+    it('formats Living City road frontage, street corner, and flush urban snap cues', () => {
+        expect(formatUrbanPlacementCue({ adjacentRoadTier: 3, isCorner: true })).toBe('Paved road frontage · Street corner');
+        expect(formatUrbanPlacementCue({ adjacentRoadTier: 2, snapped: true, buildingType: BuildingType.HOUSE })).toBe('Road frontage · Flush block');
+        expect(formatUrbanPlacementCue({ adjacentRoadTier: 1 })).toBe('Path frontage');
+        expect(formatUrbanPlacementCue({ snapped: true, buildingType: BuildingType.FARM })).toBe('Contiguous field');
+        expect(formatUrbanPlacementCue({ snapped: true, buildingType: BuildingType.WALL })).toBe('Wall aligned');
+        expect(formatUrbanPlacementCue({})).toBeUndefined();
+
+        expect(formatBuildingPlacementFeedback({
+            valid: true,
+            farmYield: 1.4,
+            snapped: true,
+            buildingType: BuildingType.FARM,
+        })).toBe('Fertility ×1.4 · Contiguous field · Click to place');
     });
 });
 
