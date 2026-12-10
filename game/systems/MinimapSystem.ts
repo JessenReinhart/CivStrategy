@@ -6,6 +6,8 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { MapMode, UnitType } from '../../types';
 import { UNIT_VISION } from '../../constants';
 import { toCartesian, toIso } from '../utils/iso';
+import { ROAD_CELL_SIZE, RoadTier } from './EmergentRoadSystem';
+import type { SettlementStatus } from '../runtime/RealmSettlementModel';
 
 export class MinimapSystem {
     private readonly context: GameContext<MainScene>;
@@ -20,6 +22,7 @@ export class MinimapSystem {
 
     private viewportGraphics: Phaser.GameObjects.Graphics;
     private territoryGraphics: Phaser.GameObjects.Graphics;
+    private livingCityGraphics: Phaser.GameObjects.Graphics;
     private maskGraphics!: Phaser.GameObjects.Graphics;
     private borderGraphics!: Phaser.GameObjects.Graphics;
 
@@ -73,6 +76,9 @@ export class MinimapSystem {
 
         this.territoryGraphics = this.context.scene.make.graphics({});
         this.territoryGraphics.setVisible(false);
+
+        this.livingCityGraphics = this.context.scene.make.graphics({});
+        this.livingCityGraphics.setVisible(false);
 
         // 3. Circular Mask
         this.maskGraphics = this.context.scene.make.graphics({});
@@ -228,6 +234,10 @@ export class MinimapSystem {
         // 2b. Draw Territory Overlay (under buildings/units)
         this.drawTerritory(scalar);
 
+        // 2c. Draw Living City emergent roads & regional supply corridors (under buildings/units)
+        this.drawEmergentRoads(scalar);
+        this.drawRegionalSupplyRoutes(scalar);
+
         // 3. Draw Buildings (batched into one Graphics draw call, R9)
         const buildings = this.context.entities.getBuildings().getChildren();
         this.buildingRect.clear();
@@ -249,6 +259,9 @@ export class MinimapSystem {
         if (buildingsDrawn > 0) {
             this.renderTexture.draw(this.buildingRect, 0, 0);
         }
+
+        // 3b. Draw Capital & Satellite Settlement hub rings (over buildings, under units)
+        this.drawRealmSettlementHubs(scalar);
 
         // 4. Draw Units (batched by owner for performance)
         const units = this.context.entities.getUnits().getChildren();
@@ -328,6 +341,105 @@ export class MinimapSystem {
         if (drewAny) {
             this.renderTexture.draw(this.territoryGraphics, 0, 0);
         }
+    }
+
+    private drawEmergentRoads(scalar: number) {
+        const emergentRoads = this.context.systems.getTerrainSystem?.()?.emergentRoads;
+        if (!emergentRoads || typeof emergentRoads.forEachActiveRoadCell !== 'function') return;
+
+        this.livingCityGraphics.clear();
+        const cellSize = Math.max(1.5, ROAD_CELL_SIZE * scalar);
+        const halfSize = cellSize * 0.5;
+        let drewAny = false;
+
+        emergentRoads.forEachActiveRoadCell((wx, wy, tier) => {
+            const pos = this.worldToMini(wx, wy, scalar);
+            if (!this.isInBounds(pos)) return;
+
+            if (tier === RoadTier.PAVED_ROAD) {
+                this.livingCityGraphics.fillStyle(0xe7e0d2, 0.88);
+            } else if (tier === RoadTier.DIRT_ROAD) {
+                this.livingCityGraphics.fillStyle(0xc29b63, 0.65);
+            } else {
+                this.livingCityGraphics.fillStyle(0xa89468, 0.35);
+            }
+            this.livingCityGraphics.fillRect(pos.x - halfSize, pos.y - halfSize, cellSize, cellSize);
+            drewAny = true;
+        });
+
+        if (drewAny) {
+            this.renderTexture.draw(this.livingCityGraphics, 0, 0);
+        }
+    }
+
+    private drawRegionalSupplyRoutes(scalar: number) {
+        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
+        const routes = realm?.regionalRoutes;
+        if (!routes || routes.length === 0) return;
+
+        this.livingCityGraphics.clear();
+        let drewAny = false;
+
+        for (let i = 0; i < routes.length; i++) {
+            const route = routes[i];
+            const fromPos = this.worldToMini(route.fromX, route.fromY, scalar);
+            const toPos = this.worldToMini(route.toX, route.toY, scalar);
+            if (!this.isInBounds(fromPos) && !this.isInBounds(toPos)) continue;
+
+            if (route.disrupted) {
+                this.livingCityGraphics.lineStyle(2, 0xef4444, 0.95);
+                this.livingCityGraphics.lineBetween(fromPos.x, fromPos.y, toPos.x, toPos.y);
+                const midX = (fromPos.x + toPos.x) * 0.5;
+                const midY = (fromPos.y + toPos.y) * 0.5;
+                this.livingCityGraphics.fillStyle(0xef4444, 1);
+                this.livingCityGraphics.fillCircle(midX, midY, 2.5);
+                this.livingCityGraphics.lineStyle(1, 0xffffff, 0.9);
+                this.livingCityGraphics.strokeCircle(midX, midY, 2.5);
+            } else {
+                this.livingCityGraphics.lineStyle(1.5, 0xf59e0b, 0.78);
+                this.livingCityGraphics.lineBetween(fromPos.x, fromPos.y, toPos.x, toPos.y);
+            }
+            drewAny = true;
+        }
+
+        if (drewAny) {
+            this.renderTexture.draw(this.livingCityGraphics, 0, 0);
+        }
+    }
+
+    private drawRealmSettlementHubs(scalar: number) {
+        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
+        const settlements = realm?.settlements;
+        if (!settlements || settlements.length === 0) return;
+
+        this.livingCityGraphics.clear();
+        let drewAny = false;
+
+        for (let i = 0; i < settlements.length; i++) {
+            const settlement = settlements[i];
+            const pos = this.worldToMini(settlement.anchor.x, settlement.anchor.y, scalar);
+            if (!this.isInBounds(pos)) continue;
+
+            if (settlement.role === 'capital') {
+                this.livingCityGraphics.lineStyle(1.75, 0xfacc15, 0.95);
+                this.livingCityGraphics.strokeCircle(pos.x, pos.y, 5.5);
+            } else {
+                const ringColor = this.getSettlementStatusColor(settlement.status);
+                this.livingCityGraphics.lineStyle(1.5, ringColor, 0.92);
+                this.livingCityGraphics.strokeCircle(pos.x, pos.y, 4);
+            }
+            drewAny = true;
+        }
+
+        if (drewAny) {
+            this.renderTexture.draw(this.livingCityGraphics, 0, 0);
+        }
+    }
+
+    private getSettlementStatusColor(status: SettlementStatus): number {
+        if (status === 'under_attack' || status === 'raided') return 0xef4444;
+        if (status === 'isolated') return 0xf59e0b;
+        return 0x38bdf8;
     }
 
     private updateFog(scalar: number) {
@@ -537,5 +649,6 @@ export class MinimapSystem {
         if (this.buildingRect) this.buildingRect.destroy();
         if (this.viewportGraphics) this.viewportGraphics.destroy();
         if (this.territoryGraphics) this.territoryGraphics.destroy();
+        if (this.livingCityGraphics) this.livingCityGraphics.destroy();
     }
 }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  calculateLanternGlow,
   calculateLocalLightAlpha,
+  calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
@@ -47,6 +49,35 @@ describe('calculateLocalLightAlpha', () => {
 
     expect(night).toBeGreaterThan(0.3);
     expect(night).toBeGreaterThan(noon * 10);
+  });
+});
+
+describe('calculateSettlementLightAlpha', () => {
+  it('stays completely off during bright daytime', () => {
+    expect(calculateSettlementLightAlpha(1, 0.05)).toBe(0);
+    expect(calculateSettlementLightAlpha(0.9, 0.16)).toBe(0);
+  });
+
+  it('ramps smoothly from dusk into warm nighttime radiance', () => {
+    const dusk = calculateSettlementLightAlpha(0.3, 0.30);
+    const night = calculateSettlementLightAlpha(0, 0.56);
+
+    expect(dusk).toBeGreaterThan(0.08);
+    expect(night).toBeGreaterThan(dusk);
+    expect(night).toBeLessThanOrEqual(0.38);
+  });
+});
+
+describe('calculateLanternGlow', () => {
+  it('keeps settlement lantern breathing calmer than open bonfires and varies out of phase', () => {
+    const first = calculateLanternGlow(1000, 0.4, 0.35);
+    const second = calculateLanternGlow(1000, 3.1, 0.35);
+
+    expect(first.scale).toBeGreaterThan(0.98);
+    expect(first.scale).toBeLessThan(1.02);
+    expect(first.alpha).toBeGreaterThan(0.94);
+    expect(first.alpha).toBeLessThanOrEqual(1.0);
+    expect(first.scale).not.toBeCloseTo(second.scale, 4);
   });
 });
 

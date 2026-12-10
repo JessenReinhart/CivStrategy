@@ -62,6 +62,21 @@ export const BUILDING_SPRITE_VISUALS: Record<BuildingType, BuildingSpriteVisualC
         shadowHeightScale: 0.24, shadowEndWidthScale: 1.0,
         shadowEmitterScanBand: { minYNorm: 0.58, maxYNorm: 0.92 },
     },
+    [BuildingType.TAVERN]: {
+        key: 'tavern', scaleMultiplier: 1.55, originY: 0.80,
+        shadowHeightScale: 0.72, shadowEndWidthScale: 0.98,
+        shadowEmitterScanBand: { minYNorm: 0.62, maxYNorm: 0.92 },
+    },
+    [BuildingType.BATHHOUSE]: {
+        key: 'bathhouse', scaleMultiplier: 1.55, originY: 0.80,
+        shadowHeightScale: 0.78, shadowEndWidthScale: 0.98,
+        shadowEmitterScanBand: { minYNorm: 0.62, maxYNorm: 0.92 },
+    },
+    [BuildingType.AMPHITHEATER]: {
+        key: 'amphitheater', scaleMultiplier: 1.65, originY: 0.80,
+        shadowHeightScale: 0.86, shadowEndWidthScale: 0.98,
+        shadowEmitterScanBand: { minYNorm: 0.62, maxYNorm: 0.93 },
+    },
     [BuildingType.MARKET]: {
         key: 'market', scaleMultiplier: 1.8, originY: 0.78,
         shadowHeightScale: 0.72, shadowEndWidthScale: 0.98,

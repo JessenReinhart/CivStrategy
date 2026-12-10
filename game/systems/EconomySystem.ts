@@ -101,8 +101,8 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo } from '../../types';
-import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES } from '../../constants';
+import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo, type MarketTradeRequest } from '../../types';
+import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 import { calculateSettlementStorage, getBuildingStorageContribution } from '../runtime/SettlementStorageModel';
 
@@ -949,5 +949,55 @@ export class EconomySystem {
         }
 
         this.context.scene.game.events.emit(EVENTS.UPDATE_STATS, stats);
+    }
+
+    /**
+     * Executes a player Market resource exchange (buy Wood/Food with Gold, or sell Wood/Food for Gold).
+     * Requires at least one active player-owned Market building.
+     */
+    public executeMarketTrade(req: MarketTradeRequest): boolean {
+        if (!req || (req.action !== 'buy' && req.action !== 'sell')) return false;
+        if (req.resource !== 'wood' && req.resource !== 'food') return false;
+
+        const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        const market = buildings.find((b) => {
+            const img = b as Phaser.GameObjects.Image & { active?: boolean };
+            const def = img.getData?.('def') as BuildingDef | undefined;
+            const hp = (img.getData?.('hp') as number | undefined) ?? 1;
+            return img.active !== false && hp > 0 && img.getData?.('owner') === 0 && def?.type === BuildingType.MARKET;
+        }) as (Phaser.GameObjects.Image & { x: number; y: number }) | undefined;
+
+        if (!market) return false;
+
+        const amount = Math.max(1, Math.round(req.amount ?? MARKET_TRADE_AMOUNT));
+        const unitRatio = amount / MARKET_TRADE_AMOUNT;
+        const resources = this.context.state.getSnapshot().resources;
+        const feedback = this.context.systems.getFeedbackSystem?.();
+
+        if (req.action === 'buy') {
+            const goldCost = Math.max(1, Math.round(MARKET_BUY_PRICES[req.resource] * unitRatio));
+            if (resources.gold < goldCost) {
+                feedback?.showFloatingText?.(market.x, market.y - 30, 'Need more Gold', '#ef4444');
+                return false;
+            }
+            this.context.state.spendResources({ gold: goldCost });
+            this.context.state.addResources({ [req.resource]: amount });
+            const label = req.resource === 'wood' ? 'Wood' : 'Food';
+            feedback?.showFloatingResource?.(market.x, market.y, amount, label);
+            this.updateStats();
+            return true;
+        }
+
+        const goldGain = Math.max(1, Math.round(MARKET_SELL_PRICES[req.resource] * unitRatio));
+        if (resources[req.resource] < amount) {
+            const label = req.resource === 'wood' ? 'Wood' : 'Food';
+            feedback?.showFloatingText?.(market.x, market.y - 30, `Need more ${label}`, '#ef4444');
+            return false;
+        }
+        this.context.state.spendResources({ [req.resource]: amount });
+        this.context.state.addResources({ gold: goldGain });
+        feedback?.showFloatingResource?.(market.x, market.y, goldGain, 'Gold');
+        this.updateStats();
+        return true;
     }
 }

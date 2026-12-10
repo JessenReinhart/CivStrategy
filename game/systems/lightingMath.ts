@@ -90,6 +90,20 @@ export function calculateLocalLightAlpha(
   return clamp01((0.025 + darkness * 0.34) * solarSuppression);
 }
 
+/**
+ * Settlement window and lantern glow stays completely off during bright daytime
+ * (O(1) daytime skip) and smoothly illuminates inhabited towns as dusk settles.
+ */
+export function calculateSettlementLightAlpha(
+  sunIntensity: number,
+  ambientAlpha: number,
+): number {
+  const darkness = clamp01((ambientAlpha - 0.16) / 0.38);
+  if (darkness <= 0.001) return 0;
+  const solarSuppression = 1 - clamp01(sunIntensity) * 0.45;
+  return clamp01(darkness * 0.38 * solarSuppression);
+}
+
 export interface TorchFlickerState {
   readonly scale: number;
   readonly alpha: number;
@@ -110,6 +124,29 @@ export function calculateTorchFlicker(timeMs: number, seed: number): TorchFlicke
   const warmthT = clamp01(0.5 + 0.5 * Math.sin(timeMs * 0.017 + seed * 1.3));
   const tint = lerpColor(0xff8c3b, 0xffb866, warmthT);
   return { scale, alpha, tint };
+}
+
+export interface LanternGlowState {
+  readonly scale: number;
+  readonly alpha: number;
+}
+
+/**
+ * Calm, organic breathing modulation for inhabited settlement lanterns and hearth windows.
+ * Uses slower harmonics and smaller amplitude than open bonfires so dense towns shimmer
+ * warmly at dusk without strobing.
+ */
+export function calculateLanternGlow(
+  timeMs: number,
+  seed: number,
+  flickerAmplitude = 0.35,
+): LanternGlowState {
+  const amp = clamp01(flickerAmplitude);
+  const slowWave = Math.sin(timeMs * 0.0035 + seed);
+  const draftWave = Math.sin(timeMs * 0.0085 + seed * 1.61);
+  const scale = 1 + (slowWave * 0.022 + draftWave * 0.012) * amp;
+  const alpha = 1 - 0.06 * amp + (slowWave * 0.04 + draftWave * 0.02) * amp;
+  return { scale, alpha: clamp01(alpha) };
 }
 
 export interface WaterSpecularShimmer {

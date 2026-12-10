@@ -8,6 +8,9 @@ import {
   PROVISIONS_FOOD_CAP,
   PROVISIONS_FOOD_PER_LINK,
   PROVISIONS_HAPPINESS_BONUS,
+  REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
+  REGIONAL_PROVISIONS_HAPPINESS_BONUS,
+  REGIONAL_ROUTE_LINK_WEIGHT,
   type SupplyRouteStatus,
 } from './ProductionChainSystem';
 
@@ -80,6 +83,38 @@ describe('evaluateProductionChains', () => {
     expect(summary.goldBonusPerTick).toBe(0);
     expect(summary.happinessBonus).toBe(0);
     expect(summary.trainingSpeedMultiplier).toBe(1.0);
+  });
+
+  it('rewards active regional satellite convoys and drops regional bonuses when raided', () => {
+    const regionalRoutes: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: false, isRegional: true },
+      { owner: 0, cargo: 'wood', disrupted: false, isRegional: true },
+      { owner: 0, cargo: 'goods', disrupted: false },
+      { owner: 0, cargo: 'military', disrupted: false, isRegional: true },
+    ];
+
+    const boosted = evaluateProductionChains(regionalRoutes, 0);
+    expect(boosted.foodBonusPerTick).toBe(REGIONAL_ROUTE_LINK_WEIGHT * PROVISIONS_FOOD_PER_LINK);
+    expect(boosted.goldBonusPerTick).toBe(REGIONAL_ROUTE_LINK_WEIGHT * CRAFTED_GOODS_GOLD_PER_LINK);
+    expect(boosted.happinessBonus).toBe(REGIONAL_PROVISIONS_HAPPINESS_BONUS);
+    expect(boosted.trainingSpeedMultiplier).toBe(REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER);
+
+    // Raiding the regional convoys while local routes remain falls back cleanly to local-only bonuses
+    const regionalRaidedWithLocalFallback: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: true, isRegional: true },
+      { owner: 0, cargo: 'food', disrupted: false },
+      { owner: 0, cargo: 'wood', disrupted: true, isRegional: true },
+      { owner: 0, cargo: 'wood', disrupted: false },
+      { owner: 0, cargo: 'goods', disrupted: false },
+      { owner: 0, cargo: 'military', disrupted: true, isRegional: true },
+      { owner: 0, cargo: 'military', disrupted: false },
+    ];
+
+    const fallback = evaluateProductionChains(regionalRaidedWithLocalFallback, 0);
+    expect(fallback.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK);
+    expect(fallback.goldBonusPerTick).toBe(CRAFTED_GOODS_GOLD_PER_LINK);
+    expect(fallback.happinessBonus).toBe(PROVISIONS_HAPPINESS_BONUS);
+    expect(fallback.trainingSpeedMultiplier).toBe(ARMAMENTS_TRAINING_SPEED_MULTIPLIER);
   });
 
   it('isolates chains per owner so enemy supply routes do not benefit the player', () => {

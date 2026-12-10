@@ -320,4 +320,33 @@ describe('FeedbackSystem - located attack alerts', () => {
         expect(feedback).toBeDefined();
         expect(alertNotifications).toBeDefined();
     });
+
+    it('includes emergent district names in building lifecycle and unit loss notifications when coordinates are inside a district', () => {
+        const { scene } = makeAlertHarness();
+        scene.emergentDistrictSystem = {
+            getDistrictNameAt: (x: number, y: number) => (x >= 1000 && y >= 1000 ? 'Market District' : null),
+        };
+        const districtFeedback = new FeedbackSystem(scene);
+
+        districtFeedback.notifyBuildingComplete('House', 1200, 1100);
+        districtFeedback.notifyBuildingRepaired('Market', 1200, 1100);
+        districtFeedback.notifyBuildingDamaged('Barracks', 0.4, 1200, 1100);
+        districtFeedback.notifyBuildingDestroyed('Market', 1200, 1100);
+        districtFeedback.notifyUnitKilled('Swordsman', true, 1200, 1100);
+
+        // Outside any district (or omitted coordinates) preserves exact baseline wording
+        districtFeedback.notifyBuildingComplete('Farm', 100, 100);
+        districtFeedback.notifyBuildingDestroyed('Town Center');
+
+        const texts = districtFeedback.getNotifications().map((n) => n.text);
+        expect(texts).toEqual([
+            'House built in Market District',
+            'Market repaired in Market District',
+            '⚠️ Barracks in Market District badly damaged (40% HP)',
+            '⚠️ Market destroyed in Market District!',
+            '💀 Swordsman lost in Market District!',
+            'Farm built',
+            '⚠️ Town Center destroyed!',
+        ]);
+    });
 });

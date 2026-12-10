@@ -3,7 +3,9 @@ import Phaser from 'phaser';
 import { BuildingType } from '../../types';
 import { MainScene } from '../MainScene';
 import {
+  calculateLanternGlow,
   calculateLocalLightAlpha,
+  calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
@@ -20,6 +22,11 @@ const LIGHT_GLOW_KEY = 'day-night-light-glow';
 const BONFIRE_SYNC_INTERVAL_MS = 250;
 const SUN_SHADE_COLOR = 0x343a31;
 
+const MAX_SETTLEMENT_LIGHTS = 40;
+const SETTLEMENT_LIGHT_VIEW_PAD = 140;
+const SETTLEMENT_LIGHT_DAMAGE_THRESHOLD = 0.35;
+const SETTLEMENT_LIGHT_MIN_ALPHA = 0.004;
+
 type BuildingWithVisual = Phaser.GameObjects.GameObject & {
   visual?: Phaser.GameObjects.Container;
 };
@@ -28,6 +35,98 @@ interface BonfireLight {
   readonly image: Phaser.GameObjects.Image;
   readonly seed: number;
 }
+
+interface SettlementLightProfile {
+  readonly width: number;
+  readonly height: number;
+  readonly alphaScale: number;
+  readonly tint: number;
+  readonly offsetY: number;
+  readonly flicker: number;
+  readonly priority: number;
+}
+
+interface SettlementLightTarget {
+  readonly building: Phaser.GameObjects.GameObject;
+  readonly visual: Phaser.GameObjects.Container;
+  readonly profile: SettlementLightProfile;
+  readonly seed: number;
+}
+
+const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightProfile>> = {
+  [BuildingType.TOWN_CENTER]: {
+    width: 240,
+    height: 145,
+    alphaScale: 0.95,
+    tint: 0xffc66e,
+    offsetY: -22,
+    flicker: 0.35,
+    priority: 10,
+  },
+  [BuildingType.CASTLE]: {
+    width: 250,
+    height: 150,
+    alphaScale: 0.90,
+    tint: 0xffb85c,
+    offsetY: -28,
+    flicker: 0.45,
+    priority: 9,
+  },
+  [BuildingType.CATHEDRAL]: {
+    width: 230,
+    height: 140,
+    alphaScale: 0.85,
+    tint: 0xffd78a,
+    offsetY: -26,
+    flicker: 0.20,
+    priority: 8,
+  },
+  [BuildingType.MARKET]: {
+    width: 195,
+    height: 120,
+    alphaScale: 0.88,
+    tint: 0xffbf66,
+    offsetY: -16,
+    flicker: 0.40,
+    priority: 7,
+  },
+  [BuildingType.BARRACKS]: {
+    width: 185,
+    height: 112,
+    alphaScale: 0.80,
+    tint: 0xff9a4a,
+    offsetY: -18,
+    flicker: 0.60,
+    priority: 6,
+  },
+  [BuildingType.HOUSE]: {
+    width: 135,
+    height: 84,
+    alphaScale: 0.68,
+    tint: 0xffb964,
+    offsetY: -12,
+    flicker: 0.30,
+    priority: 4,
+  },
+  [BuildingType.HUNTERS_LODGE]: {
+    width: 125,
+    height: 78,
+    alphaScale: 0.62,
+    tint: 0xffb35c,
+    offsetY: -12,
+    flicker: 0.35,
+    priority: 3,
+  },
+  [BuildingType.LUMBER_CAMP]: {
+    width: 125,
+    height: 78,
+    alphaScale: 0.58,
+    tint: 0xffad54,
+    offsetY: -12,
+    flicker: 0.35,
+    priority: 3,
+  },
+};
 
 /**
  * Cheap art-directed world lighting layered after ambient + cast shadows.
@@ -44,6 +143,9 @@ export class LightingEffectsSystem {
   private readonly sunFlare: Phaser.GameObjects.Image;
   private readonly sunRays: readonly Phaser.GameObjects.Image[];
   private readonly bonfireLights = new Map<Phaser.GameObjects.GameObject, BonfireLight>();
+  private readonly settlementLightPool: Phaser.GameObjects.Image[] = [];
+  private readonly visibleSettlementTargets: SettlementLightTarget[] = [];
+  private activeSettlementLightCount = 0;
   private readonly generatedTextureKeys: string[] = [];
   private lastBonfireSync = Number.NEGATIVE_INFINITY;
   private destroyed = false;
@@ -86,6 +188,14 @@ export class LightingEffectsSystem {
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
   }
 
+  public getActiveSettlementLightCount(): number {
+    return this.activeSettlementLightCount;
+  }
+
+  public getSettlementLightPoolSize(): number {
+    return this.settlementLightPool.length;
+  }
+
   private createGlowTexture(): void {
     if (this.scene.textures.exists(LIGHT_GLOW_KEY)) return;
 
@@ -119,15 +229,23 @@ export class LightingEffectsSystem {
     const state = this.scene.dayNightSystem.getState();
     this.updateSunlight(state, timeMs);
 
-    if (
+    const settlementAlpha = calculateSettlementLightAlpha(state.sunIntensity, state.ambientAlpha);
+    const shouldSync =
       this.lastBonfireSync === Number.NEGATIVE_INFINITY
-      || timeMs - this.lastBonfireSync >= BONFIRE_SYNC_INTERVAL_MS
-    ) {
+      || timeMs - this.lastBonfireSync >= BONFIRE_SYNC_INTERVAL_MS;
+
+    if (shouldSync) {
       this.lastBonfireSync = timeMs;
       this.syncBonfireLights();
+      if (settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA) {
+        this.syncSettlementLights();
+      } else {
+        this.visibleSettlementTargets.length = 0;
+      }
     }
 
     this.updateBonfireLights(timeMs, state.sunIntensity, state.ambientAlpha);
+    this.updateSettlementLights(timeMs, settlementAlpha);
   }
 
   private updateSunlight(
@@ -246,6 +364,13 @@ export class LightingEffectsSystem {
     }
   }
 
+  private getBuildingVisual(
+    building: Phaser.GameObjects.GameObject,
+  ): Phaser.GameObjects.Container | undefined {
+    return (building as BuildingWithVisual).visual
+      ?? (building.getData?.('visual') as Phaser.GameObjects.Container | undefined);
+  }
+
   private syncBonfireLights(): void {
     const activeBonfires = new Set<Phaser.GameObjects.GameObject>();
 
@@ -257,7 +382,7 @@ export class LightingEffectsSystem {
       activeBonfires.add(building);
       if (this.bonfireLights.has(building)) continue;
 
-      const visual = (building as BuildingWithVisual).visual;
+      const visual = this.getBuildingVisual(building);
       const seed = visual ? visual.x * 0.017 + visual.y * 0.011 : this.bonfireLights.size * 1.73;
       const image = this.scene.add
         .image(0, 0, LIGHT_GLOW_KEY)
@@ -277,11 +402,109 @@ export class LightingEffectsSystem {
     }
   }
 
+  private syncSettlementLights(): void {
+    this.visibleSettlementTargets.length = 0;
+    const buildings = this.scene.buildings?.getChildren?.();
+    if (!buildings || buildings.length === 0) return;
+
+    const view = this.scene.cameras.main.worldView;
+    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
+
+    for (let i = 0; i < buildings.length; i++) {
+      const building = buildings[i];
+      if (!building || !building.active) continue;
+      if (building.getData('constructionComplete') === false) continue;
+
+      const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
+      if (!def?.type) continue;
+      const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
+      if (!profile) continue;
+
+      const maxHp = (building.getData('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+      const hp = (building.getData('hp') as number | undefined) ?? maxHp;
+      if (hp <= 0 || (maxHp > 0 && hp / maxHp <= SETTLEMENT_LIGHT_DAMAGE_THRESHOLD)) continue;
+
+      const visual = this.getBuildingVisual(building);
+      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+
+      if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
+
+      this.visibleSettlementTargets.push({
+        building,
+        visual,
+        profile,
+        seed: visual.x * 0.013 + visual.y * 0.019,
+      });
+    }
+
+    if (this.visibleSettlementTargets.length > MAX_SETTLEMENT_LIGHTS) {
+      this.visibleSettlementTargets.sort((a, b) => b.profile.priority - a.profile.priority);
+      this.visibleSettlementTargets.length = MAX_SETTLEMENT_LIGHTS;
+    }
+  }
+
+  private getOrCreateSettlementLight(index: number): Phaser.GameObjects.Image {
+    const existing = this.settlementLightPool[index];
+    if (existing) return existing;
+
+    const image = this.scene.add
+      .image(0, 0, LIGHT_GLOW_KEY)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(LOCAL_LIGHT_DEPTH)
+      .setAlpha(0)
+      .setVisible(false);
+    this.scene.worldLayer.add(image);
+    this.settlementLightPool[index] = image;
+    return image;
+  }
+
+  private updateSettlementLights(timeMs: number, baseAlpha: number): void {
+    if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleSettlementTargets.length === 0) {
+      this.hideAllSettlementLights();
+      return;
+    }
+
+    let activeCount = 0;
+    const count = Math.min(this.visibleSettlementTargets.length, MAX_SETTLEMENT_LIGHTS);
+
+    for (let i = 0; i < count; i++) {
+      const target = this.visibleSettlementTargets[i];
+      if (!target.building.active || !target.visual.active || !target.visual.visible || target.visual.alpha <= 0.01) {
+        continue;
+      }
+
+      const glow = calculateLanternGlow(timeMs, target.seed, target.profile.flicker);
+      const image = this.getOrCreateSettlementLight(activeCount);
+      image
+        .setVisible(true)
+        .setPosition(target.visual.x, target.visual.y + target.profile.offsetY)
+        .setDisplaySize(target.profile.width * glow.scale, target.profile.height * glow.scale)
+        .setTint(target.profile.tint)
+        .setAlpha(baseAlpha * target.profile.alphaScale * glow.alpha * target.visual.alpha);
+      activeCount++;
+    }
+
+    for (let i = activeCount; i < this.settlementLightPool.length; i++) {
+      this.settlementLightPool[i].setVisible(false);
+    }
+    this.activeSettlementLightCount = activeCount;
+  }
+
+  private hideAllSettlementLights(): void {
+    for (let i = 0; i < this.settlementLightPool.length; i++) {
+      this.settlementLightPool[i].setVisible(false);
+    }
+    this.activeSettlementLightCount = 0;
+  }
+
   private updateBonfireLights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
     const baseAlpha = calculateLocalLightAlpha(sunIntensity, ambientAlpha);
 
     for (const [building, light] of this.bonfireLights) {
-      const visual = (building as BuildingWithVisual).visual;
+      const visual = this.getBuildingVisual(building);
       if (!visual?.active || !visual.visible || visual.alpha <= 0.01) {
         light.image.setVisible(false);
         continue;
@@ -325,6 +548,9 @@ export class LightingEffectsSystem {
     this.sunFlare.setVisible(visible);
     for (const ray of this.sunRays) ray.setVisible(visible);
     for (const light of this.bonfireLights.values()) light.image.setVisible(visible);
+    if (!visible) {
+      this.hideAllSettlementLights();
+    }
   }
 
   public destroy(): void {
@@ -339,6 +565,10 @@ export class LightingEffectsSystem {
     for (const ray of this.sunRays) ray.destroy();
     for (const light of this.bonfireLights.values()) light.image.destroy();
     this.bonfireLights.clear();
+    for (const light of this.settlementLightPool) light.destroy();
+    this.settlementLightPool.length = 0;
+    this.visibleSettlementTargets.length = 0;
+    this.activeSettlementLightCount = 0;
 
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);

@@ -264,6 +264,9 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
     scene.taxRate = rate;
     scene.economySystem.updateStats();
   }, scene);
+  scene.registerGameEvent(EVENTS.MARKET_TRADE, (req: import('../../types').MarketTradeRequest) => {
+    scene.economySystem.executeMarketTrade(req);
+  }, scene);
   scene.registerGameEvent(EVENTS.CENTER_CAMERA, scene.centerCameraOnTownCenter, scene);
   scene.registerGameEvent(EVENTS.SET_GAME_SPEED, (speed: number) => {
     scene.setGameSpeed(speed);

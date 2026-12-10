@@ -1,0 +1,240 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe, expect, it, beforeEach, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    BlendModes: {
+      MULTIPLY: 'MULTIPLY',
+      SCREEN: 'SCREEN',
+      ADD: 'ADD',
+    },
+    Scenes: {
+      Events: {
+        UPDATE: 'update',
+        SHUTDOWN: 'shutdown',
+      },
+    },
+    Math: {
+      Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
+    },
+    GameObjects: {
+      Image: class {},
+    },
+  },
+}));
+
+vi.mock('../MainScene', () => ({
+  MainScene: class {},
+}));
+
+import { BuildingType } from '../../types';
+import { LightingEffectsSystem } from './LightingEffectsSystem';
+
+function createMockImage() {
+  const img: any = {
+    x: 0,
+    y: 0,
+    displayWidth: 0,
+    displayHeight: 0,
+    rotation: 0,
+    depth: 0,
+    alpha: 1,
+    tint: 0xffffff,
+    visible: true,
+    blendMode: '',
+    setBlendMode: vi.fn((m: string) => { img.blendMode = m; return img; }),
+    setDepth: vi.fn((d: number) => { img.depth = d; return img; }),
+    setTint: vi.fn((t: number) => { img.tint = t; return img; }),
+    setAlpha: vi.fn((a: number) => { img.alpha = a; return img; }),
+    setVisible: vi.fn((v: boolean) => { img.visible = v; return img; }),
+    setPosition: vi.fn((x: number, y: number) => { img.x = x; img.y = y; return img; }),
+    setDisplaySize: vi.fn((w: number, h: number) => { img.displayWidth = w; img.displayHeight = h; return img; }),
+    setRotation: vi.fn((r: number) => { img.rotation = r; return img; }),
+    destroy: vi.fn(),
+  };
+  return img;
+}
+
+function createMockBuilding(opts: {
+  type: BuildingType;
+  x: number;
+  y: number;
+  hp?: number;
+  maxHp?: number;
+  active?: boolean;
+  constructionComplete?: boolean;
+  visualVisible?: boolean;
+  visualAlpha?: number;
+}) {
+  const maxHp = opts.maxHp ?? 100;
+  const hp = opts.hp ?? maxHp;
+  const data: Record<string, any> = {
+    def: { type: opts.type, maxHp },
+    hp,
+    maxHp,
+    constructionComplete: opts.constructionComplete ?? true,
+  };
+  const visual = {
+    x: opts.x,
+    y: opts.y,
+    active: true,
+    visible: opts.visualVisible ?? true,
+    alpha: opts.visualAlpha ?? 1,
+    list: [],
+  };
+  return {
+    active: opts.active ?? true,
+    visual,
+    getData: (key: string) => data[key],
+  };
+}
+
+describe('LightingEffectsSystem - Living City dusk/night settlement lights', () => {
+  let mockScene: any;
+  let updateCallback: ((timeMs: number) => void) | null;
+  let buildings: any[];
+  let dayNightState: {
+    hour: number;
+    sunIntensity: number;
+    sunElevation: number;
+    sunAzimuthRad: number;
+    ambientAlpha: number;
+  };
+  let createdImages: any[];
+
+  beforeEach(() => {
+    updateCallback = null;
+    buildings = [];
+    createdImages = [];
+    dayNightState = {
+      hour: 22,
+      sunIntensity: 0,
+      sunElevation: 0,
+      sunAzimuthRad: 0,
+      ambientAlpha: 0.56,
+    };
+
+    mockScene = {
+      stressTestConfig: null,
+      textures: {
+        exists: vi.fn().mockReturnValue(false),
+        remove: vi.fn(),
+        createCanvas: vi.fn().mockReturnValue({
+          context: {
+            createRadialGradient: vi.fn().mockReturnValue({ addColorStop: vi.fn() }),
+            fillStyle: '',
+            fillRect: vi.fn(),
+          },
+          refresh: vi.fn(),
+        }),
+      },
+      add: {
+        image: vi.fn().mockImplementation(() => {
+          const img = createMockImage();
+          createdImages.push(img);
+          return img;
+        }),
+      },
+      worldLayer: {
+        add: vi.fn(),
+      },
+      cameras: {
+        main: {
+          worldView: { left: 0, top: 0, width: 800, height: 600 },
+        },
+      },
+      dayNightSystem: {
+        getState: () => dayNightState,
+      },
+      buildings: {
+        getChildren: () => buildings,
+      },
+      events: {
+        on: vi.fn((event: string, cb: (timeMs: number) => void, ctx?: unknown) => {
+          if (event === 'update') {
+            updateCallback = (timeMs: number) => cb.call(ctx, timeMs);
+          }
+        }),
+        off: vi.fn(),
+        once: vi.fn(),
+      },
+    };
+  });
+
+  it('keeps settlement lights completely off during bright daytime and turns them on at night', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 300, y: 260 }),
+      createMockBuilding({ type: BuildingType.HOUSE, x: 420, y: 310 }),
+    );
+    const system = new LightingEffectsSystem(mockScene);
+
+    // Bright noon
+    dayNightState = { hour: 12, sunIntensity: 1, sunElevation: 1, sunAzimuthRad: 0, ambientAlpha: 0.05 };
+    updateCallback?.(1000);
+    expect(system.getActiveSettlementLightCount()).toBe(0);
+    expect(system.getSettlementLightPoolSize()).toBe(0);
+
+    // Night falls
+    dayNightState = { hour: 22, sunIntensity: 0, sunElevation: 0, sunAzimuthRad: 0, ambientAlpha: 0.56 };
+    updateCallback?.(1300);
+    expect(system.getActiveSettlementLightCount()).toBe(2);
+    expect(system.getSettlementLightPoolSize()).toBe(2);
+
+    // Dawn returns -> lights hide cleanly without destroying pool
+    dayNightState = { hour: 11, sunIntensity: 1, sunElevation: 0.9, sunAzimuthRad: 0, ambientAlpha: 0.06 };
+    updateCallback?.(1600);
+    expect(system.getActiveSettlementLightCount()).toBe(0);
+    expect(system.getSettlementLightPoolSize()).toBe(2);
+  });
+
+  it('skips off-screen, heavily damaged, under-construction, and non-illuminated buildings', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.HOUSE, x: 300, y: 260, hp: 30, maxHp: 100 }), // <= 35% HP
+      createMockBuilding({ type: BuildingType.HOUSE, x: 320, y: 260, constructionComplete: false }),
+      createMockBuilding({ type: BuildingType.HOUSE, x: 2500, y: 2500 }), // off-screen
+      createMockBuilding({ type: BuildingType.FARM, x: 350, y: 280 }),
+      createMockBuilding({ type: BuildingType.WALL, x: 380, y: 280 }),
+      createMockBuilding({ type: BuildingType.SMALL_PARK, x: 400, y: 280 }),
+      createMockBuilding({ type: BuildingType.MARKET, x: 440, y: 300 }), // eligible
+    );
+    const system = new LightingEffectsSystem(mockScene);
+
+    updateCallback?.(1000);
+    expect(system.getActiveSettlementLightCount()).toBe(1);
+  });
+
+  it('caps settlement lights at 40 and prioritizes landmarks over houses in dense cities', () => {
+    // 50 ordinary houses + 1 Town Center landmark at the end
+    for (let i = 0; i < 50; i++) {
+      buildings.push(createMockBuilding({ type: BuildingType.HOUSE, x: 50 + (i % 10) * 60, y: 50 + Math.floor(i / 10) * 60 }));
+    }
+    buildings.push(createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 400, y: 300 }));
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    expect(system.getActiveSettlementLightCount()).toBe(40);
+    expect(system.getSettlementLightPoolSize()).toBe(40);
+
+    // The first pooled settlement light (after 5 base directional/glare images) should be the Town Center (x=400, tint=0xffc66e)
+    const firstSettlementImage = createdImages[5];
+    expect(firstSettlementImage.x).toBe(400);
+    expect(firstSettlementImage.tint).toBe(0xffc66e);
+  });
+
+  it('hides settlement lights in stress test mode and destroys all pooled images on destroy()', () => {
+    buildings.push(createMockBuilding({ type: BuildingType.CASTLE, x: 360, y: 280 }));
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+    expect(system.getActiveSettlementLightCount()).toBe(1);
+
+    mockScene.stressTestConfig = { enabled: true };
+    updateCallback?.(1300);
+    expect(system.getActiveSettlementLightCount()).toBe(0);
+
+    const settlementImage = createdImages[5];
+    system.destroy();
+    expect(settlementImage.destroy).toHaveBeenCalledTimes(1);
+    expect(system.getSettlementLightPoolSize()).toBe(0);
+  });
+});

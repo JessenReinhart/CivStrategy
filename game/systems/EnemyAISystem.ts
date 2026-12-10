@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import { planLivingCityRaid, type RaidPlan } from '../runtime/LivingCityRaidPlanner';
 import { BuildingType, UnitType, Resources, UnitState, MapMode, BuildingDef, UnitStance, GameUnit, Age, Season, SerializedAIState, BlueprintItem } from '../../types';
 import { BUILDINGS, AGE_CONFIGS, EVENTS, getNextAge, SEASON_CONFIG, TECH_DEFS, VILLAGER_BUILDING_UPKEEP, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, AI_TAUNTS, TAUNT_COOLDOWN_MS, AI_PERSONALITY_NAMES } from '../../constants';
 
@@ -134,6 +135,9 @@ const TICK_BUILD = 6000;
 const TICK_RECRUIT = 4000;
 const TICK_DEFENSE = 3000;
 const TICK_ATTACK = 6000;
+const TICK_RAID = 10000;
+const RAID_INITIAL_GRACE_MS = 90000;
+const RAID_BUILDING_SEARCH_RADIUS = 320;
 
 export class EnemyAISystem {
     private readonly context: GameContext<MainScene>;
@@ -160,6 +164,9 @@ export class EnemyAISystem {
     private lastThreatCheck: number = 0;
     private lastAttackTick: number = 0;
     private nextAttackTime: number = 0;
+    private lastRaidTick: number = 0;
+    private nextRaidTime: number = 0;
+    private raidActiveUntil: number = 0;
     private ATTACK_INTERVAL_BASE = 180000; // 3 minutes between waves (adjusted by personality, cozier)
     private lastTauntTime: number = 0;
 
@@ -284,7 +291,7 @@ export class EnemyAISystem {
 
         if (time - this.lastDefenseTick > TICK_DEFENSE) {
             this.refreshMilitaryCache();
-            this.tickBaseDefense();
+            this.tickBaseDefense(time);
             this.lastDefenseTick = time;
         }
 
@@ -305,6 +312,16 @@ export class EnemyAISystem {
         }
         if (time >= this.nextAttackTime) {
             this.tickForcedAttack(time);
+        }
+
+        // Tactical Living City raids: fast skirmishers target convoys, satellite outposts, and exposed districts
+        if (this.nextRaidTime === 0) {
+            this.nextRaidTime = time + RAID_INITIAL_GRACE_MS;
+        }
+        if (time >= this.nextRaidTime && time - this.lastRaidTick > TICK_RAID) {
+            if (this.myMilitaryCache.length === 0) this.refreshMilitaryCache();
+            this.tickLivingCityRaid(time);
+            this.lastRaidTick = time;
         }
 
         // Check for enemy units near player's TC (every 5s)
@@ -694,7 +711,7 @@ export class EnemyAISystem {
     }
 
     // ─── Base Defense ──────────────────────────────────────────────────────
-    private tickBaseDefense(): void {
+    private tickBaseDefense(time: number = 0): void {
         const defenseRadius = 500;
 
         // Use cached enemy list + spatial proximity check
@@ -715,7 +732,7 @@ export class EnemyAISystem {
             }
         } else {
             // No threats: revert to HOLD if no offensive target
-            if (!this.attackTarget) {
+            if (!this.attackTarget && time >= this.raidActiveUntil) {
                 for (const u of this.myMilitaryCache) {
                     u.setData('stance', UnitStance.HOLD);
                 }
@@ -891,6 +908,120 @@ export class EnemyAISystem {
             (b) => b.getData('owner') === 0 && b.getData('hp') > 0
         );
         return anyBuilding || null;
+    }
+
+    // ─── Living City Tactical Raiding ──────────────────────────────────────
+    /**
+     * Dispatches compact, fast raiding squads against player logistics convoys,
+     * vulnerable satellite settlements, or exposed economic districts without
+     * stripping the AI's home garrison or diverting siege rams.
+     */
+    public tickLivingCityRaid(time: number): RaidPlan | null {
+        const snapshot = this.context.state.getSnapshot();
+        if (snapshot.peacefulMode === true || snapshot.gameTime < snapshot.treatyLength) {
+            return null;
+        }
+
+        const baseUnderThreat = this.isBaseUnderThreat(500);
+        const buildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
+        const playerTC = buildings.find(
+            (b) => b.active !== false && b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.TOWN_CENTER && ((b.getData('hp') as number | undefined) ?? 0) > 0,
+        );
+
+        const logistics = this.context.systems.getLogisticsCartSystem?.();
+        const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+
+        const idleCandidates = this.myMilitaryCache.map((u, index) => ({
+            index,
+            unitType: ((u.getData('unitType') || u.unitType) as UnitType),
+            x: u.x,
+            y: u.y,
+            isIdle: ((u.getData('hp') as number | undefined) ?? 0) > 0 && (u.state === UnitState.IDLE || u.state === UnitState.WANDERING),
+        }));
+
+        const plan = planLivingCityRaid({
+            personality: this.personality,
+            season: snapshot.currentSeason,
+            peacefulMode: false,
+            gameTime: snapshot.gameTime,
+            treatyLength: snapshot.treatyLength,
+            baseUnderThreat,
+            aiBase: { x: this.baseX, y: this.baseY },
+            playerCapital: playerTC ? { x: playerTC.x, y: playerTC.y } : null,
+            totalMilitaryCount: this.myMilitaryCache.length,
+            idleMilitaryCandidates: idleCandidates,
+            activeConvoys: logistics?.getActiveCartSnapshots?.() ?? [],
+            settlements: districtSystem?.getRealmOverview?.().settlements ?? [],
+            districts: districtSystem?.getDistricts?.() ?? [],
+        });
+
+        if (!plan) return null;
+
+        const squad = plan.squadIndices
+            .map((idx) => this.myMilitaryCache[idx])
+            .filter((u): u is GameUnit => Boolean(u && ((u.getData('hp') as number | undefined) ?? 0) > 0));
+        if (squad.length === 0) return null;
+
+        for (const u of squad) {
+            u.setData('stance', UnitStance.AGGRESSIVE);
+        }
+
+        const unitSystem = this.context.systems.getUnitSystem();
+        if (plan.kind === 'convoy') {
+            unitSystem.commandAttackMove(
+                squad as unknown as Phaser.GameObjects.GameObject[],
+                new Phaser.Math.Vector2(plan.x, plan.y),
+            );
+        } else {
+            const targetBuilding = this.findNearestPlayerBuildingNear(plan.x, plan.y, RAID_BUILDING_SEARCH_RADIUS);
+            if (targetBuilding) {
+                unitSystem.commandAttack(squad as unknown as Phaser.GameObjects.GameObject[], targetBuilding);
+            } else {
+                unitSystem.commandAttackMove(
+                    squad as unknown as Phaser.GameObjects.GameObject[],
+                    new Phaser.Math.Vector2(plan.x, plan.y),
+                );
+            }
+        }
+
+        const feedback = this.context.systems.getFeedbackSystem?.();
+        const alertMsg = plan.kind === 'convoy'
+            ? 'Enemy raiders spotted moving to intercept a supply convoy!'
+            : `Enemy raiders advancing on ${plan.targetLabel}!`;
+        feedback?.addNotification?.(alertMsg, 'warning', 4500);
+
+        this.nextRaidTime = time + plan.cooldownMs;
+        this.raidActiveUntil = time + 30_000;
+        return plan;
+    }
+
+    private isBaseUnderThreat(radius: number): boolean {
+        const radiusSq = radius * radius;
+        for (const u of this.enemyUnitCache) {
+            const dx = u.x - this.baseX;
+            const dy = u.y - this.baseY;
+            if (dx * dx + dy * dy < radiusSq) return true;
+        }
+        return false;
+    }
+
+    private findNearestPlayerBuildingNear(x: number, y: number, maxRadius: number): Phaser.GameObjects.GameObject | null {
+        const buildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
+        let best: Phaser.GameObjects.Image | null = null;
+        let bestDistSq = maxRadius * maxRadius;
+        for (const b of buildings) {
+            if (!b || b.active === false) continue;
+            if (b.getData('owner') !== 0) continue;
+            if (((b.getData('hp') as number | undefined) ?? 0) <= 0) continue;
+            const dx = b.x - x;
+            const dy = b.y - y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq;
+                best = b;
+            }
+        }
+        return best;
     }
 
     // ─── Utility ───────────────────────────────────────────────────────────

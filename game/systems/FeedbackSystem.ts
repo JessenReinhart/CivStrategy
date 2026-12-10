@@ -108,14 +108,37 @@ export class FeedbackSystem {
     notifySeasonChanged(season: string): void { this.addNotification(`Season changed to ${season}`, 'info'); }
     notifyHappinessCritical(): void { this.addNotification('Happiness critically low — revolt risk!', 'danger'); }
 
-    notifyBuildingDestroyed(buildingName: string): void {
-        const isCritical = buildingName === 'Town Center';
-        this.addNotification(isCritical ? '⚠️ Town Center destroyed!' : `⚠️ ${buildingName} destroyed!`, 'danger', isCritical ? 10000 : 6000);
+    private resolveDistrictSuffix(x?: number, y?: number): string {
+        if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+            return '';
+        }
+        const districtName = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictNameAt?.(x, y) ?? null;
+        return districtName ? ` in ${districtName}` : '';
     }
-    notifyBuildingComplete(buildingName: string): void { this.addNotification(`${buildingName} built`, 'success', 3000); }
-    notifyBuildingRepaired(buildingName: string): void { this.addNotification(`${buildingName} repaired`, 'success', 3000); }
-    notifyUnitKilled(unitName: string, isPlayer: boolean): void { if (isPlayer) this.addNotification(`💀 ${unitName} lost!`, 'danger', 4000); }
-    notifyBuildingDamaged(buildingName: string, hpPercent: number): void { this.addNotification(`⚠️ ${buildingName} badly damaged (${Math.round(hpPercent * 100)}% HP)`, 'warning', 5000); }
+
+    notifyBuildingDestroyed(buildingName: string, x?: number, y?: number): void {
+        const isCritical = buildingName === 'Town Center';
+        const loc = this.resolveDistrictSuffix(x, y);
+        this.addNotification(isCritical ? `⚠️ Town Center destroyed${loc}!` : `⚠️ ${buildingName} destroyed${loc}!`, 'danger', isCritical ? 10000 : 6000);
+    }
+    notifyBuildingComplete(buildingName: string, x?: number, y?: number): void {
+        const loc = this.resolveDistrictSuffix(x, y);
+        this.addNotification(`${buildingName} built${loc}`, 'success', 3000);
+    }
+    notifyBuildingRepaired(buildingName: string, x?: number, y?: number): void {
+        const loc = this.resolveDistrictSuffix(x, y);
+        this.addNotification(`${buildingName} repaired${loc}`, 'success', 3000);
+    }
+    notifyUnitKilled(unitName: string, isPlayer: boolean, x?: number, y?: number): void {
+        if (isPlayer) {
+            const loc = this.resolveDistrictSuffix(x, y);
+            this.addNotification(`💀 ${unitName} lost${loc}!`, 'danger', 4000);
+        }
+    }
+    notifyBuildingDamaged(buildingName: string, hpPercent: number, x?: number, y?: number): void {
+        const loc = this.resolveDistrictSuffix(x, y);
+        this.addNotification(`⚠️ ${buildingName}${loc} badly damaged (${Math.round(hpPercent * 100)}% HP)`, 'warning', 5000);
+    }
 
     // ── Located attack alerts ─────────────────────────────────────────────
 

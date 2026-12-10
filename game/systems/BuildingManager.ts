@@ -136,9 +136,9 @@ export class BuildingManager {
         const prog = visual?.getData('constructionProgress') as Phaser.GameObjects.Container | undefined;
         if (prog) prog.setVisible(false);
 
-        this.context.systems.getFeedbackSystem().notifyBuildingComplete(def.name);
-        this.context.systems.getEconomySystem().updateStats();
         const pos = building as Phaser.GameObjects.Rectangle;
+        this.context.systems.getFeedbackSystem().notifyBuildingComplete(def.name, pos.x, pos.y);
+        this.context.systems.getEconomySystem().updateStats();
         this.context.systems.getFeedbackSystem().showFloatingText(pos.x, pos.y, `${def.name} complete`, '#86efac');
         this.context.systems.getProceduralSound().playPlacement(pos.x, pos.y);
     }
@@ -382,7 +382,7 @@ export class BuildingManager {
 
             this.markTerritoryDirty();
             if (!isPlayerHouse) {
-                this.context.systems.getFeedbackSystem().notifyBuildingComplete(def.name);
+                this.context.systems.getFeedbackSystem().notifyBuildingComplete(def.name, cx, cy);
                 this.context.systems.getFeedbackSystem().showFloatingText(cx, cy, `${def.name} ready`, '#86efac');
                 this.context.systems.getProceduralSound().playPlacement(cx, cy);
             }
@@ -871,7 +871,8 @@ export class BuildingManager {
                 building.setData('repairing', false);
                 building.setData('_healthWarned', false);
                 const def2 = building.getData('def') as BuildingDef;
-                this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def2?.name ?? 'Building');
+                const rPos = building as Phaser.GameObjects.Rectangle;
+                this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def2?.name ?? 'Building', rPos.x, rPos.y);
                 this.context.systems.getEconomySystem?.()?.updateStats?.();
             }
         }

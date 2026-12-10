@@ -851,6 +851,12 @@ export class AmbientPopulationSystem {
         return { weight: 18, radius: 100, profile: { jitterRadius: 34, pauseChance: 0.25, retargetMs: [900, 2200] } };
       case BuildingType.SMALL_PARK:
         return { weight: 10, radius: 78, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
+      case BuildingType.TAVERN:
+        return { weight: 12, radius: 76, profile: { jitterRadius: 46, pauseChance: 0.22, retargetMs: [1600, 3600] } };
+      case BuildingType.BATHHOUSE:
+        return { weight: 13, radius: 88, profile: { jitterRadius: 56, pauseChance: 0.20, retargetMs: [2000, 4400] } };
+      case BuildingType.AMPHITHEATER:
+        return { weight: 16, radius: 104, profile: { jitterRadius: 68, pauseChance: 0.20, retargetMs: [2200, 4800] } };
       case BuildingType.BONFIRE:
         return { weight: 8, radius: 64, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
       case BuildingType.CATHEDRAL:

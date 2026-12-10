@@ -14,16 +14,20 @@ export interface SupplyRouteStatus {
   readonly isRegional?: boolean;
 }
 
+export const REGIONAL_ROUTE_LINK_WEIGHT = 2;
+
 export const PROVISIONS_FOOD_PER_LINK = 2;
 export const PROVISIONS_MAX_LINKS = 4;
 export const PROVISIONS_FOOD_CAP = PROVISIONS_FOOD_PER_LINK * PROVISIONS_MAX_LINKS;
 export const PROVISIONS_HAPPINESS_BONUS = 1;
+export const REGIONAL_PROVISIONS_HAPPINESS_BONUS = 2;
 
 export const CRAFTED_GOODS_GOLD_PER_LINK = 3;
 export const CRAFTED_GOODS_MAX_LINKS = 4;
 export const CRAFTED_GOODS_GOLD_CAP = CRAFTED_GOODS_GOLD_PER_LINK * CRAFTED_GOODS_MAX_LINKS;
 
 export const ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.2;
+export const REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.3;
 
 export const EMPTY_PRODUCTION_CHAIN_SUMMARY: ProductionChainSummary = {
   chains: [
@@ -92,12 +96,15 @@ function resolveSingleLegChain(
 }
 
 /**
- * Pure deterministic evaluator for Living City Phase 5 short production chains.
+ * Pure deterministic evaluator for Living City Phase 5 & Phase 7 short production chains.
  *
- * Translates active vs. raided supply routes into three readable settlement chains:
- * - Provisions (Farm/Lodge -> Market -> Town): bonus food throughput + happiness stability.
- * - Goods (Lumber -> Market/Town -> Commerce): domestic gold income even during active war.
- * - Armaments (Hub -> Barracks/Castle): faster Barracks unit training.
+ * Translates active vs. raided local and regional supply routes into three readable settlement chains:
+ * - Provisions (Farm/Lodge -> Market -> Town): bonus food throughput + happiness stability
+ *   (elevated when fed by active regional satellite convoys).
+ * - Goods (Lumber -> Market/Town -> Commerce): domestic gold income even during active war
+ *   (regional convoys count for double throughput up to the anti-inflation cap).
+ * - Armaments (Hub -> Barracks/Castle): faster Barracks unit training
+ *   (enhanced further when regional frontier military convoys remain intact).
  */
 export function evaluateProductionChains(
   routes: readonly SupplyRouteStatus[],
@@ -115,26 +122,44 @@ export function evaluateProductionChains(
   let goodsDisrupted = 0;
   let militaryActive = 0;
   let militaryDisrupted = 0;
+  let regionalFoodOrGoodsActive = false;
+  let regionalMilitaryActive = false;
 
   for (let i = 0; i < routes.length; i++) {
     const route = routes[i];
     if (route.owner !== owner) continue;
+    const linkWeight = route.isRegional ? REGIONAL_ROUTE_LINK_WEIGHT : 1;
     switch (route.cargo) {
       case 'food':
-        if (route.disrupted) foodDisrupted++;
-        else foodActive++;
+        if (route.disrupted) {
+          foodDisrupted++;
+        } else {
+          foodActive += linkWeight;
+          if (route.isRegional) regionalFoodOrGoodsActive = true;
+        }
         break;
       case 'wood':
-        if (route.disrupted) woodDisrupted++;
-        else woodActive++;
+        if (route.disrupted) {
+          woodDisrupted++;
+        } else {
+          woodActive += linkWeight;
+        }
         break;
       case 'goods':
-        if (route.disrupted) goodsDisrupted++;
-        else goodsActive++;
+        if (route.disrupted) {
+          goodsDisrupted++;
+        } else {
+          goodsActive += linkWeight;
+          if (route.isRegional) regionalFoodOrGoodsActive = true;
+        }
         break;
       case 'military':
-        if (route.disrupted) militaryDisrupted++;
-        else militaryActive++;
+        if (route.disrupted) {
+          militaryDisrupted++;
+        } else {
+          militaryActive += linkWeight;
+          if (route.isRegional) regionalMilitaryActive = true;
+        }
         break;
     }
   }
@@ -167,12 +192,14 @@ export function evaluateProductionChains(
   const foodBonusPerTick = provisions.status === 'active'
     ? Math.min(PROVISIONS_FOOD_CAP, provisions.activeLinks * PROVISIONS_FOOD_PER_LINK)
     : 0;
-  const happinessBonus = provisions.status === 'active' ? PROVISIONS_HAPPINESS_BONUS : 0;
+  const happinessBonus = provisions.status === 'active'
+    ? (regionalFoodOrGoodsActive ? REGIONAL_PROVISIONS_HAPPINESS_BONUS : PROVISIONS_HAPPINESS_BONUS)
+    : 0;
   const goldBonusPerTick = craftedGoods.status === 'active'
     ? Math.min(CRAFTED_GOODS_GOLD_CAP, craftedGoods.activeLinks * CRAFTED_GOODS_GOLD_PER_LINK)
     : 0;
   const trainingSpeedMultiplier = armaments.status === 'active'
-    ? ARMAMENTS_TRAINING_SPEED_MULTIPLIER
+    ? (regionalMilitaryActive ? REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER : ARMAMENTS_TRAINING_SPEED_MULTIPLIER)
     : 1.0;
 
   return {

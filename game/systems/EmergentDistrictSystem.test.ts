@@ -13,7 +13,11 @@ vi.mock('phaser', () => ({
 }));
 
 import { BuildingType } from '../../types';
-import { DISTRICT_EVENTS, EmergentDistrictSystem } from './EmergentDistrictSystem';
+import {
+  DISTRICT_EVENTS,
+  EmergentDistrictSystem,
+  formatSettlementWorldLabel,
+} from './EmergentDistrictSystem';
 
 function makeBuilding(type: BuildingType, x: number, y: number, hp = 100, maxHp = 100) {
   const data = new Map<string, unknown>([
@@ -31,7 +35,21 @@ function makeBuilding(type: BuildingType, x: number, y: number, hp = 100, maxHp 
   };
 }
 
-function makeHarness(buildings: any[] = [], gameTime = 0) {
+function makeUnit(owner: number, x: number, y: number, unitType = 'Cavalry') {
+  const data = new Map<string, unknown>([
+    ['owner', owner],
+    ['unitType', unitType],
+    ['hp', 100],
+  ]);
+  return {
+    x,
+    y,
+    active: true,
+    getData: (key: string) => data.get(key),
+  };
+}
+
+function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
   const gameListeners = new Map<string, Set<(...args: any[]) => void>>();
   const emitted: Array<{ event: string; payload: any }> = [];
   const notifications: Array<{ text: string; severity: string }> = [];
@@ -57,7 +75,7 @@ function makeHarness(buildings: any[] = [], gameTime = 0) {
       },
     },
     buildings: { getChildren: () => buildings },
-    units: { getChildren: () => [] },
+    units: { getChildren: () => units },
     cameras: { main: { zoom: 1, centerOn } },
     terrainSystem: { getHeightAt: () => 0 },
     feedbackSystem: {
@@ -69,6 +87,7 @@ function makeHarness(buildings: any[] = [], gameTime = 0) {
       text: vi.fn(() => {
         const label: any = {
           text: '',
+          color: '',
           visible: true,
           alpha: 1,
           x: 0,
@@ -76,7 +95,7 @@ function makeHarness(buildings: any[] = [], gameTime = 0) {
           depth: 0,
           setOrigin() { return label; },
           setText(t: string) { label.text = t; return label; },
-          setColor() { return label; },
+          setColor(c: string) { label.color = c; return label; },
           setPosition(x: number, y: number) { label.x = x; label.y = y; return label; },
           setDepth(d: number) { label.depth = d; return label; },
           setAlpha(a: number) { label.alpha = a; return label; },
@@ -93,7 +112,7 @@ function makeHarness(buildings: any[] = [], gameTime = 0) {
   return { scene, system, emitted, notifications, centerOn, createdLabels };
 }
 
-describe('EmergentDistrictSystem (Living City Phase 6 #458)', () => {
+describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
   it('computes districts, supports player renaming, and focuses camera on demand', () => {
     const buildings = [
       makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
@@ -176,5 +195,99 @@ describe('EmergentDistrictSystem (Living City Phase 6 #458)', () => {
 
     system.destroy();
     reloaded.system.destroy();
+  });
+
+  it('renders pooled world-space banners for satellite settlements with zoom fade, toggle, and cleanup', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, createdLabels } = makeHarness(buildings, 1000);
+
+    system.recompute();
+    // 1 district label (Civic Quarter) + 1 satellite settlement banner (East Border Fort)
+    expect(createdLabels).toHaveLength(2);
+    const satBanner = createdLabels[1];
+    expect(satBanner.text).toContain('♜ East Border Fort');
+    expect(satBanner.visible).toBe(true);
+
+    // Strategic zoom boosts banner readability; close micro zoom fades it gently
+    scene.cameras.main.zoom = 0.6;
+    system.update(16);
+    expect(satBanner.alpha).toBeCloseTo(0.96, 2);
+
+    scene.cameras.main.zoom = 1.7;
+    system.update(16);
+    expect(satBanner.alpha).toBeCloseTo(0.25, 2);
+
+    // Toggling labels hides both district and satellite banners
+    system.setLabelsVisible(false);
+    expect(satBanner.visible).toBe(false);
+
+    system.destroy();
+    expect(satBanner.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('offsets satellite banners cleanly above overlapping district labels', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      // Outlying farm cluster creates both a district label and a farming satellite settlement at the same centroid
+      makeBuilding(BuildingType.FARM, 1600, 400),
+      makeBuilding(BuildingType.FARM, 1650, 410),
+    ];
+    const { system, createdLabels } = makeHarness(buildings, 1000);
+    system.recompute();
+
+    const farmDistrictLabel = createdLabels.find((l) => l.text.includes('Farmlands'));
+    const farmSettlementBanner = createdLabels.find((l) => l.text.includes('🌾'));
+    expect(farmDistrictLabel).toBeDefined();
+    expect(farmSettlementBanner).toBeDefined();
+    expect(farmSettlementBanner.y).toBeLessThan(farmDistrictLabel.y - 20);
+
+    system.destroy();
+  });
+
+  it('announces newly founded satellite settlements and throttles under-attack alerts', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+    ];
+    const units: any[] = [];
+    const { scene, system, notifications } = makeHarness(buildings, 0, units);
+
+    system.recompute();
+    expect(notifications).toHaveLength(0);
+
+    // Found a satellite fort after the grace period
+    scene.gameTime = 15_000;
+    buildings.push(makeBuilding(BuildingType.CASTLE, 1500, 400));
+    system.recompute();
+
+    expect(notifications.some((n) => n.text.includes('New settlement founded: East Border Fort'))).toBe(true);
+
+    // Enemy raider arrives at the satellite fort -> triggers warning alert
+    scene.gameTime = 20_000;
+    units.push(makeUnit(1, 1510, 410));
+    system.recompute();
+
+    const attackAlerts = notifications.filter((n) => n.text === 'East Border Fort is under attack!');
+    expect(attackAlerts).toHaveLength(1);
+    expect(attackAlerts[0].severity).toBe('warning');
+
+    // Repeated recompute within cooldown does not spam duplicate attack alerts
+    scene.gameTime = 22_000;
+    system.recompute();
+    expect(notifications.filter((n) => n.text === 'East Border Fort is under attack!')).toHaveLength(1);
+
+    system.destroy();
+  });
+
+  it('formats settlement world labels with role glyphs and crisis badges', () => {
+    expect(formatSettlementWorldLabel({ name: 'South Port', role: 'port', status: 'connected' })).toBe('⚓ South Port');
+    expect(formatSettlementWorldLabel({ name: 'North Mine', role: 'mining_settlement', status: 'raided' })).toBe('⛏ North Mine ⚠');
+    expect(formatSettlementWorldLabel({ name: 'East Fort', role: 'fort', status: 'under_attack' })).toBe('♜ East Fort ⚔');
+    expect(formatSettlementWorldLabel({ name: 'West Hamlet', role: 'satellite_village', status: 'isolated' })).toBe('⚑ West Hamlet ◌');
   });
 });

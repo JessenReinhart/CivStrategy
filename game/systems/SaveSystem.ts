@@ -3,6 +3,7 @@ import { MainScene } from '../MainScene';
 import { toIso } from '../utils/iso';
 import { sanitizeTrainQueue, type TrainJob } from './TrainingQueue';
 import { sanitizeControlGroups, type SerializedControlGroup } from './controlGroups';
+import type { SerializedExploredMemory } from '../utils/fogExploredMemory';
 import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
   SaveGame, SerializedUnit, SerializedBuilding, SerializedAIState,
@@ -73,6 +74,7 @@ type SaveGameWithResourceNodes = SaveGame & {
   };
   controlGroups?: SerializedControlGroup[];
   camera?: SerializedCameraViewport;
+  fogExplored?: SerializedExploredMemory;
 };
 
 const VILLAGER_CARRY_TYPES = new Set<VillagerCarryType>(['wood', 'food', 'gold']);
@@ -193,6 +195,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     resourceNodes: serializeResourceNodes(scene),
     ...(controlGroups.length > 0 ? { controlGroups } : {}),
     ...(camera ? { camera } : {}),
+    ...(() => { const explored = scene.fogOfWar?.serializeExplored?.(); return explored ? { fogExplored: explored } : {}; })(),
     ...(() => { const names = ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.getCustomNames?.(); return names && Object.keys(names).length > 0 ? { districtCustomNames: names } : {}; })(),
     ...(() => { const roads = scene.terrainSystem?.emergentRoads?.serializeState?.(); return roads && roads.cells.length > 0 ? { emergentRoads: roads } : {}; })(),
     ...(() => { const logistics = ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.serializeState?.(scene.gameTime); return logistics && (logistics.totalDeliveries > 0 || logistics.totalRaids > 0 || logistics.disruptedRoutes.length > 0) ? { logisticsState: logistics } : {}; })(),
@@ -463,6 +466,10 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // generated defaults, preserving backward compatibility.
   restoreResourceNodes(scene, save);
 
+  // 3b. Reload the shroud the player already lifted. The explored mask is
+  // durable knowledge, so a continued game must not start over fully unknown.
+  restoreExploredFog(scene, save);
+
   // 4. Restore research state
   restoreResearch(scene, save);
 
@@ -624,6 +631,13 @@ function restoreScalarState(scene: MainScene, save: SaveGame): void {
   scene.atmosphericSystem?.applySeasonalTint?.(save.currentSeason);
   scene.atmosphericSystem?.setBloomIntensity?.(scene.bloomIntensity);
   scene.proceduralSound?.setSeasonalWind?.(save.currentSeason);
+}
+
+function restoreExploredFog(scene: MainScene, save: SaveGame): void {
+  const explored = (save as SaveGameWithResourceNodes).fogExplored;
+  if (!explored) return;
+  // Optional: fog of war can be disabled for the match or absent in tests.
+  scene.fogOfWar?.restoreExplored?.(explored);
 }
 
 function restoreResourceNodes(scene: MainScene, save: SaveGame): void {
