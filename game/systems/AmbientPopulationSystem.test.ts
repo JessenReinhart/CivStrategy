@@ -2,6 +2,8 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 
 import { AmbientPopulationSystem } from './AmbientPopulationSystem';
+import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
+import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 
@@ -443,7 +445,31 @@ describe('AmbientPopulationSystem', () => {
       expect(ambient.getPanicStats().panickingCount).toBeGreaterThan(0);
     });
   });
+
+  describe('painted civilian atlas & resolution-independent scaling', () => {
+    it('exports a valid painted WebP data-URI atlas and normalizes 4x source dimensions to world-character scale', () => {
+      expect(CIVILIAN_ATLAS_DATA_URI.startsWith('data:image/webp;base64,')).toBe(true);
+      expect(CIVILIAN_ATLAS_DATA_URI.length).toBeGreaterThan(1024);
+      expect(CIVILIAN_ATLAS_META.width).toBe(224);
+      expect(CIVILIAN_ATLAS_META.height).toBe(640);
+
+      const mockSource = { width: CIVILIAN_ATLAS_META.width, height: CIVILIAN_ATLAS_META.height };
+      scene = makeMockScene({ population: 12, maxPopulation: 20, buildings: [makeBuilding(BuildingType.HOUSE, 300, 300, 0, 100)] });
+      const texturesApi = (scene as any).textures;
+      texturesApi.exists = (key: string) => key === 'civilian-atlas';
+      texturesApi.get = (key: string) => (key === 'civilian-atlas' ? { getSourceImage: () => mockSource } : undefined);
+
+      ambient = new AmbientPopulationSystem(scene);
+
+      const addCanvasCall = texturesApi.addCanvas.mock.calls.find((call: unknown[]) => call[0] === 'civilian-atlas-world-scale');
+      expect(addCanvasCall).toBeDefined();
+      const canvas = addCanvasCall[1] as { width: number; height: number };
+      expect(canvas.width).toBe(Math.round(CIVILIAN_ATLAS_META.legacyWidth * WORLD_CHARACTER_SCALE));
+      expect(canvas.height).toBe(Math.round(CIVILIAN_ATLAS_META.legacyHeight * WORLD_CHARACTER_SCALE));
+    });
+  });
 });
+
 
 
 function makeBuilding(type: BuildingType, x: number, y: number, owner: number, hp: number) {

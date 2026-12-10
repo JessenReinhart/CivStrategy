@@ -2,6 +2,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import { ContextualPropSystem } from './ContextualPropSystem';
+import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
+import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { BuildingType, MapMode } from '../../types';
 import type { MainScene } from '../MainScene';
 
@@ -281,5 +283,28 @@ describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
     (scene as any).stressTestConfig = { city: false };
     tickUpdate(scene, props, 16);
     expect((scene as any).__blitter.visible).toBe(false);
+  });
+
+  it('exports a valid painted WebP prop atlas and normalizes 512x512 source dimensions to world-character scale', () => {
+    expect(PROPS_ATLAS_DATA_URI.startsWith('data:image/webp;base64,')).toBe(true);
+    expect(PROPS_ATLAS_DATA_URI.length).toBeGreaterThan(1024);
+    expect(PROPS_ATLAS_META.width).toBe(512);
+    expect(PROPS_ATLAS_META.height).toBe(512);
+
+    const mockSource = { width: PROPS_ATLAS_META.width, height: PROPS_ATLAS_META.height };
+    scene = makeMockScene({ buildings: [makeBuilding(BuildingType.HOUSE, 300, 300, 0, 100)] });
+    const texturesApi = (scene as any).textures;
+    const baseExists = texturesApi.exists;
+    texturesApi.exists = (key: string) => key === 'props-atlas' || baseExists(key);
+    texturesApi.get = (key: string) => (key === 'props-atlas' ? { getSourceImage: () => mockSource } : undefined);
+    texturesApi.remove = vi.fn();
+
+    props = new ContextualPropSystem(scene);
+
+    const addCanvasCall = texturesApi.addCanvas.mock.calls.find((call: unknown[]) => call[0] === 'props-atlas-world-scale');
+    expect(addCanvasCall).toBeDefined();
+    const canvas = addCanvasCall[1] as { width: number; height: number };
+    expect(canvas.width).toBe(Math.round(PROPS_ATLAS_META.legacyWidth * WORLD_CHARACTER_SCALE));
+    expect(canvas.height).toBe(Math.round(PROPS_ATLAS_META.legacyHeight * WORLD_CHARACTER_SCALE));
   });
 });

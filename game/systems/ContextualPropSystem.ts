@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import propsAtlasImg from '../../assets/textures/generated/props.png';
+import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 
 import { BuildingType, MapMode } from '../../types';
 import type { MainScene } from '../MainScene';
@@ -294,12 +294,15 @@ export class ContextualPropSystem {
     if (typeof document === 'undefined' || source.width <= 0 || source.height <= 0) {
       return false;
     }
+    // Normalize high-res painted prop atlases (512x512 = 4x) to canonical world-space bob dimensions.
+    const resolutionRatio = Math.max(1, source.width / PROPS_ATLAS_META.legacyWidth);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(source.width * WORLD_CHARACTER_SCALE));
-    canvas.height = Math.max(1, Math.round(source.height * WORLD_CHARACTER_SCALE));
+    canvas.width = Math.max(1, Math.round((source.width / resolutionRatio) * WORLD_CHARACTER_SCALE));
+    canvas.height = Math.max(1, Math.round((source.height / resolutionRatio) * WORLD_CHARACTER_SCALE));
     const ctx = canvas.getContext('2d');
     if (!ctx) return false;
     ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
     if (this.scene.textures.exists(TEXTURE_KEY)) {
       this.scene.textures.remove(TEXTURE_KEY);
@@ -317,7 +320,7 @@ export class ContextualPropSystem {
   }
 
   private loadAtlasAsync(): void {
-    if (typeof Image === 'undefined' || typeof propsAtlasImg !== 'string' || !propsAtlasImg) {
+    if (typeof Image === 'undefined' || typeof PROPS_ATLAS_DATA_URI !== 'string' || !PROPS_ATLAS_DATA_URI) {
       return;
     }
     const img = new Image();
@@ -333,7 +336,7 @@ export class ContextualPropSystem {
         }
       }
     };
-    img.src = propsAtlasImg;
+    img.src = PROPS_ATLAS_DATA_URI;
   }
 
   private handleUpdate(): void {
