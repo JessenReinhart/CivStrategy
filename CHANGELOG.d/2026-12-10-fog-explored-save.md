@@ -12,5 +12,5 @@ and enemy camps were hidden again until a unit walked back.
 - `game/systems/FogOfWarSystem.ts`: `serializeExplored()` reads the live mask
   once at save time; `restoreExplored()` repaints the mask from the save.
 - `game/systems/SaveSystem.ts`: the optional `fogExplored` payload is written
-  on save and applied during load. Saves without it (older saves) load as
-  before.
+  on save and applied during load. Saves without it (older saves, or a match
+  with fog disabled) load exactly as before.
