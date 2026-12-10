@@ -466,6 +466,24 @@ export class EmergentRoadSystem {
     };
   }
 
+  /**
+   * Zero-allocation iteration over active road cells (world cell centers + tier).
+   * Used by the throttled minimap overlay to batch-draw emergent street arteries.
+   */
+  public forEachActiveRoadCell(
+    visitor: (wx: number, wy: number, tier: RoadTier) => void,
+    minTier: RoadTier = RoadTier.WORN_TRAIL,
+  ): void {
+    const halfCell = ROAD_CELL_SIZE * 0.5;
+    for (let i = 0; i < this.tierGrid.length; i++) {
+      const tier = this.tierGrid[i] as RoadTier;
+      if (tier < minTier) continue;
+      const gx = i % this.cols;
+      const gy = (i - gx) / this.cols;
+      visitor(gx * ROAD_CELL_SIZE + halfCell, gy * ROAD_CELL_SIZE + halfCell, tier);
+    }
+  }
+
   private ensureTextures(): boolean {
     if (this.texturesReady) return true;
     const scene = this.context.scene;

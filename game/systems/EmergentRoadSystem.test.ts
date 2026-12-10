@@ -317,4 +317,30 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     sys.destroy();
     expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(false);
   });
+
+  it('iterates active road cells with minTier filtering for minimap projection', () => {
+    const sys = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN }), makeFlatTerrain(), 480, 480);
+    sys.recordTrafficAt(72, 72, ROAD_HEAT_THRESHOLDS.WORN_TRAIL, Age.TOWN);
+    sys.recordTrafficAt(168, 168, ROAD_HEAT_THRESHOLDS.DIRT_ROAD, Age.TOWN);
+    sys.recordTrafficAt(264, 264, ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN, Age.TOWN);
+
+    const allVisited: Array<{ wx: number; wy: number; tier: RoadTier }> = [];
+    sys.forEachActiveRoadCell((wx, wy, tier) => {
+      allVisited.push({ wx, wy, tier });
+    });
+    expect(allVisited).toHaveLength(3);
+    expect(allVisited.map((c) => c.tier).sort()).toEqual([
+      RoadTier.WORN_TRAIL,
+      RoadTier.DIRT_ROAD,
+      RoadTier.PAVED_ROAD,
+    ]);
+
+    const pavedOnly: RoadTier[] = [];
+    sys.forEachActiveRoadCell((_wx, _wy, tier) => {
+      pavedOnly.push(tier);
+    }, RoadTier.PAVED_ROAD);
+    expect(pavedOnly).toEqual([RoadTier.PAVED_ROAD]);
+
+    sys.destroy();
+  });
 });
