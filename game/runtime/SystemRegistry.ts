@@ -14,6 +14,7 @@ import type { FogOfWarSystem } from '../systems/FogOfWarSystem';
 import type { InfiniteMapSystem } from '../systems/InfiniteMapSystem';
 import type { InputManager } from '../systems/InputManager';
 import type { LiquidCombatSystem } from '../systems/LiquidCombatSystem';
+import type { LogisticsCartSystem } from '../systems/LogisticsCartSystem';
 import type { MapGenerationSystem } from '../systems/MapGenerationSystem';
 import type { MinimapSystem } from '../systems/MinimapSystem';
 import type { Pathfinder } from '../systems/Pathfinder';
@@ -53,6 +54,7 @@ export class SystemRegistry {
   public proceduralSound: ProceduralSoundSystem = undefined!;
   public ambientSystem: AmbientPopulationSystem = undefined!;
   public contextualPropSystem: ContextualPropSystem = undefined!;
+  public logisticsCartSystem: LogisticsCartSystem = undefined!;
   public clashSystem: ClashSystem = undefined!;
   public terrainSystem: TerrainSystem = undefined!;
   public researchManager: ResearchManager = undefined!;
@@ -79,6 +81,7 @@ export class SystemRegistry {
   public getProceduralSound(): ProceduralSoundSystem { return this.proceduralSound; }
   public getAmbientSystem(): AmbientPopulationSystem { return this.ambientSystem; }
   public getContextualPropSystem(): ContextualPropSystem { return this.contextualPropSystem; }
+  public getLogisticsCartSystem(): LogisticsCartSystem { return this.logisticsCartSystem; }
   public getClashSystem(): ClashSystem { return this.clashSystem; }
   public getTerrainSystem(): TerrainSystem { return this.terrainSystem; }
   public getResearchManager(): ResearchManager { return this.researchManager; }

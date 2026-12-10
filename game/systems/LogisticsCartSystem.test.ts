@@ -1,0 +1,343 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scenes: {
+      Events: {
+        UPDATE: 'update',
+        SHUTDOWN: 'shutdown',
+      },
+    },
+  },
+}));
+
+import { BuildingType } from '../../types';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import {
+  CART_DELIVERY_BONUS,
+  CART_RAID_PLUNDER,
+  deriveSupplyRoutes,
+  LogisticsCartSystem,
+  MAX_LOGISTICS_CARTS,
+  ROUTE_DISRUPTION_MS,
+  type SupplyBuildingNode,
+} from './LogisticsCartSystem';
+
+function makeBuildingObj(x: number, y: number, owner: number, type: BuildingType, active = true) {
+  return {
+    x,
+    y,
+    active,
+    getData: (key: string) => {
+      if (key === 'owner') return owner;
+      if (key === 'def') return { type };
+      return undefined;
+    },
+  };
+}
+
+function makeUnitObj(x: number, y: number, owner: number, unitType: string, hp = 100, active = true) {
+  return {
+    x,
+    y,
+    active,
+    getData: (key: string) => {
+      if (key === 'owner') return owner;
+      if (key === 'unitType') return unitType;
+      if (key === 'hp') return hp;
+      return undefined;
+    },
+  };
+}
+
+interface MockBob {
+  x: number;
+  y: number;
+  alpha: number;
+  frame: string;
+  setFrame: (f: string) => void;
+}
+
+function makeMockContext(opts?: {
+  buildings?: ReturnType<typeof makeBuildingObj>[];
+  units?: ReturnType<typeof makeUnitObj>[];
+  roadMultiplier?: number;
+  zoom?: number;
+  viewRect?: { x: number; y: number; width: number; height: number };
+}) {
+  const bobs: MockBob[] = [];
+  const blitterDestroyed = vi.fn();
+  const addResources = vi.fn();
+  const recordTrafficAt = vi.fn();
+  const showFloatingResource = vi.fn();
+  const showFloatingText = vi.fn();
+  const reportPlayerUnderAttack = vi.fn();
+  const enemyAI = { resources: { wood: 50, food: 50, gold: 50 } };
+  const eventsOn = vi.fn();
+  const eventsOff = vi.fn();
+  const eventsOnce = vi.fn();
+
+  const buildings = opts?.buildings ?? [];
+  const units = opts?.units ?? [];
+  const roadMultiplier = opts?.roadMultiplier ?? 1.0;
+
+  const scene = {
+    gameTime: 0,
+    isPaused: false,
+    gameSpeed: 1,
+    worldLayer: { add: vi.fn() },
+    cameras: {
+      main: {
+        zoom: opts?.zoom ?? 1.0,
+        worldView: opts?.viewRect ?? { x: -5000, y: -5000, width: 10000, height: 10000 },
+      },
+    },
+    textures: {
+      exists: () => true,
+      createCanvas: vi.fn(),
+    },
+    add: {
+      blitter: () => ({
+        setDepth: vi.fn(),
+        destroy: blitterDestroyed,
+        create: (x: number, y: number, frame: string) => {
+          const bob: MockBob = {
+            x,
+            y,
+            alpha: 1,
+            frame,
+            setFrame(next: string) {
+              bob.frame = next;
+            },
+          };
+          bobs.push(bob);
+          return bob;
+        },
+      }),
+    },
+    events: {
+      on: eventsOn,
+      off: eventsOff,
+      once: eventsOnce,
+    },
+  } as unknown as MainScene;
+
+  const ctx = {
+    scene,
+    state: {
+      getSnapshot: () => ({
+        gameTime: scene.gameTime,
+      }),
+      addResources,
+    },
+    entities: {
+      getBuildings: () => ({ getChildren: () => buildings }),
+      getUnits: () => ({ getChildren: () => units }),
+    },
+    systems: {
+      getTerrainSystem: () => ({
+        getRoadSpeedMultiplierAt: () => roadMultiplier,
+        getHeightAt: () => 0,
+        emergentRoads: { recordTrafficAt },
+      }),
+      getFeedbackSystem: () => ({
+        showFloatingResource,
+        showFloatingText,
+        reportPlayerUnderAttack,
+      }),
+      getEnemyAI: () => enemyAI,
+    },
+    events: { emit: vi.fn() },
+  } as unknown as GameContext<MainScene>;
+
+  return {
+    ctx,
+    scene,
+    bobs,
+    buildings,
+    units,
+    addResources,
+    recordTrafficAt,
+    showFloatingResource,
+    showFloatingText,
+    reportPlayerUnderAttack,
+    enemyAI,
+    blitterDestroyed,
+    eventsOff,
+  };
+}
+
+describe('deriveSupplyRoutes (Living City Phase 5 #454)', () => {
+  it('returns no routes when a faction has no Town Center or Market hub', () => {
+    const nodes: SupplyBuildingNode[] = [
+      { x: 100, y: 100, owner: 0, type: BuildingType.FARM },
+      { x: 240, y: 100, owner: 0, type: BuildingType.LUMBER_CAMP },
+      { x: 320, y: 120, owner: 0, type: BuildingType.HOUSE },
+    ];
+    expect(deriveSupplyRoutes(nodes)).toEqual([]);
+  });
+
+  it('derives deterministic food, timber, trade, and military supply chains regardless of input order', () => {
+    const settlement: SupplyBuildingNode[] = [
+      { x: 200, y: 200, owner: 0, type: BuildingType.TOWN_CENTER },
+      { x: 360, y: 200, owner: 0, type: BuildingType.MARKET },
+      { x: 460, y: 220, owner: 0, type: BuildingType.FARM },
+      { x: 80, y: 200, owner: 0, type: BuildingType.LUMBER_CAMP },
+      { x: 200, y: 380, owner: 0, type: BuildingType.BARRACKS },
+    ];
+
+    const routesA = deriveSupplyRoutes(settlement);
+    const routesB = deriveSupplyRoutes([...settlement].reverse());
+
+    expect(routesA).toEqual(routesB);
+    expect(routesA.map((r) => r.cargo).sort()).toEqual(['food', 'goods', 'military', 'wood']);
+
+    // Farm (460,220) prefers closer Market (360,200) over distant TC (200,200)
+    const foodRoute = routesA.find((r) => r.cargo === 'food');
+    expect(foodRoute?.toX).toBe(360);
+    expect(foodRoute?.toY).toBe(200);
+  });
+
+  it('caps total routes at MAX_LOGISTICS_CARTS and balances across owners', () => {
+    const nodes: SupplyBuildingNode[] = [
+      { x: 200, y: 200, owner: 0, type: BuildingType.TOWN_CENTER },
+      { x: 2000, y: 2000, owner: 1, type: BuildingType.TOWN_CENTER },
+    ];
+    for (let i = 0; i < 20; i++) {
+      nodes.push({ x: 300 + i * 25, y: 200 + (i % 3) * 30, owner: 0, type: BuildingType.FARM });
+      nodes.push({ x: 2100 + i * 25, y: 2000 + (i % 3) * 30, owner: 1, type: BuildingType.FARM });
+    }
+
+    const routes = deriveSupplyRoutes(nodes);
+    expect(routes).toHaveLength(MAX_LOGISTICS_CARTS);
+    expect(routes.filter((r) => r.owner === 0)).toHaveLength(MAX_LOGISTICS_CARTS / 2);
+    expect(routes.filter((r) => r.owner === 1)).toHaveLength(MAX_LOGISTICS_CARTS / 2);
+  });
+});
+
+describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
+  it('moves faster along emergent roads and stamps traffic heat back into EmergentRoadSystem', () => {
+    const buildingsOffRoad = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+    const buildingsOnRoad = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+
+    const offRoadEnv = makeMockContext({ buildings: buildingsOffRoad, roadMultiplier: 1.0 });
+    const pavedRoadEnv = makeMockContext({ buildings: buildingsOnRoad, roadMultiplier: 1.22 });
+
+    const offRoad = new LogisticsCartSystem(offRoadEnv.ctx);
+    const paved = new LogisticsCartSystem(pavedRoadEnv.ctx);
+
+    offRoad.step(1000, 1000);
+    paved.step(1000, 1000);
+
+    const offProgress = offRoad.getActiveCartSnapshots()[0].progress;
+    const pavedProgress = paved.getActiveCartSnapshots()[0].progress;
+
+    expect(pavedProgress).toBeGreaterThan(offProgress);
+    expect(pavedRoadEnv.recordTrafficAt).toHaveBeenCalled();
+  });
+
+  it('credits player deliveries and keeps AI deliveries isolated to the AI resource pool', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(200, 100, 0, BuildingType.FARM),
+      makeBuildingObj(1500, 1500, 1, BuildingType.TOWN_CENTER),
+      makeBuildingObj(1600, 1500, 1, BuildingType.LUMBER_CAMP),
+    ];
+    const env = makeMockContext({ buildings });
+    const system = new LogisticsCartSystem(env.ctx);
+
+    // Distance = 100px, outbound speed = 34 px/s -> 3.5s guarantees completion
+    system.step(3500, 3500);
+
+    expect(env.addResources).toHaveBeenCalledWith({ food: CART_DELIVERY_BONUS });
+    expect(env.addResources).toHaveBeenCalledTimes(1);
+    expect(env.enemyAI.resources.wood).toBe(50 + CART_DELIVERY_BONUS);
+    expect(system.getStats().totalDeliveries).toBe(2);
+  });
+
+  it('supports hostile raid interception with plunder, route disruption cooldown, and player attack alerts', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+    const enemyRaider = makeUnitObj(5000, 5000, 1, 'Cavalry', 100);
+    const env = makeMockContext({ buildings, units: [enemyRaider] });
+    const system = new LogisticsCartSystem(env.ctx);
+
+    // Initial step syncs route; place raider directly on the active cart
+    system.step(100, 100);
+    const cartPos = system.getActiveCartSnapshots()[0];
+    enemyRaider.x = cartPos.x;
+    enemyRaider.y = cartPos.y;
+
+    // Trigger throttled raid scan
+    system.step(100, 600);
+
+    expect(system.getStats().totalRaids).toBe(1);
+    expect(system.getStats().disruptedRoutes).toBe(1);
+    expect(system.getStats().activeCarts).toBe(0);
+    expect(env.enemyAI.resources.food).toBe(50 + CART_RAID_PLUNDER);
+    expect(env.reportPlayerUnderAttack).toHaveBeenCalledWith('building', expect.any(Number), expect.any(Number), 'Supply Cart');
+
+    // After disruption cooldown expires (with raider gone), route resumes cleanly
+    enemyRaider.x = 5000;
+    env.scene.gameTime = 600 + ROUTE_DISRUPTION_MS + 100;
+    system.step(100, env.scene.gameTime);
+
+    expect(system.getStats().disruptedRoutes).toBe(0);
+    expect(system.getStats().activeCarts).toBe(1);
+  });
+
+  it('switches to far LOD frames at low zoom, culls offscreen carts, and cleans up on destroy', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(300, 100, 0, BuildingType.MARKET),
+    ];
+    const env = makeMockContext({ buildings, zoom: 0.35 });
+    const system = new LogisticsCartSystem(env.ctx);
+
+    system.step(100, 100);
+    expect(env.bobs).toHaveLength(1);
+    expect(env.bobs[0].frame).toBe('cart.goods.far');
+
+    // Move viewport far away so cart is culled offscreen
+    env.scene.cameras.main.worldView.x = 20000;
+    system.step(100, 200);
+    expect(env.bobs[0].x).toBeLessThan(-10000);
+
+    system.destroy();
+    expect(env.blitterDestroyed).toHaveBeenCalledTimes(1);
+    expect(env.eventsOff).toHaveBeenCalled();
+    expect(system.getStats().activeRoutes).toBe(0);
+  });
+
+  it('awards raid plunder and floating resource feedback when player military raids an enemy supply cart', () => {
+    const buildings = [
+      makeBuildingObj(1000, 1000, 1, BuildingType.TOWN_CENTER),
+      makeBuildingObj(1300, 1000, 1, BuildingType.LUMBER_CAMP),
+    ];
+    const playerCavalry = makeUnitObj(5000, 5000, 0, 'Cavalry', 100);
+    const env = makeMockContext({ buildings, units: [playerCavalry] });
+    const system = new LogisticsCartSystem(env.ctx);
+
+    system.step(100, 100);
+    const cartPos = system.getActiveCartSnapshots()[0];
+    expect(cartPos).toBeDefined();
+    playerCavalry.x = cartPos.x;
+    playerCavalry.y = cartPos.y;
+
+    system.step(100, 600);
+
+    expect(system.getStats().totalRaids).toBe(1);
+    expect(env.addResources).toHaveBeenCalledWith({ wood: CART_RAID_PLUNDER });
+    expect(env.showFloatingResource).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), CART_RAID_PLUNDER, 'Wood');
+    expect(env.reportPlayerUnderAttack).not.toHaveBeenCalled();
+  });
+});

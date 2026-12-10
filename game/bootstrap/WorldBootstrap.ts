@@ -23,6 +23,7 @@ import { StrongholdWorkforceSystem } from '../systems/StrongholdWorkforceSystem'
 import { AnimalSystem } from '../systems/AnimalSystem';
 import { AmbientPopulationSystem } from '../systems/AmbientPopulationSystem';
 import { ContextualPropSystem } from '../systems/ContextualPropSystem';
+import { LogisticsCartSystem } from '../systems/LogisticsCartSystem';
 import { ProceduralSoundSystem } from '../systems/ProceduralSoundSystem';
 import { DynamicMusicSystem } from '../systems/DynamicMusicSystem';
 import { ClashSystem } from '../systems/ClashSystem';
@@ -154,6 +155,8 @@ export class WorldBootstrap {
     scene.ambientSystem = new AmbientPopulationSystem(ctx);
     // Render-only contextual settlement clutter (batched Blitter, deterministic).
     ctx.systems.contextualPropSystem = new ContextualPropSystem(ctx);
+    // Living City Phase 5: pooled, road-aware, raidable supply carts.
+    ctx.systems.logisticsCartSystem = new LogisticsCartSystem(ctx);
     scene.proceduralSound = new ProceduralSoundSystem(ctx);
     new DynamicMusicSystem(scene);
     scene.clashSystem = new ClashSystem(ctx);
