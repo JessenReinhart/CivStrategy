@@ -364,4 +364,95 @@ describe('EconomySystem Phase 4 migration and military casualty economics', () =
         economy.tickEconomy();
         expect(economy.getRecentMilitaryCasualties()).toBeLessThan(afterBattleCasualties);
     });
+
+    it('applies Provisions and Crafted Goods chain bonuses on economy ticks and drops them when raided', () => {
+        const tc = makeDataObject(0, 0, {
+            owner: 0,
+            hp: 500,
+            def: { type: TOWN_CENTER },
+        });
+        const barracksQueue = [{ type: 'Pikesman', remainingMs: 8000 }];
+        const barracks = makeDataObject(100, 0, {
+            owner: 0,
+            hp: 400,
+            def: { type: 'Barracks' },
+            trainQueue: barracksQueue,
+        });
+        let chainSummary = {
+            chains: [
+                { id: 'provisions', label: 'Provisions', status: 'active', activeLinks: 2, disruptedLinks: 0 },
+                { id: 'crafted_goods', label: 'Goods', status: 'active', activeLinks: 1, disruptedLinks: 0 },
+                { id: 'armaments', label: 'Armaments', status: 'active', activeLinks: 1, disruptedLinks: 0 },
+            ],
+            foodBonusPerTick: 4,
+            goldBonusPerTick: 3,
+            happinessBonus: 1,
+            trainingSpeedMultiplier: 1.2,
+        };
+        const emittedStats: Array<{ logistics?: { productionChains?: typeof chainSummary } }> = [];
+        const scene = {
+            population: 6,
+            maxPopulation: 20,
+            happiness: 80,
+            taxRate: 2, // -1 happiness normally, offset to 0 when Provisions active
+            gameTime: 1000,
+            peacefulMode: false,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 100, food: 100, gold: 0 },
+            buildings: { getChildren: () => [tc, barracks] },
+            units: { getChildren: () => [] },
+            logisticsCartSystem: {
+                getProductionChains: () => chainSummary,
+                getStats: () => ({
+                    activeRoutes: 4,
+                    activeCarts: 4,
+                    disruptedRoutes: 0,
+                    totalDeliveries: 0,
+                    totalRaids: 0,
+                    productionChains: chainSummary,
+                }),
+            },
+            feedbackSystem: {
+                showFloatingResource: vi.fn(),
+                notifyHappinessCritical: vi.fn(),
+                notifyEnemyApproaching: vi.fn(),
+                getNotifications: () => [],
+            },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            game: { events: { emit: (_ev: string, payload: unknown) => emittedStats.push(payload as { logistics?: { productionChains?: typeof chainSummary } }) } },
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        economy.tickEconomy();
+
+        const goldWithChains = scene.resources.gold;
+        const foodWithChains = scene.resources.food;
+        expect(scene.happiness).toBe(80); // Tax rate 2 (-1) offset by Provisions (+1)
+        expect(emittedStats[emittedStats.length - 1]?.logistics?.productionChains?.trainingSpeedMultiplier).toBe(1.2);
+        expect(barracksQueue[0].remainingMs).toBe(7800); // Armaments (+20%) shaves 200ms per 1s tick
+
+        // Simulate raid disrupting all chains
+        chainSummary = {
+            chains: [
+                { id: 'provisions', label: 'Provisions', status: 'disrupted', activeLinks: 0, disruptedLinks: 1 },
+                { id: 'crafted_goods', label: 'Goods', status: 'disrupted', activeLinks: 0, disruptedLinks: 1 },
+                { id: 'armaments', label: 'Armaments', status: 'disrupted', activeLinks: 0, disruptedLinks: 1 },
+            ],
+            foodBonusPerTick: 0,
+            goldBonusPerTick: 0,
+            happinessBonus: 0,
+            trainingSpeedMultiplier: 1.0,
+        };
+        scene.resources.food = 100;
+        scene.resources.gold = 0;
+        scene.gameTime = 2000;
+        economy.tickEconomy();
+
+        expect(scene.resources.gold).toBe(goldWithChains - 3);
+        expect(scene.resources.food).toBe(foodWithChains - 4);
+        expect(scene.happiness).toBe(79); // Tax rate 2 (-1) no longer offset
+        expect(barracksQueue[0].remainingMs).toBe(7800); // Armaments raided: no further bonus acceleration
+    });
 });

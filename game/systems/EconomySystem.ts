@@ -546,6 +546,29 @@ export class EconomySystem {
         const tradeGold = (playerHasMarket && aiHasMarket && isPeaceful) ? TRADE_INCOME * tradeMult : 0;
         goldGen += tradeGold;
 
+        // Short production chains (Provisions & Crafted Goods) reward connected,
+        // unraided supply routes with bounded food and domestic commerce bonuses.
+        const chainSummary = this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0);
+        if (chainSummary) {
+            foodGen += chainSummary.foodBonusPerTick;
+            goldGen += chainSummary.goldBonusPerTick;
+            // Armaments chain accelerates active Barracks training queues (+20% speed = +200ms per 1s tick).
+            if (chainSummary.trainingSpeedMultiplier > 1) {
+                const bonusTrainMs = Math.round(1000 * (chainSummary.trainingSpeedMultiplier - 1));
+                this.context.entities.getBuildings().getChildren().forEach((bObj) => {
+                    const b = bObj as Phaser.GameObjects.Image;
+                    if (b.getData('owner') !== 0) return;
+                    const def = b.getData('def') as BuildingDef | undefined;
+                    if (def?.type !== BuildingType.BARRACKS) return;
+                    const queue = b.getData('trainQueue') as TrainJob[] | undefined;
+                    if (!Array.isArray(queue) || queue.length === 0) return;
+                    if (queue[0].remainingMs > 1) {
+                        queue[0].remainingMs = Math.max(1, queue[0].remainingMs - bonusTrainMs);
+                    }
+                });
+            }
+        }
+
         // War exhaustion & over-mobilization reduce urban commerce/tax output without penalizing food.
         const commerceEfficiency = workforce.commerceEfficiency ?? 1.0;
         if (commerceEfficiency < 1.0 && goldGen > 0) {
@@ -622,6 +645,9 @@ export class EconomySystem {
         happinessChange += (taxImpact[this.context.state.getSnapshot().taxRate] || 0);
         if ((workforce.warExhaustion ?? 0) >= 0.35) {
             happinessChange -= 1;
+        }
+        if (!isStarving && chainSummary && chainSummary.happinessBonus > 0) {
+            happinessChange += chainSummary.happinessBonus;
         }
 
         // A fed, uncrowded village can recover from a crisis by forgoing taxes.
