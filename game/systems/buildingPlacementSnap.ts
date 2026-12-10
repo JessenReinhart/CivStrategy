@@ -38,18 +38,69 @@ export function resolveCursorAlignedPlacement(
     };
 }
 
-export interface BuildingPlacementFeedback {
+export interface UrbanPlacementCueInput {
+    readonly snapped?: boolean;
+    readonly isCorner?: boolean;
+    readonly adjacentRoadTier?: number;
+    readonly buildingType?: BuildingType;
+}
+
+export interface BuildingPlacementFeedback extends UrbanPlacementCueInput {
     valid: boolean;
     reason?: string;
     farmYield?: number;
     resourceBonus?: string;
 }
 
+/**
+ * Formats concise Living City Phase 3 urban-form placement cues (road frontage,
+ * orthogonal street corners, flush urban blocks, contiguous fields, and aligned walls).
+ */
+export function formatUrbanPlacementCue(input: UrbanPlacementCueInput): string | undefined {
+    const tags: string[] = [];
+
+    if (typeof input.adjacentRoadTier === 'number' && input.adjacentRoadTier > 0) {
+        if (input.adjacentRoadTier >= 3) {
+            tags.push('Paved road frontage');
+        } else if (input.adjacentRoadTier >= 2) {
+            tags.push('Road frontage');
+        } else {
+            tags.push('Path frontage');
+        }
+    }
+
+    if (input.isCorner) {
+        tags.push('Street corner');
+    } else if (input.snapped) {
+        if (input.buildingType === BuildingType.WALL) {
+            tags.push('Wall aligned');
+        } else if (input.buildingType === BuildingType.FARM) {
+            tags.push('Contiguous field');
+        } else {
+            tags.push('Flush block');
+        }
+    }
+
+    return tags.length > 0 ? tags.join(' · ') : undefined;
+}
+
 export function formatBuildingPlacementFeedback(feedback: BuildingPlacementFeedback): string {
     if (!feedback.valid) return feedback.reason ?? 'Unable to build';
-    if (feedback.farmYield !== undefined) return `Fertility ×${feedback.farmYield.toFixed(1)} · Click to place`;
-    if (feedback.resourceBonus) return `${feedback.resourceBonus} · Click to place`;
-    return 'Click to place';
+
+    const parts: string[] = [];
+    if (feedback.farmYield !== undefined) {
+        parts.push(`Fertility ×${feedback.farmYield.toFixed(1)}`);
+    } else if (feedback.resourceBonus) {
+        parts.push(feedback.resourceBonus);
+    }
+
+    const urbanCue = formatUrbanPlacementCue(feedback);
+    if (urbanCue) {
+        parts.push(urbanCue);
+    }
+
+    parts.push('Click to place');
+    return parts.join(' · ');
 }
 
 export interface WallSegment {

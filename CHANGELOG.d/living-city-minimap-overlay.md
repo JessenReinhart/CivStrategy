@@ -1,0 +1,1 @@
+- Added Living City and Realm strategic minimap overlays in `MinimapSystem` (Part of #116, Closes #480): renders tiered emergent roads (`WORN_TRAIL`, `DIRT_ROAD`, `PAVED_ROAD`), connected vs. raided inter-settlement supply routes with crimson midpoint warnings, and status-coded Capital and Satellite settlement hub markers on the existing throttled 45-frame minimap cadence.

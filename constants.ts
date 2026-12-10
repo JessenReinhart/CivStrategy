@@ -183,6 +183,9 @@ export const BUILDING_ARMOR: Record<BuildingType, ArmorProfile> = {
   [BuildingType.LUMBER_CAMP]:  { [DamageType.HACK]: 4, [DamageType.PIERCE]: 4, [DamageType.CRUSH]: 1 },
   [BuildingType.HUNTERS_LODGE]:{ [DamageType.HACK]: 3, [DamageType.PIERCE]: 3, [DamageType.CRUSH]: 1 },
   [BuildingType.SMALL_PARK]:   { [DamageType.HACK]: 1, [DamageType.PIERCE]: 1, [DamageType.CRUSH]: 0 },
+  [BuildingType.TAVERN]:       { [DamageType.HACK]: 3, [DamageType.PIERCE]: 3, [DamageType.CRUSH]: 1 },
+  [BuildingType.BATHHOUSE]:    { [DamageType.HACK]: 5, [DamageType.PIERCE]: 5, [DamageType.CRUSH]: 1 },
+  [BuildingType.AMPHITHEATER]: { [DamageType.HACK]: 8, [DamageType.PIERCE]: 8, [DamageType.CRUSH]: 2 },
   [BuildingType.BARRACKS]:     { [DamageType.HACK]: 10, [DamageType.PIERCE]: 10, [DamageType.CRUSH]: 2 },
   [BuildingType.MARKET]:    { [DamageType.HACK]: 4, [DamageType.PIERCE]: 4, [DamageType.CRUSH]: 1 },
   [BuildingType.WALL]:      { [DamageType.HACK]: 15, [DamageType.PIERCE]: 15, [DamageType.CRUSH]: 1 },
@@ -295,6 +298,45 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     maxHp: 50,
     happinessBonus: 5
   },
+  [BuildingType.TAVERN]: {
+    type: BuildingType.TAVERN,
+    name: 'Tavern',
+    cost: { wood: 60, food: 20, gold: 25 },
+    width: 40,
+    height: 40,
+    color: 0xd97706,
+    description: 'Lively civic gathering hall. Boosts happiness (+6) and adds housing (+2).',
+    maxHp: 320,
+    happinessBonus: 6,
+    populationBonus: 2,
+    effectRadius: 180
+  },
+  [BuildingType.BATHHOUSE]: {
+    type: BuildingType.BATHHOUSE,
+    name: 'Bathhouse',
+    cost: { wood: 110, food: 0, gold: 80 },
+    width: 56,
+    height: 56,
+    color: 0x0ea5e9,
+    description: 'Roman thermae. Greatly boosts civic happiness (+10) and urban capacity (+4).',
+    maxHp: 650,
+    happinessBonus: 10,
+    populationBonus: 4,
+    effectRadius: 220
+  },
+  [BuildingType.AMPHITHEATER]: {
+    type: BuildingType.AMPHITHEATER,
+    name: 'Amphitheater',
+    cost: { wood: 180, food: 0, gold: 180 },
+    width: 68,
+    height: 68,
+    color: 0xe11d48,
+    description: 'Grand arena for civic games. Massive happiness (+14) and housing (+6).',
+    maxHp: 1400,
+    happinessBonus: 14,
+    populationBonus: 6,
+    effectRadius: 280
+  },
   [BuildingType.BARRACKS]: {
     type: BuildingType.BARRACKS,
     name: 'Barracks',
@@ -313,7 +355,7 @@ export const BUILDINGS: Record<BuildingType, BuildingDef> = {
     width: 48,
     height: 48,
     color: 0xf59e0b,
-    description: 'Enables trade routes with the AI. Earns gold over time.',
+    description: 'Buy or sell Wood and Food with Gold. Also enables trade routes with the AI.',
     maxHp: 400,
     effectRadius: 200,
   },
@@ -395,6 +437,17 @@ export const EVENTS = {
   REQUEST_SET_STANCE: 'request-set-stance',
   FILTER_SELECTION: 'filter-selection',
   CLEAR_SELECTION: 'clear-selection',
+  MARKET_TRADE: 'market-trade',
+};
+
+export const MARKET_TRADE_AMOUNT = 100;
+export const MARKET_BUY_PRICES: Record<'wood' | 'food', number> = {
+  wood: 60,
+  food: 60,
+};
+export const MARKET_SELL_PRICES: Record<'wood' | 'food', number> = {
+  wood: 40,
+  food: 40,
 };
 
 // ─── Age Configuration ─────────────────────────────────────────────────────
@@ -412,7 +465,7 @@ export const AGE_CONFIGS: Record<Age, AgeConfig> = {
     cost: { wood: 0, food: 600, gold: 400 },
     requiredBuildings: [{ type: BuildingType.BARRACKS, count: 1 }, { type: BuildingType.HOUSE, count: 1 }],
     unlocksUnits: [UnitType.ARCHER, UnitType.CAVALRY, UnitType.AXEMAN, UnitType.RAM],
-    unlocksBuildings: [BuildingType.SMALL_PARK, BuildingType.MARKET],
+    unlocksBuildings: [BuildingType.SMALL_PARK, BuildingType.MARKET, BuildingType.BATHHOUSE],
     advancementTime: 120000 // 2 minutes of game time (slower, cozier pacing)
   },
   [Age.CITY_STATE]: {
@@ -420,7 +473,7 @@ export const AGE_CONFIGS: Record<Age, AgeConfig> = {
     cost: { wood: 0, food: 1200, gold: 800 },
     requiredBuildings: [{ type: BuildingType.BARRACKS, count: 2 }, { type: BuildingType.HOUSE, count: 3 }],
     unlocksUnits: [UnitType.LEGION, UnitType.HOPLITE, UnitType.CHARIOT],
-    unlocksBuildings: [BuildingType.CATHEDRAL, BuildingType.CASTLE],
+    unlocksBuildings: [BuildingType.CATHEDRAL, BuildingType.AMPHITHEATER, BuildingType.CASTLE],
     advancementTime: 180000 // 3 minutes of game time (slower, cozier pacing)
   }
 };

@@ -14,7 +14,10 @@ import {
 import {
   detectRealmOverview,
   type RealmOverview,
+  type RealmSettlement,
   type RealmUnitInput,
+  type SettlementRole,
+  type SettlementStatus,
 } from '../runtime/RealmSettlementModel';
 import { MAP_PRESETS } from '../../constants';
 import { MapPreset } from '../../types';
@@ -45,6 +48,8 @@ const EMPTY_REALM: RealmOverview = {
 const DISTRICT_UPDATE_INTERVAL_MS = 1000;
 const FORMATION_NOTIFY_GRACE_MS = 5000;
 const MAX_WORLD_LABELS = 16;
+const MAX_SETTLEMENT_LABELS = 10;
+const SETTLEMENT_ALERT_COOLDOWN_MS = 20_000;
 
 const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
   thriving: '#fde68a',
@@ -52,6 +57,35 @@ const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
   damaged: '#fdba74',
   under_attack: '#fca5a5',
 };
+
+const SETTLEMENT_STATUS_COLOR: Record<SettlementStatus, string> = {
+  connected: '#fcd34d',
+  isolated: '#cbd5e1',
+  raided: '#fdba74',
+  under_attack: '#fca5a5',
+};
+
+const SETTLEMENT_ROLE_GLYPH: Record<SettlementRole, string> = {
+  capital: '♛',
+  fort: '♜',
+  port: '⚓',
+  mining_settlement: '⛏',
+  farming_settlement: '🌾',
+  satellite_village: '⚑',
+};
+
+export function formatSettlementWorldLabel(settlement: Pick<RealmSettlement, 'name' | 'role' | 'status'>): string {
+  const glyph = SETTLEMENT_ROLE_GLYPH[settlement.role] ?? '⚑';
+  const statusTag =
+    settlement.status === 'under_attack'
+      ? ' ⚔'
+      : settlement.status === 'raided'
+        ? ' ⚠'
+        : settlement.status === 'isolated'
+          ? ' ◌'
+          : '';
+  return `${glyph} ${settlement.name}${statusTag}`;
+}
 
 /**
  * Runtime manager for EPIC #116 Phase 6 — Emergent Districts.
@@ -67,7 +101,11 @@ export class EmergentDistrictSystem {
   private realm: RealmOverview = EMPTY_REALM;
   private readonly customNames = new Map<string, string>();
   private readonly announcedIds = new Set<string>();
+  private readonly announcedSettlementIds = new Set<string>();
+  private readonly previousSettlementStatus = new Map<string, SettlementStatus>();
+  private readonly settlementAlertCooldownUntil = new Map<string, number>();
   private labelPool: Phaser.GameObjects.Text[] = [];
+  private settlementLabelPool: Phaser.GameObjects.Text[] = [];
   private labelsVisible = true;
   private updateAccumulator = DISTRICT_UPDATE_INTERVAL_MS;
   private initializedBaseline = false;
@@ -141,7 +179,8 @@ export class EmergentDistrictSystem {
     });
 
     const gameTime = this.context.state?.getSnapshot?.().gameTime ?? 0;
-    if (!this.initializedBaseline) {
+    const wasInitialized = this.initializedBaseline;
+    if (!wasInitialized) {
       for (let i = 0; i < next.length; i++) {
         this.announcedIds.add(next[i].id);
       }
@@ -172,6 +211,7 @@ export class EmergentDistrictSystem {
         : undefined,
       disruptedRouteIds,
     });
+    this.processSettlementAlerts(wasInitialized, gameTime);
     this.syncWorldLabels();
     this.emitSnapshot();
     return this.districts;
@@ -293,6 +333,11 @@ export class EmergentDistrictSystem {
       this.labelPool[i]?.destroy?.();
     }
     this.labelPool = [];
+
+    for (let i = 0; i < this.settlementLabelPool.length; i++) {
+      this.settlementLabelPool[i]?.destroy?.();
+    }
+    this.settlementLabelPool = [];
   }
 
   private emitSnapshot(): void {
@@ -370,6 +415,51 @@ export class EmergentDistrictSystem {
     return list;
   }
 
+  private processSettlementAlerts(wasInitialized: boolean, gameTime: number): void {
+    const feedback = this.context.systems?.getFeedbackSystem?.();
+    const activeIds = new Set<string>();
+
+    for (let i = 0; i < this.realm.settlements.length; i++) {
+      const settlement = this.realm.settlements[i];
+      if (settlement.role === 'capital') continue;
+      activeIds.add(settlement.id);
+
+      const prevStatus = this.previousSettlementStatus.get(settlement.id);
+      this.previousSettlementStatus.set(settlement.id, settlement.status);
+
+      if (!wasInitialized) {
+        this.announcedSettlementIds.add(settlement.id);
+        continue;
+      }
+
+      if (!this.announcedSettlementIds.has(settlement.id)) {
+        this.announcedSettlementIds.add(settlement.id);
+        if (gameTime >= FORMATION_NOTIFY_GRACE_MS) {
+          feedback?.addNotification?.(`New settlement founded: ${settlement.name}`, 'info', 4500);
+        }
+        continue;
+      }
+
+      if (settlement.status !== prevStatus && (settlement.status === 'under_attack' || settlement.status === 'raided')) {
+        const cooldownUntil = this.settlementAlertCooldownUntil.get(settlement.id) ?? 0;
+        if (gameTime >= cooldownUntil) {
+          this.settlementAlertCooldownUntil.set(settlement.id, gameTime + SETTLEMENT_ALERT_COOLDOWN_MS);
+          const msg =
+            settlement.status === 'under_attack'
+              ? `${settlement.name} is under attack!`
+              : `Supply route to ${settlement.name} raided!`;
+          feedback?.addNotification?.(msg, 'warning', 4500);
+        }
+      }
+    }
+
+    for (const id of Array.from(this.previousSettlementStatus.keys())) {
+      if (!activeIds.has(id)) {
+        this.previousSettlementStatus.delete(id);
+      }
+    }
+  }
+
   private computeZoomAlpha(): number {
     if (!this.labelsVisible) return 0;
     const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
@@ -379,13 +469,33 @@ export class EmergentDistrictSystem {
     return 0.88;
   }
 
+  private computeSettlementZoomAlpha(): number {
+    if (!this.labelsVisible) return 0;
+    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    if (zoom > 1.55) return 0.25;
+    if (zoom > 1.2) return 0.58;
+    if (zoom <= 0.72) return 0.96;
+    return 0.9;
+  }
+
   private updateLabelZoomFade(): void {
-    if (this.labelPool.length === 0) return;
-    const alpha = this.computeZoomAlpha();
-    for (let i = 0; i < this.labelPool.length; i++) {
-      const label = this.labelPool[i];
-      if (label.visible) {
-        label.setAlpha(alpha);
+    if (this.labelPool.length > 0) {
+      const alpha = this.computeZoomAlpha();
+      for (let i = 0; i < this.labelPool.length; i++) {
+        const label = this.labelPool[i];
+        if (label.visible) {
+          label.setAlpha(alpha);
+        }
+      }
+    }
+
+    if (this.settlementLabelPool.length > 0) {
+      const sAlpha = this.computeSettlementZoomAlpha();
+      for (let i = 0; i < this.settlementLabelPool.length; i++) {
+        const label = this.settlementLabelPool[i];
+        if (label.visible) {
+          label.setAlpha(sAlpha);
+        }
       }
     }
   }
@@ -397,6 +507,7 @@ export class EmergentDistrictSystem {
     const count = Math.min(this.districts.length, MAX_WORLD_LABELS);
     const alpha = this.computeZoomAlpha();
     const terrain = this.context.systems?.getTerrainSystem?.();
+    const districtIsoPositions: Array<{ x: number; y: number }> = [];
 
     for (let i = 0; i < count; i++) {
       const d = this.districts[i];
@@ -421,11 +532,13 @@ export class EmergentDistrictSystem {
       const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
       const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
       const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : '';
+      const labelY = iso.y - 46;
+      districtIsoPositions.push({ x: iso.x, y: labelY });
 
       label
         .setText(`${statusPrefix}${d.name}`)
         .setColor?.(STATUS_LABEL_COLOR[d.status])
-        .setPosition(iso.x, iso.y - 46)
+        .setPosition(iso.x, labelY)
         .setDepth(iso.y + 4000)
         .setAlpha(alpha)
         .setVisible(this.labelsVisible);
@@ -433,6 +546,54 @@ export class EmergentDistrictSystem {
 
     for (let i = count; i < this.labelPool.length; i++) {
       this.labelPool[i]?.setVisible?.(false);
+    }
+
+    // Pooled diegetic world-space banners for satellite settlements (role !== 'capital')
+    const satellites = this.realm.settlements.filter((s) => s.role !== 'capital');
+    const satCount = Math.min(satellites.length, MAX_SETTLEMENT_LABELS);
+    const satAlpha = this.computeSettlementZoomAlpha();
+
+    for (let i = 0; i < satCount; i++) {
+      const s = satellites[i];
+      let banner = this.settlementLabelPool[i];
+      if (!banner) {
+        banner = add.text(0, 0, '', {
+          fontFamily: 'Georgia, serif',
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#fcd34d',
+          backgroundColor: 'rgba(28, 22, 16, 0.84)',
+          padding: { x: 9, y: 4 },
+          stroke: '#0c0a09',
+          strokeThickness: 3,
+        });
+        banner.setOrigin?.(0.5, 0.5);
+        this.context.scene?.worldLayer?.add?.(banner);
+        this.context.scene?.uiCamera?.ignore?.(banner);
+        this.settlementLabelPool.push(banner);
+      }
+
+      const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
+      const iso = toIsoElev(s.centroid.x, s.centroid.y, h);
+      let bannerY = iso.y - 52;
+      for (let j = 0; j < districtIsoPositions.length; j++) {
+        const dp = districtIsoPositions[j];
+        if (Math.abs(dp.x - iso.x) < 64 && Math.abs(dp.y - bannerY) < 28) {
+          bannerY = dp.y - 28;
+        }
+      }
+
+      banner
+        .setText(formatSettlementWorldLabel(s))
+        .setColor?.(SETTLEMENT_STATUS_COLOR[s.status])
+        .setPosition(iso.x, bannerY)
+        .setDepth(iso.y + 4200)
+        .setAlpha(satAlpha)
+        .setVisible(this.labelsVisible);
+    }
+
+    for (let i = satCount; i < this.settlementLabelPool.length; i++) {
+      this.settlementLabelPool[i]?.setVisible?.(false);
     }
   }
 }

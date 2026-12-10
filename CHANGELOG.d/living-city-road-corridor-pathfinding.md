@@ -1,0 +1,1 @@
+- Added fixed-point terrain/road traversal costs and throttled emergent road synchronization in `Pathfinder` and `TerrainSystem` so flow-field armies naturally route along trails, dirt roads, and paved avenues.

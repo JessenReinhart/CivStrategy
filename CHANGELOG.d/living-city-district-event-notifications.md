@@ -1,0 +1,1 @@
+- Included emergent district names in building completion, repair, damage warning, destruction, and unit loss notifications across `FeedbackSystem`, `BuildingManager`, and `EntityFactory`.

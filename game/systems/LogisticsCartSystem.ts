@@ -60,7 +60,20 @@ interface CartAgent {
   y: number;
   active: boolean;
   frameKey: string;
+  dustAccumulatorMs: number;
   bob: Phaser.GameObjects.Bob;
+}
+
+interface CartDustPuff {
+  bob: Phaser.GameObjects.Bob;
+  active: boolean;
+  ageMs: number;
+  lifespanMs: number;
+  isoX: number;
+  isoY: number;
+  vx: number;
+  vy: number;
+  baseAlpha: number;
 }
 
 interface RaiderUnitPoint {
@@ -85,6 +98,12 @@ export const CART_DELIVERY_BONUS = 1;
 export const REGIONAL_CART_DELIVERY_BONUS = 3;
 export const CART_RAID_PLUNDER = 3;
 export const REGIONAL_CART_RAID_PLUNDER = 6;
+export const MAX_CART_DUST_PUFFS = 32;
+export const CART_DUST_INTERVAL_MS = 240;
+export const CART_DUST_LIFESPAN_MS = 550;
+export const DUST_ROAD_MAX_MULTIPLIER = 1.2;
+export const DELIVERY_FEEDBACK_COOLDOWN_MS = 1800;
+export const CART_DUST_FRAME = 'cart.dust';
 
 const OFFSCREEN_POS = -100000;
 const VIEW_PADDING = 96;
@@ -338,6 +357,8 @@ export class LogisticsCartSystem {
   private readonly blitter: Phaser.GameObjects.Blitter | null;
   private readonly carts: CartAgent[] = [];
   private readonly disruptedUntil = new Map<string, number>();
+  private readonly lastDeliveryFeedbackByDest = new Map<string, number>();
+  private readonly dustPuffs: CartDustPuff[] = [];
   private readonly raiders: RaiderUnitPoint[] = [];
 
   private lastRouteSyncMs = -Infinity;
@@ -411,6 +432,18 @@ export class LogisticsCartSystem {
     };
   }
 
+  public getActiveDustPuffCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      if (this.dustPuffs[i].active) count++;
+    }
+    return count;
+  }
+
+  public getDustPoolSize(): number {
+    return this.dustPuffs.length;
+  }
+
   public getActiveCartSnapshots(): ReadonlyArray<{
     routeId: string;
     owner: number;
@@ -465,6 +498,7 @@ export class LogisticsCartSystem {
       tex.add(CARGO_FRAME_NEAR_LEFT[cargo], 0, ox, WORLD_CART_H, WORLD_CART_W, WORLD_CART_H);
       tex.add(CARGO_FRAME_FAR[cargo], 0, ox, farY, FAR_BADGE_SIZE, FAR_BADGE_SIZE);
     }
+    tex.add(CART_DUST_FRAME, 0, FAR_BADGE_SIZE + 4, farY, FAR_BADGE_SIZE, FAR_BADGE_SIZE);
   }
 
   private drawFarLodBadges(ctx: CanvasRenderingContext2D): void {
@@ -478,6 +512,17 @@ export class LogisticsCartSystem {
       ctx.fillStyle = colors.fill;
       ctx.fillRect(ox + 2, farY + 2, 4, 4);
     }
+    // Soft warm-ochre wheel dust puff in the spare far-LOD atlas strip
+    const dustCx = FAR_BADGE_SIZE + 4 + FAR_BADGE_SIZE * 0.5;
+    const dustCy = farY + FAR_BADGE_SIZE * 0.5;
+    ctx.fillStyle = 'rgba(205, 184, 148, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(dustCx, dustCy, 3.6, 2.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(228, 212, 182, 0.70)';
+    ctx.beginPath();
+    ctx.ellipse(dustCx, dustCy, 2.0, 1.5, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   private ensureTextures(): void {
@@ -598,6 +643,15 @@ export class LogisticsCartSystem {
           cart.bob.setFrame(frame);
         }
       }
+      const dustFrame = this.blitter?.texture?.get?.(CART_DUST_FRAME);
+      if (dustFrame) {
+        for (let i = 0; i < this.dustPuffs.length; i++) {
+          const puff = this.dustPuffs[i];
+          if (typeof puff.bob.setFrame === 'function') {
+            puff.bob.setFrame(dustFrame);
+          }
+        }
+      }
     };
     img.src = LOGISTICS_CART_ATLAS_DATA_URI;
   }
@@ -679,6 +733,7 @@ export class LogisticsCartSystem {
           y: route.fromY,
           active: true,
           frameKey: initialFrame,
+          dustAccumulatorMs: 0,
           bob,
         };
         this.carts.push(slot);
@@ -696,6 +751,7 @@ export class LogisticsCartSystem {
         slot.progress = (i * 0.37) % 1;
         slot.returning = false;
         slot.active = true;
+        slot.dustAccumulatorMs = 0;
         slot.frameKey = resolveCartFrame(
           route.cargo,
           false,
@@ -723,17 +779,121 @@ export class LogisticsCartSystem {
     cart.y = cart.fromY + dy * t + perpY;
   }
 
-  private handleDelivery(cart: CartAgent): void {
+  private handleDelivery(
+    cart: CartAgent,
+    nowMs: number,
+    view: Phaser.Geom.Rectangle | undefined,
+    terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
+  ): void {
     this.totalDeliveries++;
     const info = CARGO_COLORS[cart.cargo];
     const bonus = cart.isRegional ? REGIONAL_CART_DELIVERY_BONUS : CART_DELIVERY_BONUS;
 
     if (cart.owner === 0) {
       this.context.state?.addResources?.({ [info.resource]: bonus });
+      const elev = terrain?.getHeightAt?.(cart.toX, cart.toY) ?? 0;
+      const destIso = toIsoElev(cart.toX, cart.toY, Number.isFinite(elev) ? elev : 0);
+      const inView = !view || (
+        destIso.x >= view.x - VIEW_PADDING
+        && destIso.x <= view.x + view.width + VIEW_PADDING
+        && destIso.y >= view.y - VIEW_PADDING
+        && destIso.y <= view.y + view.height + VIEW_PADDING
+      );
+      if (inView) {
+        const destKey = `${Math.round(cart.toX)}:${Math.round(cart.toY)}:${info.resource}`;
+        const lastShown = this.lastDeliveryFeedbackByDest.get(destKey) ?? Number.NEGATIVE_INFINITY;
+        if (nowMs - lastShown >= DELIVERY_FEEDBACK_COOLDOWN_MS || lastShown > nowMs) {
+          this.lastDeliveryFeedbackByDest.set(destKey, nowMs);
+          this.context.systems?.getFeedbackSystem?.()?.showFloatingResource?.(
+            cart.toX,
+            cart.toY,
+            bonus,
+            info.label,
+          );
+        }
+      }
     } else if (cart.owner === 1) {
       const enemyAI = this.context.systems?.getEnemyAI?.();
       if (enemyAI?.resources) {
         enemyAI.resources[info.resource] += bonus;
+      }
+    }
+  }
+
+  private emitDustPuff(isoX: number, isoY: number, facingLeft: boolean): void {
+    if (!this.blitter) return;
+    let puff: CartDustPuff | null = null;
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      if (!this.dustPuffs[i].active) {
+        puff = this.dustPuffs[i];
+        break;
+      }
+    }
+    if (!puff) {
+      if (this.dustPuffs.length >= MAX_CART_DUST_PUFFS) return;
+      const bob = this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, CART_DUST_FRAME);
+      puff = {
+        bob,
+        active: false,
+        ageMs: 0,
+        lifespanMs: CART_DUST_LIFESPAN_MS,
+        isoX: OFFSCREEN_POS,
+        isoY: OFFSCREEN_POS,
+        vx: 0,
+        vy: -8,
+        baseAlpha: 0.42,
+      };
+      this.dustPuffs.push(puff);
+    }
+    const trailOffsetX = facingLeft ? 8 : -8;
+    puff.active = true;
+    puff.ageMs = 0;
+    puff.lifespanMs = CART_DUST_LIFESPAN_MS;
+    puff.isoX = isoX + trailOffsetX;
+    puff.isoY = isoY - 2;
+    puff.vx = facingLeft ? 5 : -5;
+    puff.vy = -9;
+    puff.baseAlpha = 0.42;
+    puff.bob.x = puff.isoX - FAR_BADGE_SIZE * 0.5;
+    puff.bob.y = puff.isoY - FAR_BADGE_SIZE * 0.5;
+    puff.bob.alpha = puff.baseAlpha;
+  }
+
+  private updateDustPuffs(deltaMs: number, useFarLod: boolean): void {
+    if (this.dustPuffs.length === 0) return;
+    if (useFarLod) {
+      this.hideAllDustPuffs();
+      return;
+    }
+    const dtSec = Math.max(0, deltaMs) / 1000;
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      const puff = this.dustPuffs[i];
+      if (!puff.active) continue;
+      puff.ageMs += deltaMs;
+      if (puff.ageMs >= puff.lifespanMs) {
+        puff.active = false;
+        puff.bob.x = OFFSCREEN_POS;
+        puff.bob.y = OFFSCREEN_POS;
+        puff.bob.alpha = 0;
+        continue;
+      }
+      puff.isoX += puff.vx * dtSec;
+      puff.isoY += puff.vy * dtSec;
+      const progress = puff.ageMs / puff.lifespanMs;
+      puff.bob.x = puff.isoX - FAR_BADGE_SIZE * 0.5;
+      puff.bob.y = puff.isoY - FAR_BADGE_SIZE * 0.5;
+      puff.bob.alpha = puff.baseAlpha * (1 - progress);
+    }
+  }
+
+  private hideAllDustPuffs(): void {
+    for (let i = 0; i < this.dustPuffs.length; i++) {
+      const puff = this.dustPuffs[i];
+      if (puff.active) {
+        puff.active = false;
+        puff.bob.x = OFFSCREEN_POS;
+        puff.bob.y = OFFSCREEN_POS;
+        puff.bob.alpha = 0;
       }
     }
   }
@@ -861,7 +1021,7 @@ export class LogisticsCartSystem {
       if (cart.progress >= 1) {
         cart.progress -= 1;
         if (!cart.returning) {
-          this.handleDelivery(cart);
+          this.handleDelivery(cart, nowMs, view, terrain);
           cart.returning = true;
         } else {
           cart.returning = false;
@@ -901,7 +1061,19 @@ export class LogisticsCartSystem {
       cart.bob.alpha = cart.returning ? 0.78 : 1.0;
       cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
       cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
+
+      if (!useFarLod && roadMult < DUST_ROAD_MAX_MULTIPLIER && deltaMs > 0) {
+        cart.dustAccumulatorMs += deltaMs;
+        if (cart.dustAccumulatorMs >= CART_DUST_INTERVAL_MS) {
+          cart.dustAccumulatorMs %= CART_DUST_INTERVAL_MS;
+          this.emitDustPuff(iso.x, iso.y, facingLeft);
+        }
+      } else {
+        cart.dustAccumulatorMs = 0;
+      }
     }
+
+    this.updateDustPuffs(deltaMs, useFarLod);
 
     if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
       this.scanForRaids(nowMs);
@@ -938,6 +1110,8 @@ export class LogisticsCartSystem {
   public restoreState(state: SerializedLogisticsState | undefined, nowMs?: number): void {
     const now = nowMs ?? this.getSimulationTimeMs();
     this.disruptedUntil.clear();
+    this.lastDeliveryFeedbackByDest.clear();
+    this.hideAllDustPuffs();
     this.lastRouteSyncMs = -ROUTE_SYNC_INTERVAL_MS;
     this.lastRaidScanMs = now;
 
@@ -981,6 +1155,8 @@ export class LogisticsCartSystem {
     this.scene?.events?.off?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     this.blitter?.destroy();
     this.carts.length = 0;
+    this.dustPuffs.length = 0;
     this.disruptedUntil.clear();
+    this.lastDeliveryFeedbackByDest.clear();
   }
 }

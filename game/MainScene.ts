@@ -13,6 +13,7 @@ import houseImg from '../assets/textures/house.png';
 import lodgeImg from '../assets/textures/lodge.png';
 import bonfireImg from '../assets/textures/bonfire.png';
 import parkImg from '../assets/textures/park.png';
+import { CIVIC_BUILDING_SPRITES } from '../assets/textures/generated/civicBuildingSpritesData';
 import marketImg from '../assets/textures/market.png';
 import cathedralImg from '../assets/textures/cathedral.png';
 import castleImg from '../assets/textures/castle.png';
@@ -843,6 +844,9 @@ export class MainScene extends Phaser.Scene {
     this.load.image('lodge', lodgeImg);
     this.load.image('bonfire', bonfireImg);
     this.load.image('park', parkImg);
+    this.load.image('tavern', CIVIC_BUILDING_SPRITES.tavern);
+    this.load.image('bathhouse', CIVIC_BUILDING_SPRITES.bathhouse);
+    this.load.image('amphitheater', CIVIC_BUILDING_SPRITES.amphitheater);
     this.load.image('market', marketImg);
     this.load.image('cathedral', cathedralImg);
     this.load.image('castle', castleImg);
@@ -1371,6 +1375,7 @@ export class MainScene extends Phaser.Scene {
       this.game.events.emit('request-build', type);
     }, this);
     this.registerGameEvent(EVENTS.SET_TAX_RATE, (rate: number) => { this.taxRate = rate; this.economySystem.updateStats(); }, this);
+    this.registerGameEvent(EVENTS.MARKET_TRADE, (req: import('../types').MarketTradeRequest) => { this.economySystem.executeMarketTrade(req); }, this);
     this.registerGameEvent(EVENTS.CENTER_CAMERA, this.centerCameraOnTownCenter, this);
     this.registerGameEvent(EVENTS.SET_GAME_SPEED, (speed: number) => {
       this.setGameSpeed(speed);

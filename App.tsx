@@ -394,6 +394,10 @@ const App: React.FC = () => {
     gameInstance?.events.emit(EVENTS.RELEASE_GARRISON);
   };
 
+  const handleMarketTrade = (req: import('./types').MarketTradeRequest) => {
+    gameInstance?.events.emit(EVENTS.MARKET_TRADE, req);
+  };
+
   const handleDismissNotification = (id: number) => {
     const mainScene = gameInstance?.scene.getScene('MainScene') as (Phaser.Scene & {
       feedbackSystem?: { dismissNotification: (notificationId: number) => void };
@@ -445,6 +449,7 @@ const App: React.FC = () => {
                 onRequestRepair={() => gameInstance?.events.emit(EVENTS.REQUEST_REPAIR)}
                 onAdvanceAge={handleAdvanceAge}
                 onReleaseGarrison={handleReleaseGarrison}
+                onMarketTrade={handleMarketTrade}
                 onDismissNotification={handleDismissNotification}
                 currentAge={stats.currentAge}
                 ageProgress={stats.ageProgress}

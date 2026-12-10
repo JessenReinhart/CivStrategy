@@ -6,8 +6,8 @@ import { ControlGroupBar } from './ControlGroupBar';
 import { IdleVillagerButton } from './IdleVillagerButton';
 import { ArmyButton } from './ArmyButton';
 import { useControlGroupSummaries } from './useControlGroupSummaries';
-import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId } from '../types';
-import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP } from '../constants';
+import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId, type MarketTradeRequest } from '../types';
+import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../constants';
 import {
     Pickaxe, Wheat, Coins, User, Smile,
     Home, Hammer, Tent, Sword, Trash2,
@@ -16,7 +16,7 @@ import {
     FastForward, Flame, Flower,
     X, Shield, Crown, Church,
     Zap, Crosshair, BookOpen, Check, Plus, Minus, GitBranch, Save, Circle, Activity, Grid, Triangle, Hand, Wrench,
-    TreeDeciduous, Scroll, Menu
+    TreeDeciduous, Scroll, Menu, Utensils, Droplets, Landmark
 } from 'lucide-react';
 
 // F13: hoisted icon elements so memoized buttons don't receive new ReactNode
@@ -54,6 +54,7 @@ interface GameUIProps {
     nextAge: Age | null;
     onAdvanceAge: () => void;
     onReleaseGarrison?: () => void;
+    onMarketTrade?: (req: MarketTradeRequest) => void;
     onDismissNotification?: (id: number) => void;
 }
 
@@ -116,7 +117,7 @@ const formatNotificationAge = (timestamp: number): string => {
 
 export const GameUI: React.FC<GameUIProps> = ({
     stats, onBuild, onSpawnUnit, onCancelTraining, onToggleDemolish, onRegrowForest, onQuit, selectedCount, selectedCounts, selectedBuildingType, onDemolishSelected, onRequestRepair, onFilterSelection,
-    onAdvanceAge, onReleaseGarrison, onDismissNotification
+    onAdvanceAge, onReleaseGarrison, onMarketTrade, onDismissNotification
 }) => {
     const [activeCategory, setActiveCategory] = useState<'economy' | 'military' | 'civic' | null>(null);
     const [demolishActive, setDemolishActive] = useState(false);
@@ -867,6 +868,79 @@ export const GameUI: React.FC<GameUIProps> = ({
                                         Right Click map to set waypoint
                                     </div>
                                 )}
+                                {isPlayerBuildingSelected && selectedBuildingType === BuildingType.MARKET && onMarketTrade && (
+                                    <div className="flex flex-col gap-1.5 items-end" data-testid="market-trade-panel">
+                                        <div className="text-[10px] font-bold text-amber-300/90 uppercase tracking-wider px-1">
+                                            Market Exchange ({MARKET_TRADE_AMOUNT})
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                data-testid="market-buy-wood"
+                                                disabled={stats.resources.gold < MARKET_BUY_PRICES.wood}
+                                                onClick={() => onMarketTrade({ action: 'buy', resource: 'wood', amount: MARKET_TRADE_AMOUNT })}
+                                                title={`Buy ${MARKET_TRADE_AMOUNT} Wood for ${MARKET_BUY_PRICES.wood} Gold`}
+                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
+                                                    stats.resources.gold >= MARKET_BUY_PRICES.wood
+                                                        ? 'bg-[#211d18] border-[var(--hud-line)] text-amber-200 hover:border-amber-400/70 hover:bg-[#30271f]'
+                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                }`}
+                                            >
+                                                <Pickaxe size={13} className="text-amber-400" />
+                                                <span>+{MARKET_TRADE_AMOUNT}</span>
+                                                <span className="text-[10px] text-amber-300/80">({MARKET_BUY_PRICES.wood}g)</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                data-testid="market-buy-food"
+                                                disabled={stats.resources.gold < MARKET_BUY_PRICES.food}
+                                                onClick={() => onMarketTrade({ action: 'buy', resource: 'food', amount: MARKET_TRADE_AMOUNT })}
+                                                title={`Buy ${MARKET_TRADE_AMOUNT} Food for ${MARKET_BUY_PRICES.food} Gold`}
+                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
+                                                    stats.resources.gold >= MARKET_BUY_PRICES.food
+                                                        ? 'bg-[#211d18] border-[var(--hud-line)] text-emerald-200 hover:border-emerald-400/70 hover:bg-[#242e24]'
+                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                }`}
+                                            >
+                                                <Wheat size={13} className="text-emerald-400" />
+                                                <span>+{MARKET_TRADE_AMOUNT}</span>
+                                                <span className="text-[10px] text-amber-300/80">({MARKET_BUY_PRICES.food}g)</span>
+                                            </button>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                data-testid="market-sell-wood"
+                                                disabled={stats.resources.wood < MARKET_TRADE_AMOUNT}
+                                                onClick={() => onMarketTrade({ action: 'sell', resource: 'wood', amount: MARKET_TRADE_AMOUNT })}
+                                                title={`Sell ${MARKET_TRADE_AMOUNT} Wood for ${MARKET_SELL_PRICES.wood} Gold`}
+                                                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-colors ${
+                                                    stats.resources.wood >= MARKET_TRADE_AMOUNT
+                                                        ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
+                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                }`}
+                                            >
+                                                <span>Sell {MARKET_TRADE_AMOUNT}W</span>
+                                                <span className="text-amber-300">+{MARKET_SELL_PRICES.wood}g</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                data-testid="market-sell-food"
+                                                disabled={stats.resources.food < MARKET_TRADE_AMOUNT}
+                                                onClick={() => onMarketTrade({ action: 'sell', resource: 'food', amount: MARKET_TRADE_AMOUNT })}
+                                                title={`Sell ${MARKET_TRADE_AMOUNT} Food for ${MARKET_SELL_PRICES.food} Gold`}
+                                                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-colors ${
+                                                    stats.resources.food >= MARKET_TRADE_AMOUNT
+                                                        ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
+                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                }`}
+                                            >
+                                                <span>Sell {MARKET_TRADE_AMOUNT}F</span>
+                                                <span className="text-amber-300">+{MARKET_SELL_PRICES.food}g</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
                                 {isPlayerBuildingSelected && selectedBuildingType === BuildingType.CASTLE && (
                                     <div className="flex flex-col gap-1.5 items-end">
                                         <div className="flex items-center gap-2">
@@ -1383,8 +1457,11 @@ const getBuildingsByCategory = (cat: string, stats: GameStats, onBuild: (type: B
         list.push(renderBuildBtn(BuildingType.MARKET, <Coins size={18} />));
     } else if (cat === 'civic') {
         list.push(renderBuildBtn(BuildingType.BONFIRE, <Flame size={18} />));
+        list.push(renderBuildBtn(BuildingType.TAVERN, <Utensils size={18} />));
         list.push(renderBuildBtn(BuildingType.SMALL_PARK, <Flower size={18} />));
+        list.push(renderBuildBtn(BuildingType.BATHHOUSE, <Droplets size={18} />));
         list.push(renderBuildBtn(BuildingType.CATHEDRAL, <Church size={18} />));
+        list.push(renderBuildBtn(BuildingType.AMPHITHEATER, <Landmark size={18} />));
     } else if (cat === 'military') {
         list.push(renderBuildBtn(BuildingType.BARRACKS, <Hammer size={18} />));
         list.push(renderBuildBtn(BuildingType.WALL, <Shield size={18} />));

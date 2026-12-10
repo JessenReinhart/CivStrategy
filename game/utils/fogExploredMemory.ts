@@ -78,3 +78,125 @@ export function maskDrawTransform(
         scale,
     };
 }
+
+/**
+ * Saved form of the explored memory.
+ *
+ * The live mask is a canvas at up to 1024x512 texels. Persisting that as
+ * uncompressed pixels would bloat every save by hundreds of kilobytes, so the
+ * mask is downsampled to at most 192 cells on its longest side and bit-packed.
+ * A block counts as explored when any texel in it was ever revealed, which
+ * keeps the seen footprint instead of thinning it away.
+ */
+export interface SerializedExploredMemory {
+    /** Base64 of bit-packed cells, row-major, one bit per saved cell. */
+    bits: string;
+    /** Saved grid size; independent of the live mask size. */
+    width: number;
+    height: number;
+}
+
+export const EXPLORED_SAVE_MAX_DIMENSION = 192;
+
+function isPositiveInt(value: unknown): value is number {
+    return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+}
+
+function base64ToBytes(encoded: string): Uint8Array | null {
+    let binary: string;
+    try {
+        binary = atob(encoded);
+    } catch {
+        return null;
+    }
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
+
+/**
+ * Downsample and pack the explored mask for a save. Returns null when nothing
+ * has been explored yet, so a fresh game does not write an empty payload.
+ */
+export function encodeExploredMemory(
+    explored: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+    maxDimension: number = EXPLORED_SAVE_MAX_DIMENSION,
+): SerializedExploredMemory | null {
+    if (!isPositiveInt(width) || !isPositiveInt(height)) return null;
+    if (explored.length < width * height) return null;
+
+    const limit = Math.max(1, Math.floor(maxDimension));
+    const scale = Math.min(1, limit / Math.max(width, height));
+    const outWidth = Math.max(1, Math.ceil(width * scale));
+    const outHeight = Math.max(1, Math.ceil(height * scale));
+    const packed = new Uint8Array(Math.ceil((outWidth * outHeight) / 8));
+    let anyExplored = false;
+
+    for (let y = 0; y < outHeight; y++) {
+        const y0 = Math.floor((y * height) / outHeight);
+        const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * height) / outHeight));
+        for (let x = 0; x < outWidth; x++) {
+            const x0 = Math.floor((x * width) / outWidth);
+            const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * width) / outWidth));
+            let seen = false;
+            for (let sy = y0; sy < y1 && !seen; sy++) {
+                const row = sy * width;
+                for (let sx = x0; sx < x1; sx++) {
+                    if (explored[row + sx] > 0) {
+                        seen = true;
+                        break;
+                    }
+                }
+            }
+            if (!seen) continue;
+            anyExplored = true;
+            const cell = y * outWidth + x;
+            packed[cell >> 3] |= 1 << (cell & 7);
+        }
+    }
+
+    if (!anyExplored) return null;
+    return { bits: bytesToBase64(packed), width: outWidth, height: outHeight };
+}
+
+/**
+ * Expand a saved explored memory into a grid of `width * height` flags.
+ * Untrusted input fails closed: a malformed payload reveals nothing.
+ */
+export function decodeExploredMemory(
+    raw: unknown,
+    width: number,
+    height: number,
+): Uint8Array | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const { bits, width: srcWidth, height: srcHeight } = raw as Partial<SerializedExploredMemory>;
+    if (typeof bits !== 'string' || bits.length === 0) return null;
+    if (!isPositiveInt(srcWidth) || !isPositiveInt(srcHeight)) return null;
+    if (srcWidth > EXPLORED_SAVE_MAX_DIMENSION || srcHeight > EXPLORED_SAVE_MAX_DIMENSION) return null;
+    if (!isPositiveInt(width) || !isPositiveInt(height)) return null;
+
+    const packed = base64ToBytes(bits);
+    if (!packed || packed.length * 8 < srcWidth * srcHeight) return null;
+
+    const explored = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+        const srcY = Math.min(srcHeight - 1, Math.floor((y * srcHeight) / height));
+        for (let x = 0; x < width; x++) {
+            const srcX = Math.min(srcWidth - 1, Math.floor((x * srcWidth) / width));
+            const cell = srcY * srcWidth + srcX;
+            if ((packed[cell >> 3] >> (cell & 7)) & 1) explored[y * width + x] = 1;
+        }
+    }
+    return explored;
+}
