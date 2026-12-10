@@ -129,7 +129,15 @@ async function unitScreenPoint(page, key) {
 }
 
 async function cartesianScreenPoint(page, target) {
-  return screenPointForIso(page, { x: target.x - target.y, y: (target.x + target.y) * 0.5 });
+  const iso = await page.evaluate(async (point) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    const { toIsoElev } = await import('/game/utils/iso.ts');
+    const h = scene.terrainSystem?.getHeightInterpolated?.(point.x, point.y)
+      ?? scene.terrainSystem?.getHeightAt?.(point.x, point.y)
+      ?? 0;
+    return toIsoElev(point.x, point.y, h);
+  }, target);
+  return screenPointForIso(page, iso);
 }
 
 async function preparePlacement(page, type) {
@@ -138,6 +146,7 @@ async function preparePlacement(page, type) {
     const tc = scene.buildings.getChildren().find((b) => b.getData('owner') === 0 && b.getData('def')?.type === 'Town Center');
     if (!tc) throw new Error('Player Town Center missing.');
     const { BUILDINGS } = await import('/constants.ts');
+    const { toIsoElev } = await import('/game/utils/iso.ts');
     const def = BUILDINGS[buildingType];
     const grid = 16;
     const snap = (v) => Math.floor(v / grid) * grid;
@@ -148,7 +157,10 @@ async function preparePlacement(page, type) {
           y: snap(tc.y - 320) + oy + def.height / 2,
         };
         if (!scene.buildingManager.getBuildValidity(center.x, center.y, buildingType).valid) continue;
-        const iso = { x: center.x - center.y, y: (center.x + center.y) * 0.5 };
+        const h = scene.terrainSystem?.getHeightInterpolated?.(center.x, center.y)
+          ?? scene.terrainSystem?.getHeightAt?.(center.x, center.y)
+          ?? 0;
+        const iso = toIsoElev(center.x, center.y, h);
         scene.cameras.main.setZoom(1.5);
         scene.cameras.main.centerOn(iso.x, iso.y);
         window.__canonicalPlaySessionPlacementBaseline = new Set(scene.buildings.getChildren());
