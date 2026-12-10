@@ -1,7 +1,15 @@
 import type { BuildingCost } from '../types';
+import { getResourceShortfall, type ResourceShortfall } from './systems/resourceShortfall';
 
 /** Time in ms to fully repair a building from 0 HP to max HP, resources permitting. */
 export const REPAIR_DURATION_MS = 10_000;
+
+/**
+ * Minimum simulation time between two repair-shortfall warnings for one
+ * building. A stalled repair keeps ticking every frame, so the warning must be
+ * throttled to stay readable and to avoid flooding the floating-text layer.
+ */
+export const REPAIR_STALL_FEEDBACK_INTERVAL_MS = 15_000;
 
 export interface RepairResources {
     wood: number;
@@ -93,4 +101,32 @@ export function computeRepairTick(input: RepairTickInput): RepairTickResult {
         complete: newHp >= input.maxHp,
         resourceStarved: affordableFactor < 1,
     };
+}
+
+/**
+ * Names what the player is missing to finish the repair already in progress.
+ *
+ * `computeRepairTick` is priced per tick, so its own starved delta is not
+ * actionable on its own ("need 0.4 wood"). Pricing the whole outstanding
+ * damage gives the player a number they can gather toward.
+ */
+export function getRepairShortfall(input: {
+    hp: number;
+    maxHp: number;
+    cost: BuildingCost;
+    resources: RepairResources;
+}): ResourceShortfall | null {
+    if (input.maxHp <= 0) return null;
+    const missingHp = Math.max(0, input.maxHp - input.hp);
+    if (missingHp <= 0) return null;
+
+    const fraction = missingHp / input.maxHp;
+    return getResourceShortfall(
+        {
+            wood: input.cost.wood * fraction,
+            food: input.cost.food * fraction,
+            gold: input.cost.gold * fraction,
+        },
+        input.resources,
+    );
 }
