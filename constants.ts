@@ -493,9 +493,9 @@ export const TERRAIN_CONFIG = {
   // Min neighbor drop before rock cliff face. Low values paint dark cracks on every slope.
   CLIFF_FACE_MIN_DROP: 0.10,
 
-  // Pattern tile size in world px. Larger = continuous tile across many cells (less Minecraft).
-  // 768 = 48 cells of smooth repeating grit texture. No visible grid seams.
-  TEX_PERIOD: 768,
+  // Pattern tile size in world px, matched 1:1 to 384x384 seamless biome textures for zero upscaling blur.
+  // 384 = 24 cells of continuous high-detail terrain texture with no visible grid seams.
+  TEX_PERIOD: 384,
 
   BIOME_VARIANCE: 12,         // per-cell random color variance (±)
   // Soft-blend half-width around biome thresholds (smoothstep). Wider = less Minecraft.
