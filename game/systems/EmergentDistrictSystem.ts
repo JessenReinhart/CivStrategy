@@ -1,0 +1,363 @@
+import Phaser from 'phaser';
+import type { MainScene } from '../MainScene';
+import type { GameContext } from '../runtime/GameContext';
+import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import type { BuildingDef } from '../../types';
+import { toIsoElev } from '../utils/iso';
+import {
+  detectEmergentDistricts,
+  findDistrictAt,
+  type DistrictBuildingInput,
+  type DistrictEnemyInput,
+  type EmergentDistrict,
+} from '../runtime/EmergentDistrictModel';
+
+export const DISTRICT_EVENTS = {
+  SNAPSHOT: 'districts:snapshot',
+  REQUEST_SNAPSHOT: 'districts:request-snapshot',
+  RENAME: 'districts:rename',
+  FOCUS_DISTRICT: 'districts:focus',
+  TOGGLE_LABELS: 'districts:toggle-labels',
+} as const;
+
+export interface DistrictSnapshot {
+  readonly districts: readonly EmergentDistrict[];
+  readonly labelsVisible: boolean;
+}
+
+const DISTRICT_UPDATE_INTERVAL_MS = 1000;
+const FORMATION_NOTIFY_GRACE_MS = 5000;
+const MAX_WORLD_LABELS = 16;
+
+const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
+  thriving: '#fde68a',
+  stable: '#e7e5e4',
+  damaged: '#fdba74',
+  under_attack: '#fca5a5',
+};
+
+/**
+ * Runtime manager for EPIC #116 Phase 6 — Emergent Districts.
+ *
+ * Recomputes functional settlement clusters on a 1s cadence (zero per-frame
+ * clustering, zero Arcade bodies, zero pathfinding calls), renders pooled
+ * zoom-faded world-space banners above district centroids, announces newly
+ * formed districts, and answers `getDistrictNameAt(x, y)` for combat alerts.
+ */
+export class EmergentDistrictSystem {
+  private readonly context: GameContext<MainScene>;
+  private districts: EmergentDistrict[] = [];
+  private readonly customNames = new Map<string, string>();
+  private readonly announcedIds = new Set<string>();
+  private labelPool: Phaser.GameObjects.Text[] = [];
+  private labelsVisible = true;
+  private updateAccumulator = DISTRICT_UPDATE_INTERVAL_MS;
+  private initializedBaseline = false;
+  private destroyed = false;
+
+  private readonly onUpdate: (time: number, delta: number) => void;
+  private readonly onShutdown: () => void;
+  private readonly onRequestSnapshot: () => void;
+  private readonly onRename: (payload: { id?: string; name?: string }) => void;
+  private readonly onFocusDistrict: (districtId: string) => void;
+  private readonly onToggleLabels: (visible?: boolean) => void;
+
+  constructor(ctx: GameContext<MainScene> | MainScene) {
+    this.context = normalizeGameContext(ctx);
+
+    this.onUpdate = (_time: number, delta: number) => this.update(delta);
+    this.onShutdown = () => this.destroy();
+    this.onRequestSnapshot = () => this.emitSnapshot();
+    this.onRename = (payload) => {
+      if (payload?.id) {
+        this.renameDistrict(payload.id, payload.name ?? '');
+      }
+    };
+    this.onFocusDistrict = (districtId) => {
+      if (districtId) {
+        this.focusDistrict(districtId);
+      }
+    };
+    this.onToggleLabels = (visible) => {
+      this.setLabelsVisible(typeof visible === 'boolean' ? visible : !this.labelsVisible);
+    };
+
+    const sceneEvents = this.context.scene?.events;
+    sceneEvents?.on?.(Phaser.Scenes.Events.UPDATE, this.onUpdate);
+    sceneEvents?.once?.(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown);
+
+    const gameEvents = this.context.scene?.game?.events;
+    gameEvents?.on?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
+    gameEvents?.on?.(DISTRICT_EVENTS.RENAME, this.onRename);
+    gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
+    gameEvents?.on?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
+  }
+
+  public update(delta: number): void {
+    if (this.destroyed) return;
+    this.updateAccumulator += Math.max(0, delta);
+    if (this.updateAccumulator < DISTRICT_UPDATE_INTERVAL_MS) {
+      this.updateLabelZoomFade();
+      return;
+    }
+    this.updateAccumulator = 0;
+    this.recompute();
+  }
+
+  public recompute(): readonly EmergentDistrict[] {
+    if (this.destroyed) return this.districts;
+
+    const buildingInputs = this.collectPlayerBuildings();
+    const enemyInputs = this.collectEnemyUnits();
+
+    const next = detectEmergentDistricts(buildingInputs, enemyInputs, {
+      previousDistricts: this.districts,
+      customNames: this.customNames,
+    });
+
+    const gameTime = this.context.state?.getSnapshot?.().gameTime ?? 0;
+    if (!this.initializedBaseline) {
+      for (let i = 0; i < next.length; i++) {
+        this.announcedIds.add(next[i].id);
+      }
+      this.initializedBaseline = true;
+    } else if (gameTime >= FORMATION_NOTIFY_GRACE_MS) {
+      for (let i = 0; i < next.length; i++) {
+        const d = next[i];
+        if (!this.announcedIds.has(d.id)) {
+          this.announcedIds.add(d.id);
+          this.context.systems?.getFeedbackSystem?.()?.addNotification?.(
+            `New district formed: ${d.name}`,
+            'info',
+            4500,
+          );
+        }
+      }
+    }
+
+    this.districts = next;
+    this.syncWorldLabels();
+    this.emitSnapshot();
+    return this.districts;
+  }
+
+  public getDistricts(): readonly EmergentDistrict[] {
+    return this.districts;
+  }
+
+  public getDistrictAt(x: number, y: number): EmergentDistrict | null {
+    return findDistrictAt(this.districts, x, y);
+  }
+
+  public getDistrictNameAt(x: number, y: number): string | null {
+    return this.getDistrictAt(x, y)?.name ?? null;
+  }
+
+  public renameDistrict(id: string, rawName: string): boolean {
+    const trimmed = rawName.trim().slice(0, 32);
+    const exists = this.districts.some((d) => d.id === id);
+    if (!exists) return false;
+
+    if (trimmed.length === 0) {
+      this.customNames.delete(id);
+    } else {
+      this.customNames.set(id, trimmed);
+    }
+
+    this.districts = this.districts.map((d) => {
+      if (d.id !== id) return d;
+      const custom = this.customNames.get(id);
+      return {
+        ...d,
+        name: custom ?? d.defaultName,
+        isCustomNamed: Boolean(custom),
+      };
+    });
+
+    this.syncWorldLabels();
+    this.emitSnapshot();
+    return true;
+  }
+
+  public focusDistrict(id: string): boolean {
+    const district = this.districts.find((d) => d.id === id);
+    const cam = this.context.scene?.cameras?.main;
+    if (!district || !cam?.centerOn) return false;
+
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(district.centroid.x, district.centroid.y) ?? 0;
+    const iso = toIsoElev(district.centroid.x, district.centroid.y, h);
+    cam.centerOn(iso.x, iso.y);
+    return true;
+  }
+
+  public setLabelsVisible(visible: boolean): void {
+    this.labelsVisible = visible;
+    this.syncWorldLabels();
+    this.emitSnapshot();
+  }
+
+  public areLabelsVisible(): boolean {
+    return this.labelsVisible;
+  }
+
+  public getCustomNames(): Record<string, string> {
+    const result: Record<string, string> = {};
+    this.customNames.forEach((value, key) => {
+      result[key] = value;
+    });
+    return result;
+  }
+
+  public restoreCustomNames(names: Record<string, string> | undefined): void {
+    this.customNames.clear();
+    if (!names) return;
+    for (const [id, name] of Object.entries(names)) {
+      const trimmed = name.trim().slice(0, 32);
+      if (trimmed.length > 0) {
+        this.customNames.set(id, trimmed);
+      }
+    }
+    this.recompute();
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+
+    const sceneEvents = this.context.scene?.events;
+    sceneEvents?.off?.(Phaser.Scenes.Events.UPDATE, this.onUpdate);
+    sceneEvents?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown);
+
+    const gameEvents = this.context.scene?.game?.events;
+    gameEvents?.off?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
+    gameEvents?.off?.(DISTRICT_EVENTS.RENAME, this.onRename);
+    gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
+    gameEvents?.off?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
+
+    for (let i = 0; i < this.labelPool.length; i++) {
+      this.labelPool[i]?.destroy?.();
+    }
+    this.labelPool = [];
+  }
+
+  private emitSnapshot(): void {
+    const snapshot: DistrictSnapshot = {
+      districts: this.districts,
+      labelsVisible: this.labelsVisible,
+    };
+    this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);
+  }
+
+  private collectPlayerBuildings(): DistrictBuildingInput[] {
+    const children = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
+    const list: DistrictBuildingInput[] = [];
+
+    for (let i = 0; i < children.length; i++) {
+      const b = children[i] as Phaser.GameObjects.Image;
+      if (!b || b.active === false) continue;
+      const owner = b.getData?.('owner') as number | undefined;
+      if (owner !== 0) continue;
+      const def = b.getData?.('def') as BuildingDef | undefined;
+      if (!def?.type) continue;
+
+      const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+      const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+      const hasWorker = Boolean(b.getData?.('assignedWorker'));
+
+      list.push({
+        type: def.type,
+        x: b.x,
+        y: b.y,
+        owner: 0,
+        active: true,
+        hp,
+        maxHp,
+        hasWorker,
+      });
+    }
+    return list;
+  }
+
+  private collectEnemyUnits(): DistrictEnemyInput[] {
+    const children = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
+    const list: DistrictEnemyInput[] = [];
+
+    for (let i = 0; i < children.length; i++) {
+      const u = children[i] as Phaser.GameObjects.Image;
+      if (!u || u.active === false) continue;
+      const owner = u.getData?.('owner') as number | undefined;
+      if (owner === undefined || owner === 0 || owner < 0) continue;
+      const hp = (u.getData?.('hp') as number | undefined) ?? 1;
+      if (hp <= 0) continue;
+
+      list.push({ x: u.x, y: u.y, owner, active: true, hp });
+    }
+    return list;
+  }
+
+  private computeZoomAlpha(): number {
+    if (!this.labelsVisible) return 0;
+    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    // Fade gently when zoomed very tight (<0.42 is strategic overview, >1.45 is close micro).
+    if (zoom > 1.55) return 0.25;
+    if (zoom > 1.2) return 0.55;
+    return 0.88;
+  }
+
+  private updateLabelZoomFade(): void {
+    if (this.labelPool.length === 0) return;
+    const alpha = this.computeZoomAlpha();
+    for (let i = 0; i < this.labelPool.length; i++) {
+      const label = this.labelPool[i];
+      if (label.visible) {
+        label.setAlpha(alpha);
+      }
+    }
+  }
+
+  private syncWorldLabels(): void {
+    const add = this.context.scene?.add;
+    if (!add?.text) return;
+
+    const count = Math.min(this.districts.length, MAX_WORLD_LABELS);
+    const alpha = this.computeZoomAlpha();
+    const terrain = this.context.systems?.getTerrainSystem?.();
+
+    for (let i = 0; i < count; i++) {
+      const d = this.districts[i];
+      let label = this.labelPool[i];
+      if (!label) {
+        label = add.text(0, 0, '', {
+          fontFamily: 'Georgia, serif',
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#e7e5e4',
+          backgroundColor: 'rgba(20, 17, 14, 0.72)',
+          padding: { x: 7, y: 3 },
+          stroke: '#0c0a09',
+          strokeThickness: 3,
+        });
+        label.setOrigin?.(0.5, 0.5);
+        this.context.scene?.worldLayer?.add?.(label);
+        this.context.scene?.uiCamera?.ignore?.(label);
+        this.labelPool.push(label);
+      }
+
+      const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
+      const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
+      const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : '';
+
+      label
+        .setText(`${statusPrefix}${d.name}`)
+        .setColor?.(STATUS_LABEL_COLOR[d.status])
+        .setPosition(iso.x, iso.y - 46)
+        .setDepth(iso.y + 4000)
+        .setAlpha(alpha)
+        .setVisible(this.labelsVisible);
+    }
+
+    for (let i = count; i < this.labelPool.length; i++) {
+      this.labelPool[i]?.setVisible?.(false);
+    }
+  }
+}

@@ -1,0 +1,58 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({ default: {} }));
+
+import type { EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
+import { DistrictListContent } from './DistrictPanel';
+
+const sampleDistricts: EmergentDistrict[] = [
+  {
+    id: 'district_civic_2_2',
+    archetype: 'civic',
+    defaultName: 'Civic Quarter',
+    name: 'Civic Quarter',
+    isCustomNamed: false,
+    centroid: { x: 420, y: 410 },
+    radius: 150,
+    buildingCount: 4,
+    avgHpRatio: 1,
+    prosperity: 88,
+    status: 'thriving',
+  },
+  {
+    id: 'district_market_5_2',
+    archetype: 'market',
+    defaultName: 'East Market District',
+    name: 'Grand Bazaar',
+    isCustomNamed: true,
+    centroid: { x: 980, y: 405 },
+    radius: 130,
+    buildingCount: 2,
+    avgHpRatio: 0.65,
+    prosperity: 42,
+    status: 'under_attack',
+  },
+];
+
+describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
+  it('renders empty state guidance when no emergent districts exist yet', () => {
+    const markup = renderToStaticMarkup(<DistrictListContent districts={[]} />);
+    expect(markup).toContain('Build clusters of 2+ structures');
+  });
+
+  it('renders district names, prosperity, building counts, and status pills', () => {
+    const markup = renderToStaticMarkup(<DistrictListContent districts={sampleDistricts} />);
+
+    expect(markup).toContain('Civic Quarter');
+    expect(markup).toContain('4 buildings');
+    expect(markup).toContain('Prosperity 88%');
+    expect(markup).toContain('Thriving');
+
+    expect(markup).toContain('Grand Bazaar');
+    expect(markup).toContain('2 buildings');
+    expect(markup).toContain('Prosperity 42%');
+    expect(markup).toContain('Under Attack');
+  });
+});
