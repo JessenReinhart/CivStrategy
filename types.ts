@@ -209,6 +209,12 @@ export interface WorkforceStats {
   migrationPressure: number;
   /** Distribution of active workers across statistical occupations. */
   occupationDistribution: Record<Occupation, number>;
+  /** Rolling recent player military casualties weighing on urban society. */
+  recentMilitaryCasualties?: number;
+  /** Normalized war exhaustion pressure (0.0 - 1.0) from casualties and over-mobilization. */
+  warExhaustion?: number;
+  /** Multiplier (0.65 - 1.0) applied to urban commerce from labor strain and war exhaustion. */
+  commerceEfficiency?: number;
 }
 
 export interface BuildingCost {

@@ -354,4 +354,46 @@ describe('HouseholdWorkforceModel', () => {
       expect(model.getLastSnapshot()).toEqual(computed);
     });
   });
+
+  describe('War exhaustion and military casualty economics', () => {
+    it('keeps peaceful settlements at zero war exhaustion and full commerce efficiency', () => {
+      const model = new HouseholdWorkforceModel();
+      const stats = model.calculate({
+        population: 20,
+        maxPopulation: 40,
+        militaryPersonnel: 2,
+        happiness: 70,
+        foodStock: 200,
+        recentMilitaryCasualties: 0,
+      });
+
+      expect(stats.warExhaustion).toBe(0);
+      expect(stats.commerceEfficiency).toBe(1);
+    });
+
+    it('reduces commerce efficiency and migration pressure under sustained military casualties', () => {
+      const model = new HouseholdWorkforceModel();
+      const baseline = model.calculate({
+        population: 24,
+        maxPopulation: 40,
+        militaryPersonnel: 6,
+        happiness: 70,
+        foodStock: 200,
+        recentMilitaryCasualties: 0,
+      });
+      const battered = model.calculate({
+        population: 24,
+        maxPopulation: 40,
+        militaryPersonnel: 6,
+        happiness: 70,
+        foodStock: 200,
+        recentMilitaryCasualties: 8,
+      });
+
+      expect(battered.warExhaustion).toBeGreaterThan(0.4);
+      expect(battered.commerceEfficiency).toBeLessThan(1);
+      expect(battered.commerceEfficiency).toBeGreaterThanOrEqual(0.65);
+      expect(battered.migrationPressure).toBeLessThan(baseline.migrationPressure);
+    });
+  });
 });
