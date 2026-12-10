@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     computeExploredMaskLayout,
+    decodeExploredMemory,
+    encodeExploredMemory,
     isoToMaskPixel,
     maskDrawTransform,
 } from './fogExploredMemory';
@@ -57,5 +59,52 @@ describe('fog explored memory layout', () => {
         expect(layout.width).toBeGreaterThan(0);
         expect(layout.height).toBeGreaterThan(0);
         expect(layout.scale).toBeGreaterThan(0);
+    });
+});
+
+describe('fog explored memory save payload', () => {
+    const fillPatch = (width: number, height: number, x0: number, x1: number, y0: number, y1: number) => {
+        const explored = new Uint8Array(width * height);
+        for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) explored[y * width + x] = 1;
+        }
+        return explored;
+    };
+
+    it('keeps a scouted patch and leaves unseen ground dark across a save round trip', () => {
+        const source = fillPatch(64, 64, 8, 24, 8, 24);
+        const payload = encodeExploredMemory(source, 64, 64);
+
+        expect(payload).not.toBeNull();
+        const restored = decodeExploredMemory(payload, 64, 64);
+
+        expect(restored).not.toBeNull();
+        expect(restored![10 * 64 + 10]).toBe(1);
+        expect(restored![22 * 64 + 22]).toBe(1);
+        expect(restored![0]).toBe(0);
+        expect(restored![63 * 64 + 63]).toBe(0);
+    });
+
+    it('keeps a lone scouted spot when the mask is downsampled', () => {
+        const mask = new Uint8Array(1024 * 512);
+        const spotX = 700;
+        const spotY = 320;
+        mask[spotY * 1024 + spotX] = 1;
+
+        const payload = encodeExploredMemory(mask, 1024, 512, 16);
+        expect(payload).toEqual(expect.objectContaining({ width: 16, height: 8 }));
+
+        const restored = decodeExploredMemory(payload, 16, 8);
+        expect(restored![Math.floor((spotY * 8) / 512) * 16 + Math.floor((spotX * 16) / 1024)]).toBe(1);
+    });
+
+    it('writes no payload for a fully unknown map and fails closed on bad data', () => {
+        expect(encodeExploredMemory(new Uint8Array(32 * 32), 32, 32)).toBeNull();
+        expect(encodeExploredMemory(new Uint8Array(4), 32, 32)).toBeNull();
+
+        expect(decodeExploredMemory(null, 8, 8)).toBeNull();
+        expect(decodeExploredMemory({ bits: '!!!', width: 2, height: 2 }, 8, 8)).toBeNull();
+        expect(decodeExploredMemory({ bits: 'AQ==', width: 4, height: 4 }, 8, 8)).toBeNull();
+        expect(decodeExploredMemory({ bits: 'AQ==', width: 4096, height: 4096 }, 8, 8)).toBeNull();
     });
 });
