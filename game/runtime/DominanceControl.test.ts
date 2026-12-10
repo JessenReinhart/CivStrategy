@@ -34,19 +34,30 @@ function createBuilding(
   };
 }
 
-function createScene(buildings: TestBuilding[]): MainScene {
+type TestUnit = {
+  x: number;
+  y: number;
+  active?: boolean;
+  getData(key: string): unknown;
+};
+
+function createScene(
+  buildings: TestBuilding[],
+  overrides: { mapWidth?: number; mapHeight?: number; units?: TestUnit[] } = {},
+): MainScene {
   return {
     gameResult: GameResult.PLAYING,
     victoryType: null,
     mapMode: MapMode.FIXED,
     mapPreset: MapPreset.STANDARD,
-    mapWidth: 256,
-    mapHeight: 256,
+    mapWidth: overrides.mapWidth ?? 256,
+    mapHeight: overrides.mapHeight ?? 256,
     dominanceProgress: 0,
     playerTerritoryPercent: 0,
     buildings: {
       getChildren: () => buildings,
     },
+    ...(overrides.units ? { units: { getChildren: () => overrides.units } } : {}),
     terrainSystem: {
       getHeightAt: () => 1,
     },
@@ -98,5 +109,50 @@ describe('DominanceControl player expansion gate', () => {
     expect(scene.dominanceProgress).toBe(1000);
     expect(scene.gameResult).toBe(GameResult.PLAYING);
     expect(scene.victoryType).toBeNull();
+  });
+
+  it('lets active military units claim frontier land and lets enemy armies contest undefended territory', () => {
+    const playerTownCenter = createBuilding(0, BuildingType.TOWN_CENTER, 64, 64, 200);
+    const playerExpansion = Array.from(
+      { length: DOMINANCE_MIN_BUILDINGS },
+      (_, index) => createBuilding(0, BuildingType.HOUSE, 56 + index * 8, 56, 120),
+    );
+    const baseScene = createScene([playerTownCenter, ...playerExpansion], {
+      mapWidth: 512,
+      mapHeight: 512,
+    });
+
+    checkSpatialDominance(baseScene);
+    const buildingOnlyPct = baseScene.playerTerritoryPercent;
+
+    const frontierScene = createScene([playerTownCenter, ...playerExpansion], {
+      mapWidth: 512,
+      mapHeight: 512,
+      units: [
+        {
+          x: 420,
+          y: 420,
+          active: true,
+          getData: (k: string) => ({ owner: 0, hp: 100, unitType: 'Soldier' }[k]),
+        },
+      ],
+    });
+    checkSpatialDominance(frontierScene);
+    expect(frontierScene.playerTerritoryPercent).toBeGreaterThan(buildingOnlyPct);
+
+    const contestedScene = createScene([playerTownCenter, ...playerExpansion], {
+      mapWidth: 512,
+      mapHeight: 512,
+      units: [
+        {
+          x: 64,
+          y: 64,
+          active: true,
+          getData: (k: string) => ({ owner: 1, hp: 100, unitType: 'Knight' }[k]),
+        },
+      ],
+    });
+    checkSpatialDominance(contestedScene);
+    expect(contestedScene.playerTerritoryPercent).toBeLessThan(buildingOnlyPct);
   });
 });

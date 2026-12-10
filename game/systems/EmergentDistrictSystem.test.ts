@@ -145,4 +145,36 @@ describe('EmergentDistrictSystem (Living City Phase 6 #458)', () => {
     expect(notifications).toHaveLength(1);
     expect(notifications[0].text).toContain('North Farmlands');
   });
+
+  it('exposes realm settlements and persists custom district names across save/reload hooks', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, centerOn } = makeHarness(buildings, 1000);
+    system.recompute();
+
+    const realm = system.getRealmOverview();
+    expect(realm.settlements).toHaveLength(2);
+    expect(realm.satelliteCount).toBe(1);
+    const fort = realm.settlements.find((s) => s.role === 'fort')!;
+    expect(fort.name).toBe('East Border Fort');
+
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_SETTLEMENT, fort.id);
+    expect(centerOn).toHaveBeenCalledTimes(1);
+
+    const civicId = system.getDistricts()[0].id;
+    system.renameDistrict(civicId, 'Imperial Forum');
+    const savedNames = system.getCustomNames();
+    expect(savedNames[civicId]).toBe('Imperial Forum');
+
+    // Simulate reload into a fresh system instance
+    const reloaded = makeHarness(buildings, 1000);
+    reloaded.system.restoreCustomNames(savedNames);
+    expect(reloaded.system.getDistricts()[0].name).toBe('Imperial Forum');
+
+    system.destroy();
+    reloaded.system.destroy();
+  });
 });

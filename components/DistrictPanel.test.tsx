@@ -55,4 +55,49 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('Prosperity 42%');
     expect(markup).toContain('Under Attack');
   });
+
+  it('renders realm settlements with supply status and garrison counts', () => {
+    const markup = renderToStaticMarkup(
+      <DistrictListContent
+        districts={sampleDistricts}
+        realm={{
+          settlements: [
+            {
+              id: 'settlement_0_capital_2_2',
+              owner: 0,
+              role: 'capital',
+              name: 'Capital',
+              centroid: { x: 420, y: 410 },
+              anchor: { x: 420, y: 410 },
+              radius: 180,
+              buildingCount: 6,
+              militaryGarrison: 4,
+              status: 'connected',
+            },
+            {
+              id: 'settlement_0_farming_settlement_2_0',
+              owner: 0,
+              role: 'farming_settlement',
+              name: 'North Farming Settlement',
+              centroid: { x: 420, y: 50 },
+              anchor: { x: 420, y: 50 },
+              radius: 130,
+              buildingCount: 3,
+              militaryGarrison: 0,
+              status: 'raided',
+            },
+          ],
+          regionalRoutes: [],
+          satelliteCount: 1,
+          connectedSatellites: 0,
+          raidedRoutes: 1,
+        }}
+      />,
+    );
+
+    expect(markup).toContain('Realm (2)');
+    expect(markup).toContain('North Farming Settlement');
+    expect(markup).toContain('Route Raided');
+    expect(markup).toContain('4 garrison');
+  });
 });
