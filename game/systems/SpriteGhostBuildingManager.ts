@@ -2,10 +2,20 @@ import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingDef, BuildingType } from '../../types';
+import { Age, BuildingDef, BuildingType } from '../../types';
 import { BUILDINGS } from '../../constants';
 import { BUILD_PLACEMENT_GRID_SIZE, BuildingManager } from './BuildingManager';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
+import {
+    TOWN_STRAIGHT_HOUSE_VARIANTS,
+    VILLAGE_HOUSE_VARIANTS,
+    applyBuildingSpriteTexture,
+    ensureHouseVariantTexture,
+    isCornerHousePlacement,
+    preloadHouseVariantTextures,
+    resolveHouseVariantKey,
+    type HouseVariantKey,
+} from './HouseVariantResolver';
 import {
     ROAD_FACING_BUILDING_TYPES,
     resolveBuildingRoadOrientation,
@@ -51,7 +61,46 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         return neighbors;
     }
 
-    private resolvePlacement(worldX: number, worldY: number, buildingType: BuildingType): DensePlacementResult {
+    private resolvePlayerAge(): Age {
+        return this.ghostScene?.currentAge ?? Age.VILLAGE;
+    }
+
+    private resolveHouseGhostVariantKey(
+        centerX: number,
+        centerY: number,
+        neighbors: readonly DenseSnapNeighbor[],
+    ): HouseVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        const isCorner = isCornerHousePlacement(centerX, centerY, neighbors);
+        return resolveHouseVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age, isCorner });
+    }
+
+    private syncHouseGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: HouseVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('houseVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureHouseVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('houseVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
+    private resolvePlacement(
+        worldX: number,
+        worldY: number,
+        buildingType: BuildingType,
+        neighbors: readonly DenseSnapNeighbor[] = this.collectSnapNeighbors(),
+    ): DensePlacementResult {
         const def = BUILDINGS[buildingType];
         const base = resolveCursorAlignedPlacement(
             worldX,
@@ -60,7 +109,6 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             def.height,
             BUILD_PLACEMENT_GRID_SIZE,
         );
-        const neighbors = this.collectSnapNeighbors();
         if (neighbors.length === 0) {
             return { ...base, snapped: false };
         }
@@ -80,15 +128,37 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         const preview = this.previewBuilding;
         const config = BUILDING_SPRITE_VISUALS[buildingType];
-        if (!preview || !config || !this.ghostScene.textures.exists(config.key)) return;
+        if (!preview || !config) return;
 
         const def = BUILDINGS[buildingType];
-        const sprite = this.ghostScene.add.image(0, 0, config.key);
+        const targetWidth = def.width * config.scaleMultiplier;
+        let initialKey = config.key;
+        let pendingHouseVariant: HouseVariantKey | null = null;
+
+        if (buildingType === BuildingType.HOUSE) {
+            preloadHouseVariantTextures(this.ghostScene.textures);
+            const defaultVariant: HouseVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_HOUSE_VARIANTS[0]
+                : TOWN_STRAIGHT_HOUSE_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingHouseVariant = defaultVariant;
+            }
+        }
+
+        if (!this.ghostScene.textures.exists(initialKey)) return;
+
+        const sprite = this.ghostScene.add.image(0, 0, initialKey);
         sprite.setOrigin(0.5, config.originY);
-        sprite.setScale((def.width * config.scaleMultiplier) / sprite.width);
+        sprite.setScale(targetWidth / Math.max(1, sprite.width));
         sprite.setAlpha(0.62);
         sprite.setData('placementGhostSprite', true);
         preview.add(sprite);
+
+        if (pendingHouseVariant) {
+            this.syncHouseGhostTexture(sprite, pendingHouseVariant, targetWidth);
+        }
     }
 
     public override updatePreview(worldX: number, worldY: number): void {
@@ -97,7 +167,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             return;
         }
 
-        const placement = this.resolvePlacement(worldX, worldY, this.previewBuildingType);
+        const neighbors = this.collectSnapNeighbors();
+        const placement = this.resolvePlacement(worldX, worldY, this.previewBuildingType, neighbors);
         super.updatePreview(placement.inputWorldX, placement.inputWorldY);
 
         if (!this.previewBuilding) return;
@@ -108,6 +179,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         if (!ghost) return;
 
         const def = BUILDINGS[this.previewBuildingType];
+        if (this.previewBuildingType === BuildingType.HOUSE) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
+            const variantKey = this.resolveHouseGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+                neighbors,
+            );
+            this.syncHouseGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        }
+
         if (ROAD_FACING_BUILDING_TYPES.has(this.previewBuildingType)) {
             const terrain = this.ghostScene?.terrainSystem;
             if (terrain && typeof terrain.getRoadTierAt === 'function') {
