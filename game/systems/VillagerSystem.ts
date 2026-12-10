@@ -1,3 +1,4 @@
+import { isStorageDropsite } from '../runtime/SettlementStorageModel';
 import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
@@ -430,7 +431,7 @@ export class VillagerSystem {
             const b = buildings[i] as Phaser.GameObjects.Image;
             if (!b.active || b.getData?.('owner') !== owner) continue;
             const def = b.getData?.('def') as { type?: BuildingType } | undefined;
-            if (def?.type !== BuildingType.TOWN_CENTER) continue;
+            if (!isStorageDropsite(def?.type)) continue;
             const d = Phaser.Math.Distance.Between(x, y, b.x, b.y);
             if (d < bestDist) {
                 bestDist = d;
