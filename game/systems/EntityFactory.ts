@@ -382,16 +382,19 @@ export class EntityFactory {
             visual.add(waypointGfx);
             // `silent` redraws the marker for a restored rally point without the "Waypoint Set" toast.
             (b as any).setWaypoint = (cx: number, cy: number, silent = false) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-                const isoDest = toIso(cx, cy);
-                const isoStart = toIso(b.x, b.y);
+                const terrain = this.context.systems.getTerrainSystem?.();
+                const destH = terrain?.getHeightInterpolated?.(cx, cy) ?? terrain?.getHeightAt?.(cx, cy) ?? 0;
+                const startH = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
+                const isoDest = toIsoElev(cx, cy, destH);
+                const isoStart = toIsoElev(b.x, b.y, startH);
                 b.setData('waypoint', { x: cx, y: cy });
 
-                // Points relative to visual container
+                // Points relative to visual container (positioned at isoStart)
                 const relDest = { x: isoDest.x - isoStart.x, y: isoDest.y - isoStart.y };
                 drawRallyMarker(waypointGfx, relDest.x, relDest.y);
 
                 if (!silent) {
-                    this.context.systems.getFeedbackSystem().showFloatingText(isoDest.x, isoDest.y, "Rally point set", "#ffffff");
+                    this.context.systems.getFeedbackSystem().showFloatingText(cx, cy, "Rally point set", "#ffffff");
                 }
             };
 
