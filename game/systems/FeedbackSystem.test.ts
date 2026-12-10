@@ -305,4 +305,19 @@ describe('FeedbackSystem - located attack alerts', () => {
         expect(feedback.getActiveAttackPings(20_000)).toHaveLength(0);
         expect(feedback.getLatestAttackAlert()?.label).toBe('Mill');
     });
+
+    it('includes the emergent district name in off-screen attack alerts when available', () => {
+        const { scene, feedback, alertNotifications } = makeAlertHarness();
+        scene.emergentDistrictSystem = {
+            getDistrictNameAt: () => 'North Farmlands',
+        };
+        const districtFeedback = new FeedbackSystem(scene);
+        const alert = districtFeedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm');
+        expect(alert).not.toBeNull();
+        const notifications = districtFeedback.getNotifications().filter((n) => n.text.includes('under attack'));
+        expect(notifications).toHaveLength(1);
+        expect(notifications[0].text).toContain('Farm is under attack in North Farmlands!');
+        expect(feedback).toBeDefined();
+        expect(alertNotifications).toBeDefined();
+    });
 });

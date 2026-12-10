@@ -24,6 +24,7 @@ import { AnimalSystem } from '../systems/AnimalSystem';
 import { AmbientPopulationSystem } from '../systems/AmbientPopulationSystem';
 import { ContextualPropSystem } from '../systems/ContextualPropSystem';
 import { LogisticsCartSystem } from '../systems/LogisticsCartSystem';
+import { EmergentDistrictSystem } from '../systems/EmergentDistrictSystem';
 import { ProceduralSoundSystem } from '../systems/ProceduralSoundSystem';
 import { DynamicMusicSystem } from '../systems/DynamicMusicSystem';
 import { ClashSystem } from '../systems/ClashSystem';
@@ -157,6 +158,8 @@ export class WorldBootstrap {
     ctx.systems.contextualPropSystem = new ContextualPropSystem(ctx);
     // Living City Phase 5: pooled, road-aware, raidable supply carts.
     ctx.systems.logisticsCartSystem = new LogisticsCartSystem(ctx);
+    // Living City Phase 6: emergent district detection, world banners, and district alerts.
+    ctx.systems.emergentDistrictSystem = new EmergentDistrictSystem(ctx);
     scene.proceduralSound = new ProceduralSoundSystem(ctx);
     new DynamicMusicSystem(scene);
     scene.clashSystem = new ClashSystem(ctx);
