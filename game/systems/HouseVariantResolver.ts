@@ -1,13 +1,13 @@
 import type Phaser from 'phaser';
 
-import houseRomanVillage01 from '../../assets/textures/generated/house_roman_village_01.png';
-import houseRomanVillage02 from '../../assets/textures/generated/house_roman_village_02.png';
-import houseRomanVillage03 from '../../assets/textures/generated/house_roman_village_03.png';
-import houseRomanTown01 from '../../assets/textures/generated/house_roman_town_01.png';
-import houseRomanTown02 from '../../assets/textures/generated/house_roman_town_02.png';
-import houseRomanTown03 from '../../assets/textures/generated/house_roman_town_03.png';
-import houseRomanTownCorner01 from '../../assets/textures/generated/house_roman_town_corner_01.png';
-import houseRomanTownCorner02 from '../../assets/textures/generated/house_roman_town_corner_02.png';
+import houseRomanVillage01 from '../../assets/textures/generated/variants/house_roman_village_01';
+import houseRomanVillage02 from '../../assets/textures/generated/variants/house_roman_village_02';
+import houseRomanVillage03 from '../../assets/textures/generated/variants/house_roman_village_03';
+import houseRomanTown01 from '../../assets/textures/generated/variants/house_roman_town_01';
+import houseRomanTown02 from '../../assets/textures/generated/variants/house_roman_town_02';
+import houseRomanTown03 from '../../assets/textures/generated/variants/house_roman_town_03';
+import houseRomanTownCorner01 from '../../assets/textures/generated/variants/house_roman_town_corner_01';
+import houseRomanTownCorner02 from '../../assets/textures/generated/variants/house_roman_town_corner_02';
 
 import { Age } from '../../types';
 
@@ -105,7 +105,7 @@ export function isCornerHousePlacement(
 }
 
 /**
- * Deterministically picks a generated Roman house variant key from
+ * Deterministically picks a painted isometric Roman house variant key from
  * `assets/textures/generated/house-manifest.json` based on map seed, snapped
  * world coordinates, owner, age tier, and corner adjacency.
  */
@@ -128,7 +128,7 @@ const pendingLoadsByManager = new WeakMap<
 >();
 
 /**
- * Ensures the given generated house variant texture is registered with Phaser's
+ * Ensures the given painted house variant texture is registered with Phaser's
  * TextureManager. Returns `true` immediately when already loaded; otherwise
  * deduplicates an asynchronous Image load and invokes `onLoaded` once ready.
  */
@@ -178,6 +178,21 @@ export function ensureHouseVariantTexture(
   };
   img.src = assetUrl;
   return false;
+}
+
+/**
+ * Warms all painted Roman house variant textures into Phaser's TextureManager
+ * during scene startup so the first placed house renders immediately without
+ * an asynchronous texture swap flash.
+ */
+export function preloadHouseVariantTextures(
+  textures: Phaser.Textures.TextureManager | undefined,
+): void {
+  if (!textures) return;
+  const keys = Object.keys(HOUSE_VARIANT_ASSETS) as HouseVariantKey[];
+  for (let i = 0; i < keys.length; i++) {
+    ensureHouseVariantTexture(textures, keys[i]);
+  }
 }
 
 /**

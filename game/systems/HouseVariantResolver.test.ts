@@ -10,6 +10,7 @@ import {
   VILLAGE_HOUSE_VARIANTS,
   applyBuildingSpriteTexture,
   isCornerHousePlacement,
+  preloadHouseVariantTextures,
   resolveHouseVariantKey,
 } from './HouseVariantResolver';
 import { EntityFactory } from './EntityFactory';
@@ -223,5 +224,51 @@ describe('HouseVariantResolver (Living City Phase 2 #443)', () => {
     for (const fn of shutdownHandlers) fn();
     expect(eventHandlers.get(EVENTS.AGE_ADVANCED)?.length ?? 0).toBe(0);
     expect(eventHandlers.get(EVENTS.AI_AGE_ADVANCED)?.length ?? 0).toBe(0);
+  });
+
+  it('provides valid 256x256 painted isometric WebP data URIs for all 8 Roman house variants', () => {
+    const entries = Object.entries(HOUSE_VARIANT_ASSETS);
+    expect(entries).toHaveLength(8);
+    for (const [key, uri] of entries) {
+      expect(uri.startsWith('data:image/webp;base64,'), `${key} should be a WebP data URI`).toBe(true);
+      const decoded = atob(uri.slice('data:image/webp;base64,'.length));
+      expect(decoded.slice(0, 4), `${key} RIFF header`).toBe('RIFF');
+      expect(decoded.slice(8, 12), `${key} WEBP header`).toBe('WEBP');
+      expect(decoded.length).toBeGreaterThan(5_000);
+    }
+  });
+
+  it('preloads all 8 variant textures without duplicating in-flight loads', () => {
+    const loaded = new Set<string>();
+    const addImage = vi.fn((key: string) => {
+      loaded.add(key);
+    });
+    const textures = {
+      exists: (key: string) => loaded.has(key),
+      addImage,
+    } as any;
+
+    const OriginalImage = globalThis.Image;
+    let constructed = 0;
+    class FakeImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        constructed += 1;
+      }
+      set src(_value: string) {
+        this.onload?.();
+      }
+    }
+    (globalThis as any).Image = FakeImage;
+    try {
+      preloadHouseVariantTextures(textures);
+      preloadHouseVariantTextures(textures);
+      expect(constructed).toBe(8);
+      expect(addImage).toHaveBeenCalledTimes(8);
+      expect(loaded.size).toBe(8);
+    } finally {
+      (globalThis as any).Image = OriginalImage;
+    }
   });
 });
