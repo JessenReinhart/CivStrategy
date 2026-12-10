@@ -142,4 +142,54 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(ghost.setTexture).toHaveBeenCalledWith(expectedVariant);
         expect(ghost.setScale).toHaveBeenCalled();
     });
+
+    it('renders road-frontage chevron and urban-snap feedback cues when valid near roads, and hides when invalid', () => {
+        const markerData = new Map<string, unknown>();
+        const mockGraphics = {
+            clear: vi.fn(),
+            fillStyle: vi.fn(),
+            lineStyle: vi.fn(),
+            fillTriangle: vi.fn(),
+            strokeTriangle: vi.fn(),
+            setVisible: vi.fn(),
+            getData: vi.fn((k: string) => markerData.get(k)),
+            setData: vi.fn((k: string, v: unknown) => { markerData.set(k, v); return mockGraphics; }),
+        };
+        const previewText = {
+            text: 'Click to place',
+            setText: vi.fn((next: string) => { previewText.text = next; return previewText; }),
+        };
+
+        const existingHouse = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const { manager, checkBuildValidity } = makePreviewManager(true, {
+            buildings: [existingHouse],
+            getRoadTierAt: (wx, wy) => (wx > 170 && Math.abs(wy - 112) < 16 ? 3 : 0),
+        });
+        const mAny = manager as unknown as {
+            ghostScene: { add?: { graphics: ReturnType<typeof vi.fn> } };
+            previewBuilding: { add?: ReturnType<typeof vi.fn>; list: unknown[] };
+            previewText: typeof previewText;
+        };
+        mAny.ghostScene.add = { graphics: vi.fn(() => mockGraphics) };
+        mAny.previewBuilding.add = vi.fn((obj: unknown) => mAny.previewBuilding.list.push(obj));
+        mAny.previewText = previewText;
+
+        const cursorIso = toIso(154, 116);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+
+        expect(mockGraphics.fillStyle).toHaveBeenCalledWith(0xfbbf24, 0.92);
+        expect(mockGraphics.fillTriangle).toHaveBeenCalledTimes(1);
+        expect(mockGraphics.setVisible).toHaveBeenCalledWith(true);
+        expect(previewText.setText).toHaveBeenCalledWith('Paved road frontage · Flush block · Click to place');
+
+        // Invalid placement hides the road-frontage chevron
+        checkBuildValidity.mockReturnValue(false);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        expect(mockGraphics.setVisible).toHaveBeenLastCalledWith(false);
+    });
 });

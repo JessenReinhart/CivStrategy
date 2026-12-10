@@ -1,0 +1,1 @@
+- Added diegetic road-frontage chevron markers and urban-snap placement cues (`Paved road frontage`, `Road frontage`, `Path frontage`, `Street corner`, `Flush block`, `Contiguous field`, `Wall aligned`) in `buildingPlacementSnap` and `SpriteGhostBuildingManager`.

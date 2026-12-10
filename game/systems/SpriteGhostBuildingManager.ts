@@ -18,12 +18,15 @@ import {
 } from './HouseVariantResolver';
 import {
     ROAD_FACING_BUILDING_TYPES,
+    formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
     resolveCursorAlignedPlacement,
     snapBuildingToAdjacentNeighbor,
+    type BuildingRoadOrientation,
     type DensePlacementResult,
     type DenseSnapNeighbor,
 } from './buildingPlacementSnap';
+import { toIso } from '../utils/iso';
 
 /**
  * Adds the same textured building visual used by placed structures to the
@@ -192,8 +195,10 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         if (!ghost) return;
 
         const def = BUILDINGS[this.previewBuildingType];
+        let isCorner = false;
         if (this.previewBuildingType === BuildingType.HOUSE) {
             const config = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
+            isCorner = isCornerHousePlacement(placement.centerX, placement.centerY, neighbors);
             const variantKey = this.resolveHouseGhostVariantKey(
                 placement.centerX,
                 placement.centerY,
@@ -202,22 +207,24 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             this.syncHouseGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
+        let roadOrientation: BuildingRoadOrientation | null = null;
         if (ROAD_FACING_BUILDING_TYPES.has(this.previewBuildingType)) {
             const terrain = this.ghostScene?.terrainSystem;
             if (terrain && typeof terrain.getRoadTierAt === 'function') {
-                const orientation = resolveBuildingRoadOrientation(
+                roadOrientation = resolveBuildingRoadOrientation(
                     placement.centerX,
                     placement.centerY,
                     def.width,
                     def.height,
                     (wx, wy) => terrain.getRoadTierAt(wx, wy),
                 );
-                ghost.setFlipX?.(orientation.flipX);
+                ghost.setFlipX?.(roadOrientation.flipX);
             }
         }
 
         const managerValidity = this as unknown as {
             checkBuildValidity(x: number, y: number, type: BuildingType): boolean;
+            previewText?: Phaser.GameObjects.Text;
         };
         const isValid = managerValidity.checkBuildValidity(
             placement.centerX,
@@ -227,6 +234,87 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         ghost.setTint(isValid ? 0xffffff : 0xff5555);
         ghost.setAlpha(isValid ? 0.62 : 0.76);
+
+        this.updateRoadFrontageMarker(
+            isValid ? roadOrientation : null,
+            placement.centerX,
+            placement.centerY,
+        );
+
+        if (isValid && managerValidity.previewText && typeof managerValidity.previewText.setText === 'function') {
+            const urbanCue = formatUrbanPlacementCue({
+                snapped: placement.snapped,
+                isCorner,
+                adjacentRoadTier: roadOrientation?.adjacentRoadTier ?? 0,
+                buildingType: this.previewBuildingType,
+            });
+            if (urbanCue) {
+                const baseText = typeof managerValidity.previewText.text === 'string'
+                    ? managerValidity.previewText.text
+                    : 'Click to place';
+                if (baseText.endsWith(' · Click to place')) {
+                    const prefix = baseText.slice(0, -' · Click to place'.length);
+                    managerValidity.previewText.setText(`${prefix} · ${urbanCue} · Click to place`);
+                } else if (baseText === 'Click to place' || baseText === '') {
+                    managerValidity.previewText.setText(`${urbanCue} · Click to place`);
+                }
+            }
+        }
+    }
+
+    private updateRoadFrontageMarker(
+        orientation: BuildingRoadOrientation | null,
+        centerX: number,
+        centerY: number,
+    ): void {
+        const preview = this.previewBuilding;
+        if (!preview) return;
+
+        let marker = preview.list.find((child) => {
+            const candidate = child as Phaser.GameObjects.Graphics;
+            return typeof candidate.getData === 'function' && candidate.getData('placementFrontageMarker') === true;
+        }) as Phaser.GameObjects.Graphics | undefined;
+
+        if (!orientation || orientation.adjacentRoadTier <= 0) {
+            if (marker) {
+                marker.clear();
+                marker.setVisible(false);
+            }
+            return;
+        }
+
+        if (!marker) {
+            if (typeof this.ghostScene?.add?.graphics !== 'function') return;
+            marker = this.ghostScene.add.graphics();
+            marker.setData?.('placementFrontageMarker', true);
+            preview.add?.(marker);
+        }
+
+        const centerIso = toIso(centerX, centerY);
+        const entranceIso = toIso(orientation.entrancePoint.x, orientation.entrancePoint.y);
+        const relX = entranceIso.x - centerIso.x;
+        const relY = entranceIso.y - centerIso.y;
+        const len = Math.max(1, Math.hypot(relX, relY));
+        const ux = relX / len;
+        const uy = relY / len;
+        const px = -uy;
+        const py = ux;
+
+        // Crisp isometric chevron pointing from building entrance toward adjacent street
+        const tipX = relX + ux * 7;
+        const tipY = relY + uy * 7;
+        const leftX = relX - ux * 3 + px * 6;
+        const leftY = relY - uy * 3 + py * 6;
+        const rightX = relX - ux * 3 - px * 6;
+        const rightY = relY - uy * 3 - py * 6;
+
+        const color = orientation.adjacentRoadTier >= 2 ? 0xfbbf24 : 0xe5e7eb;
+        marker.clear();
+        marker.fillStyle(color, 0.92);
+        marker.lineStyle(1.5, 0x111827, 0.85);
+        marker.fillTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
+        marker.strokeTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
+        marker.setVisible(true);
     }
 
     public override tryBuild(worldX: number, worldY: number): void {
