@@ -349,4 +349,20 @@ describe('FeedbackSystem - located attack alerts', () => {
             '⚠️ Town Center destroyed!',
         ]);
     });
+
+    it('still alerts an off-screen building raid right after an on-screen army skirmish nearby', () => {
+        const { scene, feedback, alertNotifications } = makeAlertHarness();
+        // Player watches an army skirmish at (1000, 1000).
+        scene.cameras.main.worldView = { x: -720, y: 550, width: 1440, height: 900, right: 720, bottom: 1450 };
+        expect(feedback.reportPlayerUnderAttack('army', 1000, 1000, 'Pikesman')).toBeNull();
+
+        // Player pans away; raiders immediately hit a House within 420px of that skirmish.
+        scene.cameras.main.worldView = { x: -720, y: -450, width: 1440, height: 900, right: 720, bottom: 450 };
+        scene.time.now = 1_000;
+        const alert = feedback.reportPlayerUnderAttack('building', 1080, 1020, 'House');
+        expect(alert).not.toBeNull();
+        expect(alert?.label).toBe('House');
+        expect(alertNotifications()).toHaveLength(1);
+        expect(alertNotifications()[0].text).toContain('House is under attack');
+    });
 });

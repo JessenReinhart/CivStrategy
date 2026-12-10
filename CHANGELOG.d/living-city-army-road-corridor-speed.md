@@ -1,0 +1,1 @@
+- Applied emergent road speed bonuses and slope modifiers to flow-field army marches, raised the liquid-force velocity cap to preserve paved-road cavalry charges, and tinted road-corridor movement path overlays gold in `UnitSystem`.

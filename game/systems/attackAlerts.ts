@@ -8,10 +8,11 @@
  * about each engagement once, not once per arrow.
  *
  * Rules (all positions are cartesian world coordinates):
- * - Hits the player can currently see never alert; they mark the zone as
- *   acknowledged so panning away from a fight you were watching stays quiet.
- * - A zone (radius around a previous alert/acknowledgement) re-alerts only
- *   after `zoneCooldownMs` since it last alerted or was seen.
+ * - Hits the player can currently see never alert; they mark that asset-kind
+ *   zone as acknowledged so panning away from a fight you were watching stays
+ *   quiet without silencing a new raid on nearby buildings or villagers.
+ * - A zone (radius around a previous alert/acknowledgement of the same kind)
+ *   re-alerts only after `zoneCooldownMs` since it last alerted or was seen.
  * - Separate zones still respect `globalGapMs` so a multi-front attack does
  *   not stack a burst of identical notifications.
  *
@@ -55,6 +56,7 @@ export const DEFAULT_ATTACK_ALERT_OPTIONS: AttackAlertOptions = {
 };
 
 interface Zone {
+  kind: AttackAlertKind;
   x: number;
   y: number;
   lastTouched: number;
@@ -77,17 +79,17 @@ export class AttackAlertLog {
 
   /** Returns the alert raised for this hit, or null when the policy suppresses it. */
   report(report: AttackReport, now: number): AttackAlert | null {
-    const zone = this.findZone(report.x, report.y);
+    const zone = this.findZone(report.x, report.y, report.kind);
     const zoneQuiet = zone !== null && now - zone.lastTouched < this.options.zoneCooldownMs;
 
     if (report.visibleToPlayer) {
-      this.touchZone(zone, report.x, report.y, now);
+      this.touchZone(zone, report.kind, report.x, report.y, now);
       return null;
     }
     if (zoneQuiet) return null;
     if (now - this.lastAlertAt < this.options.globalGapMs) return null;
 
-    this.touchZone(zone, report.x, report.y, now);
+    this.touchZone(zone, report.kind, report.x, report.y, now);
     this.lastAlertAt = now;
     const alert: AttackAlert = {
       id: this.nextId++,
@@ -126,11 +128,12 @@ export class AttackAlertLog {
     this.lastAlertAt = Number.NEGATIVE_INFINITY;
   }
 
-  private findZone(x: number, y: number): Zone | null {
+  private findZone(x: number, y: number, kind: AttackAlertKind): Zone | null {
     const r2 = this.options.zoneRadius * this.options.zoneRadius;
     let best: Zone | null = null;
     let bestD2 = Infinity;
     for (const zone of this.zones) {
+      if (zone.kind !== kind) continue;
       const dx = zone.x - x;
       const dy = zone.y - y;
       const d2 = dx * dx + dy * dy;
@@ -142,12 +145,12 @@ export class AttackAlertLog {
     return best;
   }
 
-  private touchZone(zone: Zone | null, x: number, y: number, now: number): void {
+  private touchZone(zone: Zone | null, kind: AttackAlertKind, x: number, y: number, now: number): void {
     if (zone) {
       zone.lastTouched = now;
       return;
     }
-    this.zones.push({ x, y, lastTouched: now });
+    this.zones.push({ kind, x, y, lastTouched: now });
     if (this.zones.length > MAX_ZONES) {
       // Forget the stalest zone; it can only suppress alerts it no longer should.
       let stalest = 0;

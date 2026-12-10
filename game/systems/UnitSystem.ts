@@ -42,6 +42,36 @@ const FLOW_FIELD_THRESHOLD = 12;     // min units to trigger flow field instead 
 const FLOW_STEER_INTERVAL = 80;    // ms between flow direction updates per unit
 const MAX_ENGAGE_PER_TARGET = 3;    // max friendly units engaging the same enemy before spread kicks in
 
+/**
+ * Safety ceiling for liquid-combat velocity clamping. Raised above 200 so fast
+ * cavalry/chariots in Wedge formation retain their paved-road corridor bonus
+ * while runaway separation/pressure impulses remain bounded.
+ */
+export const MAX_LIQUID_UNIT_SPEED = 260;
+
+export function computeUnitMoveSpeed(
+    baseSpeed: number,
+    formationMultiplier: number,
+    terrainModifier: number,
+    researchMoveMult: number,
+): number {
+    const safeBase = Number.isFinite(baseSpeed) && baseSpeed > 0 ? baseSpeed : 100;
+    const safeFormation = Number.isFinite(formationMultiplier) && formationMultiplier > 0 ? formationMultiplier : 1;
+    const safeTerrain = Number.isFinite(terrainModifier) && terrainModifier > 0 ? terrainModifier : 1;
+    const safeResearch = Number.isFinite(researchMoveMult) && researchMoveMult > 0 ? researchMoveMult : 1;
+    return safeBase * safeFormation * safeTerrain * safeResearch;
+}
+
+/**
+ * Diegetic movement-path tint: emergent road corridors read warm gold so
+ * players can immediately see when an army route uses Living City streets.
+ */
+export function resolvePathOverlayColor(maxRoadTier: number): number {
+    if (maxRoadTier >= 2) return 0xfbbf24;
+    if (maxRoadTier >= 1) return 0xfde68a;
+    return 0xffffff;
+}
+
 interface StressEmitter extends Phaser.GameObjects.GameObject {
     start?: () => void;
     stop?: () => void;
@@ -528,8 +558,8 @@ if (spatialHash) {
             liquidCombat.applyAlignment(unit);
         }
 
-        // Cap velocity to prevent runaway acceleration
-        const MAX_SPEED = 200;
+        // Cap velocity to prevent runaway acceleration while preserving road-corridor charges
+        const MAX_SPEED = MAX_LIQUID_UNIT_SPEED;
         const vx = body.velocity.x;
         const vy = body.velocity.y;
         const speedSq = vx * vx + vy * vy;
@@ -775,8 +805,9 @@ if (spatialHash) {
         const baseSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
         const formation = unit.getData('formation') as FormationType || FormationType.BOX;
         const multiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
+        const terrainModifier = this.context.systems.getTerrainSystem()?.getMovementModifier?.(unit.x, unit.y) ?? 1;
         const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
-        const speed = baseSpeed * multiplier * moveMult;
+        const speed = computeUnitMoveSpeed(baseSpeed, multiplier, terrainModifier, moveMult);
 
         if (!dir || (dir.x === 0 && dir.y === 0)) {
             // Destination cell or blocked tile: if close to destination cell but still
@@ -2089,6 +2120,7 @@ if (spatialHash) {
 
     private drawUnitPaths(time: number): void {
         this.pathGraphics.clear();
+        const terrain = this.context.systems.getTerrainSystem?.();
         for (const u of this.context.entities.getUnits().getChildren() as unknown as GameUnit[]) {
             const isPlayerUnit = u.getData('owner') === 0;
             const isSelectable = COMBAT_UNIT_TYPES.includes(u.unitType);
@@ -2098,17 +2130,21 @@ if (spatialHash) {
                 const fadeDuration = 1500;
                 if (age < fadeDuration && u.path.length > u.pathStep) {
                     const alpha = Phaser.Math.Clamp(1 - (age / fadeDuration), 0, 1);
+                    let maxRoadTier = terrain?.getRoadTierAt?.(u.x, u.y) ?? 0;
                     this.pathGraphics.beginPath();
-                    const startIso = toIsoElev(u.x, u.y, this.context.systems.getTerrainSystem().getHeightAt(u.x, u.y));
+                    const startIso = toIsoElev(u.x, u.y, terrain?.getHeightAt(u.x, u.y) ?? 0);
                     this.pathGraphics.moveTo(startIso.x, startIso.y);
                     for (let i = u.pathStep; i < u.path.length; i++) {
                         const pt = u.path[i];
-                        const iso = toIsoElev(pt.x, pt.y, this.context.systems.getTerrainSystem().getHeightAt(pt.x, pt.y));
+                        const ptRoadTier = terrain?.getRoadTierAt?.(pt.x, pt.y) ?? 0;
+                        if (ptRoadTier > maxRoadTier) maxRoadTier = ptRoadTier;
+                        const iso = toIsoElev(pt.x, pt.y, terrain?.getHeightAt(pt.x, pt.y) ?? 0);
                         this.pathGraphics.lineTo(iso.x, iso.y);
                     }
-                    this.pathGraphics.lineStyle(2, 0xffffff, alpha);
+                    const pathColor = resolvePathOverlayColor(maxRoadTier);
+                    this.pathGraphics.lineStyle(2, pathColor, alpha);
                     this.pathGraphics.strokePath();
-                    this.pathGraphics.lineStyle(6, 0xffffff, alpha * 0.3);
+                    this.pathGraphics.lineStyle(6, pathColor, alpha * 0.3);
                     this.pathGraphics.strokePath();
                 }
             }
