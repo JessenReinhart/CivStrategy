@@ -1,0 +1,3 @@
+- Shift-click now adds a unit to the current selection, removes it again when it is already selected, and leaves the group alone when it hits empty ground.
+- Shift-drag now extends the selection with the newly boxed units instead of replacing the whole group, so mixed armies can be assembled without one giant box.
+- The controls sheet lists the Shift click / drag selection gesture.
