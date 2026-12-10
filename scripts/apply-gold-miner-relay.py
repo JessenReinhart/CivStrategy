@@ -1,1 +1,89 @@
-IiIiT25lLXNob3QgcGF0Y2ggZm9yIHRoZSBnb2xkLW1pbmVyIHJlbGF5IGNoYW5nZSAoIzQ5NCkuCgpBcHBsaWVkIGJ5IHRoZSB0aHJvd2F3YXkgYXBwbHktZ29sZC1taW5lci1yZWxheSB3b3JrZmxvdywgd2hpY2ggZGVsZXRlcyB0aGlzCnNjcmlwdCBhbmQgaXRzZWxmIGluIHRoZSBzYW1lIGNvbW1pdC4gS2VwdCBieXRlLWV4YWN0IGFnYWluc3QgbWFpbiBmZjEwMjZhLgoiIiIiCgpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHN5cwoKCmRlZiBwYXRjaChwYXRoOiBzdHIsIG9sZDogc3RyLCBuZXc6IHN0cikgLT4gTm9uZToKICAgIHAgPSBQYXRoKHBhdGgpCiAgICB0ZXh0ID0gcC5yZWFkX3RleHQoKQogICAgY291bnQgPSB0ZXh0LmNvdW50KG9sZCkKICAgIGlmIGNvdW50ICE9IDE6CiAgICAgICAgc3lzLmV4aXQoZiJ7cGF0aH06IGV4cGVjdGVkIDEgbWF0Y2gsIGZvdW5kIHtjb3VudH0iKQogICAgcC53cml0ZV90ZXh0KHRleHQucmVwbGFjZShvbGQsIG5ldywgMSkpCgoKT0xEX1JFTEFZID0gIiIiICAgICAgICAgICAgfSBlbHNlIHsKICAgICAgICAgICAgICAgIHRoaXMuY2xlYXJKb2JCdWlsZGluZyh2aWxsYWdlcik7CiAgICAgICAgICAgICAgICB2aWxsYWdlci5jYXJyeVR5cGUgPSBudWxsOwogICAgICAgICAgICAgICAgdmlsbGFnZXIuc3RhdGUgPSBVbml0U3RhdGUuSURMRTsKICAgICAgICAgICAgfQogICAgICAgICAgICByZXR1cm47CiAgICAgICAgfQoKICAgICAgICBjb25zdCBkZWYgPSAoYmxkIGFzIFBoYXNlci5HYW1lT2JqZWN0cy5JbWFnZSkuZ2V0RGF0YSgnZGVmJykgYXMgeyB0eXBlOiBCdWlsZGluZ1R5cGUgfSB8IHVuZGVmaW5lZDsiIiIiCgpORVdfUkVMQVkgPSAiIiIgICAgICAgICAgICB9IGVsc2UgewogICAgICAgICAgICAgICAgLy8gQW4gZXhoYXVzdGVkIG1pbmUgbXVzdCBub3Qgc3RyYW5kIGl0cyBtaW5lcjogcmVsYXkgdG8gdGhlIG5leHQKICAgICAgICAgICAgICAgIC8vIGxpdmUgbm9kZSwgbWlycm9yaW5nIGhvdyB0aGUgbHVtYmVyIGxvb3AgcGlja3MgdGhlIG5leHQgdHJlZS4KICAgICAgICAgICAgICAgIHRoaXMuY2xlYXJKb2JCdWlsZGluZyh2aWxsYWdlcik7CiAgICAgICAgICAgICAgICBjb25zdCBuZXh0ID0gdGhpcy5maW5kTmVhcmVzdEdvbGRNaW5lKHZpbGxhZ2VyLngsIHZpbGxhZ2VyLnkpOwogICAgICAgICAgICAgICAgaWYgKG5leHQpIHsKICAgICAgICAgICAgICAgICAgICB2aWxsYWdlci5qb2JCdWlsZGluZyA9IG5leHQ7CiAgICAgICAgICAgICAgICAgICAgbmV4dC5zZXREYXRhKCdhc3NpZ25lZFdvcmtlcicsIHZpbGxhZ2VyKTsKICAgICAgICAgICAgICAgICAgICB0aGlzLmJlZ2luR29sZExvb3AodmlsbGFnZXIsIG5leHQpOwogICAgICAgICAgICAgICAgfSBlbHNlIHsKICAgICAgICAgICAgICAgICAgICB2aWxsYWdlci5jYXJyeVR5cGUgPSBudWxsOwogICAgICAgICAgICAgICAgICAgIHZpbGxhZ2VyLnN0YXRlID0gVW5pdFN0YXRlLklETEU7CiAgICAgICAgICAgICAgICB9CiAgICAgICAgICAgIH0KICAgICAgICAgICAgcmV0dXJuOwogICAgICAgIH0KCiAgICAgICAgY29uc3QgZGVmID0gKGJsZCBhcyBQaGFzZXIuR2FtZU9iamVjdHMuSW1hZ2UpLmdldERhdGEoJ2RlZicpIGFzIHsgdHlwZTogQnVpbGRpbmdUeXBlIH0gfCB1bmRlZmluZWQ7IiIiCgpORVdfVEVTVCA9ICIiIiAgICBpdCgncmVsYXlzIGEgbWluZXIgdG8gdGhlIG5lYXJlc3QgbGl2ZSBtaW5lIGFmdGVyIHRoZSBhc3NpZ25lZCBtaW5lIHJ1bnMgZHJ5JywgKCkgPT4gewogICAgICAgIGNvbnN0IHRvd25DZW50ZXIgPSBtYWtlQnVpbGRpbmcoVE9XTl9DRU5URVIsIDAsIDApOwogICAgICAgIGNvbnN0IGRyeU1pbmUgPSBtYWtlR29sZE1pbmUoMTAsIDAsIDEpOwogICAgICAgIGNvbnN0IG5leHRNaW5lID0gbWFrZUdvbGRNaW5lKDYwLCAwLCA0MCk7CiAgICAgICAgY29uc3QgdmlsbGFnZXIgPSBtYWtlVmlsbGFnZXIoMTAsIDApOwogICAgICAgIGNvbnN0IGRlcG9zaXRSZXNvdXJjZSA9IHZpLmZuKCk7CiAgICAgICAgY29uc3QgZmluZFBhdGggPSB2aS5mbigo c3RhcnQ6IHsgeDogbnVtYmVyOyB5OiBudW1iZXIgfSwgZW5kOiB7IHg6IG51bWJlcjsgeTogbnVtYmVyIH0pID0+ICgKICAgICAgICAgICAgTWF0aC5oeXBvdChlbmQueCAtIHN0YXJ0LngsIGVuZC55IC0gc3RhcnQueSkgPD0gMjAKICAgICAgICAgICAgICAgID8gW3sgeDogZW5kLngsIHk6IGVuZC55IH1dCiAgICAgICAgICAgICAgICA6IFt7IHg6IHN0YXJ0LngsIHk6IHN0YXJ0LnkgfSwgeyB4OiBlbmQueCwgeTogZW5kLnkgfV0KICAgICAgICApKTsKICAgICAgICBjb25zdCBzeXN0ZW0gPSBuZXcgVmlsbGFnZXJTeXN0ZW0obWFrZVNjZW5lKGZpbmRQYXRoLCBbZHJ5TWluZSwgbmV4dE1pbmVdLCBkZXBvc2l0UmVzb3VyY2UsIFt0b3duQ2VudGVyXSkpOwoKICAgICAgICAoc3lzdGVtIGFzIHVua25vd24gYXMgeyB2aWxsYWdlcnM6IFZpbGxhZ2VyRGF0YVtdIH0pLnZpbGxhZ2Vycy5wdXNoKHZpbGxhZ2VyKTsKICAgICAgICBzeXN0ZW0uYXNzaWduSm9iKHZpbGxhZ2VyLCBkcnlNaW5lIGFzIG5ldmVyKTsKCiAgICAgICAgc3lzdGVtLnVwZGF0ZSgwLCAyNTAwKTsKICAgICAgICBleHBlY3QoZHJ5TWluZS5nZXREYXRhKCdpc0RlcGxldGVkJykpLnRvQmUodHJ1ZSk7CiAgICAgICAgZXhwZWN0KHZpbGxhZ2VyLmNhcnJ5QW1vdW50KS50b0JlKDEpOwoKICAgICAgICAvLyBUaGUgcGFydGlhbCBsb2FkIGlzIGRlbGl2ZXJlZCwgdGhlbiB0aGUgd29ya2VyIG11c3Qga2VlcCBtaW5pbmcgZ29sZAogICAgICAgIC8vIGF0IHRoZSBuZXh0IGxpdmUgbm9kZSBpbnN0ZWFkIG9mIGpvaW5pbmcgdGhlIGlkbGUgcG9vbC4KICAgICAgICBzeXN0ZW0udXBkYXRlKDI1MDAsIDEpOwogICAgICAgIGV4cGVjdChkZXBvc2l0UmVzb3VyY2UpLnRvSGF2ZUJlZW5DYWxsZWRXaXRoKDAsICdnb2xkJywgMSwgdG93bkNlbnRlcik7CiAgICAgICAgZXhwZWN0KHZpbGxhZ2VyLmpvYkJ1aWxkaW5nKS50b0JlKG5leHRNaW5lKTsKICAgICAgICBleHBlY3QodmlsbGFnZXIudGFyZ2V0UmVzb3VyY2UpLnRvQmUobmV4dE1pbmUpOwogICAgICAgIGV4cGVjdCh2aWxsYWdlci5jYXJyeVR5cGUpLnRvQmUoJ2dvbGQnKTsKICAgICAgICBleHBlY3QodmlsbGFnZXIuc3RhdGUpLnRvQmUoR0FUSEVSSU5HKTsKICAgICAgICBleHBlY3QoZHJ5TWluZS5nZXREYXRhKCdhc3NpZ25lZFdvcmtlcicpKS50b0JlVW5kZWZpbmVkKCk7CiAgICAgICAgZXhwZWN0KG5leHRNaW5lLmdldERhdGEoJ2Fzc2lnbmVkV29ya2VyJykpLnRvQmUodmlsbGFnZXIpOwogICAgICAgIGV4cGVjdChzeXN0ZW0uZ2V0SWRsZVZpbGxhZ2VycygwKSkubm90LnRvQ29udGFpbih2aWxsYWdlcik7CiAgICB9KTsKCiIiIgoKcGF0Y2goImdhbWUvc3lzdGVtcy9WaWxsYWdlclN5c3RlbS50cyIsIE9MRF9SRUxBWSwgTkVXX1JFTEFZKQpwYXRjaCgKICAgICJnYW1lL3N5c3RlbXMvVmlsbGFnZXJTeXN0ZW0udGVzdC50cyIsCiAgICAiICAgIGl0KCdyZWNvdmVycyBjYXJyaWVkIGdvbGQgd2hlbiB0aGUgb3duaW5nIFRvd24gQ2VudGVyIGlzIGRlc3Ryb3llZCBtaWQtcmV0dXJuJywgKCkgPT4geyIsCiAgICBORVdfVEVTVCArICIgrIFpdCgncmVjb3ZlcnMgY2FycmllZCBnb2xkIHdoZW4gdGhlIG93bmluZyBUb3duIENlbnRlciBpcyBkZXN0cm95ZWQgbWlkLXJldHVybicsICgpID0+IHsiLAopCnByaW50KCJwYXRjaGVkIikK
+"""One-shot patch for the gold-miner relay change (#494).
+
+Applied by the throwaway apply-gold-miner-relay workflow, which deletes this
+script and itself in the same commit. Kept byte-exact against main ff1026a.
+"""
+from pathlib import Path
+import sys
+
+
+def patch(path: str, old: str, new: str) -> None:
+    p = Path(path)
+    text = p.read_text()
+    count = text.count(old)
+    if count != 1:
+        sys.exit(f"{path}: expected 1 match, found {count}")
+    p.write_text(text.replace(old, new, 1))
+
+
+OLD_RELAY = """            } else {
+                this.clearJobBuilding(villager);
+                villager.carryType = null;
+                villager.state = UnitState.IDLE;
+            }
+            return;
+        }
+
+        const def = (bld as Phaser.GameObjects.Image).getData('def') as { type: BuildingType } | undefined;"""
+
+NEW_RELAY = """            } else {
+                // An exhausted mine must not strand its miner: relay to the next
+                // live node, mirroring how the lumber loop picks the next tree.
+                this.clearJobBuilding(villager);
+                const next = this.findNearestGoldMine(villager.x, villager.y);
+                if (next) {
+                    villager.jobBuilding = next;
+                    next.setData('assignedWorker', villager);
+                    this.beginGoldLoop(villager, next);
+                } else {
+                    villager.carryType = null;
+                    villager.state = UnitState.IDLE;
+                }
+            }
+            return;
+        }
+
+        const def = (bld as Phaser.GameObjects.Image).getData('def') as { type: BuildingType } | undefined;"""
+
+NEW_TEST = """    it('relays a miner to the nearest live mine after the assigned mine runs dry', () => {
+        const townCenter = makeBuilding(TOWN_CENTER, 0, 0);
+        const dryMine = makeGoldMine(10, 0, 1);
+        const nextMine = makeGoldMine(60, 0, 40);
+        const villager = makeVillager(10, 0);
+        const depositResource = vi.fn();
+        const findPath = vi.fn((start: { x: number; y: number }, end: { x: number; y: number }) => (
+            Math.hypot(end.x - start.x, end.y - start.y) <= 20
+                ? [{ x: end.x, y: end.y }]
+                : [{ x: start.x, y: start.y }, { x: end.x, y: end.y }]
+        ));
+        const system = new VillagerSystem(makeScene(findPath, [dryMine, nextMine], depositResource, [townCenter]));
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+        system.assignJob(villager, dryMine as never);
+
+        system.update(0, 2500);
+        expect(dryMine.getData('isDepleted')).toBe(true);
+        expect(villager.carryAmount).toBe(1);
+
+        // The partial load is delivered, then the worker must keep mining gold
+        // at the next live node instead of joining the idle pool.
+        system.update(2500, 1);
+        expect(depositResource).toHaveBeenCalledWith(0, 'gold', 1, townCenter);
+        expect(villager.jobBuilding).toBe(nextMine);
+        expect(villager.targetResource).toBe(nextMine);
+        expect(villager.carryType).toBe('gold');
+        expect(villager.state).toBe(GATHERING);
+        expect(dryMine.getData('assignedWorker')).toBeUndefined();
+        expect(nextMine.getData('assignedWorker')).toBe(villager);
+        expect(system.getIdleVillagers(0)).not.toContain(villager);
+    });
+
+"""
+
+patch("game/systems/VillagerSystem.ts", OLD_RELAY, NEW_RELAY)
+patch(
+    "game/systems/VillagerSystem.test.ts",
+    "    it('recovers carried gold when the owning Town Center is destroyed mid-return', () => {",
+    NEW_TEST + "    it('recovers carried gold when the owning Town Center is destroyed mid-return', () => {",
+)
+print("patched")
