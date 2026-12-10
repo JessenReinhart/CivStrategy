@@ -16,6 +16,10 @@ import {
     resolveHouseVariantKey,
     type NeighborPoint,
 } from './HouseVariantResolver';
+import {
+    ROAD_FACING_BUILDING_TYPES,
+    resolveBuildingRoadOrientation,
+} from './buildingPlacementSnap';
 
 export class EntityFactory {
     private readonly context: GameContext<MainScene>;
@@ -94,6 +98,47 @@ export class EntityFactory {
             })) {
                 applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
             }
+        }
+    }
+
+    private applyRoadFacingOrientation(
+        building: Phaser.GameObjects.GameObject & { x: number; y: number; visual?: Phaser.GameObjects.Container },
+        def: BuildingDef,
+        sprite: Phaser.GameObjects.Image | null,
+    ): void {
+        if (!ROAD_FACING_BUILDING_TYPES.has(def.type)) return;
+        const terrain = this.context.systems?.getTerrainSystem?.() ?? this.context.scene.terrainSystem;
+        const probeRoadTier = terrain && typeof terrain.getRoadTierAt === 'function'
+            ? (wx: number, wy: number) => terrain.getRoadTierAt(wx, wy)
+            : () => 0;
+        const orientation = resolveBuildingRoadOrientation(
+            building.x,
+            building.y,
+            def.width,
+            def.height,
+            probeRoadTier,
+        );
+        building.setData?.('entranceSide', orientation.entranceSide);
+        building.setData?.('entrancePoint', orientation.entrancePoint);
+        building.setData?.('roadFacingFlipX', orientation.flipX);
+        sprite?.setFlipX?.(orientation.flipX);
+    }
+
+    /**
+     * Re-evaluates street-facing entrances and isometric sprite orientation for
+     * active urban buildings (used after save reload or emergent road seeding).
+     */
+    public refreshRoadFacingBuildings(): void {
+        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+            if (!b || !b.active) continue;
+            const hp = b.getData?.('hp') as number | undefined;
+            if (typeof hp === 'number' && hp <= 0) continue;
+            const bDef = b.getData?.('def') as BuildingDef | undefined;
+            if (!bDef) continue;
+            const sprite = (b.visual?.getData?.('buildingSprite') as Phaser.GameObjects.Image | undefined) ?? null;
+            this.applyRoadFacingOrientation(b, bDef, sprite);
         }
     }
 
@@ -186,6 +231,7 @@ export class EntityFactory {
                 });
             }
         }
+        this.applyRoadFacingOrientation(b, def, buildingSprite);
 
         if (!spriteUsed) {
             if (type === BuildingType.BONFIRE) {

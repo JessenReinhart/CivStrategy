@@ -479,6 +479,8 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // faction ages are restored so reloaded cities match their pre-save layout.
   scene.entityFactory?.refreshHouseVariantsForOwner?.(0, save.currentAge);
   scene.entityFactory?.refreshHouseVariantsForOwner?.(1, save.aiState?.aiCurrentAge ?? save.currentAge);
+  scene.terrainSystem?.updateEmergentRoads?.(save.gameTime ?? 0);
+  scene.entityFactory?.refreshRoadFacingBuildings?.();
   // 7. Respawn units (after buildings and AI state)
   const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
 
