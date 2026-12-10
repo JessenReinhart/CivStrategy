@@ -266,4 +266,55 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     source.destroy();
     restored.destroy();
   });
+
+  it('hot-swaps painted Roman road atlas frames onto existing canvas textures in-place and guards after destroy (#477)', () => {
+    const texMap = new Map<string, { context: any; refresh: ReturnType<typeof vi.fn> }>();
+    const ctx = makeMockContext({ withBlitter: true });
+    ctx.scene.textures = {
+      exists: (k: string) => texMap.has(k),
+      createCanvas: (k: string) => {
+        const fakeCtx = {
+          clearRect: vi.fn(),
+          save: vi.fn(),
+          restore: vi.fn(),
+          beginPath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          closePath: vi.fn(),
+          clip: vi.fn(),
+          fillRect: vi.fn(),
+          stroke: vi.fn(),
+          drawImage: vi.fn(),
+          createRadialGradient: () => ({ addColorStop: vi.fn() }),
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: 'low',
+        };
+        const record = { context: fakeCtx, refresh: vi.fn() };
+        texMap.set(k, record);
+        return record;
+      },
+      get: (k: string) => texMap.get(k),
+    };
+
+    const sys = new EmergentRoadSystem(ctx, makeFlatTerrain(), 480, 480);
+    sys.recordTrafficAt(120, 120, ROAD_HEAT_THRESHOLDS.DIRT_ROAD);
+    sys.rebuildVisualLayers();
+
+    const fakeImg = { width: 672, height: 120 } as unknown as CanvasImageSource & { width: number; height: number };
+    expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(true);
+
+    for (const key of ['_emergent_road_worn', '_emergent_road_dirt', '_emergent_road_paved']) {
+      const rec = texMap.get(key);
+      expect(rec).toBeDefined();
+      expect(rec!.context.drawImage).toHaveBeenCalledTimes(1);
+      // 1 refresh during procedural fallback + 1 refresh during painted atlas hot-swap
+      expect(rec!.refresh).toHaveBeenCalledTimes(2);
+    }
+
+    sys.destroy();
+    expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(false);
+  });
 });

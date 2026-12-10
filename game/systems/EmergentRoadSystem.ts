@@ -4,6 +4,10 @@ import type { GameContext } from '../runtime/GameContext';
 import { Age, type SerializedEmergentRoads } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
+import {
+  EMERGENT_ROAD_ATLAS_DATA_URI,
+  EMERGENT_ROAD_ATLAS_META,
+} from '../../assets/textures/generated/emergentRoadAtlasData';
 
 export enum RoadTier {
   NONE = 0,
@@ -60,9 +64,9 @@ const MAX_RENDERED_ROAD_TILES = 1600;
 const SEED_MAX_LINK_DIST = 420;
 const SEED_MAX_LINKS = 24;
 
-// Slightly oversized relative to 48px iso cell (96x48) so adjacent diamonds feather smoothly
-const TILE_W = 104;
-const TILE_H = 56;
+// Slightly oversized relative to 48px iso cell (96x48) so adjacent diamonds and plazas feather seamlessly
+const TILE_W = EMERGENT_ROAD_ATLAS_META.tileWidth;
+const TILE_H = EMERGENT_ROAD_ATLAS_META.tileHeight;
 
 const TEXTURE_WORN = '_emergent_road_worn';
 const TEXTURE_DIRT = '_emergent_road_dirt';
@@ -108,6 +112,8 @@ export class EmergentRoadSystem {
   private dirtyVisuals = false;
   private rebuildCount = 0;
   private texturesReady = false;
+  private paintedAtlasLoaded = false;
+  private destroyed = false;
 
   private wornBlitter: Phaser.GameObjects.Blitter | null = null;
   private dirtBlitter: Phaser.GameObjects.Blitter | null = null;
@@ -471,7 +477,64 @@ export class EmergentRoadSystem {
     this.createRoadDiamondTexture(scene.textures, TEXTURE_DIRT, RoadTier.DIRT_ROAD);
     this.createRoadDiamondTexture(scene.textures, TEXTURE_PAVED, RoadTier.PAVED_ROAD);
     this.texturesReady = true;
+    this.loadPaintedRoadAtlasAsync();
     return true;
+  }
+
+  /**
+   * Hot-swaps the 3-tier painted classical Roman road WebP atlas directly into the
+   * existing CanvasTextures in-place so Blitters update with zero bob rebuilds.
+   */
+  public applyPaintedRoadAtlas(source: CanvasImageSource & { width: number; height: number }): boolean {
+    if (this.destroyed || source.width <= 0 || source.height <= 0) return false;
+    const textures = this.context.scene?.textures;
+    if (!textures || typeof textures.exists !== 'function' || typeof textures.get !== 'function') {
+      return false;
+    }
+
+    const keys = [TEXTURE_WORN, TEXTURE_DIRT, TEXTURE_PAVED] as const;
+    const srcFrameW = source.width / keys.length;
+    const srcFrameH = source.height;
+    let updated = 0;
+
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (!textures.exists(key)) continue;
+      const canvasTex = textures.get(key) as Phaser.Textures.CanvasTexture | undefined;
+      const ctx = canvasTex?.context ?? canvasTex?.getContext?.();
+      if (!ctx || typeof ctx.drawImage !== 'function') continue;
+
+      ctx.clearRect(0, 0, TILE_W, TILE_H);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(source, i * srcFrameW, 0, srcFrameW, srcFrameH, 0, 0, TILE_W, TILE_H);
+      canvasTex?.refresh?.();
+      updated++;
+    }
+
+    if (updated > 0) {
+      this.paintedAtlasLoaded = true;
+      return true;
+    }
+    return false;
+  }
+
+  private loadPaintedRoadAtlasAsync(): void {
+    if (
+      this.paintedAtlasLoaded
+      || this.destroyed
+      || typeof Image === 'undefined'
+      || typeof EMERGENT_ROAD_ATLAS_DATA_URI !== 'string'
+      || !EMERGENT_ROAD_ATLAS_DATA_URI
+    ) {
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      if (this.destroyed) return;
+      this.applyPaintedRoadAtlas(img);
+    };
+    img.src = EMERGENT_ROAD_ATLAS_DATA_URI;
   }
 
   private createRoadDiamondTexture(
@@ -614,6 +677,7 @@ export class EmergentRoadSystem {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     const events = this.context.scene?.events;
     events?.off?.('update', this.handleSceneUpdate);
     events?.off?.('shutdown', this.handleSceneShutdown);
