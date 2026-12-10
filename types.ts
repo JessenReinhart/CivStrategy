@@ -141,12 +141,33 @@ export interface StorageStats {
   storageBonusMult: number;
 }
 
+export type ProductionChainId = 'provisions' | 'crafted_goods' | 'armaments';
+
+export type ProductionChainStatus = 'active' | 'disrupted' | 'inactive';
+
+export interface ProductionChainState {
+  readonly id: ProductionChainId;
+  readonly label: string;
+  readonly status: ProductionChainStatus;
+  readonly activeLinks: number;
+  readonly disruptedLinks: number;
+}
+
+export interface ProductionChainSummary {
+  readonly chains: readonly ProductionChainState[];
+  readonly foodBonusPerTick: number;
+  readonly goldBonusPerTick: number;
+  readonly happinessBonus: number;
+  readonly trainingSpeedMultiplier: number;
+}
+
 export interface LogisticsSummary {
   activeRoutes: number;
   activeCarts: number;
   disruptedRoutes: number;
   totalDeliveries: number;
   totalRaids: number;
+  productionChains?: ProductionChainSummary;
 }
 
 export interface SelectedBuildingInfo {
