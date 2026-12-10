@@ -16,7 +16,12 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import {
   CART_DELIVERY_BONUS,
+  CART_DUST_FRAME,
+  CART_DUST_INTERVAL_MS,
+  CART_DUST_LIFESPAN_MS,
   CART_RAID_PLUNDER,
+  DELIVERY_FEEDBACK_COOLDOWN_MS,
+  MAX_CART_DUST_PUFFS,
   REGIONAL_CART_DELIVERY_BONUS,
   REGIONAL_CART_RAID_PLUNDER,
   deriveSupplyRoutes,
@@ -539,8 +544,94 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
       'cart.military.near',
       'cart.military.near.left',
       'cart.military.far',
+      CART_DUST_FRAME,
     ]);
     expect(fakeCanvasTex.refresh).toHaveBeenCalledTimes(1);
     sys.destroy();
+  });
+
+  it('shows throttled diegetic delivery popups for in-view player carts and skips enemy/off-screen deliveries', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(200, 100, 0, BuildingType.FARM),
+      makeBuildingObj(100, 300, 1, BuildingType.TOWN_CENTER),
+      makeBuildingObj(200, 300, 1, BuildingType.FARM),
+    ];
+    const env = makeMockContext({ buildings, zoom: 1.0 });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    // First delivery triggers floating resource popup for player cart only
+    sys.step(100, 100);
+    sys.step(4000, 4100);
+    expect(env.showFloatingResource).toHaveBeenCalledTimes(1);
+    expect(env.showFloatingResource).toHaveBeenCalledWith(100, 100, CART_DELIVERY_BONUS, 'Food');
+
+    // Immediate second delivery within cooldown is throttled
+    sys.step(3000, 4600);
+    sys.step(3500, 5000);
+    expect(env.showFloatingResource).toHaveBeenCalledTimes(1);
+
+    // Delivery after cooldown elapses triggers popup again
+    sys.step(3000, 5000 + DELIVERY_FEEDBACK_COOLDOWN_MS + 100);
+    sys.step(3500, 5000 + DELIVERY_FEEDBACK_COOLDOWN_MS + 3600);
+    expect(env.showFloatingResource).toHaveBeenCalledTimes(2);
+
+    // Off-screen player destination suppresses popup
+    const offscreenEnv = makeMockContext({
+      buildings: [
+        makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+        makeBuildingObj(200, 100, 0, BuildingType.FARM),
+      ],
+      viewRect: { x: 5000, y: 5000, width: 800, height: 600 },
+    });
+    const offscreenSys = new LogisticsCartSystem(offscreenEnv.ctx);
+    offscreenSys.step(100, 100);
+    offscreenSys.step(4000, 4100);
+    expect(offscreenEnv.showFloatingResource).not.toHaveBeenCalled();
+
+    sys.destroy();
+    offscreenSys.destroy();
+  });
+
+  it('emits pooled wheel-dust trails on unpaved dirt roads, suppresses them on paved roads & far zoom, and caps at 32 bobs', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+
+    // Unpaved dirt terrain (roadMultiplier = 1.0 < 1.2) -> emits dust puffs
+    const dirtEnv = makeMockContext({ buildings, zoom: 1.0, roadMultiplier: 1.0 });
+    const dirtSys = new LogisticsCartSystem(dirtEnv.ctx);
+    dirtSys.step(CART_DUST_INTERVAL_MS, CART_DUST_INTERVAL_MS);
+    expect(dirtSys.getActiveDustPuffCount()).toBe(1);
+    expect(dirtSys.getDustPoolSize()).toBe(1);
+
+    // Advance past lifespan on far zoom -> hides active dust puffs immediately
+    dirtEnv.scene.cameras.main.zoom = 0.3;
+    dirtSys.step(100, CART_DUST_INTERVAL_MS + 100);
+    expect(dirtSys.getActiveDustPuffCount()).toBe(0);
+
+    // Return to near zoom and run many steps -> pool stays strictly capped at MAX_CART_DUST_PUFFS
+    dirtEnv.scene.cameras.main.zoom = 1.0;
+    for (let i = 1; i <= 60; i++) {
+      dirtSys.step(CART_DUST_INTERVAL_MS, CART_DUST_INTERVAL_MS + 100 + i * CART_DUST_INTERVAL_MS);
+    }
+    expect(dirtSys.getDustPoolSize()).toBeLessThanOrEqual(MAX_CART_DUST_PUFFS);
+
+    // Advance past full lifespan with far zoom -> expires cleanly
+    dirtEnv.scene.cameras.main.zoom = 0.3;
+    dirtSys.step(CART_DUST_LIFESPAN_MS + 50, 50_000);
+    expect(dirtSys.getActiveDustPuffCount()).toBe(0);
+
+    // Paved Roman highway (roadMultiplier = 1.35 >= 1.2) -> zero dust emitted
+    const pavedEnv = makeMockContext({ buildings, zoom: 1.0, roadMultiplier: 1.35 });
+    const pavedSys = new LogisticsCartSystem(pavedEnv.ctx);
+    pavedSys.step(CART_DUST_INTERVAL_MS, CART_DUST_INTERVAL_MS);
+    pavedSys.step(CART_DUST_INTERVAL_MS, CART_DUST_INTERVAL_MS * 2);
+    expect(pavedSys.getActiveDustPuffCount()).toBe(0);
+    expect(pavedSys.getDustPoolSize()).toBe(0);
+
+    dirtSys.destroy();
+    pavedSys.destroy();
   });
 });

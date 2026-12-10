@@ -1,0 +1,1 @@
+- Added diegetic floating resource delivery popups (viewport-culled and throttled per destination) and single-blitter pooled wheel-dust trails on unpaved dirt roads (`<= 32` pooled bobs, suppressed on paved Roman roads and far zoom) in `LogisticsCartSystem`.
