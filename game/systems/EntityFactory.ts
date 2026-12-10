@@ -702,7 +702,7 @@ export class EntityFactory {
         if (!isUnit && hp > 0 && hp / maxHp <= BUILDING_DAMAGE_WARNING_RATIO && !entity.getData('_healthWarned')) {
             entity.setData('_healthWarned', true);
             const def = entity.getData('def');
-            this.context.systems.getFeedbackSystem()?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp);
+            this.context.systems.getFeedbackSystem()?.notifyBuildingDamaged(def?.name ?? 'Building', hp / maxHp, (entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
         }
         // Cycle 5 — damage states: smoke plume + darkened tint at ≤50% HP,
         // heavy smoke at ≤25%. One emitter per state, reused, cleaned on death.
@@ -723,8 +723,8 @@ export class EntityFactory {
             if (isUnit) {
                 const unitType = entity.getData('unitType') as string;
                 const unitName = UNIT_NAMES[unitType] ?? 'Unit';
-                this.context.systems.getFeedbackSystem().notifyUnitKilled(unitName, entity.getData('owner') === 0);
                 const e = entity as Phaser.GameObjects.Image;
+                this.context.systems.getFeedbackSystem().notifyUnitKilled(unitName, entity.getData('owner') === 0, e.x, e.y);
                 this.context.systems.getProceduralSound().playDeath(e.x, e.y, unitType);
                 this.context.systems.getFeedbackSystem()?.showDeathEffect(e.x, e.y);
                 this.context.systems.getSquadSystem().destroySquad(entity);
@@ -737,7 +737,7 @@ export class EntityFactory {
             else {
                 const def = entity.getData('def');
                 if (entity.getData('owner') === 0) {
-                    this.context.systems.getFeedbackSystem().notifyBuildingDestroyed(def.name);
+                    this.context.systems.getFeedbackSystem().notifyBuildingDestroyed(def.name, (entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
                     // Wall breach: specific notification so player knows their defenses fell
                     if (def.type === BuildingType.WALL) {
                         this.context.systems.getFeedbackSystem().showFloatingText(
