@@ -918,9 +918,11 @@ export class LogisticsCartSystem {
           frameKey: initialFrame,
           dustAccumulatorMs: 0,
           bob,
-          stack: createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
-            initialIsoAngle: worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0,
-          }),
+          stack: this.shouldUseSpriteStacks()
+            ? createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
+                initialIsoAngle: worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0,
+              })
+            : null,
         };
         slot.stack?.setVisible(false);
         this.carts.push(slot);
@@ -950,7 +952,7 @@ export class LogisticsCartSystem {
           slot.stack.setSpec(getCartStackSpec(route.cargo));
           slot.stack.setHeading(routeAngle);
           slot.stack.setVisible(false);
-        } else {
+        } else if (this.shouldUseSpriteStacks()) {
           slot.stack = createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
             initialIsoAngle: routeAngle,
           });
@@ -962,6 +964,13 @@ export class LogisticsCartSystem {
         this.updateCartPosition(slot);
       }
     }
+  }
+
+  private shouldUseSpriteStacks(): boolean {
+    const qualityLevel = (
+      this.scene as unknown as { graphicsQuality?: { getStatus?: () => { level?: string } } }
+    )?.graphicsQuality?.getStatus?.()?.level;
+    return qualityLevel !== 'low';
   }
 
   private updateCartPosition(
@@ -1299,7 +1308,7 @@ export class LogisticsCartSystem {
         }
       }
       const rollBounce = useFarLod ? 0 : Math.sin(cart.progress * cart.distance * 0.14) * 0.8;
-      if (!useFarLod && cart.stack) {
+      if (!useFarLod && cart.stack && this.shouldUseSpriteStacks()) {
         // Near-LOD pseudo-3D sprite stack rotating smoothly along actual travel vector
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;

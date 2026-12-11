@@ -10,7 +10,8 @@ import {
 import {
   createSpriteStack,
   ensureSpriteStackTextures,
-  getSliceTextureKey,
+  getSliceFrameName,
+  getStackAtlasTextureKey,
   type SpriteStackSceneLike,
 } from './SpriteStackRenderer';
 
@@ -39,11 +40,21 @@ function createMockCanvasContext(): CanvasRenderingContext2D {
 }
 
 function createMockScene() {
-  const textures = new Map<string, { refresh: ReturnType<typeof vi.fn>; setFilter: ReturnType<typeof vi.fn> }>();
+  const textures = new Map<
+    string,
+    {
+      frames: Set<string>;
+      add: ReturnType<typeof vi.fn>;
+      has: (frame: string) => boolean;
+      refresh: ReturnType<typeof vi.fn>;
+      setFilter: ReturnType<typeof vi.fn>;
+    }
+  >();
   const createdImages: Array<{
     x: number;
     y: number;
     key: string;
+    frame?: string | number;
     rotation: number;
     scaleX: number;
     scaleY: number;
@@ -72,8 +83,14 @@ function createMockScene() {
 
   const createCanvas = vi.fn((key: string) => {
     const ctx = createMockCanvasContext();
+    const frames = new Set<string>();
     const tex = {
+      frames,
       getContext: () => ctx,
+      add: vi.fn((name: string) => {
+        frames.add(name);
+      }),
+      has: (name: string) => frames.has(name),
       refresh: vi.fn(),
       setFilter: vi.fn(),
     };
@@ -81,9 +98,14 @@ function createMockScene() {
     return tex;
   });
 
+  const addEllipse = vi.fn(() => ({
+    destroy: vi.fn(),
+  }) as unknown as Phaser.GameObjects.Ellipse);
+
   const scene: SpriteStackSceneLike = {
     textures: {
       exists: (key: string) => textures.has(key),
+      get: (key: string) => textures.get(key),
       createCanvas: createCanvas as unknown as NonNullable<SpriteStackSceneLike['textures']>['createCanvas'],
     },
     add: {
@@ -124,11 +146,12 @@ function createMockScene() {
         createdContainers.push(c);
         return c as unknown as Phaser.GameObjects.Container;
       }),
-      image: vi.fn((x: number, y: number, key: string) => {
+      image: vi.fn((x: number, y: number, key: string, frame?: string | number) => {
         const img = {
           x,
           y,
           key,
+          frame,
           rotation: 0,
           scaleX: 1,
           scaleY: 1,
@@ -151,15 +174,13 @@ function createMockScene() {
         createdImages.push(img);
         return img as unknown as Phaser.GameObjects.Image;
       }),
-      ellipse: vi.fn(() => ({
-        destroy: vi.fn(),
-      }) as unknown as Phaser.GameObjects.Ellipse),
+      ellipse: addEllipse,
     },
     worldLayer: { add: vi.fn() },
     uiCamera: { ignore: vi.fn() },
   };
 
-  return { scene, createCanvas, textures, createdImages, createdContainers };
+  return { scene, createCanvas, textures, createdImages, createdContainers, addEllipse };
 }
 
 describe('SpriteStackRenderer', () => {
@@ -169,20 +190,24 @@ describe('SpriteStackRenderer', () => {
     expect(createSpriteStack(headlessScene, CART_FOOD_STACK_SPEC)).toBeNull();
   });
 
-  it('bakes each unique slice texture once and caches across instances', () => {
+  it('bakes all slices and contact shadow into a single cached atlas texture', () => {
     const { scene, createCanvas, textures } = createMockScene();
 
     expect(ensureSpriteStackTextures(scene, BATTERING_RAM_STACK_SPEC, 0x3b82f6)).toBe(true);
-    expect(createCanvas).toHaveBeenCalledTimes(BATTERING_RAM_STACK_SPEC.slices.length);
-    expect(textures.has(getSliceTextureKey(BATTERING_RAM_STACK_SPEC.id, 0, 0x3b82f6))).toBe(true);
+    expect(createCanvas).toHaveBeenCalledTimes(1);
+    const atlasKey = getStackAtlasTextureKey(BATTERING_RAM_STACK_SPEC.id, 0x3b82f6);
+    const atlasTex = textures.get(atlasKey);
+    expect(atlasTex).toBeDefined();
+    expect(atlasTex!.has(getSliceFrameName(0))).toBe(true);
+    expect(atlasTex!.has('shadow')).toBe(true);
 
     // Calling again for the same spec & accent performs zero extra canvas bakes
     expect(ensureSpriteStackTextures(scene, BATTERING_RAM_STACK_SPEC, 0x3b82f6)).toBe(true);
-    expect(createCanvas).toHaveBeenCalledTimes(BATTERING_RAM_STACK_SPEC.slices.length);
+    expect(createCanvas).toHaveBeenCalledTimes(1);
   });
 
-  it('creates stacked layers with vertical elevation, AO tints, and synchronized 360-degree rotation', () => {
-    const { scene, createdImages, createdContainers } = createMockScene();
+  it('creates batched stacked layers with vertical elevation, AO tints, and synchronized 360-degree rotation', () => {
+    const { scene, createdImages, createdContainers, addEllipse } = createMockScene();
     const stack = createSpriteStack(scene, WAR_CHARIOT_STACK_SPEC, {
       x: 120,
       y: 80,
@@ -192,29 +217,40 @@ describe('SpriteStackRenderer', () => {
     expect(stack).not.toBeNull();
     const expectedLayers = computeSliceLayouts(WAR_CHARIOT_STACK_SPEC).length;
     expect(stack!.getLayerCount()).toBe(expectedLayers);
-    expect(createdImages).toHaveLength(expectedLayers);
+    // Contact shadow is baked into the atlas instead of emitting an Ellipse Shape
+    expect(addEllipse).not.toHaveBeenCalled();
+    expect(createdImages).toHaveLength(expectedLayers + 1);
     expect(createdContainers).toHaveLength(1);
 
+    const sliceImages = createdImages.filter((img) => img.frame !== 'shadow');
+    expect(sliceImages).toHaveLength(expectedLayers);
+
+    // Every image shares the same batched atlas texture key
+    const expectedAtlasKey = getStackAtlasTextureKey(WAR_CHARIOT_STACK_SPEC.id, 0xef4444);
+    for (const img of createdImages) {
+      expect(img.key).toBe(expectedAtlasKey);
+    }
+
     // Layers stack strictly upward (decreasing Y)
-    for (let i = 1; i < createdImages.length; i++) {
-      expect(createdImages[i].y).toBeLessThan(createdImages[i - 1].y);
+    for (let i = 1; i < sliceImages.length; i++) {
+      expect(sliceImages[i].y).toBeLessThan(sliceImages[i - 1].y);
     }
 
     // Rotating to a world heading updates every slice image to the exact 2:1 isometric angle
     expect(stack!.setWorldHeading(1, 0)).toBe(true);
     const expectedIso = worldVectorToIsoAngle(1, 0)!;
     expect(stack!.getHeading()).toBeCloseTo(expectedIso, 5);
-    for (const img of createdImages) {
+    for (const img of sliceImages) {
       expect(img.rotation).toBeCloseTo(expectedIso, 5);
     }
 
     // Tint override applies and clears back to per-layer AO tints
     stack!.setTintOverride(0xff8800);
-    for (const img of createdImages) {
+    for (const img of sliceImages) {
       expect(img.tint).toBe(0xff8800);
     }
     stack!.setTintOverride(null);
-    expect(createdImages[0].tint).toBeLessThan(createdImages[createdImages.length - 1].tint);
+    expect(sliceImages[0].tint).toBeLessThan(sliceImages[sliceImages.length - 1].tint);
 
     stack!.destroy();
     expect(stack!.isDestroyed()).toBe(true);

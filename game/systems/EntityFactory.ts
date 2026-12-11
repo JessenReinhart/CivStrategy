@@ -561,12 +561,12 @@ export class EntityFactory {
             }
             const hpOffsetY = type === UnitType.RAM ? -28 : -20;
             visual.setData('hpBar', this.createHealthBar(visual, 24, hpOffsetY));
-            const terrain = this.context.systems.getTerrainSystem?.();
-            const spawnElev = terrain?.getHeightInterpolated?.(x, y) ?? 0;
-            const spawnIso = toIsoElev(x, y, Number.isFinite(spawnElev) ? spawnElev : 0);
-            visual.setPosition(spawnIso.x, spawnIso.y);
-            visual.setDepth(spawnIso.y);
         }
+        const terrain = this.context.systems.getTerrainSystem?.();
+        const spawnElev = terrain?.getHeightInterpolated?.(x, y) ?? 0;
+        const spawnIso = toIsoElev(x, y, Number.isFinite(spawnElev) ? spawnElev : 0);
+        visual.setPosition(spawnIso.x, spawnIso.y);
+        visual.setDepth(spawnIso.y);
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (unit as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any

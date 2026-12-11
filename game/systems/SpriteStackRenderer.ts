@@ -14,15 +14,17 @@ const HEADING_UPDATE_EPSILON = 0.004;
 const SLICE_BAKE_SUPERSAMPLE = 2;
 /** Phaser.Textures.FilterMode.LINEAR numeric value (avoids runtime Phaser import in headless tests). */
 const TEXTURE_FILTER_LINEAR = 0;
+const SHADOW_FRAME_NAME = 'shadow';
 
 export interface SpriteStackSceneLike {
   textures?: {
     exists?: (key: string) => boolean;
+    get?: (key: string) => { has?: (frame: string) => boolean } | undefined;
     createCanvas?: (key: string, width: number, height: number) => Phaser.Textures.CanvasTexture | null;
   };
   add?: {
     container?: (x?: number, y?: number) => Phaser.GameObjects.Container;
-    image?: (x: number, y: number, texture: string) => Phaser.GameObjects.Image;
+    image?: (x: number, y: number, texture: string, frame?: string | number) => Phaser.GameObjects.Image;
     ellipse?: (
       x?: number,
       y?: number,
@@ -52,6 +54,17 @@ export function getAccentKey(factionAccentColor?: number): string {
   }
   const clamped = Math.max(0, Math.min(0xffffff, Math.floor(factionAccentColor)));
   return clamped.toString(16).padStart(6, '0');
+}
+
+export function getStackAtlasTextureKey(
+  specId: string,
+  factionAccentColor?: number,
+): string {
+  return `__sstack_${specId}_${getAccentKey(factionAccentColor)}_atlas`;
+}
+
+export function getSliceFrameName(sourceSliceIndex: number): string {
+  return `s${sourceSliceIndex}`;
 }
 
 export function getSliceTextureKey(
@@ -137,10 +150,18 @@ export function drawPrimitiveToCanvas(
   ctx.restore();
 }
 
+function setCanvasTextureLinearFilter(canvasTex: Phaser.Textures.CanvasTexture): void {
+  if (typeof (canvasTex as unknown as { setFilter?: (mode: number) => void }).setFilter === 'function') {
+    (canvasTex as unknown as { setFilter: (mode: number) => void }).setFilter(TEXTURE_FILTER_LINEAR);
+  }
+}
+
 /**
- * Lazily bakes all unique slice textures for `spec` (and optional `factionAccentColor`)
- * into Phaser's texture cache. Returns `false` cleanly in headless test environments
- * where `scene.textures.createCanvas` is unavailable.
+ * Lazily bakes all unique slice textures (and optional contact shadow) for `spec`
+ * into a single batched Phaser `CanvasTexture` atlas so every layer of a vehicle
+ * shares one GPU texture bind and zero Shape pipeline flushes. Falls back cleanly
+ * to per-slice canvases when a test mock omits `CanvasTexture.add`, and returns
+ * `false` in headless scenes without `scene.textures.createCanvas`.
  */
 export function ensureSpriteStackTextures(
   scene: SpriteStackSceneLike | null | undefined,
@@ -151,11 +172,77 @@ export function ensureSpriteStackTextures(
     return false;
   }
 
+  const atlasKey = getStackAtlasTextureKey(spec.id, factionAccentColor);
+  const firstSliceKey = getSliceTextureKey(spec.id, 0, factionAccentColor);
+  if (scene.textures.exists(atlasKey) || scene.textures.exists(firstSliceKey)) {
+    return true;
+  }
+
   const accentCssHex =
     typeof factionAccentColor === 'number' && Number.isFinite(factionAccentColor)
       ? colorNumberToCssHex(factionAccentColor)
       : undefined;
 
+  const cellLogicalW = Math.max(
+    spec.sliceWidth,
+    spec.shadow ? Math.ceil(spec.shadow.rx * 2 + 2) : 0,
+  );
+  const cellLogicalH = Math.max(
+    spec.sliceHeight,
+    spec.shadow ? Math.ceil(spec.shadow.ry * 2 + 2) : 0,
+  );
+  const cellW = Math.max(4, Math.round(cellLogicalW * SLICE_BAKE_SUPERSAMPLE));
+  const cellH = Math.max(4, Math.round(cellLogicalH * SLICE_BAKE_SUPERSAMPLE));
+  const slotCount = spec.slices.length + (spec.shadow ? 1 : 0);
+
+  const atlasTex = scene.textures.createCanvas(atlasKey, cellW * slotCount, cellH);
+  if (!atlasTex) return false;
+
+  const addFrame = (atlasTex as unknown as {
+    add?: (name: string, sourceIndex: number, x: number, y: number, w: number, h: number) => unknown;
+  }).add;
+
+  if (typeof addFrame === 'function') {
+    const ctx = atlasTex.getContext();
+    if (!ctx) return false;
+
+    ctx.clearRect(0, 0, cellW * slotCount, cellH);
+
+    for (let s = 0; s < spec.slices.length; s++) {
+      const slotX = s * cellW;
+      ctx.save();
+      ctx.translate(slotX + cellW * 0.5, cellH * 0.5);
+      ctx.scale(SLICE_BAKE_SUPERSAMPLE, SLICE_BAKE_SUPERSAMPLE);
+
+      const slice = spec.slices[s];
+      for (let p = 0; p < slice.primitives.length; p++) {
+        drawPrimitiveToCanvas(ctx, slice.primitives[p], accentCssHex);
+      }
+
+      ctx.restore();
+      addFrame.call(atlasTex, getSliceFrameName(s), 0, slotX, 0, cellW, cellH);
+    }
+
+    if (spec.shadow) {
+      const sh = spec.shadow;
+      const slotX = spec.slices.length * cellW;
+      ctx.save();
+      ctx.translate(slotX + cellW * 0.5, cellH * 0.5);
+      ctx.scale(SLICE_BAKE_SUPERSAMPLE, SLICE_BAKE_SUPERSAMPLE);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, sh.rx, sh.ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(0, 0, 0, ${sh.alpha ?? 0.35})`;
+      ctx.fill();
+      ctx.restore();
+      addFrame.call(atlasTex, SHADOW_FRAME_NAME, 0, slotX, 0, cellW, cellH);
+    }
+
+    atlasTex.refresh();
+    setCanvasTextureLinearFilter(atlasTex);
+    return true;
+  }
+
+  // Fallback for minimal headless test mocks that do not implement CanvasTexture.add(frame)
   const canvasW = Math.max(4, Math.round(spec.sliceWidth * SLICE_BAKE_SUPERSAMPLE));
   const canvasH = Math.max(4, Math.round(spec.sliceHeight * SLICE_BAKE_SUPERSAMPLE));
 
@@ -180,9 +267,7 @@ export function ensureSpriteStackTextures(
 
     ctx.restore();
     canvasTex.refresh();
-    if (typeof (canvasTex as unknown as { setFilter?: (mode: number) => void }).setFilter === 'function') {
-      (canvasTex as unknown as { setFilter: (mode: number) => void }).setFilter(TEXTURE_FILTER_LINEAR);
-    }
+    setCanvasTextureLinearFilter(canvasTex);
   }
 
   return true;
@@ -201,7 +286,7 @@ export class SpriteStackInstance {
   private readonly scaleMultiplier: number;
   private spec: SpriteStackSpec;
   private factionAccentColor?: number;
-  private shadow: Phaser.GameObjects.Ellipse | null = null;
+  private shadow: Phaser.GameObjects.Image | Phaser.GameObjects.Ellipse | null = null;
   private layers: Phaser.GameObjects.Image[] = [];
   private layerShadeTints: number[] = [];
   private isoAngle: number;
@@ -239,35 +324,69 @@ export class SpriteStackInstance {
     this.layerShadeTints.length = 0;
   }
 
+  private isAtlasModeActive(): boolean {
+    const atlasKey = getStackAtlasTextureKey(this.spec.id, this.factionAccentColor);
+    const firstSliceKey = getSliceTextureKey(this.spec.id, 0, this.factionAccentColor);
+    if (!this.scene.textures?.exists?.(atlasKey)) return false;
+    if (this.scene.textures.exists(firstSliceKey)) return false;
+    const atlasTex = this.scene.textures.get?.(atlasKey);
+    if (atlasTex && typeof atlasTex.has === 'function') {
+      return atlasTex.has(getSliceFrameName(0));
+    }
+    return true;
+  }
+
   private buildVisualLayers(): void {
     this.clearVisualLayers();
 
-    if (this.spec.shadow && this.scene.add?.ellipse) {
+    if (!this.scene.add?.image) return;
+    const atlasKey = getStackAtlasTextureKey(this.spec.id, this.factionAccentColor);
+    const useAtlas = this.isAtlasModeActive();
+    const invSuper = 1 / SLICE_BAKE_SUPERSAMPLE;
+
+    if (this.spec.shadow) {
       const sh = this.spec.shadow;
-      const shadow = this.scene.add.ellipse(
-        0,
-        (sh.offsetY ?? 2) * this.scaleMultiplier,
-        sh.rx * 2 * this.scaleMultiplier,
-        sh.ry * 2 * this.scaleMultiplier,
-        0x000000,
-        sh.alpha ?? 0.35,
-      );
-      this.container.add(shadow);
-      this.shadow = shadow;
+      if (useAtlas) {
+        const shadowImg = this.scene.add.image(
+          0,
+          (sh.offsetY ?? 2) * this.scaleMultiplier,
+          atlasKey,
+          SHADOW_FRAME_NAME,
+        );
+        shadowImg.setOrigin(0.5, 0.5);
+        shadowImg.setScale(this.scaleMultiplier * invSuper, this.scaleMultiplier * invSuper);
+        this.container.add(shadowImg);
+        this.shadow = shadowImg;
+      } else if (this.scene.add.ellipse) {
+        const shadow = this.scene.add.ellipse(
+          0,
+          (sh.offsetY ?? 2) * this.scaleMultiplier,
+          sh.rx * 2 * this.scaleMultiplier,
+          sh.ry * 2 * this.scaleMultiplier,
+          0x000000,
+          sh.alpha ?? 0.35,
+        );
+        this.container.add(shadow);
+        this.shadow = shadow;
+      }
     }
 
-    if (!this.scene.add?.image) return;
     const layouts = computeSliceLayouts(this.spec);
-    const invSuper = 1 / SLICE_BAKE_SUPERSAMPLE;
 
     for (let i = 0; i < layouts.length; i++) {
       const layout = layouts[i];
-      const texKey = getSliceTextureKey(
-        this.spec.id,
-        layout.sourceSliceIndex,
-        this.factionAccentColor,
-      );
-      const img = this.scene.add.image(0, layout.offsetY * this.scaleMultiplier, texKey);
+      const img = useAtlas
+        ? this.scene.add.image(
+            0,
+            layout.offsetY * this.scaleMultiplier,
+            atlasKey,
+            getSliceFrameName(layout.sourceSliceIndex),
+          )
+        : this.scene.add.image(
+            0,
+            layout.offsetY * this.scaleMultiplier,
+            getSliceTextureKey(this.spec.id, layout.sourceSliceIndex, this.factionAccentColor),
+          );
       img.setOrigin(0.5, 0.5);
       img.setScale(
         layout.scaleX * this.scaleMultiplier * invSuper,
