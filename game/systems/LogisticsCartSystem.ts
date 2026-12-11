@@ -7,6 +7,8 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
+import { getCartStackSpec, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
+import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import {
   LOGISTICS_CART_ATLAS_DATA_URI,
   LOGISTICS_CART_ATLAS_META,
@@ -67,6 +69,7 @@ interface CartAgent {
   frameKey: string;
   dustAccumulatorMs: number;
   bob: Phaser.GameObjects.Bob;
+  stack: SpriteStackInstance | null;
 }
 
 interface CartDustPuff {
@@ -876,6 +879,7 @@ export class LogisticsCartSystem {
         c.active = false;
         c.bob.x = OFFSCREEN_POS;
         c.bob.y = OFFSCREEN_POS;
+        c.stack?.setVisible(false);
       }
     }
 
@@ -914,7 +918,13 @@ export class LogisticsCartSystem {
           frameKey: initialFrame,
           dustAccumulatorMs: 0,
           bob,
+          stack: this.shouldUseSpriteStacks()
+            ? createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
+                initialIsoAngle: worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0,
+              })
+            : null,
         };
+        slot.stack?.setVisible(false);
         this.carts.push(slot);
       } else if (slot) {
         slot.routeId = route.id;
@@ -937,12 +947,30 @@ export class LogisticsCartSystem {
           false,
           isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false),
         );
+        const routeAngle = worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0;
+        if (slot.stack) {
+          slot.stack.setSpec(getCartStackSpec(route.cargo));
+          slot.stack.setHeading(routeAngle);
+          slot.stack.setVisible(false);
+        } else if (this.shouldUseSpriteStacks()) {
+          slot.stack = createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
+            initialIsoAngle: routeAngle,
+          });
+          slot.stack?.setVisible(false);
+        }
       }
 
       if (slot) {
         this.updateCartPosition(slot);
       }
     }
+  }
+
+  private shouldUseSpriteStacks(): boolean {
+    const qualityLevel = (
+      this.scene as unknown as { graphicsQuality?: { getStatus?: () => { level?: string } } }
+    )?.graphicsQuality?.getStatus?.()?.level;
+    return qualityLevel !== 'low';
   }
 
   private updateCartPosition(
@@ -1162,6 +1190,7 @@ export class LogisticsCartSystem {
     cart.lateralRoadOffset = 0;
     cart.bob.x = OFFSCREEN_POS;
     cart.bob.y = OFFSCREEN_POS;
+    cart.stack?.setVisible(false);
 
     const info = CARGO_COLORS[cart.cargo];
     const feedback = this.context.systems?.getFeedbackSystem?.();
@@ -1227,6 +1256,7 @@ export class LogisticsCartSystem {
       if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) {
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;
+        cart.stack?.setVisible(false);
         continue;
       }
 
@@ -1245,6 +1275,8 @@ export class LogisticsCartSystem {
         }
       }
 
+      const prevX = cart.x;
+      const prevY = cart.y;
       this.updateCartPosition(cart, dtSec, terrain);
 
       if (shouldStampRoad && terrain?.emergentRoads?.recordTrafficAt) {
@@ -1263,6 +1295,7 @@ export class LogisticsCartSystem {
       ) {
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;
+        cart.stack?.setVisible(false);
         continue;
       }
 
@@ -1275,9 +1308,29 @@ export class LogisticsCartSystem {
         }
       }
       const rollBounce = useFarLod ? 0 : Math.sin(cart.progress * cart.distance * 0.14) * 0.8;
-      cart.bob.alpha = 1.0;
-      cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
-      cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
+      if (!useFarLod && cart.stack && this.shouldUseSpriteStacks()) {
+        // Near-LOD pseudo-3D sprite stack rotating smoothly along actual travel vector
+        cart.bob.x = OFFSCREEN_POS;
+        cart.bob.y = OFFSCREEN_POS;
+        const moveDx = cart.x - prevX;
+        const moveDy = cart.y - prevY;
+        const headingDx = Math.hypot(moveDx, moveDy) > 0.05
+          ? moveDx
+          : (cart.returning ? cart.fromX - cart.toX : cart.toX - cart.fromX);
+        const headingDy = Math.hypot(moveDx, moveDy) > 0.05
+          ? moveDy
+          : (cart.returning ? cart.fromY - cart.toY : cart.toY - cart.fromY);
+        const maxTurnStep = Math.max(0.18, dtSec * 8);
+        cart.stack.smoothTurnToWorldHeading(headingDx, headingDy, maxTurnStep);
+        cart.stack.setPosition(iso.x, iso.y + rollBounce);
+        cart.stack.setDepth(iso.y + 4);
+        cart.stack.setVisible(true);
+      } else {
+        cart.stack?.setVisible(false);
+        cart.bob.alpha = 1.0;
+        cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
+        cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
+      }
 
       if (!useFarLod && roadMult < DUST_ROAD_MAX_MULTIPLIER && deltaMs > 0) {
         cart.dustAccumulatorMs += deltaMs;
@@ -1372,6 +1425,9 @@ export class LogisticsCartSystem {
     if (this.destroyed) return;
     this.destroyed = true;
     this.scene?.events?.off?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    for (let i = 0; i < this.carts.length; i++) {
+      this.carts[i].stack?.destroy();
+    }
     this.blitter?.destroy();
     this.carts.length = 0;
     this.dustPuffs.length = 0;

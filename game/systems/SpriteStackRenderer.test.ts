@@ -1,0 +1,273 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BATTERING_RAM_STACK_SPEC,
+  CART_FOOD_STACK_SPEC,
+  CART_WOOD_STACK_SPEC,
+  WAR_CHARIOT_STACK_SPEC,
+  computeSliceLayouts,
+  worldVectorToIsoAngle,
+} from '../runtime/SpriteStackModel';
+import {
+  createSpriteStack,
+  ensureSpriteStackTextures,
+  getSliceFrameName,
+  getStackAtlasTextureKey,
+  type SpriteStackSceneLike,
+} from './SpriteStackRenderer';
+
+function createMockCanvasContext(): CanvasRenderingContext2D {
+  return {
+    clearRect: vi.fn(),
+    save: vi.fn(),
+    restore: vi.fn(),
+    scale: vi.fn(),
+    translate: vi.fn(),
+    fillRect: vi.fn(),
+    strokeRect: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    ellipse: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+  } as unknown as CanvasRenderingContext2D;
+}
+
+function createMockScene() {
+  const textures = new Map<
+    string,
+    {
+      frames: Set<string>;
+      add: ReturnType<typeof vi.fn>;
+      has: (frame: string) => boolean;
+      refresh: ReturnType<typeof vi.fn>;
+      setFilter: ReturnType<typeof vi.fn>;
+    }
+  >();
+  const createdImages: Array<{
+    x: number;
+    y: number;
+    key: string;
+    frame?: string | number;
+    rotation: number;
+    scaleX: number;
+    scaleY: number;
+    tint: number;
+    destroyed: boolean;
+    setOrigin: ReturnType<typeof vi.fn>;
+    setScale: ReturnType<typeof vi.fn>;
+    setTint: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }> = [];
+  const createdContainers: Array<{
+    x: number;
+    y: number;
+    depth: number;
+    visible: boolean;
+    alpha: number;
+    children: unknown[];
+    destroyed: boolean;
+    add: ReturnType<typeof vi.fn>;
+    setPosition: ReturnType<typeof vi.fn>;
+    setDepth: ReturnType<typeof vi.fn>;
+    setVisible: ReturnType<typeof vi.fn>;
+    setAlpha: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }> = [];
+
+  const createCanvas = vi.fn((key: string) => {
+    const ctx = createMockCanvasContext();
+    const frames = new Set<string>();
+    const tex = {
+      frames,
+      getContext: () => ctx,
+      add: vi.fn((name: string) => {
+        frames.add(name);
+      }),
+      has: (name: string) => frames.has(name),
+      refresh: vi.fn(),
+      setFilter: vi.fn(),
+    };
+    textures.set(key, tex);
+    return tex;
+  });
+
+  const addEllipse = vi.fn(() => ({
+    destroy: vi.fn(),
+  }) as unknown as Phaser.GameObjects.Ellipse);
+
+  const scene: SpriteStackSceneLike = {
+    textures: {
+      exists: (key: string) => textures.has(key),
+      get: (key: string) => textures.get(key),
+      createCanvas: createCanvas as unknown as NonNullable<SpriteStackSceneLike['textures']>['createCanvas'],
+    },
+    add: {
+      container: vi.fn((x = 0, y = 0) => {
+        const c = {
+          x,
+          y,
+          depth: 0,
+          visible: true,
+          alpha: 1,
+          children: [] as unknown[],
+          destroyed: false,
+          add: vi.fn((child: unknown) => {
+            c.children.push(child);
+            return c;
+          }),
+          setPosition: vi.fn((nx: number, ny: number) => {
+            c.x = nx;
+            c.y = ny;
+            return c;
+          }),
+          setDepth: vi.fn((d: number) => {
+            c.depth = d;
+            return c;
+          }),
+          setVisible: vi.fn((v: boolean) => {
+            c.visible = v;
+            return c;
+          }),
+          setAlpha: vi.fn((a: number) => {
+            c.alpha = a;
+            return c;
+          }),
+          destroy: vi.fn(() => {
+            c.destroyed = true;
+          }),
+        };
+        createdContainers.push(c);
+        return c as unknown as Phaser.GameObjects.Container;
+      }),
+      image: vi.fn((x: number, y: number, key: string, frame?: string | number) => {
+        const img = {
+          x,
+          y,
+          key,
+          frame,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          tint: 0xffffff,
+          destroyed: false,
+          setOrigin: vi.fn(() => img),
+          setScale: vi.fn((sx: number, sy?: number) => {
+            img.scaleX = sx;
+            img.scaleY = sy ?? sx;
+            return img;
+          }),
+          setTint: vi.fn((t: number) => {
+            img.tint = t;
+            return img;
+          }),
+          destroy: vi.fn(() => {
+            img.destroyed = true;
+          }),
+        };
+        createdImages.push(img);
+        return img as unknown as Phaser.GameObjects.Image;
+      }),
+      ellipse: addEllipse,
+    },
+    worldLayer: { add: vi.fn() },
+    uiCamera: { ignore: vi.fn() },
+  };
+
+  return { scene, createCanvas, textures, createdImages, createdContainers, addEllipse };
+}
+
+describe('SpriteStackRenderer', () => {
+  it('returns false / null cleanly in headless scenes without canvas texture support', () => {
+    const headlessScene: SpriteStackSceneLike = {};
+    expect(ensureSpriteStackTextures(headlessScene, CART_FOOD_STACK_SPEC)).toBe(false);
+    expect(createSpriteStack(headlessScene, CART_FOOD_STACK_SPEC)).toBeNull();
+  });
+
+  it('bakes all slices and contact shadow into a single cached atlas texture', () => {
+    const { scene, createCanvas, textures } = createMockScene();
+
+    expect(ensureSpriteStackTextures(scene, BATTERING_RAM_STACK_SPEC, 0x3b82f6)).toBe(true);
+    expect(createCanvas).toHaveBeenCalledTimes(1);
+    const atlasKey = getStackAtlasTextureKey(BATTERING_RAM_STACK_SPEC.id, 0x3b82f6);
+    const atlasTex = textures.get(atlasKey);
+    expect(atlasTex).toBeDefined();
+    expect(atlasTex!.has(getSliceFrameName(0))).toBe(true);
+    expect(atlasTex!.has('shadow')).toBe(true);
+
+    // Calling again for the same spec & accent performs zero extra canvas bakes
+    expect(ensureSpriteStackTextures(scene, BATTERING_RAM_STACK_SPEC, 0x3b82f6)).toBe(true);
+    expect(createCanvas).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates batched stacked layers with vertical elevation, AO tints, and synchronized 360-degree rotation', () => {
+    const { scene, createdImages, createdContainers, addEllipse } = createMockScene();
+    const stack = createSpriteStack(scene, WAR_CHARIOT_STACK_SPEC, {
+      x: 120,
+      y: 80,
+      factionAccentColor: 0xef4444,
+    });
+
+    expect(stack).not.toBeNull();
+    const expectedLayers = computeSliceLayouts(WAR_CHARIOT_STACK_SPEC).length;
+    expect(stack!.getLayerCount()).toBe(expectedLayers);
+    // Contact shadow is baked into the atlas instead of emitting an Ellipse Shape
+    expect(addEllipse).not.toHaveBeenCalled();
+    expect(createdImages).toHaveLength(expectedLayers + 1);
+    expect(createdContainers).toHaveLength(1);
+
+    const sliceImages = createdImages.filter((img) => img.frame !== 'shadow');
+    expect(sliceImages).toHaveLength(expectedLayers);
+
+    // Every image shares the same batched atlas texture key
+    const expectedAtlasKey = getStackAtlasTextureKey(WAR_CHARIOT_STACK_SPEC.id, 0xef4444);
+    for (const img of createdImages) {
+      expect(img.key).toBe(expectedAtlasKey);
+    }
+
+    // Layers stack strictly upward (decreasing Y)
+    for (let i = 1; i < sliceImages.length; i++) {
+      expect(sliceImages[i].y).toBeLessThan(sliceImages[i - 1].y);
+    }
+
+    // Rotating to a world heading updates every slice image to the exact 2:1 isometric angle
+    expect(stack!.setWorldHeading(1, 0)).toBe(true);
+    const expectedIso = worldVectorToIsoAngle(1, 0)!;
+    expect(stack!.getHeading()).toBeCloseTo(expectedIso, 5);
+    for (const img of sliceImages) {
+      expect(img.rotation).toBeCloseTo(expectedIso, 5);
+    }
+
+    // Tint override applies and clears back to per-layer AO tints
+    stack!.setTintOverride(0xff8800);
+    for (const img of sliceImages) {
+      expect(img.tint).toBe(0xff8800);
+    }
+    stack!.setTintOverride(null);
+    expect(sliceImages[0].tint).toBeLessThan(sliceImages[sliceImages.length - 1].tint);
+
+    stack!.destroy();
+    expect(stack!.isDestroyed()).toBe(true);
+    expect(createdContainers[0].destroyed).toBe(true);
+    for (const img of createdImages) {
+      expect(img.destroyed).toBe(true);
+    }
+  });
+
+  it('supports swapping specs cleanly when recycling a pooled vehicle slot', () => {
+    const { scene } = createMockScene();
+    const stack = createSpriteStack(scene, CART_FOOD_STACK_SPEC)!;
+    expect(stack.getSpecId()).toBe(CART_FOOD_STACK_SPEC.id);
+
+    const swapped = stack.setSpec(CART_WOOD_STACK_SPEC);
+    expect(swapped).toBe(true);
+    expect(stack.getSpecId()).toBe(CART_WOOD_STACK_SPEC.id);
+    expect(stack.getLayerCount()).toBe(computeSliceLayouts(CART_WOOD_STACK_SPEC).length);
+  });
+});

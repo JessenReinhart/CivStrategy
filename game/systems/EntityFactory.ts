@@ -8,6 +8,8 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { Age, BuildingType, UnitType, UnitState, BuildingDef, FormationType, UnitStance, DamageType } from '../../types';
 import { BUILDINGS, EVENTS, UNIT_STATS, FORMATION_BONUSES, UNIT_DAMAGE, UNIT_ARMOR, BUILDING_ARMOR, TERRAIN_CONFIG, FARM_TERRAIN_YIELD, UNIT_NAMES, FACTION_BONUSES, MIN_DAMAGE } from '../../constants';
 import { toIso, toIsoElev } from '../utils/iso';
+import { getVehicleStackSpecForUnit } from '../runtime/SpriteStackModel';
+import { createSpriteStack } from './SpriteStackRenderer';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
 import {
     applyBuildingSpriteTexture,
@@ -544,8 +546,27 @@ export class EntityFactory {
 
 
         if (stats.squadSize === 1) {
-            visual.setData('hpBar', this.createHealthBar(visual, 24, -20));
+            const vehicleSpec = getVehicleStackSpecForUnit(type);
+            if (vehicleSpec) {
+                const factionColor = typeof this.context.scene.getFactionColor === 'function'
+                    ? this.context.scene.getFactionColor(owner)
+                    : undefined;
+                const vehicleStack = createSpriteStack(this.context.scene, vehicleSpec, {
+                    parentContainer: visual,
+                    factionAccentColor: factionColor,
+                });
+                if (vehicleStack) {
+                    visual.setData('vehicleStack', vehicleStack);
+                }
+            }
+            const hpOffsetY = type === UnitType.RAM ? -28 : -20;
+            visual.setData('hpBar', this.createHealthBar(visual, 24, hpOffsetY));
         }
+        const terrain = this.context.systems.getTerrainSystem?.();
+        const spawnElev = terrain?.getHeightInterpolated?.(x, y) ?? 0;
+        const spawnIso = toIsoElev(x, y, Number.isFinite(spawnElev) ? spawnElev : 0);
+        visual.setPosition(spawnIso.x, spawnIso.y);
+        visual.setDepth(spawnIso.y);
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (unit as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any
