@@ -10,9 +10,14 @@ const TILT_SHIFT_MAX_BLUR = 2.0;
 const TILT_SHIFT_EPSILON = 0.0001;
 
 const MAX_HEARTH_PUFFS = 48;
+const MAX_DAMAGE_SMOKE_PUFFS = 24;
+const MAX_EMBER_SPARKS = 24;
 const HEARTH_MIN_ZOOM = 0.45;
 const HEARTH_VIEW_PAD = 96;
 const HEARTH_DAMAGE_THRESHOLD = 0.5;
+const CRITICAL_FIRE_HP_RATIO = 0.28;
+const DAMAGE_SMOKE_INTERVAL_MS = 160;
+const EMBER_SPARK_INTERVAL_MS = 140;
 const HEARTH_MAX_DELTA_MS = 250;
 
 interface HearthSmokeProfile {
@@ -42,6 +47,25 @@ interface HearthCandidate {
     isoY: number;
     depth: number;
     profile: HearthSmokeProfile;
+}
+
+interface DamageSmokeCandidate {
+    isoX: number;
+    isoY: number;
+    depth: number;
+    offsetY: number;
+    critical: boolean;
+}
+
+interface EmberSpark {
+    sprite: Phaser.GameObjects.Sprite;
+    active: boolean;
+    age: number;
+    lifespan: number;
+    riseSpeed: number;
+    driftX: number;
+    baseAlpha: number;
+    scaleStart: number;
 }
 
 const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> = {
@@ -117,6 +141,33 @@ const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> =
         riseSpeed: 17,
         tint: 0xeae4da,
     },
+    [BuildingType.TAVERN]: {
+        offsetX: 10,
+        offsetY: -36,
+        baseAlpha: 0.36,
+        scaleStart: 0.38,
+        scaleEnd: 1.15,
+        riseSpeed: 19,
+        tint: 0xe8dfd3,
+    },
+    [BuildingType.BATHHOUSE]: {
+        offsetX: 0,
+        offsetY: -34,
+        baseAlpha: 0.32,
+        scaleStart: 0.42,
+        scaleEnd: 1.28,
+        riseSpeed: 15,
+        tint: 0xedf4fa,
+    },
+    [BuildingType.AMPHITHEATER]: {
+        offsetX: 0,
+        offsetY: -44,
+        baseAlpha: 0.30,
+        scaleStart: 0.40,
+        scaleEnd: 1.20,
+        riseSpeed: 18,
+        tint: 0xe5ddd2,
+    },
 };
 
 export class AtmosphericSystem {
@@ -143,6 +194,15 @@ export class AtmosphericSystem {
     private hearthCandidateScratch: HearthCandidate[] = [];
     private hearthEmitAccumulator: number = 0;
     private hearthEmitIndex: number = 0;
+    // Pooled battlefield damage smoke & rising ember sparks for raided buildings
+    private readonly emberSparkTextureKey = 'raid-ember-spark';
+    private damageSmokePool: HearthSmokePuff[] = [];
+    private emberSparkPool: EmberSpark[] = [];
+    private damageCandidateScratch: DamageSmokeCandidate[] = [];
+    private damageSmokeEmitAccumulator: number = 0;
+    private emberEmitAccumulator: number = 0;
+    private damageSmokeEmitIndex: number = 0;
+    private emberEmitIndex: number = 0;
     private currentSeason: Season = Season.SPRING;
 
     // Store user's desired bloom multiplier so adaptive logic doesn't overwrite it
@@ -162,6 +222,7 @@ export class AtmosphericSystem {
         this.context = normalizeGameContext(ctx);
         this.createCloudTexture();
         this.createHearthSmokeTexture();
+        this.createEmberSparkTexture();
         this.createClouds();
         this.setupBloom();
         this.createSeasonalTint();
@@ -180,6 +241,7 @@ export class AtmosphericSystem {
         this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
             this.seasonalTint?.destroy();
             this.destroyHearthSmokePool();
+            this.destroyDamageAtmospherePools();
         });
     }
     private createCloudTexture() {
@@ -214,6 +276,24 @@ export class AtmosphericSystem {
         grd.addColorStop(0, 'rgba(255, 250, 242, 0.85)');
         grd.addColorStop(0.45, 'rgba(232, 226, 218, 0.42)');
         grd.addColorStop(1, 'rgba(220, 216, 210, 0)');
+
+        ctx.fillStyle = grd;
+        ctx.fillRect(0, 0, size, size);
+
+        canvas.refresh();
+    }
+
+    private createEmberSparkTexture() {
+        if (this.context.scene.textures?.exists?.(this.emberSparkTextureKey)) return;
+        const size = 12;
+        const canvas = this.context.scene.textures.createCanvas(this.emberSparkTextureKey, size, size);
+        if (!canvas) return;
+
+        const ctx = canvas.context;
+        const grd = ctx.createRadialGradient(size / 2, size / 2, 0.5, size / 2, size / 2, size / 2);
+        grd.addColorStop(0, 'rgba(255, 245, 200, 1)');
+        grd.addColorStop(0.45, 'rgba(255, 148, 42, 0.85)');
+        grd.addColorStop(1, 'rgba(255, 72, 16, 0)');
 
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, size, size);
@@ -357,6 +437,30 @@ export class AtmosphericSystem {
         return this.hearthSmokePool.length;
     }
 
+    public getActiveDamageSmokeCount(): number {
+        let count = 0;
+        for (let i = 0; i < this.damageSmokePool.length; i++) {
+            if (this.damageSmokePool[i].active) count++;
+        }
+        return count;
+    }
+
+    public getDamageSmokePoolSize(): number {
+        return this.damageSmokePool.length;
+    }
+
+    public getActiveEmberSparkCount(): number {
+        let count = 0;
+        for (let i = 0; i < this.emberSparkPool.length; i++) {
+            if (this.emberSparkPool[i].active) count++;
+        }
+        return count;
+    }
+
+    public getEmberSparkPoolSize(): number {
+        return this.emberSparkPool.length;
+    }
+
     /** Toggle PostFX (bloom/vignette) — full-screen GPU passes that dominate frame cost on iGPU. */
     public setPostFXEnabled(enabled: boolean): void {
         this.postFXEnabled = enabled;
@@ -393,6 +497,7 @@ export class AtmosphericSystem {
             // Hide clouds & hearth smoke when PostFX disabled to save CPU/fillrate
             this.clouds.forEach(c => c.setVisible(false));
             this.hideAllHearthSmoke();
+            this.hideAllDamageAtmosphere();
         } else {
             if (!this.bloomEffect || !this.vignetteEffect || !this.colorGradeEffect) {
                 this.setupBloom();
@@ -547,6 +652,7 @@ export class AtmosphericSystem {
             });
 
             this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH);
+            this.updateDamageAtmosphere(time, delta, cam, viewX, viewY, viewW, viewH);
         }
     }
 
@@ -746,6 +852,304 @@ export class AtmosphericSystem {
         this.hearthCandidateScratch.length = 0;
     }
 
+    private updateDamageAtmosphere(
+        time: number,
+        delta: number,
+        cam: Phaser.Cameras.Scene2D.Camera,
+        viewX: number,
+        viewY: number,
+        viewW: number,
+        viewH: number,
+    ): void {
+        if (cam.zoom < HEARTH_MIN_ZOOM) {
+            this.hideAllDamageAtmosphere();
+            return;
+        }
+
+        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
+        const dtSec = clampedDelta / 1000;
+
+        // 1. Advance active dark battle-damage smoke puffs
+        for (let i = 0; i < this.damageSmokePool.length; i++) {
+            const puff = this.damageSmokePool[i];
+            if (!puff.active) continue;
+
+            puff.age += clampedDelta;
+            if (puff.age >= puff.lifespan) {
+                puff.active = false;
+                puff.sprite.setVisible(false);
+                continue;
+            }
+
+            const progress = puff.age / puff.lifespan;
+            const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
+            puff.sprite.y -= puff.riseSpeed * dtSec;
+            puff.sprite.x += (14 * this.cloudSpeedMult + sway * 95) * dtSec;
+
+            const fadeIn = Math.min(1, progress / 0.14);
+            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.30) / 0.70);
+            puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
+
+            const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
+            puff.sprite.setScale(scale, scale * 0.88);
+            puff.sprite.setRotation(puff.rotation + sway * 1.8);
+        }
+
+        // 2. Advance active rising ember sparks
+        for (let i = 0; i < this.emberSparkPool.length; i++) {
+            const spark = this.emberSparkPool[i];
+            if (!spark.active) continue;
+
+            spark.age += clampedDelta;
+            if (spark.age >= spark.lifespan) {
+                spark.active = false;
+                spark.sprite.setVisible(false);
+                continue;
+            }
+
+            const progress = spark.age / spark.lifespan;
+            const sway = this.getWindSway(spark.sprite.x, spark.sprite.y, time);
+            spark.sprite.y -= spark.riseSpeed * dtSec;
+            spark.sprite.x += (spark.driftX + sway * 130) * dtSec;
+
+            const flicker = 0.75 + 0.25 * Math.sin(time * 0.03 + i * 2.1);
+            const fadeOut = Math.max(0, 1 - progress * progress);
+            spark.sprite.setAlpha(spark.baseAlpha * fadeOut * flicker);
+            const scale = Math.max(0.2, spark.scaleStart * (1 - progress * 0.55));
+            spark.sprite.setScale(scale, scale);
+        }
+
+        this.damageSmokeEmitAccumulator += clampedDelta;
+        this.emberEmitAccumulator += clampedDelta;
+        const shouldEmitSmoke = this.damageSmokeEmitAccumulator >= DAMAGE_SMOKE_INTERVAL_MS;
+        const shouldEmitEmber = this.emberEmitAccumulator >= EMBER_SPARK_INTERVAL_MS;
+        if (!shouldEmitSmoke && !shouldEmitEmber) return;
+
+        this.collectVisibleDamageCandidates(viewX, viewY, viewW, viewH);
+        const candidateCount = this.damageCandidateScratch.length;
+        if (candidateCount === 0) {
+            if (shouldEmitSmoke) this.damageSmokeEmitAccumulator = 0;
+            if (shouldEmitEmber) this.emberEmitAccumulator = 0;
+            return;
+        }
+
+        if (shouldEmitSmoke) {
+            this.damageSmokeEmitAccumulator = Math.min(
+                this.damageSmokeEmitAccumulator - DAMAGE_SMOKE_INTERVAL_MS,
+                DAMAGE_SMOKE_INTERVAL_MS,
+            );
+            const candidate = this.damageCandidateScratch[this.damageSmokeEmitIndex % candidateCount];
+            this.damageSmokeEmitIndex = (this.damageSmokeEmitIndex + 1) % candidateCount;
+
+            const puff = this.acquireDamageSmokePuff();
+            if (puff) {
+                const jitterX = Phaser.Math.FloatBetween(-10, 10);
+                const jitterY = Phaser.Math.FloatBetween(-4, 4);
+                puff.active = true;
+                puff.age = 0;
+                puff.lifespan = candidate.critical
+                    ? Phaser.Math.FloatBetween(2400, 3400)
+                    : Phaser.Math.FloatBetween(2000, 2900);
+                puff.baseAlpha = candidate.critical ? 0.58 : 0.46;
+                puff.scaleStart = candidate.critical ? 0.55 : 0.46;
+                puff.scaleEnd = candidate.critical ? 1.75 : 1.42;
+                puff.riseSpeed = (candidate.critical ? 28 : 23) * Phaser.Math.FloatBetween(0.9, 1.12);
+                puff.rotation = Phaser.Math.FloatBetween(-0.5, 0.5);
+
+                puff.sprite.x = candidate.isoX + jitterX;
+                puff.sprite.y = candidate.isoY + candidate.offsetY + jitterY;
+                puff.sprite.setDepth(candidate.depth + 3);
+                puff.sprite.setAlpha(0.01);
+                puff.sprite.setScale(puff.scaleStart, puff.scaleStart * 0.88);
+                puff.sprite.setRotation(puff.rotation);
+                puff.sprite.setTint?.(candidate.critical ? 0x24201e : 0x3a3634);
+                puff.sprite.setVisible(true);
+            }
+        }
+
+        if (shouldEmitEmber) {
+            this.emberEmitAccumulator = Math.min(
+                this.emberEmitAccumulator - EMBER_SPARK_INTERVAL_MS,
+                EMBER_SPARK_INTERVAL_MS,
+            );
+            let criticalCandidate: DamageSmokeCandidate | null = null;
+            for (let step = 0; step < candidateCount; step++) {
+                const idx = (this.emberEmitIndex + step) % candidateCount;
+                if (this.damageCandidateScratch[idx].critical) {
+                    criticalCandidate = this.damageCandidateScratch[idx];
+                    this.emberEmitIndex = (idx + 1) % candidateCount;
+                    break;
+                }
+            }
+            if (criticalCandidate) {
+                const spark = this.acquireEmberSpark();
+                if (spark) {
+                    const jitterX = Phaser.Math.FloatBetween(-14, 14);
+                    const jitterY = Phaser.Math.FloatBetween(-4, 6);
+                    spark.active = true;
+                    spark.age = 0;
+                    spark.lifespan = Phaser.Math.FloatBetween(750, 1250);
+                    spark.riseSpeed = Phaser.Math.FloatBetween(34, 48);
+                    spark.driftX = Phaser.Math.FloatBetween(-8, 18) * this.cloudSpeedMult;
+                    spark.baseAlpha = Phaser.Math.FloatBetween(0.82, 1.0);
+                    spark.scaleStart = Phaser.Math.FloatBetween(0.45, 0.85);
+
+                    spark.sprite.x = criticalCandidate.isoX + jitterX;
+                    spark.sprite.y = criticalCandidate.isoY + criticalCandidate.offsetY + jitterY;
+                    spark.sprite.setDepth(criticalCandidate.depth + 4);
+                    spark.sprite.setAlpha(spark.baseAlpha);
+                    spark.sprite.setScale(spark.scaleStart, spark.scaleStart);
+                    spark.sprite.setTint?.(Math.random() < 0.5 ? 0xff8c2b : 0xffc857);
+                    spark.sprite.setVisible(true);
+                }
+            }
+        }
+    }
+
+    private collectVisibleDamageCandidates(
+        viewX: number,
+        viewY: number,
+        viewW: number,
+        viewH: number,
+    ): void {
+        this.damageCandidateScratch.length = 0;
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.();
+        if (!buildings || buildings.length === 0) return;
+
+        const terrain = this.context.systems?.getTerrainSystem?.();
+        const minX = viewX - HEARTH_VIEW_PAD;
+        const maxX = viewX + viewW + HEARTH_VIEW_PAD;
+        const minY = viewY - HEARTH_VIEW_PAD;
+        const maxY = viewY + viewH + HEARTH_VIEW_PAD;
+
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image | undefined;
+            if (!b || b.active === false) continue;
+            if (b.getData?.('constructionComplete') === false) continue;
+
+            const def = b.getData?.('def') as BuildingDef | undefined;
+            if (!def?.type || def.type === BuildingType.SMALL_PARK) continue;
+
+            const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+            const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+            if (hp <= 0 || maxHp <= 0) continue;
+            const hpRatio = hp / maxHp;
+            if (hpRatio > HEARTH_DAMAGE_THRESHOLD) continue;
+
+            const visual = b.getData?.('visual') as { x?: number; y?: number; depth?: number; visible?: boolean } | undefined;
+            if (visual && visual.visible === false) continue;
+
+            let isoX: number;
+            let isoY: number;
+            let depth: number;
+            if (visual && typeof visual.x === 'number' && typeof visual.y === 'number') {
+                isoX = visual.x;
+                isoY = visual.y;
+                depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
+            } else {
+                const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
+                const iso = toIsoElev(b.x, b.y, h);
+                isoX = iso.x;
+                isoY = iso.y;
+                depth = isoY + 80;
+            }
+
+            if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
+
+            const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
+            this.damageCandidateScratch.push({
+                isoX,
+                isoY,
+                depth,
+                offsetY: hearthProfile ? hearthProfile.offsetY + 6 : -24,
+                critical: hpRatio <= CRITICAL_FIRE_HP_RATIO,
+            });
+        }
+    }
+
+    private acquireDamageSmokePuff(): HearthSmokePuff | null {
+        for (let i = 0; i < this.damageSmokePool.length; i++) {
+            if (!this.damageSmokePool[i].active) {
+                return this.damageSmokePool[i];
+            }
+        }
+        if (this.damageSmokePool.length >= MAX_DAMAGE_SMOKE_PUFFS) {
+            return null;
+        }
+        const sprite = this.context.scene.add.sprite(0, 0, this.hearthSmokeTextureKey);
+        this.context.scene.worldLayer?.add(sprite);
+        sprite.setVisible(false);
+        const puff: HearthSmokePuff = {
+            sprite,
+            active: false,
+            age: 0,
+            lifespan: 2600,
+            baseAlpha: 0.46,
+            scaleStart: 0.46,
+            scaleEnd: 1.42,
+            riseSpeed: 23,
+            rotation: 0,
+        };
+        this.damageSmokePool.push(puff);
+        return puff;
+    }
+
+    private acquireEmberSpark(): EmberSpark | null {
+        for (let i = 0; i < this.emberSparkPool.length; i++) {
+            if (!this.emberSparkPool[i].active) {
+                return this.emberSparkPool[i];
+            }
+        }
+        if (this.emberSparkPool.length >= MAX_EMBER_SPARKS) {
+            return null;
+        }
+        const sprite = this.context.scene.add.sprite(0, 0, this.emberSparkTextureKey);
+        this.context.scene.worldLayer?.add(sprite);
+        sprite.setBlendMode?.(Phaser.BlendModes.ADD);
+        sprite.setVisible(false);
+        const spark: EmberSpark = {
+            sprite,
+            active: false,
+            age: 0,
+            lifespan: 950,
+            riseSpeed: 40,
+            driftX: 8,
+            baseAlpha: 0.9,
+            scaleStart: 0.65,
+        };
+        this.emberSparkPool.push(spark);
+        return spark;
+    }
+
+    private hideAllDamageAtmosphere(): void {
+        for (let i = 0; i < this.damageSmokePool.length; i++) {
+            const puff = this.damageSmokePool[i];
+            if (puff.active) {
+                puff.active = false;
+                puff.sprite.setVisible(false);
+            }
+        }
+        for (let i = 0; i < this.emberSparkPool.length; i++) {
+            const spark = this.emberSparkPool[i];
+            if (spark.active) {
+                spark.active = false;
+                spark.sprite.setVisible(false);
+            }
+        }
+    }
+
+    private destroyDamageAtmospherePools(): void {
+        for (let i = 0; i < this.damageSmokePool.length; i++) {
+            this.damageSmokePool[i].sprite?.destroy?.();
+        }
+        this.damageSmokePool = [];
+        for (let i = 0; i < this.emberSparkPool.length; i++) {
+            this.emberSparkPool[i].sprite?.destroy?.();
+        }
+        this.emberSparkPool = [];
+        this.damageCandidateScratch.length = 0;
+    }
+
     public applySeasonalTint(season: Season): void {
         this.currentSeason = season;
         switch (season) {
@@ -804,5 +1208,6 @@ export class AtmosphericSystem {
         this.tiltShiftEffect = null;
         this.colorGradeEffect = null;
         this.destroyHearthSmokePool();
+        this.destroyDamageAtmospherePools();
     }
 }

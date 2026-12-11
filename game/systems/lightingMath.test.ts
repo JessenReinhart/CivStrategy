@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateLanternGlow,
   calculateLocalLightAlpha,
+  calculateRaidFireFlicker,
+  calculateRaidFirelightAlpha,
   calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
@@ -119,5 +121,40 @@ describe('calculateWaterSpecularShimmer', () => {
     expect(goldenHour.crestPulse).toBeGreaterThanOrEqual(0);
     expect(goldenHour.crestPulse).toBeLessThanOrEqual(1);
     expect(noon.shimmerAlpha).toBeGreaterThan(0.04);
+  });
+});
+
+describe('calculateRaidFirelightAlpha', () => {
+  it('stays off for healthy buildings, dead buildings, and bright midday', () => {
+    expect(calculateRaidFirelightAlpha(0, 0.56, 0.8)).toBe(0);
+    expect(calculateRaidFirelightAlpha(0, 0.56, 0.51)).toBe(0);
+    expect(calculateRaidFirelightAlpha(0, 0.56, 0)).toBe(0);
+    expect(calculateRaidFirelightAlpha(1, 0.05, 0.2)).toBe(0);
+  });
+
+  it('intensifies as darkness deepens and as building HP drops toward critical', () => {
+    const duskDamaged = calculateRaidFirelightAlpha(0.35, 0.28, 0.45);
+    const nightDamaged = calculateRaidFirelightAlpha(0, 0.56, 0.45);
+    const nightCritical = calculateRaidFirelightAlpha(0, 0.56, 0.15);
+
+    expect(duskDamaged).toBeGreaterThan(0.05);
+    expect(nightDamaged).toBeGreaterThan(duskDamaged);
+    expect(nightCritical).toBeGreaterThan(nightDamaged);
+    expect(nightCritical).toBeLessThanOrEqual(0.46);
+  });
+});
+
+describe('calculateRaidFireFlicker', () => {
+  it('produces urgent warm fire tints and distinct phase across seeds', () => {
+    const critical = calculateRaidFireFlicker(800, 0.5, true);
+    const moderate = calculateRaidFireFlicker(800, 0.5, false);
+    const shifted = calculateRaidFireFlicker(800, 2.7, true);
+
+    expect(critical.scale).toBeGreaterThan(0.9);
+    expect(critical.scale).toBeLessThan(1.1);
+    expect(critical.alpha).toBeGreaterThanOrEqual(0.75);
+    expect(critical.alpha).toBeLessThanOrEqual(1);
+    expect(critical.tint).not.toBe(moderate.tint);
+    expect(critical.scale).not.toBeCloseTo(shifted.scale, 4);
   });
 });

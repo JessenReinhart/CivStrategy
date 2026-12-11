@@ -192,3 +192,45 @@ export function calculateWaterSpecularShimmer(
     crestPulse,
   };
 }
+
+/**
+ * Burning / raided building firelight intensity across dusk and night.
+ * Returns 0 for healthy buildings (> 50% HP), destroyed buildings (<= 0 HP),
+ * or bright midday (ambientAlpha <= 0.10), then scales smoothly with both
+ * ambient darkness and damage severity.
+ */
+export function calculateRaidFirelightAlpha(
+  sunIntensity: number,
+  ambientAlpha: number,
+  hpRatio: number,
+): number {
+  if (!Number.isFinite(hpRatio) || hpRatio <= 0 || hpRatio > 0.5) return 0;
+  const darkness = clamp01((ambientAlpha - 0.10) / 0.44);
+  if (darkness <= 0.001) return 0;
+  const damageSeverity = clamp01((0.5 - hpRatio) / 0.5);
+  const severityBoost = 0.55 + damageSeverity * 0.45;
+  const solarSuppression = 1 - clamp01(sunIntensity) * 0.40;
+  return clamp01(darkness * 0.46 * severityBoost * solarSuppression);
+}
+
+/**
+ * Urgent multi-harmonic flame flicker for burning / raided structures.
+ * Shifts between deep crimson-orange and fiery amber; critical damage
+ * widens the pulse so raided districts read immediately in the dark.
+ */
+export function calculateRaidFireFlicker(
+  timeMs: number,
+  seed: number,
+  critical: boolean,
+): TorchFlickerState {
+  const amp = critical ? 1.0 : 0.72;
+  const fastWave = Math.sin(timeMs * 0.019 + seed);
+  const gustWave = Math.sin(timeMs * 0.041 + seed * 1.9);
+  const scale = 1 + (fastWave * 0.055 + gustWave * 0.028) * amp;
+  const alpha = clamp01(0.88 + (fastWave * 0.08 + gustWave * 0.04) * amp);
+  const heatT = clamp01(0.5 + 0.5 * Math.sin(timeMs * 0.027 + seed * 1.4));
+  const tint = critical
+    ? lerpColor(0xff471a, 0xff8b3d, heatT)
+    : lerpColor(0xff6b26, 0xffa64d, heatT);
+  return { scale, alpha, tint };
+}
