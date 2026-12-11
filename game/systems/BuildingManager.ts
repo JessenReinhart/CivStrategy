@@ -617,6 +617,10 @@ export class BuildingManager {
 
         const visual = (b as any).visual; // eslint-disable-line @typescript-eslint/no-explicit-any
         if (visual) visual.destroy();
+        if (def.type === BuildingType.WALL) {
+            const wallOwner = (logic.getData?.('owner') as number | undefined) ?? 0;
+            this.context.systems.getEntityFactory?.()?.refreshWallsNear?.(logic.x, logic.y, wallOwner);
+        }
 
         // S13: Demolition refund is progress-aware. An unfinished construction
         // refunds the unspent share of the full paid cost; finished buildings

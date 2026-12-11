@@ -495,6 +495,7 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
     scene.terrainSystem?.updateEmergentRoads?.(save.gameTime ?? 0);
   }
   scene.entityFactory?.refreshRoadFacingBuildings?.();
+  scene.entityFactory?.refreshConnectedWalls?.();
   // Restore logistics disruptions before recomputing districts/realm so raided satellite routes appear immediately.
   ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.restoreState?.(save.logisticsState, save.gameTime ?? 0);
   ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.restoreCustomNames?.(save.districtCustomNames);
