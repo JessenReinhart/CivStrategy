@@ -37,7 +37,14 @@ import {
   type SupplyBuildingNode,
 } from './LogisticsCartSystem';
 
-function makeBuildingObj(x: number, y: number, owner: number, type: BuildingType, active = true) {
+function makeBuildingObj(
+  x: number,
+  y: number,
+  owner: number,
+  type: BuildingType,
+  active = true,
+  entrancePoint?: { x: number; y: number },
+) {
   return {
     x,
     y,
@@ -45,6 +52,7 @@ function makeBuildingObj(x: number, y: number, owner: number, type: BuildingType
     getData: (key: string) => {
       if (key === 'owner') return owner;
       if (key === 'def') return { type };
+      if (key === 'entrancePoint') return entrancePoint;
       return undefined;
     },
   };
@@ -772,6 +780,45 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     expect(sys.getStats().totalRaids).toBe(1);
     expect(sys.getStats().disruptedRoutes).toBe(1);
     expect(env.enemyAI.resources.food).toBe(50 + CART_RAID_PLUNDER);
+
+    sys.destroy();
+  });
+
+  it('routes supply carts from/to road-facing entrancePoint while keeping stable building-center routeIds (#524)', () => {
+    const routesWithoutEntrance = deriveSupplyRoutes([
+      { x: 200, y: 200, owner: 0, type: BuildingType.LUMBER_CAMP },
+      { x: 440, y: 200, owner: 0, type: BuildingType.TOWN_CENTER },
+    ]);
+    const routesWithEntrance = deriveSupplyRoutes([
+      { x: 200, y: 200, owner: 0, type: BuildingType.LUMBER_CAMP, entranceX: 228, entranceY: 200 },
+      { x: 440, y: 200, owner: 0, type: BuildingType.TOWN_CENTER, entranceX: 440, entranceY: 236 },
+    ]);
+
+    expect(routesWithEntrance).toHaveLength(1);
+    expect(routesWithEntrance[0].id).toBe(routesWithoutEntrance[0].id);
+    expect(routesWithEntrance[0].fromX).toBe(228);
+    expect(routesWithEntrance[0].fromY).toBe(200);
+    expect(routesWithEntrance[0].toX).toBe(440);
+    expect(routesWithEntrance[0].toY).toBe(236);
+    expect(routesWithEntrance[0].distance).toBeCloseTo(Math.hypot(440 - 228, 236 - 200), 4);
+  });
+
+  it('reads building entrancePoint data in live LogisticsCartSystem route sync (#524)', () => {
+    const lumber = makeBuildingObj(180, 220, 0, BuildingType.LUMBER_CAMP, true, { x: 208, y: 220 });
+    const tc = makeBuildingObj(420, 220, 0, BuildingType.TOWN_CENTER, true, { x: 420, y: 256 });
+
+    const env = makeMockContext({ buildings: [lumber, tc] });
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+
+    const carts = sys.getActiveCartSnapshots();
+    expect(carts).toHaveLength(1);
+    expect(carts[0].routeId).toBe('0:wood:180,220->420,220');
+    const internalCart = (sys as unknown as { carts: Array<{ fromX: number; fromY: number; toX: number; toY: number }> }).carts[0];
+    expect(internalCart.fromX).toBe(208);
+    expect(internalCart.fromY).toBe(220);
+    expect(internalCart.toX).toBe(420);
+    expect(internalCart.toY).toBe(256);
 
     sys.destroy();
   });
