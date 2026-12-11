@@ -638,6 +638,41 @@ describe('AmbientPopulationSystem', () => {
         Math.random = originalRandom;
       }
     });
+
+    it('filters getPanicStats(owner) by faction so enemy panic does not leak into player stats', () => {
+      const playerHouse = makeBuilding(BuildingType.HOUSE, 200, 200, 0, 100);
+      const enemyHouse = makeBuilding(BuildingType.HOUSE, 1400, 1400, 1, 100);
+      const playerRaider = {
+        x: 1410,
+        y: 1410,
+        active: true,
+        getData: (key: string) => {
+          if (key === 'owner') return 0;
+          if (key === 'hp') return 100;
+          if (key === 'unitType') return 'Knight';
+          return undefined;
+        },
+      };
+      scene = makeMockScene({
+        buildings: [playerHouse, enemyHouse],
+        units: [playerRaider],
+        population: 12,
+        maxPopulation: 24,
+      });
+      ambient = new AmbientPopulationSystem(scene);
+      tickUpdate(scene, ambient, 16);
+      tickUpdate(scene, ambient, 250);
+
+      const allStats = ambient.getPanicStats();
+      const playerStats = ambient.getPanicStats(0);
+      const enemyStats = ambient.getPanicStats(1);
+
+      expect(allStats.activeCount).toBe(playerStats.activeCount + enemyStats.activeCount);
+      expect(playerStats.activeCount).toBeGreaterThan(0);
+      expect(playerStats.panickingCount + playerStats.shelteredCount).toBe(0);
+      expect(enemyStats.activeCount).toBeGreaterThan(0);
+      expect(enemyStats.panickingCount + enemyStats.shelteredCount).toBeGreaterThan(0);
+    });
   });
 });
 

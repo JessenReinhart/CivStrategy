@@ -260,8 +260,14 @@ export interface WorkforceStats {
   recentMilitaryCasualties?: number;
   /** Normalized war exhaustion pressure (0.0 - 1.0) from casualties and over-mobilization. */
   warExhaustion?: number;
-  /** Multiplier (0.65 - 1.0) applied to urban commerce from labor strain and war exhaustion. */
+  /** Multiplier (0.65 - 1.0) applied to urban commerce from labor strain, war exhaustion, and civilian raid panic. */
   commerceEfficiency?: number;
+  /** Active ambient player civilians currently fleeing approaching enemies. */
+  panickingCivilians?: number;
+  /** Active ambient player civilians currently sheltering indoors from combat. */
+  shelteredCivilians?: number;
+  /** Normalized share (0.0 - 1.0) of active ambient civilians fleeing or sheltering during a raid. */
+  civilianPanicRatio?: number;
 }
 
 export interface BuildingCost {

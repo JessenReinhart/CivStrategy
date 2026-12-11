@@ -90,7 +90,15 @@ export function SocietySummarySection({ workforce, storage, logistics }: { workf
   const warExhaustion = workforce.warExhaustion ?? 0;
   const commercePct = Math.round((workforce.commerceEfficiency ?? 1) * 100);
   const recentCasualties = Math.round(workforce.recentMilitaryCasualties ?? 0);
-  const showStrainBanner = warExhaustion >= 0.1 || workforce.laborShortfall > 0 || commercePct < 100;
+  const panickingCivilians = Math.max(0, Math.round(workforce.panickingCivilians ?? 0));
+  const shelteredCivilians = Math.max(0, Math.round(workforce.shelteredCivilians ?? 0));
+  const hasCivilianPanic = panickingCivilians > 0 || shelteredCivilians > 0;
+  const panicDetails = [
+    panickingCivilians > 0 ? `${panickingCivilians} fleeing` : null,
+    shelteredCivilians > 0 ? `${shelteredCivilians} sheltering` : null,
+  ].filter(Boolean).join(', ');
+  const showStrainBanner =
+    hasCivilianPanic || warExhaustion >= 0.1 || workforce.laborShortfall > 0 || commercePct < 100;
 
   return (
     <div className="border-b border-stone-700/60 bg-stone-950/55 px-3 py-2.5">
@@ -126,11 +134,19 @@ export function SocietySummarySection({ workforce, storage, logistics }: { workf
       </div>
 
       {showStrainBanner && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-amber-500/25 bg-amber-950/35 px-2 py-1 text-[10px] text-amber-200">
+        <div
+          className={`mt-2 flex flex-wrap items-center justify-between gap-1.5 rounded border px-2 py-1 text-[10px] ${
+            hasCivilianPanic
+              ? 'border-red-500/35 bg-red-950/40 text-red-200'
+              : 'border-amber-500/25 bg-amber-950/35 text-amber-200'
+          }`}
+        >
           <span>
-            {warExhaustion >= 0.1
-              ? `War strain (${Math.round(warExhaustion * 100)}%)${recentCasualties > 0 ? ` • ${recentCasualties} recent losses` : ''}`
-              : `Labor shortfall (${workforce.laborShortfall} unfilled)`}
+            {hasCivilianPanic
+              ? `Raid panic (${panicDetails})`
+              : warExhaustion >= 0.1
+                ? `War strain (${Math.round(warExhaustion * 100)}%)${recentCasualties > 0 ? ` • ${recentCasualties} recent losses` : ''}`
+                : `Labor shortfall (${workforce.laborShortfall} unfilled)`}
           </span>
           <span className="font-bold tabular-nums">Commerce {commercePct}%</span>
         </div>

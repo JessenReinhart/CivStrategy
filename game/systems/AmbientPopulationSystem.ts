@@ -315,13 +315,18 @@ export class AmbientPopulationSystem {
     return (this.citizens[i]?.shelteredUntil ?? 0) > 0;
   }
 
-  /** Read-only settlement panic/shelter summary for telemetry and tests. */
-  public getPanicStats(): { activeCount: number; panickingCount: number; shelteredCount: number } {
+  /**
+   * Read-only settlement panic/shelter summary for telemetry, economy disruption, and tests.
+   * Pass `owner` to scope counts to a single faction (e.g. `0` for the player) so enemy
+   * settlement raids do not distort player urban commerce.
+   */
+  public getPanicStats(owner?: number): { activeCount: number; panickingCount: number; shelteredCount: number } {
     let activeCount = 0;
     let panickingCount = 0;
     let shelteredCount = 0;
     for (const citizen of this.citizens) {
       if (!citizen.active) continue;
+      if (owner !== undefined && citizen.owner !== owner) continue;
       activeCount++;
       if (citizen.panicking) panickingCount++;
       if (citizen.shelteredUntil > 0) shelteredCount++;

@@ -82,6 +82,7 @@ function adaptTestContext(ctx: GameContext<MainScene>): GameContext<MainScene> {
         getUnitSystem: () => rawScene?.unitSystem,
         getInputManager: () => rawScene?.inputManager,
         getLogisticsCartSystem: () => rawScene?.systems?.logisticsCartSystem,
+        getAmbientSystem: () => rawScene?.systems?.ambientSystem ?? rawScene?.ambientSystem,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
 
@@ -117,6 +118,7 @@ export class EconomySystem {
     private lastHappinessChange: number = 0;
     private lastHappinessWarning: number = 0;
     private lastEnemyCheck: number = 0;
+    private lastCivilianPanicNotice: number = -Infinity;
     // Per-building production attribution. `history` holds exactly one entry per
     // economy tick (the last PRODUCTION_HISTORY_TICKS ticks), so `perTick` is a
     // true per-tick rate that the selected-building panel can expose and a
@@ -586,10 +588,24 @@ export class EconomySystem {
             });
         }
 
-        // War exhaustion & over-mobilization reduce urban commerce/tax output without penalizing food.
+        // War exhaustion, over-mobilization, and active civilian raid panic dampen urban
+        // commerce/tax output without penalizing food production.
         const commerceEfficiency = workforce.commerceEfficiency ?? 1.0;
         if (commerceEfficiency < 1.0 && goldGen > 0) {
             goldGen = Math.floor(goldGen * commerceEfficiency);
+        }
+
+        const affectedCivilians = (workforce.panickingCivilians ?? 0) + (workforce.shelteredCivilians ?? 0);
+        if ((workforce.civilianPanicRatio ?? 0) >= 0.25 && affectedCivilians >= 3) {
+            const noticeCooldownMs = 30_000;
+            if (tickTime - this.lastCivilianPanicNotice >= noticeCooldownMs) {
+                this.lastCivilianPanicNotice = tickTime;
+                this.context.systems.getFeedbackSystem?.()?.addNotification?.(
+                    'Civilians fleeing indoors — urban commerce disrupted',
+                    'warning',
+                    5000,
+                );
+            }
         }
 
         // Show floating gold at TC
@@ -791,6 +807,7 @@ export class EconomySystem {
         const jobDemands = this.workforceModel.deriveBuildingJobDemands(buildings);
         const militaryPersonnel = this.countPlayerMilitaryUnits();
         const foodDemand = (this.context.state.getSnapshot().population ?? 0) * 1;
+        const panicStats = this.context.systems.getAmbientSystem?.()?.getPanicStats?.(0);
 
         return this.workforceModel.calculate({
             population: this.context.state.getSnapshot().population ?? 0,
@@ -802,6 +819,9 @@ export class EconomySystem {
             jobDemands,
             currentAge: this.context.state.getSnapshot().currentAge,
             recentMilitaryCasualties: this.recentMilitaryCasualties,
+            activeAmbientCivilians: panicStats?.activeCount,
+            panickingCivilians: panicStats?.panickingCount,
+            shelteredCivilians: panicStats?.shelteredCount,
         });
     }
 

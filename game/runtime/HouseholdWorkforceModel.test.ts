@@ -396,4 +396,66 @@ describe('HouseholdWorkforceModel', () => {
       expect(battered.migrationPressure).toBeLessThan(baseline.migrationPressure);
     });
   });
+
+  describe('Civilian raid panic commerce disruption', () => {
+    it('ignores minor isolated scares below threshold and penalizes commerce during widespread panic/sheltering', () => {
+      const model = new HouseholdWorkforceModel();
+      const base = {
+        population: 24,
+        maxPopulation: 40,
+        militaryPersonnel: 4,
+        happiness: 75,
+        foodStock: 200,
+      };
+
+      const minorScare = model.calculate({
+        ...base,
+        activeAmbientCivilians: 20,
+        panickingCivilians: 2,
+        shelteredCivilians: 0,
+      });
+      expect(minorScare.civilianPanicRatio).toBe(0.1);
+      expect(minorScare.commerceEfficiency).toBe(1);
+
+      const activeRaid = model.calculate({
+        ...base,
+        activeAmbientCivilians: 20,
+        panickingCivilians: 6,
+        shelteredCivilians: 10,
+      });
+      expect(activeRaid.panickingCivilians).toBe(6);
+      expect(activeRaid.shelteredCivilians).toBe(10);
+      expect(activeRaid.civilianPanicRatio).toBe(0.8);
+      expect(activeRaid.commerceEfficiency).toBeLessThan(0.85);
+      expect(activeRaid.commerceEfficiency).toBeGreaterThanOrEqual(0.65);
+      expect(activeRaid.migrationPressure).toBeLessThan(minorScare.migrationPressure);
+
+      const recovered = model.calculate({
+        ...base,
+        activeAmbientCivilians: 20,
+        panickingCivilians: 0,
+        shelteredCivilians: 0,
+      });
+      expect(recovered.civilianPanicRatio).toBe(0);
+      expect(recovered.commerceEfficiency).toBe(1);
+    });
+
+    it('respects the 0.65 commerce floor even when raid panic stacks with war exhaustion', () => {
+      const model = new HouseholdWorkforceModel();
+      const severe = model.calculate({
+        population: 24,
+        maxPopulation: 40,
+        militaryPersonnel: 12,
+        happiness: 45,
+        foodStock: 100,
+        recentMilitaryCasualties: 12,
+        activeAmbientCivilians: 12,
+        panickingCivilians: 4,
+        shelteredCivilians: 8,
+      });
+
+      expect(severe.civilianPanicRatio).toBe(1);
+      expect(severe.commerceEfficiency).toBe(0.65);
+    });
+  });
 });
