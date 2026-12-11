@@ -205,4 +205,31 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('Bonus paused (+2 Food/s)');
     expect(markup).toContain('Link to Capital for +1 Wood/s, +1 Gold/s');
   });
+
+  it('renders tactical urban cover badges for intact, under-attack, and broken districts', () => {
+    const tacticalDistricts: EmergentDistrict[] = [
+      ...sampleDistricts,
+      {
+        id: 'district_military_3_1',
+        archetype: 'military',
+        defaultName: 'North Military Quarter',
+        name: 'North Military Quarter',
+        isCustomNamed: false,
+        centroid: { x: 620, y: 180 },
+        radius: 150,
+        buildingCount: 3,
+        avgHpRatio: 0.92,
+        prosperity: 58,
+        status: 'under_attack',
+      },
+    ];
+    const markup = renderToStaticMarkup(<DistrictListContent districts={tacticalDistricts} />);
+
+    // Intact Civic Quarter shows passive tactical cover
+    expect(markup).toContain('🛡 +12% DEF');
+    // Intact Military Quarter under attack highlights active defending aura
+    expect(markup).toContain('🛡 Defending: +20% DEF');
+    // Damaged Grand Bazaar (<75% HP) shows broken cover
+    expect(markup).toContain('🛡 Cover broken (&lt;75% HP)');
+  });
 });

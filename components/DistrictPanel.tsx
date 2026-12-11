@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import Phaser from 'phaser';
 import { Check, Crown, Eye, EyeOff, MapPin, Pencil, X } from 'lucide-react';
 
-import { getDistrictArchetypeEffectLabel, type DistrictStatus, type EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
+import {
+  DISTRICT_TACTICAL_MIN_HP_RATIO,
+  getDistrictArchetypeEffectLabel,
+  getDistrictTacticalLabel,
+  type DistrictStatus,
+  type EmergentDistrict,
+} from '../game/runtime/EmergentDistrictModel';
 import { getSettlementRoleEffectLabel, type RealmOverview, type RealmSettlement, type SettlementStatus } from '../game/runtime/RealmSettlementModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 
@@ -246,7 +252,7 @@ export function DistrictListContent({
                     {district.archetype}
                   </span>
                 </div>
-                <div className="mt-1 flex items-center justify-between text-[10px]">
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px]">
                   {district.status === 'thriving' ? (
                     <span className="font-semibold text-emerald-300">
                       ✦ Active: {getDistrictArchetypeEffectLabel(district.archetype)}
@@ -258,6 +264,19 @@ export function DistrictListContent({
                   ) : (
                     <span className="text-stone-500">
                       Thriving unlocks {getDistrictArchetypeEffectLabel(district.archetype)}
+                    </span>
+                  )}
+                  {district.avgHpRatio < DISTRICT_TACTICAL_MIN_HP_RATIO ? (
+                    <span className="shrink-0 text-rose-300/90">
+                      🛡 Cover broken (&lt;75% HP)
+                    </span>
+                  ) : district.status === 'under_attack' ? (
+                    <span className="shrink-0 font-semibold text-sky-300">
+                      🛡 Defending: {getDistrictTacticalLabel(district.archetype)}
+                    </span>
+                  ) : (
+                    <span className="shrink-0 text-stone-400">
+                      🛡 {getDistrictTacticalLabel(district.archetype)}
                     </span>
                   )}
                 </div>

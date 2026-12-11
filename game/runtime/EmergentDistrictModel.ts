@@ -522,3 +522,85 @@ export function evaluateDistrictBonuses(
     trainingSpeedMultiplier,
   };
 }
+
+export interface DistrictCombatModifiers {
+  readonly districtId: string | null;
+  readonly districtName: string | null;
+  readonly archetype: DistrictArchetype | null;
+  /** Fractional incoming damage reduction for friendly defenders (0 to 0.25). */
+  readonly defenseBonus: number;
+  /** Short HUD/tactical label describing the active defense aura, or null if none. */
+  readonly label: string | null;
+}
+
+export const DISTRICT_TACTICAL_MIN_HP_RATIO = 0.75;
+export const DISTRICT_MILITARY_DEFENSE_BONUS = 0.20;
+export const DISTRICT_CIVIC_DEFENSE_BONUS = 0.12;
+export const DISTRICT_URBAN_DEFENSE_BONUS = 0.08;
+
+export const NEUTRAL_DISTRICT_COMBAT_MODIFIERS: DistrictCombatModifiers = Object.freeze({
+  districtId: null,
+  districtName: null,
+  archetype: null,
+  defenseBonus: 0,
+  label: null,
+});
+
+const ARCHETYPE_TACTICAL_LABEL: Record<DistrictArchetype, string> = {
+  military: `+${Math.round(DISTRICT_MILITARY_DEFENSE_BONUS * 100)}% DEF`,
+  civic: `+${Math.round(DISTRICT_CIVIC_DEFENSE_BONUS * 100)}% DEF`,
+  market: `+${Math.round(DISTRICT_URBAN_DEFENSE_BONUS * 100)}% DEF`,
+  craftsmen: `+${Math.round(DISTRICT_URBAN_DEFENSE_BONUS * 100)}% DEF`,
+  farmlands: `+${Math.round(DISTRICT_URBAN_DEFENSE_BONUS * 100)}% DEF`,
+  residential: `+${Math.round(DISTRICT_URBAN_DEFENSE_BONUS * 100)}% DEF`,
+};
+
+/**
+ * Single source of truth for concise tactical cover copy shown in the District HUD.
+ */
+export function getDistrictTacticalLabel(archetype: DistrictArchetype): string {
+  return ARCHETYPE_TACTICAL_LABEL[archetype];
+}
+
+/**
+ * Pure deterministic urban battle-line evaluator (EPIC #116 Core Rule 6 / Phase 6).
+ *
+ * Friendly defenders (owner === 0) fighting inside their own intact emergent district
+ * (avgHpRatio >= 0.75, including while under_attack) gain bounded tactical defense:
+ * - Military Quarter: +20% DEF (fortified garrison aura)
+ * - Civic Quarter:    +12% DEF (town square civic rally)
+ * - Other districts:  +8% DEF  (familiar streets / urban cover)
+ *
+ * Heavy structural damage (avgHpRatio < 0.75) breaks the district's tactical cover,
+ * rewarding siege play and giving repair an immediate battlefield impact.
+ */
+export function evaluateDistrictCombatModifiers(
+  districts: readonly EmergentDistrict[],
+  x: number,
+  y: number,
+  owner: number,
+): DistrictCombatModifiers {
+  if (owner !== 0 || districts.length === 0) {
+    return NEUTRAL_DISTRICT_COMBAT_MODIFIERS;
+  }
+
+  const district = findDistrictAt(districts, x, y);
+  if (!district || district.avgHpRatio < DISTRICT_TACTICAL_MIN_HP_RATIO) {
+    return NEUTRAL_DISTRICT_COMBAT_MODIFIERS;
+  }
+
+  const defenseBonus =
+    district.archetype === 'military'
+      ? DISTRICT_MILITARY_DEFENSE_BONUS
+      : district.archetype === 'civic'
+        ? DISTRICT_CIVIC_DEFENSE_BONUS
+        : DISTRICT_URBAN_DEFENSE_BONUS;
+
+  return {
+    districtId: district.id,
+    districtName: district.name,
+    archetype: district.archetype,
+    defenseBonus,
+    label: ARCHETYPE_TACTICAL_LABEL[district.archetype],
+  };
+}

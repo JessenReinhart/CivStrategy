@@ -359,4 +359,72 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
 
     system.destroy();
   });
+
+  it('exposes urban district combat modifiers that hold during raids, collapse under heavy damage, and restore on repair', () => {
+    const hpState = { b1: 400, b2: 400 };
+    const buildings = [
+      {
+        x: 500,
+        y: 500,
+        active: true,
+        getData: (k: string) =>
+          k === 'def'
+            ? { type: BuildingType.BARRACKS }
+            : k === 'owner'
+              ? 0
+              : k === 'hp'
+                ? hpState.b1
+                : k === 'maxHp'
+                  ? 400
+                  : undefined,
+      },
+      {
+        x: 570,
+        y: 520,
+        active: true,
+        getData: (k: string) =>
+          k === 'def'
+            ? { type: BuildingType.CASTLE }
+            : k === 'owner'
+              ? 0
+              : k === 'hp'
+                ? hpState.b2
+                : k === 'maxHp'
+                  ? 400
+                  : undefined,
+      },
+    ];
+    const units: any[] = [];
+    const { system } = makeHarness(buildings, 1000, units);
+
+    system.recompute();
+    const intact = system.getCombatModifiersAt(535, 510, 0);
+    expect(intact.archetype).toBe('military');
+    expect(intact.defenseBonus).toBe(0.2);
+    expect(system.getCombatModifiersAt(535, 510, 1).defenseBonus).toBe(0);
+
+    // Raiders enter the Military Quarter while buildings remain intact -> defense holds
+    units.push({
+      x: 540,
+      y: 515,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 100 : undefined),
+    });
+    system.recompute();
+    expect(system.getCombatModifiersAt(535, 510, 0).defenseBonus).toBe(0.2);
+
+    // Heavy siege damage drops avgHpRatio below 0.75 -> tactical cover collapses
+    hpState.b1 = 200;
+    hpState.b2 = 240;
+    system.recompute();
+    expect(system.getCombatModifiersAt(535, 510, 0).defenseBonus).toBe(0);
+
+    // Repairing back above 75% restores tactical cover
+    hpState.b1 = 360;
+    hpState.b2 = 380;
+    system.recompute();
+    expect(system.getCombatModifiersAt(535, 510, 0).defenseBonus).toBe(0.2);
+
+    system.destroy();
+  });
 });
