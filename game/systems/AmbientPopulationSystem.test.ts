@@ -616,12 +616,41 @@ describe('AmbientPopulationSystem', () => {
         Math.random = originalRandom;
       }
     });
+
+    it('anchors ambient civilians at road-facing building entrancePoint when available (#524)', () => {
+      const originalRandom = Math.random;
+      Math.random = () => 0;
+      try {
+        const entrance = { x: 480, y: 310 };
+        const house = makeBuilding(BuildingType.HOUSE, 400, 300, 0, 100, entrance);
+        scene = makeMockScene({ buildings: [house], population: 10, maxPopulation: 20 });
+        ambient = new AmbientPopulationSystem(scene);
+        tickUpdate(scene, ambient, 16);
+
+        const citizen = (ambient as any).citizens[0] as { x: number; y: number } | undefined;
+        expect(citizen).toBeDefined();
+        // With Math.random() === 0, citizen spawns within radius around the entrance (480, 310),
+        // clearly closer to the street-facing entrance than the building center (400, 300).
+        const distToEntrance = Math.hypot(citizen!.x - entrance.x, citizen!.y - entrance.y);
+        const distToCenter = Math.hypot(citizen!.x - 400, citizen!.y - 300);
+        expect(distToEntrance).toBeLessThan(distToCenter);
+      } finally {
+        Math.random = originalRandom;
+      }
+    });
   });
 });
 
 
 
-function makeBuilding(type: BuildingType, x: number, y: number, owner: number, hp: number) {
+function makeBuilding(
+  type: BuildingType,
+  x: number,
+  y: number,
+  owner: number,
+  hp: number,
+  entrancePoint?: { x: number; y: number },
+) {
   return {
     x,
     y,
@@ -629,6 +658,7 @@ function makeBuilding(type: BuildingType, x: number, y: number, owner: number, h
       if (key === 'hp') return hp;
       if (key === 'owner') return owner;
       if (key === 'def') return { type };
+      if (key === 'entrancePoint') return entrancePoint;
       return undefined;
     },
   };

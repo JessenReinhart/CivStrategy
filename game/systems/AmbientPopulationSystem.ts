@@ -657,9 +657,19 @@ export class AmbientPopulationSystem {
       const config = this.getAnchorConfig(type);
       if (!config || config.weight <= 0) continue;
 
+      const entrance = building.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
+      const anchorX =
+        entrance && typeof entrance.x === 'number' && Number.isFinite(entrance.x)
+          ? entrance.x
+          : building.x;
+      const anchorY =
+        entrance && typeof entrance.y === 'number' && Number.isFinite(entrance.y)
+          ? entrance.y
+          : building.y;
+
       anchors.push({
-        x: building.x,
-        y: building.y,
+        x: anchorX,
+        y: anchorY,
         owner: (building.getData('owner') as number) ?? 0,
         weight: config.weight,
         radius: config.radius,
