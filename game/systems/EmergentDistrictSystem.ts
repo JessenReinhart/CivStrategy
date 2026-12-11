@@ -6,7 +6,10 @@ import type { BuildingDef } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import {
   detectEmergentDistricts,
+  EMPTY_DISTRICT_BONUS_SUMMARY,
+  evaluateDistrictBonuses,
   findDistrictAt,
+  type DistrictBonusSummary,
   type DistrictBuildingInput,
   type DistrictEnemyInput,
   type EmergentDistrict,
@@ -33,6 +36,7 @@ export const DISTRICT_EVENTS = {
 
 export interface DistrictSnapshot {
   readonly districts: readonly EmergentDistrict[];
+  readonly bonuses?: DistrictBonusSummary;
   readonly realm?: RealmOverview;
   readonly labelsVisible: boolean;
 }
@@ -98,6 +102,7 @@ export function formatSettlementWorldLabel(settlement: Pick<RealmSettlement, 'na
 export class EmergentDistrictSystem {
   private readonly context: GameContext<MainScene>;
   private districts: EmergentDistrict[] = [];
+  private districtBonuses: DistrictBonusSummary = EMPTY_DISTRICT_BONUS_SUMMARY;
   private realm: RealmOverview = EMPTY_REALM;
   private readonly customNames = new Map<string, string>();
   private readonly announcedIds = new Set<string>();
@@ -200,6 +205,7 @@ export class EmergentDistrictSystem {
     }
 
     this.districts = next;
+    this.districtBonuses = evaluateDistrictBonuses(next);
     const terrain = this.context.systems?.getTerrainSystem?.();
     const mapPreset = this.context.state?.getSnapshot?.().mapPreset ?? MapPreset.STANDARD;
     const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
@@ -219,6 +225,10 @@ export class EmergentDistrictSystem {
 
   public getDistricts(): readonly EmergentDistrict[] {
     return this.districts;
+  }
+
+  public getDistrictBonuses(): DistrictBonusSummary {
+    return this.districtBonuses;
   }
 
   public getRealmOverview(): RealmOverview {
@@ -343,6 +353,7 @@ export class EmergentDistrictSystem {
   private emitSnapshot(): void {
     const snapshot: DistrictSnapshot = {
       districts: this.districts,
+      bonuses: this.districtBonuses,
       realm: this.realm,
       labelsVisible: this.labelsVisible,
     };
@@ -531,7 +542,7 @@ export class EmergentDistrictSystem {
 
       const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
       const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
-      const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : '';
+      const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : d.status === 'thriving' ? '✦ ' : '';
       const labelY = iso.y - 46;
       districtIsoPositions.push({ x: iso.x, y: labelY });
 

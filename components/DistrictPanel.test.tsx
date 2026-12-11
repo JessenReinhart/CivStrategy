@@ -100,4 +100,28 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('Route Raided');
     expect(markup).toContain('4 garrison');
   });
+
+  it('renders active thriving bonus badges, paused raid state, and stable unlock hints', () => {
+    const withStable: EmergentDistrict[] = [
+      ...sampleDistricts,
+      {
+        id: 'district_craftsmen_1_3',
+        archetype: 'craftsmen',
+        defaultName: 'West Craftsmen Quarter',
+        name: 'West Craftsmen Quarter',
+        isCustomNamed: false,
+        centroid: { x: 200, y: 600 },
+        radius: 120,
+        buildingCount: 2,
+        avgHpRatio: 1,
+        prosperity: 70,
+        status: 'stable',
+      },
+    ];
+    const markup = renderToStaticMarkup(<DistrictListContent districts={withStable} />);
+
+    expect(markup).toContain('✦ Active: +1 Happiness');
+    expect(markup).toContain('Bonus paused (+2 Gold/s)');
+    expect(markup).toContain('Thriving unlocks +2 Wood/s');
+  });
 });
