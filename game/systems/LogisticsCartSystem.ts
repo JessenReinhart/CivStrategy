@@ -1058,7 +1058,7 @@ export class LogisticsCartSystem {
         }
       }
       const rollBounce = useFarLod ? 0 : Math.sin(cart.progress * cart.distance * 0.14) * 0.8;
-      cart.bob.alpha = cart.returning ? 0.78 : 1.0;
+      cart.bob.alpha = 1.0;
       cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
       cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
 
