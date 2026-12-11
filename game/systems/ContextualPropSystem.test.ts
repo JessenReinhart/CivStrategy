@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ContextualPropSystem, ENTRANCE_CLEARANCE_RADIUS, computeDesiredPropCount, resolveBuildingHealthTier, resolveProsperityTier } from './ContextualPropSystem';
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
-import { BuildingType, MapMode } from '../../types';
+import { Age, BuildingType, MapMode } from '../../types';
 import type { MainScene } from '../MainScene';
 
 vi.mock('phaser', () => ({
@@ -446,5 +446,124 @@ describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
     for (const p of snapSouth) {
       expect(Math.hypot(p.x - entrance.x, p.y - entrance.y)).toBeGreaterThanOrEqual(ENTRANCE_CLEARANCE_RADIUS - 0.01);
     }
+  });
+});
+
+describe('ContextualPropSystem — Age, Storage & Emergent District Evolution', () => {
+  let scene: MainScene;
+  let props: ContextualPropSystem;
+
+  beforeEach(() => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) =>
+        tag === 'canvas' ? { width: 0, height: 0, getContext: () => mockCtx } : {},
+    });
+  });
+
+  afterEach(() => {
+    props?.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  it('visibly enriches urban props across Village -> Town -> City-State and stays deterministic across reload', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 500, 500, 0, 500, { maxHp: 500 }),
+      makeBuilding(BuildingType.MARKET, 760, 500, 0, 200, { maxHp: 200 }),
+      makeBuilding(BuildingType.HOUSE, 500, 760, 0, 120, { maxHp: 120 }),
+    ];
+
+    scene = makeMockScene({ mapSeed: 7771, buildings });
+    (scene as any).currentAge = Age.VILLAGE;
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+    const villageCount = props.getPropCount();
+
+    (scene as any).currentAge = Age.TOWN;
+    tickUpdate(scene, props, 1000);
+    const townCount = props.getPropCount();
+
+    (scene as any).currentAge = Age.CITY_STATE;
+    tickUpdate(scene, props, 1000);
+    const cityStateSnap = props.getPropsSnapshot();
+
+    expect(townCount).toBeGreaterThan(villageCount);
+    expect(cityStateSnap.length).toBeGreaterThan(townCount);
+
+    // Save/reload continuity: fresh instance with same City-State age produces identical props
+    const reloadScene = makeMockScene({ mapSeed: 7771, buildings: [...buildings].reverse() });
+    (reloadScene as any).currentAge = Age.CITY_STATE;
+    const reloadProps = new ContextualPropSystem(reloadScene);
+    tickUpdate(reloadScene, reloadProps, 1000);
+    expect(reloadProps.getPropsSnapshot()).toEqual(cityStateSnap);
+    reloadProps.destroy();
+  });
+
+  it('expands supply yards on abundant storage, thins on scarcity, and avoids churn within the same band', () => {
+    const buildings = [
+      makeBuilding(BuildingType.FARM, 450, 450, 0, 150, { maxHp: 150 }),
+      makeBuilding(BuildingType.LUMBER_CAMP, 720, 450, 0, 150, { maxHp: 150 }),
+      makeBuilding(BuildingType.MARKET, 450, 720, 0, 200, { maxHp: 200 }),
+    ];
+
+    let utilization = { food: 0.1, wood: 0.1, gold: 0.1 };
+    scene = makeMockScene({ mapSeed: 8821, buildings });
+    (scene as any).economySystem = {
+      getStorageStats: () => ({ utilization }),
+    };
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+    const scarceCount = props.getPropCount();
+
+    // Steady band (0.40) -> higher than scarce; staying in steady band (0.55) keeps exact snapshot
+    utilization = { food: 0.4, wood: 0.4, gold: 0.4 };
+    tickUpdate(scene, props, 1000);
+    const steadySnapA = props.getPropsSnapshot();
+
+    utilization = { food: 0.55, wood: 0.55, gold: 0.55 };
+    tickUpdate(scene, props, 1000);
+    const steadySnapB = props.getPropsSnapshot();
+    expect(steadySnapB).toEqual(steadySnapA);
+
+    // Abundant band (0.85) -> visibly fuller supply yards
+    utilization = { food: 0.85, wood: 0.85, gold: 0.85 };
+    tickUpdate(scene, props, 1000);
+    const abundantCount = props.getPropCount();
+
+    expect(scarceCount).toBeLessThan(steadySnapA.length);
+    expect(steadySnapA.length).toBeLessThan(abundantCount);
+  });
+
+  it('adapts residential props to emergent district identity and sheds clutter during district raids', () => {
+    const buildings = [
+      makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.HOUSE, 720, 500, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.HOUSE, 500, 720, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.HOUSE, 720, 720, 0, 120, { maxHp: 120 }),
+    ];
+
+    let districtState: { archetype: 'market' | 'farmlands'; status: 'thriving' | 'under_attack' } = {
+      archetype: 'market',
+      status: 'thriving',
+    };
+    scene = makeMockScene({ mapSeed: 31415, buildings });
+    (scene as any).emergentDistrictSystem = {
+      getDistrictAt: () => districtState,
+    };
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const thrivingMarketSnap = props.getPropsSnapshot();
+    expect(thrivingMarketSnap.some((p) => /^(cart|crate)_/.test(p.frameKey))).toBe(true);
+
+    // Under raid attack -> district sheds non-essential props immediately
+    districtState = { archetype: 'market', status: 'under_attack' };
+    tickUpdate(scene, props, 1000);
+    const raidedCount = props.getPropCount();
+    expect(raidedCount).toBeLessThan(thrivingMarketSnap.length);
+
+    // Raid cleared -> deterministically restores the exact thriving district props
+    districtState = { archetype: 'market', status: 'thriving' };
+    tickUpdate(scene, props, 1000);
+    expect(props.getPropsSnapshot()).toEqual(thrivingMarketSnap);
   });
 });
