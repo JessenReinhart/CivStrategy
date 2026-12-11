@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  calculateCaravanLanternAlpha,
   calculateLanternGlow,
   calculateLocalLightAlpha,
   calculateRaidFireFlicker,
   calculateRaidFirelightAlpha,
+  calculateRoadBrazierAlpha,
   calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
+  selectSpacedRoadBrazierCells,
   type WaterSpecularShimmer,
 } from './lightingMath';
 
@@ -156,5 +159,66 @@ describe('calculateRaidFireFlicker', () => {
     expect(critical.alpha).toBeLessThanOrEqual(1);
     expect(critical.tint).not.toBe(moderate.tint);
     expect(critical.scale).not.toBeCloseTo(shifted.scale, 4);
+  });
+});
+
+describe('calculateRoadBrazierAlpha', () => {
+  it('stays completely off during bright daytime', () => {
+    expect(calculateRoadBrazierAlpha(1, 0.05)).toBe(0);
+    expect(calculateRoadBrazierAlpha(0.8, 0.16)).toBe(0);
+    expect(calculateRoadBrazierAlpha(1, 0.05, true)).toBe(0);
+  });
+
+  it('ramps warmly from dusk to night and dims sharply in under-attack districts', () => {
+    const dusk = calculateRoadBrazierAlpha(0.3, 0.30, false);
+    const nightPeaceful = calculateRoadBrazierAlpha(0, 0.56, false);
+    const nightUnderAttack = calculateRoadBrazierAlpha(0, 0.56, true);
+
+    expect(dusk).toBeGreaterThan(0.05);
+    expect(nightPeaceful).toBeGreaterThan(dusk);
+    expect(nightPeaceful).toBeLessThanOrEqual(0.30);
+    expect(nightUnderAttack).toBeCloseTo(nightPeaceful * 0.25, 5);
+  });
+});
+
+describe('calculateCaravanLanternAlpha', () => {
+  it('stays off in bright daylight and ramps smoothly at dusk/night', () => {
+    expect(calculateCaravanLanternAlpha(1, 0.05)).toBe(0);
+    expect(calculateCaravanLanternAlpha(0.9, 0.16)).toBe(0);
+
+    const dusk = calculateCaravanLanternAlpha(0.3, 0.30);
+    const night = calculateCaravanLanternAlpha(0, 0.56);
+
+    expect(dusk).toBeGreaterThan(0.06);
+    expect(night).toBeGreaterThan(dusk);
+    expect(night).toBeLessThanOrEqual(0.34);
+  });
+});
+
+describe('selectSpacedRoadBrazierCells', () => {
+  it('enforces minimum spacing, caps count, and is deterministic regardless of input order', () => {
+    const cluster = [
+      { wx: 336, wy: 144, isoX: 336, isoY: 144 },
+      { wx: 48, wy: 48, isoX: 48, isoY: 48 },
+      { wx: 96, wy: 48, isoX: 96, isoY: 48 }, // too close to (48, 48)
+      { wx: 144, wy: 48, isoX: 144, isoY: 48 }, // too close to (48, 48) for 136px spacing
+      { wx: 192, wy: 48, isoX: 192, isoY: 48 }, // 144px from (48, 48) -> kept
+      { wx: 48, wy: 240, isoX: 48, isoY: 240 }, // 192px from (48, 48) -> kept
+    ];
+
+    const forward = selectSpacedRoadBrazierCells(cluster, 136, 24);
+    const reversed = selectSpacedRoadBrazierCells([...cluster].reverse(), 136, 24);
+
+    expect(forward).toEqual(reversed);
+    expect(forward.map((c) => `${c.wx},${c.wy}`)).toEqual([
+      '48,48',
+      '48,240',
+      '192,48',
+      '336,144',
+    ]);
+
+    const capped = selectSpacedRoadBrazierCells(cluster, 136, 2);
+    expect(capped).toHaveLength(2);
+    expect(selectSpacedRoadBrazierCells([], 136, 24)).toEqual([]);
   });
 });

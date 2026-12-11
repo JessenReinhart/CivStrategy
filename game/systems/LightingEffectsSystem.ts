@@ -2,15 +2,21 @@ import Phaser from 'phaser';
 
 import { BuildingType } from '../../types';
 import { MainScene } from '../MainScene';
+import { toIsoElev } from '../utils/iso';
+import { RoadTier } from './EmergentRoadSystem';
 import {
+  calculateCaravanLanternAlpha,
   calculateLanternGlow,
   calculateLocalLightAlpha,
   calculateRaidFireFlicker,
   calculateRaidFirelightAlpha,
+  calculateRoadBrazierAlpha,
   calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
+  selectSpacedRoadBrazierCells,
+  type RoadBrazierCandidate,
   type TorchFlickerState,
 } from './lightingMath';
 
@@ -26,6 +32,21 @@ const SUN_SHADE_COLOR = 0x343a31;
 
 const MAX_SETTLEMENT_LIGHTS = 40;
 const MAX_RAID_FIRELIGHTS = 16;
+const MAX_ROAD_BRAZIERS = 24;
+const ROAD_BRAZIER_MIN_SPACING_PX = 136;
+const ROAD_BRAZIER_WIDTH = 128;
+const ROAD_BRAZIER_HEIGHT = 80;
+const ROAD_BRAZIER_OFFSET_Y = -8;
+const ROAD_BRAZIER_PEACEFUL_TINT = 0xffb85c;
+const ROAD_BRAZIER_RAID_TINT = 0xff7b3a;
+
+const MAX_CARAVAN_LANTERNS = 12;
+const CARAVAN_LANTERN_WIDTH = 96;
+const CARAVAN_LANTERN_HEIGHT = 60;
+const CARAVAN_LANTERN_OFFSET_Y = -10;
+const CARAVAN_LANTERN_TRADE_TINT = 0xffc46b;
+const CARAVAN_LANTERN_MILITARY_TINT = 0xffaa55;
+
 const SETTLEMENT_LIGHT_VIEW_PAD = 140;
 const SETTLEMENT_LIGHT_DAMAGE_THRESHOLD = 0.35;
 const SETTLEMENT_LIGHT_MIN_ALPHA = 0.004;
@@ -68,6 +89,18 @@ interface RaidFirelightTarget {
   readonly height: number;
   readonly offsetY: number;
   readonly seed: number;
+}
+
+interface RoadBrazierTarget extends RoadBrazierCandidate {
+  readonly seed: number;
+}
+
+function hashRouteSeed(routeId: string, fallbackIndex: number): number {
+  let hash = 0;
+  for (let i = 0; i < routeId.length; i++) {
+    hash = ((hash << 5) - hash + routeId.charCodeAt(i)) | 0;
+  }
+  return (Math.abs(hash) % 1000) * 0.017 + fallbackIndex * 0.13;
 }
 
 const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightProfile>> = {
@@ -193,6 +226,11 @@ export class LightingEffectsSystem {
   private readonly raidFirelightPool: Phaser.GameObjects.Image[] = [];
   private readonly visibleRaidFireTargets: RaidFirelightTarget[] = [];
   private activeRaidFirelightCount = 0;
+  private readonly roadBrazierPool: Phaser.GameObjects.Image[] = [];
+  private readonly visibleRoadBraziers: RoadBrazierTarget[] = [];
+  private activeRoadBrazierCount = 0;
+  private readonly caravanLanternPool: Phaser.GameObjects.Image[] = [];
+  private activeCaravanLanternCount = 0;
   private readonly generatedTextureKeys: string[] = [];
   private lastBonfireSync = Number.NEGATIVE_INFINITY;
   private destroyed = false;
@@ -251,6 +289,22 @@ export class LightingEffectsSystem {
     return this.raidFirelightPool.length;
   }
 
+  public getActiveRoadBrazierCount(): number {
+    return this.activeRoadBrazierCount;
+  }
+
+  public getRoadBrazierPoolSize(): number {
+    return this.roadBrazierPool.length;
+  }
+
+  public getActiveCaravanLanternCount(): number {
+    return this.activeCaravanLanternCount;
+  }
+
+  public getCaravanLanternPoolSize(): number {
+    return this.caravanLanternPool.length;
+  }
+
   private createGlowTexture(): void {
     if (this.scene.textures.exists(LIGHT_GLOW_KEY)) return;
 
@@ -294,8 +348,10 @@ export class LightingEffectsSystem {
       this.syncBonfireLights();
       if (settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA) {
         this.syncSettlementLights();
+        this.syncRoadBraziers();
       } else {
         this.visibleSettlementTargets.length = 0;
+        this.visibleRoadBraziers.length = 0;
       }
       if (state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT) {
         this.syncRaidFirelights();
@@ -307,6 +363,8 @@ export class LightingEffectsSystem {
     this.updateBonfireLights(timeMs, state.sunIntensity, state.ambientAlpha);
     this.updateSettlementLights(timeMs, settlementAlpha);
     this.updateRaidFirelights(timeMs, state.sunIntensity, state.ambientAlpha);
+    this.updateRoadBraziers(timeMs, state.sunIntensity, state.ambientAlpha);
+    this.updateCaravanLanterns(timeMs, state.sunIntensity, state.ambientAlpha);
   }
 
   private updateSunlight(
@@ -672,6 +730,176 @@ export class LightingEffectsSystem {
     this.activeRaidFirelightCount = 0;
   }
 
+  private syncRoadBraziers(): void {
+    this.visibleRoadBraziers.length = 0;
+    const emergentRoads = this.scene.terrainSystem?.emergentRoads;
+    if (!emergentRoads?.forEachActiveRoadCell) return;
+
+    const view = this.scene.cameras.main.worldView;
+    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
+
+    const districtSystem = this.scene.getGameContext?.()?.systems?.getEmergentDistrictSystem?.();
+    const candidates: RoadBrazierCandidate[] = [];
+
+    emergentRoads.forEachActiveRoadCell((wx, wy) => {
+      const h = this.scene.terrainSystem?.getHeightAt?.(wx, wy) ?? 0;
+      const iso = toIsoElev(wx, wy, h);
+      if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) return;
+
+      const underAttack = districtSystem?.getDistrictAt?.(wx, wy)?.status === 'under_attack';
+      candidates.push({
+        wx,
+        wy,
+        isoX: iso.x,
+        isoY: iso.y,
+        underAttack,
+      });
+    }, RoadTier.PAVED_ROAD);
+
+    const selected = selectSpacedRoadBrazierCells(
+      candidates,
+      ROAD_BRAZIER_MIN_SPACING_PX,
+      MAX_ROAD_BRAZIERS,
+    );
+
+    for (let i = 0; i < selected.length; i++) {
+      const cell = selected[i];
+      this.visibleRoadBraziers.push({
+        ...cell,
+        seed: cell.wx * 0.019 + cell.wy * 0.013,
+      });
+    }
+  }
+
+  private getOrCreateRoadBrazier(index: number): Phaser.GameObjects.Image {
+    const existing = this.roadBrazierPool[index];
+    if (existing) return existing;
+
+    const image = this.scene.add
+      .image(0, 0, LIGHT_GLOW_KEY)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(LOCAL_LIGHT_DEPTH)
+      .setAlpha(0)
+      .setVisible(false);
+    this.scene.worldLayer.add(image);
+    this.roadBrazierPool[index] = image;
+    return image;
+  }
+
+  private updateRoadBraziers(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
+    const peacefulAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, false);
+    if (peacefulAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleRoadBraziers.length === 0) {
+      this.hideAllRoadBraziers();
+      return;
+    }
+
+    const raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true);
+    let activeCount = 0;
+    const count = Math.min(this.visibleRoadBraziers.length, MAX_ROAD_BRAZIERS);
+
+    for (let i = 0; i < count; i++) {
+      const target = this.visibleRoadBraziers[i];
+      const baseAlpha = target.underAttack ? raidAlpha : peacefulAlpha;
+      if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) continue;
+
+      const glow = calculateLanternGlow(timeMs, target.seed, target.underAttack ? 0.65 : 0.40);
+      const image = this.getOrCreateRoadBrazier(activeCount);
+      image
+        .setVisible(true)
+        .setPosition(target.isoX, target.isoY + ROAD_BRAZIER_OFFSET_Y)
+        .setDisplaySize(ROAD_BRAZIER_WIDTH * glow.scale, ROAD_BRAZIER_HEIGHT * glow.scale)
+        .setTint(target.underAttack ? ROAD_BRAZIER_RAID_TINT : ROAD_BRAZIER_PEACEFUL_TINT)
+        .setAlpha(baseAlpha * glow.alpha);
+      activeCount++;
+    }
+
+    for (let i = activeCount; i < this.roadBrazierPool.length; i++) {
+      this.roadBrazierPool[i].setVisible(false);
+    }
+    this.activeRoadBrazierCount = activeCount;
+  }
+
+  private hideAllRoadBraziers(): void {
+    for (let i = 0; i < this.roadBrazierPool.length; i++) {
+      this.roadBrazierPool[i].setVisible(false);
+    }
+    this.activeRoadBrazierCount = 0;
+  }
+
+  private getOrCreateCaravanLantern(index: number): Phaser.GameObjects.Image {
+    const existing = this.caravanLanternPool[index];
+    if (existing) return existing;
+
+    const image = this.scene.add
+      .image(0, 0, LIGHT_GLOW_KEY)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(LOCAL_LIGHT_DEPTH)
+      .setAlpha(0)
+      .setVisible(false);
+    this.scene.worldLayer.add(image);
+    this.caravanLanternPool[index] = image;
+    return image;
+  }
+
+  private updateCaravanLanterns(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
+    const baseAlpha = calculateCaravanLanternAlpha(sunIntensity, ambientAlpha);
+    if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) {
+      this.hideAllCaravanLanterns();
+      return;
+    }
+
+    const carts = this.scene.getGameContext?.()?.systems?.getLogisticsCartSystem?.()?.getActiveCartSnapshots?.();
+    if (!carts || carts.length === 0) {
+      this.hideAllCaravanLanterns();
+      return;
+    }
+
+    const view = this.scene.cameras.main.worldView;
+    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
+
+    let activeCount = 0;
+
+    for (let i = 0; i < carts.length && activeCount < MAX_CARAVAN_LANTERNS; i++) {
+      const cart = carts[i];
+      const h = this.scene.terrainSystem?.getHeightAt?.(cart.x, cart.y) ?? 0;
+      const iso = toIsoElev(cart.x, cart.y, h);
+      if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) continue;
+
+      const seed = hashRouteSeed(cart.routeId, i);
+      const glow = calculateLanternGlow(timeMs, seed, 0.45);
+      const tint = cart.cargo === 'military'
+        ? CARAVAN_LANTERN_MILITARY_TINT
+        : CARAVAN_LANTERN_TRADE_TINT;
+
+      const image = this.getOrCreateCaravanLantern(activeCount);
+      image
+        .setVisible(true)
+        .setPosition(iso.x, iso.y + CARAVAN_LANTERN_OFFSET_Y)
+        .setDisplaySize(CARAVAN_LANTERN_WIDTH * glow.scale, CARAVAN_LANTERN_HEIGHT * glow.scale)
+        .setTint(tint)
+        .setAlpha(baseAlpha * glow.alpha);
+      activeCount++;
+    }
+
+    for (let i = activeCount; i < this.caravanLanternPool.length; i++) {
+      this.caravanLanternPool[i].setVisible(false);
+    }
+    this.activeCaravanLanternCount = activeCount;
+  }
+
+  private hideAllCaravanLanterns(): void {
+    for (let i = 0; i < this.caravanLanternPool.length; i++) {
+      this.caravanLanternPool[i].setVisible(false);
+    }
+    this.activeCaravanLanternCount = 0;
+  }
+
   private updateBonfireLights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
     const baseAlpha = calculateLocalLightAlpha(sunIntensity, ambientAlpha);
 
@@ -723,6 +951,8 @@ export class LightingEffectsSystem {
     if (!visible) {
       this.hideAllSettlementLights();
       this.hideAllRaidFirelights();
+      this.hideAllRoadBraziers();
+      this.hideAllCaravanLanterns();
     }
   }
 
@@ -746,6 +976,13 @@ export class LightingEffectsSystem {
     this.raidFirelightPool.length = 0;
     this.visibleRaidFireTargets.length = 0;
     this.activeRaidFirelightCount = 0;
+    for (const light of this.roadBrazierPool) light.destroy();
+    this.roadBrazierPool.length = 0;
+    this.visibleRoadBraziers.length = 0;
+    this.activeRoadBrazierCount = 0;
+    for (const light of this.caravanLanternPool) light.destroy();
+    this.caravanLanternPool.length = 0;
+    this.activeCaravanLanternCount = 0;
 
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);
