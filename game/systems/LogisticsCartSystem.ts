@@ -40,6 +40,7 @@ export interface LogisticsStats {
   readonly disruptedRoutes: number;
   readonly totalDeliveries: number;
   readonly totalRaids: number;
+  readonly totalEscortSaves: number;
   readonly productionChains: ProductionChainSummary;
 }
 
@@ -58,6 +59,7 @@ interface CartAgent {
   returning: boolean;
   x: number;
   y: number;
+  lateralRoadOffset: number;
   active: boolean;
   frameKey: string;
   dustAccumulatorMs: number;
@@ -91,6 +93,21 @@ export const ROAD_STAMP_INTERVAL_MS = 900;
 export const ROUTE_DISRUPTION_MS = 18_000;
 export const RAID_RADIUS = 64;
 export const RAID_RADIUS_SQ = RAID_RADIUS * RAID_RADIUS;
+export const ESCORT_PROTECTION_RADIUS = 96;
+export const ESCORT_PROTECTION_RADIUS_SQ = ESCORT_PROTECTION_RADIUS * ESCORT_PROTECTION_RADIUS;
+export const ESCORT_FEEDBACK_COOLDOWN_MS = 3500;
+export const CART_ROAD_PROBE_DISTANCE = 32;
+export const CART_ROAD_STEER_STRENGTH = 24;
+export const CART_ROAD_MIN_GAIN = 0.04;
+export const CART_ROAD_SMOOTHING_RATE = 4.5;
+
+export interface ConvoyRaidOutcome {
+  readonly raided: boolean;
+  readonly raiderOwner: number | null;
+  readonly escortRepelled: boolean;
+  readonly raiderCount: number;
+  readonly escortCount: number;
+}
 export const CART_OUTBOUND_SPEED = 34;
 export const CART_RETURN_SPEED = 42;
 export const CART_ROAD_TRAFFIC_HEAT = 0.65;
@@ -165,6 +182,129 @@ export function resolveCartFrame(
 ): string {
   if (useFarLod) return CARGO_FRAME_FAR[cargo];
   return facingLeft ? CARGO_FRAME_NEAR_LEFT[cargo] : CARGO_FRAME_NEAR_RIGHT[cargo];
+}
+
+/**
+ * Pure O(1) lateral road-corridor steering helper for logistics carts.
+ * Probes left and right of the straight-line corridor for an adjacent higher-tier
+ * emergent road and returns a smoothly endpoint-tapered lateral world offset
+ * (`sin(pi * routeT)` so carts always depart and arrive cleanly at building doors).
+ */
+function computeRoadLateralOffsetFromSamples(
+  rawCenter: number,
+  rawLeft: number,
+  rawRight: number,
+  routeT: number,
+): number {
+  const clampedT = Math.max(0, Math.min(1, routeT));
+  const envelope = Math.sin(Math.PI * clampedT);
+  if (envelope < 0.05) return 0;
+
+  const centerMult = Number.isFinite(rawCenter) ? rawCenter : 1.0;
+  const leftMult = Number.isFinite(rawLeft) ? rawLeft : 1.0;
+  const rightMult = Number.isFinite(rawRight) ? rawRight : 1.0;
+
+  const leftGain = leftMult - centerMult;
+  const rightGain = rightMult - centerMult;
+  const bestGain = Math.max(leftGain, rightGain);
+
+  if (bestGain < CART_ROAD_MIN_GAIN || Math.abs(rightGain - leftGain) < 1e-4) {
+    return 0;
+  }
+
+  const direction = rightGain > leftGain ? 1 : -1;
+  const strength = Math.min(1, bestGain / 0.25) * CART_ROAD_STEER_STRENGTH * envelope;
+  return direction * strength;
+}
+
+export function computeTargetRoadLateralOffset(
+  baseX: number,
+  baseY: number,
+  perpUnitX: number,
+  perpUnitY: number,
+  routeT: number,
+  sampleRoadMultiplier: (x: number, y: number) => number,
+): number {
+  const clampedT = Math.max(0, Math.min(1, routeT));
+  if (Math.sin(Math.PI * clampedT) < 0.05) return 0;
+
+  return computeRoadLateralOffsetFromSamples(
+    sampleRoadMultiplier(baseX, baseY),
+    sampleRoadMultiplier(
+      baseX - perpUnitX * CART_ROAD_PROBE_DISTANCE,
+      baseY - perpUnitY * CART_ROAD_PROBE_DISTANCE,
+    ),
+    sampleRoadMultiplier(
+      baseX + perpUnitX * CART_ROAD_PROBE_DISTANCE,
+      baseY + perpUnitY * CART_ROAD_PROBE_DISTANCE,
+    ),
+    clampedT,
+  );
+}
+
+/**
+ * Pure convoy raid & escort evaluator.
+ * Hostile military units within `RAID_RADIUS` attempt to raid the convoy;
+ * friendly military escorts within `ESCORT_PROTECTION_RADIUS` repel the raid
+ * whenever they match or outnumber nearby raiders.
+ */
+export function evaluateConvoyRaidOutcome(
+  cartX: number,
+  cartY: number,
+  cartOwner: number,
+  units: readonly RaiderUnitPoint[],
+): ConvoyRaidOutcome {
+  let raiderCount = 0;
+  let escortCount = 0;
+  let nearestRaiderOwner: number | null = null;
+  let nearestRaiderDistSq = Infinity;
+
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i];
+    const dx = unit.x - cartX;
+    const dy = unit.y - cartY;
+    const distSq = dx * dx + dy * dy;
+
+    if (unit.owner === cartOwner) {
+      if (distSq <= ESCORT_PROTECTION_RADIUS_SQ) {
+        escortCount++;
+      }
+    } else if (distSq <= RAID_RADIUS_SQ) {
+      raiderCount++;
+      if (distSq < nearestRaiderDistSq) {
+        nearestRaiderDistSq = distSq;
+        nearestRaiderOwner = unit.owner;
+      }
+    }
+  }
+
+  if (raiderCount === 0) {
+    return {
+      raided: false,
+      raiderOwner: null,
+      escortRepelled: false,
+      raiderCount: 0,
+      escortCount,
+    };
+  }
+
+  if (escortCount >= raiderCount) {
+    return {
+      raided: false,
+      raiderOwner: nearestRaiderOwner,
+      escortRepelled: true,
+      raiderCount,
+      escortCount,
+    };
+  }
+
+  return {
+    raided: true,
+    raiderOwner: nearestRaiderOwner,
+    escortRepelled: false,
+    raiderCount,
+    escortCount,
+  };
 }
 
 const CARGO_COLORS: Record<SupplyCargoType, { fill: string; highlight: string; resource: 'food' | 'wood' | 'gold'; label: string }> = {
@@ -358,6 +498,7 @@ export class LogisticsCartSystem {
   private readonly carts: CartAgent[] = [];
   private readonly disruptedUntil = new Map<string, number>();
   private readonly lastDeliveryFeedbackByDest = new Map<string, number>();
+  private readonly lastEscortFeedbackByRoute = new Map<string, number>();
   private readonly dustPuffs: CartDustPuff[] = [];
   private readonly raiders: RaiderUnitPoint[] = [];
 
@@ -366,6 +507,7 @@ export class LogisticsCartSystem {
   private lastRoadStampMs = -Infinity;
   private totalDeliveries = 0;
   private totalRaids = 0;
+  private totalEscortSaves = 0;
   private destroyed = false;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -428,6 +570,7 @@ export class LogisticsCartSystem {
       disruptedRoutes,
       totalDeliveries: this.totalDeliveries,
       totalRaids: this.totalRaids,
+      totalEscortSaves: this.totalEscortSaves,
       productionChains: this.getProductionChains(0, now),
     };
   }
@@ -731,6 +874,7 @@ export class LogisticsCartSystem {
           returning: false,
           x: route.fromX,
           y: route.fromY,
+          lateralRoadOffset: 0,
           active: true,
           frameKey: initialFrame,
           dustAccumulatorMs: 0,
@@ -750,6 +894,7 @@ export class LogisticsCartSystem {
         slot.routeLabel = route.routeLabel;
         slot.progress = (i * 0.37) % 1;
         slot.returning = false;
+        slot.lateralRoadOffset = 0;
         slot.active = true;
         slot.dustAccumulatorMs = 0;
         slot.frameKey = resolveCartFrame(
@@ -765,18 +910,41 @@ export class LogisticsCartSystem {
     }
   }
 
-  private updateCartPosition(cart: CartAgent): void {
+  private updateCartPosition(
+    cart: CartAgent,
+    dtSec = 0,
+    terrain?: { getRoadSpeedMultiplierAt?: (x: number, y: number) => number },
+  ): void {
     const t = cart.returning ? 1 - cart.progress : cart.progress;
     const dx = cart.toX - cart.fromX;
     const dy = cart.toY - cart.fromY;
     const invDist = cart.distance > 0 ? 1 / cart.distance : 0;
+    const perpUnitX = -dy * invDist;
+    const perpUnitY = dx * invDist;
     // Slight perpendicular lane offset so outbound/return carts pass cleanly
     const laneSign = cart.returning ? -1 : 1;
-    const perpX = -dy * invDist * LANE_OFFSET_PX * laneSign;
-    const perpY = dx * invDist * LANE_OFFSET_PX * laneSign;
+    const baseX = cart.fromX + dx * t + perpUnitX * LANE_OFFSET_PX * laneSign;
+    const baseY = cart.fromY + dy * t + perpUnitY * LANE_OFFSET_PX * laneSign;
 
-    cart.x = cart.fromX + dx * t + perpX;
-    cart.y = cart.fromY + dy * t + perpY;
+    if (dtSec > 0 && cart.distance > 0 && typeof terrain?.getRoadSpeedMultiplierAt === 'function') {
+      const targetOffset = computeRoadLateralOffsetFromSamples(
+        terrain.getRoadSpeedMultiplierAt(baseX, baseY),
+        terrain.getRoadSpeedMultiplierAt(
+          baseX - perpUnitX * CART_ROAD_PROBE_DISTANCE,
+          baseY - perpUnitY * CART_ROAD_PROBE_DISTANCE,
+        ),
+        terrain.getRoadSpeedMultiplierAt(
+          baseX + perpUnitX * CART_ROAD_PROBE_DISTANCE,
+          baseY + perpUnitY * CART_ROAD_PROBE_DISTANCE,
+        ),
+        t,
+      );
+      const blend = Math.min(1, dtSec * CART_ROAD_SMOOTHING_RATE);
+      cart.lateralRoadOffset += (targetOffset - cart.lateralRoadOffset) * blend;
+    }
+
+    cart.x = baseX + perpUnitX * cart.lateralRoadOffset;
+    cart.y = baseY + perpUnitY * cart.lateralRoadOffset;
   }
 
   private handleDelivery(
@@ -925,16 +1093,29 @@ export class LogisticsCartSystem {
       if (!cart.active || cart.returning) continue;
       if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) continue;
 
-      for (let r = 0; r < this.raiders.length; r++) {
-        const raider = this.raiders[r];
-        if (raider.owner === cart.owner) continue;
-        const dx = raider.x - cart.x;
-        const dy = raider.y - cart.y;
-        if (dx * dx + dy * dy <= RAID_RADIUS_SQ) {
-          this.handleRaid(cart, raider.owner, nowMs);
-          break;
-        }
+      const outcome = evaluateConvoyRaidOutcome(cart.x, cart.y, cart.owner, this.raiders);
+      if (outcome.raided && outcome.raiderOwner !== null) {
+        this.handleRaid(cart, outcome.raiderOwner, nowMs);
+      } else if (outcome.escortRepelled) {
+        this.handleEscortRepel(cart, nowMs);
       }
+    }
+  }
+
+  private handleEscortRepel(cart: CartAgent, nowMs: number): void {
+    const lastShown = this.lastEscortFeedbackByRoute.get(cart.routeId) ?? Number.NEGATIVE_INFINITY;
+    if (nowMs - lastShown < ESCORT_FEEDBACK_COOLDOWN_MS && lastShown <= nowMs) {
+      return;
+    }
+    this.lastEscortFeedbackByRoute.set(cart.routeId, nowMs);
+    this.totalEscortSaves++;
+    if (cart.owner === 0) {
+      this.context.systems?.getFeedbackSystem?.()?.showFloatingText?.(
+        cart.x,
+        cart.y - 16,
+        'Escort repelled raid!',
+        '#38bdf8',
+      );
     }
   }
 
@@ -943,6 +1124,7 @@ export class LogisticsCartSystem {
     this.disruptedUntil.set(cart.routeId, nowMs + ROUTE_DISRUPTION_MS);
     cart.progress = 0;
     cart.returning = false;
+    cart.lateralRoadOffset = 0;
     cart.bob.x = OFFSCREEN_POS;
     cart.bob.y = OFFSCREEN_POS;
 
@@ -1028,7 +1210,7 @@ export class LogisticsCartSystem {
         }
       }
 
-      this.updateCartPosition(cart);
+      this.updateCartPosition(cart, dtSec, terrain);
 
       if (shouldStampRoad && terrain?.emergentRoads?.recordTrafficAt) {
         terrain.emergentRoads.recordTrafficAt(cart.x, cart.y, CART_ROAD_TRAFFIC_HEAT);
@@ -1111,6 +1293,8 @@ export class LogisticsCartSystem {
     const now = nowMs ?? this.getSimulationTimeMs();
     this.disruptedUntil.clear();
     this.lastDeliveryFeedbackByDest.clear();
+    this.lastEscortFeedbackByRoute.clear();
+    this.totalEscortSaves = 0;
     this.hideAllDustPuffs();
     this.lastRouteSyncMs = -ROUTE_SYNC_INTERVAL_MS;
     this.lastRaidScanMs = now;
@@ -1158,5 +1342,6 @@ export class LogisticsCartSystem {
     this.dustPuffs.length = 0;
     this.disruptedUntil.clear();
     this.lastDeliveryFeedbackByDest.clear();
+    this.lastEscortFeedbackByRoute.clear();
   }
 }

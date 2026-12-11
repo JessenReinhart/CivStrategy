@@ -20,11 +20,15 @@ import {
   CART_DUST_INTERVAL_MS,
   CART_DUST_LIFESPAN_MS,
   CART_RAID_PLUNDER,
+  CART_ROAD_STEER_STRENGTH,
   DELIVERY_FEEDBACK_COOLDOWN_MS,
+  ESCORT_FEEDBACK_COOLDOWN_MS,
   MAX_CART_DUST_PUFFS,
   REGIONAL_CART_DELIVERY_BONUS,
   REGIONAL_CART_RAID_PLUNDER,
+  computeTargetRoadLateralOffset,
   deriveSupplyRoutes,
+  evaluateConvoyRaidOutcome,
   isCartFacingLeft,
   LogisticsCartSystem,
   resolveCartFrame,
@@ -72,6 +76,7 @@ function makeMockContext(opts?: {
   buildings?: ReturnType<typeof makeBuildingObj>[];
   units?: ReturnType<typeof makeUnitObj>[];
   roadMultiplier?: number;
+  roadMultiplierFn?: (x: number, y: number) => number;
   zoom?: number;
   viewRect?: { x: number; y: number; width: number; height: number };
 }) {
@@ -146,7 +151,9 @@ function makeMockContext(opts?: {
     },
     systems: {
       getTerrainSystem: () => ({
-        getRoadSpeedMultiplierAt: () => roadMultiplier,
+        getRoadSpeedMultiplierAt: (x: number, y: number) => (
+          opts?.roadMultiplierFn ? opts.roadMultiplierFn(x, y) : roadMultiplier
+        ),
         getHeightAt: () => 0,
         emergentRoads: { recordTrafficAt },
       }),
@@ -633,5 +640,139 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
 
     dirtSys.destroy();
     pavedSys.destroy();
+  });
+
+  it('bends supply carts smoothly onto adjacent emergent road corridors and tapers back at building doors (#519)', () => {
+    // Pure helper checks: zero on uniform terrain & at route endpoints
+    expect(computeTargetRoadLateralOffset(200, 100, 0, 1, 0.5, () => 1.0)).toBe(0);
+    expect(computeTargetRoadLateralOffset(200, 100, 0, 1, 0, (_x, y) => (y < 90 ? 1.3 : 1.0))).toBe(0);
+    expect(computeTargetRoadLateralOffset(200, 100, 0, 1, 1, (_x, y) => (y < 90 ? 1.3 : 1.0))).toBe(0);
+    // Symmetric roads on both sides stay centered
+    expect(computeTargetRoadLateralOffset(200, 100, 0, 1, 0.5, (_x, y) => (Math.abs(y - 100) >= 20 ? 1.25 : 1.0))).toBe(0);
+
+    // Road located to the +perp side pulls offset positive, capped at CART_ROAD_STEER_STRENGTH
+    const rightPull = computeTargetRoadLateralOffset(200, 100, 0, 1, 0.5, (_x, y) => (y > 120 ? 1.35 : 1.0));
+    expect(rightPull).toBeCloseTo(CART_ROAD_STEER_STRENGTH, 2);
+
+    // End-to-end cart simulation: Farm (400, 100) -> Town Center (100, 100), road corridor runs north at y <= 82
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+    const roadEnv = makeMockContext({
+      buildings,
+      roadMultiplierFn: (_x, y) => (y <= 82 ? 1.3 : 1.0),
+    });
+    const offRoadEnv = makeMockContext({
+      buildings,
+      roadMultiplier: 1.0,
+    });
+
+    const roadSys = new LogisticsCartSystem(roadEnv.ctx);
+    const offRoadSys = new LogisticsCartSystem(offRoadEnv.ctx);
+
+    // Step mid-journey so the cart has time to bend onto the northern road corridor
+    for (let t = 200; t <= 4000; t += 200) {
+      roadSys.step(200, t);
+      offRoadSys.step(200, t);
+    }
+
+    const roadCart = roadSys.getActiveCartSnapshots()[0];
+    const offRoadCart = offRoadSys.getActiveCartSnapshots()[0];
+    expect(roadCart).toBeDefined();
+    expect(offRoadCart).toBeDefined();
+    // Cart bends northward (smaller y) toward the y <= 82 emergent road corridor
+    expect(roadCart.y).toBeLessThan(offRoadCart.y - 8);
+
+    roadSys.destroy();
+    offRoadSys.destroy();
+  });
+
+  it('repels convoy raids when friendly military escorts match or outnumber raiders, and yields when outnumbered (#519)', () => {
+    // Pure helper checks
+    expect(evaluateConvoyRaidOutcome(200, 100, 0, [
+      { x: 210, y: 100, owner: 1 },
+      { x: 250, y: 100, owner: 0 },
+    ])).toEqual({
+      raided: false,
+      raiderOwner: 1,
+      escortRepelled: true,
+      raiderCount: 1,
+      escortCount: 1,
+    });
+
+    expect(evaluateConvoyRaidOutcome(200, 100, 0, [
+      { x: 210, y: 100, owner: 1 },
+      { x: 195, y: 100, owner: 1 },
+      { x: 250, y: 100, owner: 0 },
+    ])).toEqual({
+      raided: true,
+      raiderOwner: 1,
+      escortRepelled: false,
+      raiderCount: 2,
+      escortCount: 1,
+    });
+
+    // End-to-end simulation: 1 friendly Swordsman escorts player cart against 1 enemy Cavalry raider
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(400, 100, 0, BuildingType.FARM),
+    ];
+    const enemyRaiderA = makeUnitObj(5000, 5000, 1, 'Cavalry', 100);
+    const enemyRaiderB = makeUnitObj(5000, 5000, 1, 'Cavalry', 100);
+    const friendlyEscort = makeUnitObj(5000, 5000, 0, 'Swordsman', 100);
+    const env = makeMockContext({ buildings, units: [enemyRaiderA, enemyRaiderB, friendlyEscort] });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    sys.step(100, 100);
+    const cart = sys.getActiveCartSnapshots()[0];
+    enemyRaiderA.x = cart.x + 12;
+    enemyRaiderA.y = cart.y;
+    friendlyEscort.x = cart.x - 40;
+    friendlyEscort.y = cart.y;
+
+    // 1 escort vs 1 raider -> raid repelled, zero plunder, route remains active
+    sys.step(100, 600);
+    expect(sys.getStats().totalRaids).toBe(0);
+    expect(sys.getStats().totalEscortSaves).toBe(1);
+    expect(sys.getStats().disruptedRoutes).toBe(0);
+    expect(sys.getStats().activeCarts).toBe(1);
+    expect(env.enemyAI.resources.food).toBe(50);
+    expect(env.showFloatingText).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      'Escort repelled raid!',
+      '#38bdf8',
+    );
+
+    // Another raid scan within cooldown is throttled (no spam or inflated save counter)
+    sys.step(100, 1100);
+    expect(sys.getStats().totalEscortSaves).toBe(1);
+    expect(env.showFloatingText).toHaveBeenCalledTimes(1);
+
+    // After escort cooldown expires, a second repelled skirmish increments cleanly
+    const cartLater = sys.getActiveCartSnapshots()[0];
+    enemyRaiderA.x = cartLater.x + 10;
+    enemyRaiderA.y = cartLater.y;
+    friendlyEscort.x = cartLater.x - 30;
+    friendlyEscort.y = cartLater.y;
+    sys.step(100, 600 + ESCORT_FEEDBACK_COOLDOWN_MS + 100);
+    expect(sys.getStats().totalEscortSaves).toBe(2);
+    expect(env.showFloatingText).toHaveBeenCalledTimes(2);
+
+    // Now bring in a second enemy raider (2 raiders vs 1 escort) -> escort overwhelmed, raid succeeds
+    const cartBeforeOverwhelm = sys.getActiveCartSnapshots()[0];
+    enemyRaiderA.x = cartBeforeOverwhelm.x + 10;
+    enemyRaiderA.y = cartBeforeOverwhelm.y;
+    enemyRaiderB.x = cartBeforeOverwhelm.x - 10;
+    enemyRaiderB.y = cartBeforeOverwhelm.y;
+    friendlyEscort.x = cartBeforeOverwhelm.x - 30;
+    friendlyEscort.y = cartBeforeOverwhelm.y;
+    sys.step(100, 600 + ESCORT_FEEDBACK_COOLDOWN_MS + 600);
+    expect(sys.getStats().totalRaids).toBe(1);
+    expect(sys.getStats().disruptedRoutes).toBe(1);
+    expect(env.enemyAI.resources.food).toBe(50 + CART_RAID_PLUNDER);
+
+    sys.destroy();
   });
 });
