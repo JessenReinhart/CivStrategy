@@ -131,4 +131,21 @@ describe('WorkerManagementPanel society summary', () => {
     expect(markup).toContain('Goods · raided');
     expect(markup).toContain('Armaments +20%');
   });
+
+  it('surfaces fleeing and sheltering civilian raid panic alongside commerce disruption', () => {
+    const markup = renderToStaticMarkup(
+      <SocietySummarySection
+        workforce={{
+          ...baseWorkforce,
+          panickingCivilians: 4,
+          shelteredCivilians: 6,
+          civilianPanicRatio: 0.65,
+          commerceEfficiency: 0.85,
+        }}
+      />,
+    );
+
+    expect(markup).toContain('Raid panic (4 fleeing, 6 sheltering)');
+    expect(markup).toContain('Commerce 85%');
+  });
 });

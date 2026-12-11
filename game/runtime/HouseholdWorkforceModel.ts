@@ -3,6 +3,13 @@ import { Age, BuildingType, Occupation, WorkforceStats } from '../../types';
 export const DEFAULT_HOUSEHOLD_SIZE = 4;
 export const DEFAULT_WORKING_AGE_RATIO = 0.65;
 
+/** Minimum share of ambient civilians fleeing/sheltering before urban market commerce dips. */
+export const CIVILIAN_PANIC_COMMERCE_THRESHOLD = 0.15;
+/** Maximum commerce penalty attributable to active urban raid panic before the global 0.65 floor. */
+export const CIVILIAN_PANIC_MAX_COMMERCE_PENALTY = 0.25;
+/** Weight applied to migration pressure while citizens are actively fleeing or sheltering indoors. */
+export const CIVILIAN_PANIC_MIGRATION_WEIGHT = 0.15;
+
 export const DEFAULT_OCCUPATION_PRIORITY: readonly Occupation[] = [
   Occupation.FARMER,
   Occupation.LABORER,
@@ -41,6 +48,12 @@ export interface HouseholdWorkforceInputs {
   currentAge?: Age;
   /** Rolling recent player military casualties weighing on urban society. */
   recentMilitaryCasualties?: number;
+  /** Active ambient civilians in the player's settlement (denominator for raid panic ratio). */
+  activeAmbientCivilians?: number;
+  /** Ambient civilians currently fleeing approaching enemies. */
+  panickingCivilians?: number;
+  /** Ambient civilians currently sheltering indoors from combat. */
+  shelteredCivilians?: number;
 }
 
 export interface BuildingLike {
@@ -237,11 +250,25 @@ export class HouseholdWorkforceModel {
       : 0;
     const warExhaustion = Math.round(Math.min(1, casualtyStress + overMobilizationStress) * 100) / 100;
 
+    const activeAmbientCivilians = Math.max(0, Math.floor(inputs.activeAmbientCivilians ?? 0));
+    const panickingCivilians = Math.max(0, Math.floor(inputs.panickingCivilians ?? 0));
+    const shelteredCivilians = Math.max(0, Math.floor(inputs.shelteredCivilians ?? 0));
+    const affectedCivilians = Math.min(activeAmbientCivilians, panickingCivilians + shelteredCivilians);
+    const civilianPanicRatio = activeAmbientCivilians > 0
+      ? Math.round(Math.max(0, Math.min(1, affectedCivilians / activeAmbientCivilians)) * 100) / 100
+      : 0;
+
     let commercePenalty = warExhaustion * 0.25;
     if (laborShortfall > 0 && militaryPersonnel > 0) {
       const totalJobDemand = employedWorkforce + laborShortfall;
       const shortfallRatio = totalJobDemand > 0 ? laborShortfall / totalJobDemand : 0;
       commercePenalty += shortfallRatio * 0.15;
+    }
+    if (civilianPanicRatio >= CIVILIAN_PANIC_COMMERCE_THRESHOLD) {
+      const normalizedPanic =
+        (civilianPanicRatio - CIVILIAN_PANIC_COMMERCE_THRESHOLD) /
+        (1 - CIVILIAN_PANIC_COMMERCE_THRESHOLD);
+      commercePenalty += normalizedPanic * CIVILIAN_PANIC_MAX_COMMERCE_PENALTY;
     }
     const commerceEfficiency = Math.round(Math.max(0.65, 1.0 - commercePenalty) * 100) / 100;
 
@@ -258,6 +285,7 @@ export class HouseholdWorkforceModel {
       unemployedWorkforce,
       laborShortfall,
       warExhaustion,
+      civilianPanicRatio,
     });
 
     const snapshot: WorkforceStats = {
@@ -274,6 +302,9 @@ export class HouseholdWorkforceModel {
       recentMilitaryCasualties,
       warExhaustion,
       commerceEfficiency,
+      panickingCivilians,
+      shelteredCivilians,
+      civilianPanicRatio,
     };
 
     this.lastSnapshot = snapshot;
@@ -324,6 +355,7 @@ export class HouseholdWorkforceModel {
     unemployedWorkforce: number;
     laborShortfall: number;
     warExhaustion: number;
+    civilianPanicRatio: number;
   }): number {
     // 1. Happiness factor (-1.0 to +1.0)
     const happinessFactor = Math.max(-1, Math.min(1, (data.happiness - 50) / 50));
@@ -379,7 +411,8 @@ export class HouseholdWorkforceModel {
       foodFactor * 0.20 +
       employmentFactor * 0.10 +
       warFactor * 0.10 -
-      data.warExhaustion * 0.35
+      data.warExhaustion * 0.35 -
+      data.civilianPanicRatio * CIVILIAN_PANIC_MIGRATION_WEIGHT
     );
 
     const clamped = Math.max(-1.0, Math.min(1.0, raw));
