@@ -15,6 +15,8 @@ const OFFSCREEN_POS = -100000;
 const VIEW_PADDING = 96;
 const MIN_PROP_SEPARATION_SQ = 22 * 22;
 const DEFAULT_BUILDING_CLEARANCE = 30;
+export const ENTRANCE_CLEARANCE_RADIUS = 20;
+const ENTRANCE_CLEARANCE_SQ = ENTRANCE_CLEARANCE_RADIUS * ENTRANCE_CLEARANCE_RADIUS;
 const PLACEMENT_ATTEMPTS = 8;
 const ROADSIDE_PROBE_OFFSET = 28;
 
@@ -118,6 +120,8 @@ interface ActiveBuildingRecord {
   readonly type: BuildingType;
   readonly clearance: number;
   readonly healthTier: BuildingHealthTier;
+  readonly entranceX?: number;
+  readonly entranceY?: number;
 }
 
 interface PlacedProp {
@@ -513,7 +517,19 @@ export class ContextualPropSystem {
         ? Math.max(DEFAULT_BUILDING_CLEARANCE, def.width * 0.42)
         : DEFAULT_BUILDING_CLEARANCE;
 
-      activeBuildings.push({ x: building.x, y: building.y, owner, type, clearance, healthTier });
+      const entrance = building.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
+      const hasEntrance =
+        entrance != null &&
+        typeof entrance.x === 'number' &&
+        typeof entrance.y === 'number' &&
+        Number.isFinite(entrance.x) &&
+        Number.isFinite(entrance.y);
+
+      activeBuildings.push(
+        hasEntrance
+          ? { x: building.x, y: building.y, owner, type, clearance, healthTier, entranceX: entrance.x, entranceY: entrance.y }
+          : { x: building.x, y: building.y, owner, type, clearance, healthTier },
+      );
     }
 
     activeBuildings.sort((a, b) =>
@@ -525,7 +541,11 @@ export class ContextualPropSystem {
 
     for (let i = 0; i < activeBuildings.length; i++) {
       const bld = activeBuildings[i];
-      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier};`;
+      const entranceKey =
+        bld.entranceX !== undefined && bld.entranceY !== undefined
+          ? `@${Math.round(bld.entranceX)},${Math.round(bld.entranceY)}`
+          : '';
+      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier}${entranceKey};`;
     }
 
     if (fingerprint === this.lastBuildingFingerprint) {
@@ -635,6 +655,14 @@ export class ContextualPropSystem {
         if (dx * dx + dy * dy < other.clearance * other.clearance) {
           blocked = true;
           break;
+        }
+        if (other.entranceX !== undefined && other.entranceY !== undefined) {
+          const edx = x - other.entranceX;
+          const edy = y - other.entranceY;
+          if (edx * edx + edy * edy < ENTRANCE_CLEARANCE_SQ) {
+            blocked = true;
+            break;
+          }
         }
       }
       if (blocked) continue;

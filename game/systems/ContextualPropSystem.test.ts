@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-import { ContextualPropSystem, computeDesiredPropCount, resolveBuildingHealthTier, resolveProsperityTier } from './ContextualPropSystem';
+import { ContextualPropSystem, ENTRANCE_CLEARANCE_RADIUS, computeDesiredPropCount, resolveBuildingHealthTier, resolveProsperityTier } from './ContextualPropSystem';
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { BuildingType, MapMode } from '../../types';
@@ -411,5 +411,40 @@ describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
 
     expect(strugglingCount).toBeLessThan(steadyCount);
     expect(steadyCount).toBeLessThan(thrivingCount);
+  });
+
+  it('keeps contextual props clear of building road-facing entrancePoint and re-reconciles when entrance changes (#524)', () => {
+    let entrance = { x: 544, y: 500 };
+    const market = {
+      x: 500,
+      y: 500,
+      getData: (key: string) => {
+        if (key === 'hp') return 200;
+        if (key === 'maxHp') return 200;
+        if (key === 'owner') return 0;
+        if (key === 'def') return { type: BuildingType.MARKET, width: 64, hp: 200 };
+        if (key === 'entrancePoint') return entrance;
+        return undefined;
+      },
+    };
+
+    scene = makeMockScene({ mapSeed: 9001, buildings: [market] });
+    props = new ContextualPropSystem(scene);
+
+    tickUpdate(scene, props, 1000);
+    const snapEast = props.getPropsSnapshot();
+    expect(snapEast.length).toBeGreaterThan(0);
+    for (const p of snapEast) {
+      expect(Math.hypot(p.x - entrance.x, p.y - entrance.y)).toBeGreaterThanOrEqual(ENTRANCE_CLEARANCE_RADIUS - 0.01);
+    }
+
+    // Rotate entrance south (as if a new emergent road formed to the south)
+    entrance = { x: 500, y: 544 };
+    tickUpdate(scene, props, 1000);
+    const snapSouth = props.getPropsSnapshot();
+    expect(snapSouth.length).toBeGreaterThan(0);
+    for (const p of snapSouth) {
+      expect(Math.hypot(p.x - entrance.x, p.y - entrance.y)).toBeGreaterThanOrEqual(ENTRANCE_CLEARANCE_RADIUS - 0.01);
+    }
   });
 });
