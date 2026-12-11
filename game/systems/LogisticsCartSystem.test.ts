@@ -11,7 +11,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import {
@@ -87,6 +87,8 @@ function makeMockContext(opts?: {
   roadMultiplierFn?: (x: number, y: number) => number;
   zoom?: number;
   viewRect?: { x: number; y: number; width: number; height: number };
+  currentSeason?: Season;
+  hour?: number;
 }) {
   const bobs: MockBob[] = [];
   const blitterDestroyed = vi.fn();
@@ -150,6 +152,7 @@ function makeMockContext(opts?: {
     state: {
       getSnapshot: () => ({
         gameTime: scene.gameTime,
+        ...(opts?.currentSeason !== undefined ? { currentSeason: opts.currentSeason } : {}),
       }),
       addResources,
     },
@@ -171,6 +174,9 @@ function makeMockContext(opts?: {
         reportPlayerUnderAttack,
       }),
       getEnemyAI: () => enemyAI,
+      ...(opts?.hour !== undefined
+        ? { getDayNightSystem: () => ({ getState: () => ({ hour: opts.hour }) }) }
+        : {}),
     },
     events: { emit: vi.fn() },
   } as unknown as GameContext<MainScene>;
@@ -821,5 +827,93 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     expect(internalCart.toY).toBe(256);
 
     sys.destroy();
+  });
+
+  it('modulates caravan travel speed by season, road surface, and diurnal hour (#550)', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(500, 100, 0, BuildingType.FARM),
+    ];
+
+    const summerDay = new LogisticsCartSystem(
+      makeMockContext({ buildings, currentSeason: Season.SUMMER, hour: 12, roadMultiplier: 1.0 }).ctx,
+    );
+    const winterUnpaved = new LogisticsCartSystem(
+      makeMockContext({ buildings, currentSeason: Season.WINTER, hour: 12, roadMultiplier: 1.0 }).ctx,
+    );
+    const winterPaved = new LogisticsCartSystem(
+      makeMockContext({ buildings, currentSeason: Season.WINTER, hour: 12, roadMultiplier: 1.22 }).ctx,
+    );
+    const autumnFood = new LogisticsCartSystem(
+      makeMockContext({ buildings, currentSeason: Season.AUTUMN, hour: 12, roadMultiplier: 1.0 }).ctx,
+    );
+    const summerNight = new LogisticsCartSystem(
+      makeMockContext({ buildings, currentSeason: Season.SUMMER, hour: 23, roadMultiplier: 1.0 }).ctx,
+    );
+
+    // Step 2s along a 400px corridor so carts stay outbound and travel distance is directly comparable
+    const dt = 2000;
+    summerDay.step(dt, dt);
+    winterUnpaved.step(dt, dt);
+    winterPaved.step(dt, dt);
+    autumnFood.step(dt, dt);
+    summerNight.step(dt, dt);
+
+    // Farm (500, 100) -> Town Center (100, 100): smaller x means further along the route
+    const xSummerDay = summerDay.getActiveCartSnapshots()[0].x;
+    const xWinterUnpaved = winterUnpaved.getActiveCartSnapshots()[0].x;
+    const xWinterPaved = winterPaved.getActiveCartSnapshots()[0].x;
+    const xAutumnFood = autumnFood.getActiveCartSnapshots()[0].x;
+    const xSummerNight = summerNight.getActiveCartSnapshots()[0].x;
+
+    // Winter unpaved is slower than Summer midday; paved Roman road dramatically beats unpaved in Winter
+    expect(xWinterUnpaved).toBeGreaterThan(xSummerDay);
+    expect(xWinterPaved).toBeLessThan(xWinterUnpaved);
+    // Autumn harvest-rush food cart edges ahead of Summer midday
+    expect(xAutumnFood).toBeLessThan(xSummerDay);
+    // Nighttime caravan travels more cautiously than midday
+    expect(xSummerNight).toBeGreaterThan(xSummerDay);
+
+    summerDay.destroy();
+    winterUnpaved.destroy();
+    winterPaved.destroy();
+    autumnFood.destroy();
+    summerNight.destroy();
+  });
+
+  it('suppresses cart dirt dust in Winter and intensifies dry Summer dust over damp Spring mud (#550)', () => {
+    const buildings = [
+      makeBuildingObj(100, 100, 0, BuildingType.TOWN_CENTER),
+      makeBuildingObj(500, 100, 0, BuildingType.FARM),
+    ];
+
+    const winterEnv = makeMockContext({ buildings, currentSeason: Season.WINTER, hour: 12, roadMultiplier: 1.0 });
+    const winterSys = new LogisticsCartSystem(winterEnv.ctx);
+    winterSys.step(CART_DUST_INTERVAL_MS * 2, CART_DUST_INTERVAL_MS * 2);
+    expect(winterSys.getActiveDustPuffCount()).toBe(0);
+    expect(winterSys.getDustPoolSize()).toBe(0);
+
+    const summerEnv = makeMockContext({ buildings, currentSeason: Season.SUMMER, hour: 12, roadMultiplier: 1.0 });
+    const summerSys = new LogisticsCartSystem(summerEnv.ctx);
+    summerSys.step(220, 220);
+    expect(summerSys.getActiveDustPuffCount()).toBe(1);
+
+    const springEnv = makeMockContext({ buildings, currentSeason: Season.SPRING, hour: 12, roadMultiplier: 1.0 });
+    const springSys = new LogisticsCartSystem(springEnv.ctx);
+    // At 220ms damp Spring has not emitted yet, while dry Summer already emitted a puff
+    springSys.step(220, 220);
+    expect(springSys.getActiveDustPuffCount()).toBe(0);
+    springSys.step(200, 420);
+    expect(springSys.getActiveDustPuffCount()).toBe(1);
+
+    const summerDustBob = summerEnv.bobs.find((b) => b.frame === CART_DUST_FRAME);
+    const springDustBob = springEnv.bobs.find((b) => b.frame === CART_DUST_FRAME);
+    expect(summerDustBob).toBeDefined();
+    expect(springDustBob).toBeDefined();
+    expect(summerDustBob!.alpha).toBeGreaterThan(springDustBob!.alpha);
+
+    winterSys.destroy();
+    summerSys.destroy();
+    springSys.destroy();
   });
 });
