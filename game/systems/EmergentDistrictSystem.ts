@@ -8,9 +8,11 @@ import {
   detectEmergentDistricts,
   EMPTY_DISTRICT_BONUS_SUMMARY,
   evaluateDistrictBonuses,
+  evaluateDistrictCombatModifiers,
   findDistrictAt,
   type DistrictBonusSummary,
   type DistrictBuildingInput,
+  type DistrictCombatModifiers,
   type DistrictEnemyInput,
   type EmergentDistrict,
 } from '../runtime/EmergentDistrictModel';
@@ -251,6 +253,10 @@ export class EmergentDistrictSystem {
 
   public getDistrictNameAt(x: number, y: number): string | null {
     return this.getDistrictAt(x, y)?.name ?? null;
+  }
+
+  public getCombatModifiersAt(x: number, y: number, owner: number): DistrictCombatModifiers {
+    return evaluateDistrictCombatModifiers(this.districts, x, y, owner);
   }
 
   public renameDistrict(id: string, rawName: string): boolean {

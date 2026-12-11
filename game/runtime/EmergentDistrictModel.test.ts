@@ -3,13 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { BuildingType } from '../../types';
 import {
   detectEmergentDistricts,
+  DISTRICT_CIVIC_DEFENSE_BONUS,
   DISTRICT_CRAFTSMEN_WOOD_CAP,
   DISTRICT_FARMLANDS_FOOD_CAP,
   DISTRICT_MARKET_GOLD_CAP,
+  DISTRICT_MILITARY_DEFENSE_BONUS,
   DISTRICT_MILITARY_TRAINING_CAP,
+  DISTRICT_URBAN_DEFENSE_BONUS,
   evaluateDistrictBonuses,
+  evaluateDistrictCombatModifiers,
   findDistrictAt,
   getDistrictArchetypeEffectLabel,
+  getDistrictTacticalLabel,
+  NEUTRAL_DISTRICT_COMBAT_MODIFIERS,
   type DistrictArchetype,
   type DistrictBuildingInput,
   type EmergentDistrict,
@@ -213,6 +219,57 @@ describe('evaluateDistrictBonuses (Living City Phase 6 #517)', () => {
     ];
     for (const archetype of archetypes) {
       expect(getDistrictArchetypeEffectLabel(archetype).length).toBeGreaterThan(0);
+      expect(getDistrictTacticalLabel(archetype).length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('evaluateDistrictCombatModifiers (EPIC #116 Core Rule 6)', () => {
+  const makeTestDistrict = (
+    id: string,
+    archetype: DistrictArchetype,
+    overrides: Partial<EmergentDistrict> = {},
+  ): EmergentDistrict => ({
+    id,
+    archetype,
+    defaultName: id,
+    name: id,
+    isCustomNamed: false,
+    centroid: { x: 400, y: 400 },
+    radius: 160,
+    buildingCount: 3,
+    avgHpRatio: 1.0,
+    prosperity: 85,
+    status: 'thriving',
+    ...overrides,
+  });
+
+  it('grants fortified garrison defense & attack rally in intact Military Quarter even while under_attack', () => {
+    const districts = [makeTestDistrict('mil_1', 'military', { status: 'under_attack', avgHpRatio: 0.8 })];
+    const mods = evaluateDistrictCombatModifiers(districts, 420, 410, 0);
+
+    expect(mods.archetype).toBe('military');
+    expect(mods.defenseBonus).toBe(DISTRICT_MILITARY_DEFENSE_BONUS);
+    expect(mods.label).toBe(getDistrictTacticalLabel('military'));
+  });
+
+  it('grants Civic Rally defense in intact Civic Quarter and Urban Cover in other intact districts', () => {
+    const civic = [makeTestDistrict('civ_1', 'civic', { status: 'stable', avgHpRatio: 0.9 })];
+    const civicMods = evaluateDistrictCombatModifiers(civic, 400, 400, 0);
+    expect(civicMods.defenseBonus).toBe(DISTRICT_CIVIC_DEFENSE_BONUS);
+
+    const market = [makeTestDistrict('mkt_1', 'market', { status: 'thriving', avgHpRatio: 1.0 })];
+    const marketMods = evaluateDistrictCombatModifiers(market, 400, 400, 0);
+    expect(marketMods.defenseBonus).toBe(DISTRICT_URBAN_DEFENSE_BONUS);
+  });
+
+  it('returns the neutral singleton when damaged below 75% HP, outside districts, or for non-player owners', () => {
+    const damaged = [makeTestDistrict('mil_dmg', 'military', { status: 'under_attack', avgHpRatio: 0.74 })];
+    expect(evaluateDistrictCombatModifiers(damaged, 400, 400, 0)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
+
+    const intact = [makeTestDistrict('mil_ok', 'military', { status: 'thriving', avgHpRatio: 1.0 })];
+    expect(evaluateDistrictCombatModifiers(intact, 400, 400, 1)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
+    expect(evaluateDistrictCombatModifiers(intact, 2000, 2000, 0)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
+    expect(evaluateDistrictCombatModifiers([], 400, 400, 0)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
   });
 });
