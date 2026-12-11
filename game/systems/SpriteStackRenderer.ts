@@ -3,7 +3,9 @@ import {
   SpriteStackPrimitive,
   SpriteStackSpec,
   colorNumberToCssHex,
+  DEFAULT_ISO_FORESHORTEN_Y,
   computeSliceLayouts,
+  isoAngleToSlicePlaneAngle,
   normalizeAngle,
   stepIsoAngle,
   worldVectorToIsoAngle,
@@ -287,6 +289,7 @@ export class SpriteStackInstance {
   private spec: SpriteStackSpec;
   private factionAccentColor?: number;
   private shadow: Phaser.GameObjects.Image | Phaser.GameObjects.Ellipse | null = null;
+  private slicePlane: Phaser.GameObjects.Container | null = null;
   private layers: Phaser.GameObjects.Image[] = [];
   private layerShadeTints: number[] = [];
   private isoAngle: number;
@@ -312,6 +315,12 @@ export class SpriteStackInstance {
     this.buildVisualLayers();
   }
 
+  private getForeshortenY(): number {
+    return this.spec.isoForeshortenY > 0.05
+      ? this.spec.isoForeshortenY
+      : DEFAULT_ISO_FORESHORTEN_Y;
+  }
+
   private clearVisualLayers(): void {
     if (this.shadow) {
       this.shadow.destroy();
@@ -319,6 +328,10 @@ export class SpriteStackInstance {
     }
     for (let i = 0; i < this.layers.length; i++) {
       this.layers[i].destroy();
+    }
+    if (this.slicePlane) {
+      this.slicePlane.destroy();
+      this.slicePlane = null;
     }
     this.layers.length = 0;
     this.layerShadeTints.length = 0;
@@ -372,32 +385,58 @@ export class SpriteStackInstance {
     }
 
     const layouts = computeSliceLayouts(this.spec);
+    const foreshorten = this.getForeshortenY();
+    const planeAngle = isoAngleToSlicePlaneAngle(this.isoAngle, foreshorten);
+
+    // Apply isometric Y-foreshortening on a parent plane container AFTER each slice's
+    // local rotation (`S(1, foreshorten) * R(planeAngle)`) so vehicles keep their full
+    // width at every heading instead of squishing thin when pointing vertically/diagonally.
+    const slicePlane = this.scene.add.container ? this.scene.add.container(0, 0) : null;
+    if (slicePlane) {
+      if (typeof slicePlane.setScale === 'function') {
+        slicePlane.setScale(1, foreshorten);
+      } else {
+        (slicePlane as unknown as { scaleX?: number; scaleY?: number }).scaleX = 1;
+        (slicePlane as unknown as { scaleX?: number; scaleY?: number }).scaleY = foreshorten;
+      }
+      this.container.add(slicePlane);
+      this.slicePlane = slicePlane;
+    }
 
     for (let i = 0; i < layouts.length; i++) {
       const layout = layouts[i];
+      const layerY = slicePlane
+        ? (layout.offsetY * this.scaleMultiplier) / foreshorten
+        : layout.offsetY * this.scaleMultiplier;
       const img = useAtlas
         ? this.scene.add.image(
             0,
-            layout.offsetY * this.scaleMultiplier,
+            layerY,
             atlasKey,
             getSliceFrameName(layout.sourceSliceIndex),
           )
         : this.scene.add.image(
             0,
-            layout.offsetY * this.scaleMultiplier,
+            layerY,
             getSliceTextureKey(this.spec.id, layout.sourceSliceIndex, this.factionAccentColor),
           );
       img.setOrigin(0.5, 0.5);
-      img.setScale(
-        layout.scaleX * this.scaleMultiplier * invSuper,
-        layout.scaleY * this.scaleMultiplier * invSuper,
-      );
-      img.rotation = this.isoAngle;
+      if (slicePlane) {
+        const uniformScale = layout.scaleX * this.scaleMultiplier * invSuper;
+        img.setScale(uniformScale, uniformScale);
+        img.rotation = planeAngle;
+      } else {
+        img.setScale(
+          layout.scaleX * this.scaleMultiplier * invSuper,
+          layout.scaleY * this.scaleMultiplier * invSuper,
+        );
+        img.rotation = this.isoAngle;
+      }
       const tint = this.tintOverride ?? layout.tint;
       if (typeof img.setTint === 'function') {
         img.setTint(tint);
       }
-      this.container.add(img);
+      (slicePlane ?? this.container).add(img);
       this.layers.push(img);
       this.layerShadeTints.push(layout.tint);
     }
@@ -425,8 +464,11 @@ export class SpriteStackInstance {
       return;
     }
     this.isoAngle = normalized;
+    const targetRotation = this.slicePlane
+      ? isoAngleToSlicePlaneAngle(normalized, this.getForeshortenY())
+      : normalized;
     for (let i = 0; i < this.layers.length; i++) {
-      this.layers[i].rotation = normalized;
+      this.layers[i].rotation = targetRotation;
     }
   }
 

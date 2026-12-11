@@ -13,6 +13,7 @@ import {
   computeSliceShadeTint,
   getCartStackSpec,
   getVehicleStackSpecForUnit,
+  isoAngleToSlicePlaneAngle,
   normalizeAngle,
   stepIsoAngle,
   worldAngleToIsoAngle,
@@ -115,6 +116,15 @@ describe('SpriteStackModel', () => {
       expect(layouts.length).toBeGreaterThanOrEqual(7);
       expect(spec.mode).toBe('dynamic');
     }
+  });
+
+  it('converts isometric screen angles into un-foreshortened slice-plane angles', () => {
+    // World +X -> iso angle atan2(0.5, 1) -> plane angle +45 deg so S(1, 0.5) * R(45deg) yields slope 0.5
+    const isoPlusX = worldVectorToIsoAngle(1, 0)!;
+    expect(isoAngleToSlicePlaneAngle(isoPlusX, 0.5)).toBeCloseTo(Math.PI / 4, 6);
+    // Screen East (0) and South (PI/2) remain invariant
+    expect(isoAngleToSlicePlaneAngle(0, 0.5)).toBeCloseTo(0, 6);
+    expect(isoAngleToSlicePlaneAngle(Math.PI / 2, 0.5)).toBeCloseTo(Math.PI / 2, 6);
   });
 
   it('formats numeric RGB colors as padded CSS hex strings', () => {
