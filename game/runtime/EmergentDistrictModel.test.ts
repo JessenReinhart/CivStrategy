@@ -3,8 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { BuildingType } from '../../types';
 import {
   detectEmergentDistricts,
+  DISTRICT_CRAFTSMEN_WOOD_CAP,
+  DISTRICT_FARMLANDS_FOOD_CAP,
+  DISTRICT_MARKET_GOLD_CAP,
+  DISTRICT_MILITARY_TRAINING_CAP,
+  evaluateDistrictBonuses,
   findDistrictAt,
+  getDistrictArchetypeEffectLabel,
+  type DistrictArchetype,
   type DistrictBuildingInput,
+  type EmergentDistrict,
 } from './EmergentDistrictModel';
 
 function bld(
@@ -125,5 +133,86 @@ describe('EmergentDistrictModel (Living City Phase 6 #458)', () => {
     expect(findDistrictAt(districts, 1130, 510)?.name).toBe('East Market District');
     expect(findDistrictAt(districts, 520, 510)?.name).toBe('Civic Quarter');
     expect(findDistrictAt(districts, 2400, 2400)).toBeNull();
+  });
+});
+
+describe('evaluateDistrictBonuses (Living City Phase 6 #517)', () => {
+  function makeDistrict(
+    id: string,
+    archetype: DistrictArchetype,
+    status: EmergentDistrict['status'],
+  ): EmergentDistrict {
+    return {
+      id,
+      archetype,
+      defaultName: id,
+      name: id,
+      isCustomNamed: false,
+      centroid: { x: 400, y: 400 },
+      radius: 140,
+      buildingCount: 3,
+      avgHpRatio: status === 'damaged' ? 0.6 : 1,
+      prosperity: status === 'thriving' ? 85 : status === 'stable' ? 70 : 40,
+      status,
+    };
+  }
+
+  it('rewards every thriving district archetype and pauses bonuses on stable, damaged, or raided districts', () => {
+    const summary = evaluateDistrictBonuses([
+      makeDistrict('d1', 'market', 'thriving'),
+      makeDistrict('d2', 'farmlands', 'thriving'),
+      makeDistrict('d3', 'craftsmen', 'thriving'),
+      makeDistrict('d4', 'civic', 'thriving'),
+      makeDistrict('d5', 'military', 'thriving'),
+      makeDistrict('d6', 'market', 'under_attack'),
+      makeDistrict('d7', 'farmlands', 'damaged'),
+      makeDistrict('d8', 'craftsmen', 'stable'),
+    ]);
+
+    expect(summary.thrivingCount).toBe(5);
+    expect(summary.disruptedCount).toBe(2);
+    expect(summary.goldBonusPerTick).toBe(2);
+    expect(summary.foodBonusPerTick).toBe(2);
+    expect(summary.woodBonusPerTick).toBe(2);
+    expect(summary.happinessBonus).toBe(1);
+    expect(summary.trainingSpeedMultiplier).toBe(1.1);
+  });
+
+  it('enforces anti-inflation caps across many thriving districts', () => {
+    const summary = evaluateDistrictBonuses([
+      makeDistrict('m1', 'market', 'thriving'),
+      makeDistrict('m2', 'market', 'thriving'),
+      makeDistrict('m3', 'market', 'thriving'),
+      makeDistrict('m4', 'market', 'thriving'),
+      makeDistrict('f1', 'farmlands', 'thriving'),
+      makeDistrict('f2', 'farmlands', 'thriving'),
+      makeDistrict('f3', 'farmlands', 'thriving'),
+      makeDistrict('f4', 'farmlands', 'thriving'),
+      makeDistrict('c1', 'craftsmen', 'thriving'),
+      makeDistrict('c2', 'craftsmen', 'thriving'),
+      makeDistrict('c3', 'craftsmen', 'thriving'),
+      makeDistrict('c4', 'craftsmen', 'thriving'),
+      makeDistrict('v1', 'civic', 'thriving'),
+      makeDistrict('v2', 'residential', 'thriving'),
+      makeDistrict('v3', 'civic', 'thriving'),
+      makeDistrict('q1', 'military', 'thriving'),
+      makeDistrict('q2', 'military', 'thriving'),
+      makeDistrict('q3', 'military', 'thriving'),
+    ]);
+
+    expect(summary.goldBonusPerTick).toBe(DISTRICT_MARKET_GOLD_CAP);
+    expect(summary.foodBonusPerTick).toBe(DISTRICT_FARMLANDS_FOOD_CAP);
+    expect(summary.woodBonusPerTick).toBe(DISTRICT_CRAFTSMEN_WOOD_CAP);
+    expect(summary.happinessBonus).toBe(2);
+    expect(summary.trainingSpeedMultiplier).toBe(DISTRICT_MILITARY_TRAINING_CAP);
+  });
+
+  it('returns readable effect labels for every district archetype', () => {
+    const archetypes: DistrictArchetype[] = [
+      'market', 'farmlands', 'craftsmen', 'civic', 'residential', 'military',
+    ];
+    for (const archetype of archetypes) {
+      expect(getDistrictArchetypeEffectLabel(archetype).length).toBeGreaterThan(0);
+    }
   });
 });

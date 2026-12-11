@@ -546,27 +546,36 @@ export class EconomySystem {
         const tradeGold = (playerHasMarket && aiHasMarket && isPeaceful) ? TRADE_INCOME * tradeMult : 0;
         goldGen += tradeGold;
 
-        // Short production chains (Provisions & Crafted Goods) reward connected,
-        // unraided supply routes with bounded food and domestic commerce bonuses.
+        // Short production chains (Provisions & Crafted Goods) and thriving emergent
+        // districts reward connected, secured urban quarters with bounded bonuses.
         const chainSummary = this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0);
         if (chainSummary) {
             foodGen += chainSummary.foodBonusPerTick;
             goldGen += chainSummary.goldBonusPerTick;
-            // Armaments chain accelerates active Barracks training queues (+20% speed = +200ms per 1s tick).
-            if (chainSummary.trainingSpeedMultiplier > 1) {
-                const bonusTrainMs = Math.round(1000 * (chainSummary.trainingSpeedMultiplier - 1));
-                this.context.entities.getBuildings().getChildren().forEach((bObj) => {
-                    const b = bObj as Phaser.GameObjects.Image;
-                    if (b.getData('owner') !== 0) return;
-                    const def = b.getData('def') as BuildingDef | undefined;
-                    if (def?.type !== BuildingType.BARRACKS) return;
-                    const queue = b.getData('trainQueue') as TrainJob[] | undefined;
-                    if (!Array.isArray(queue) || queue.length === 0) return;
-                    if (queue[0].remainingMs > 1) {
-                        queue[0].remainingMs = Math.max(1, queue[0].remainingMs - bonusTrainMs);
-                    }
-                });
-            }
+        }
+        const districtBonuses = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictBonuses?.();
+        if (districtBonuses) {
+            woodGen += districtBonuses.woodBonusPerTick;
+            foodGen += districtBonuses.foodBonusPerTick;
+            goldGen += districtBonuses.goldBonusPerTick;
+        }
+        // Armaments logistics & thriving Military Quarters accelerate active Barracks training queues.
+        const combinedTrainBonus =
+            Math.max(0, (chainSummary?.trainingSpeedMultiplier ?? 1) - 1)
+            + Math.max(0, (districtBonuses?.trainingSpeedMultiplier ?? 1) - 1);
+        if (combinedTrainBonus > 0) {
+            const bonusTrainMs = Math.round(1000 * combinedTrainBonus);
+            this.context.entities.getBuildings().getChildren().forEach((bObj) => {
+                const b = bObj as Phaser.GameObjects.Image;
+                if (b.getData('owner') !== 0) return;
+                const def = b.getData('def') as BuildingDef | undefined;
+                if (def?.type !== BuildingType.BARRACKS) return;
+                const queue = b.getData('trainQueue') as TrainJob[] | undefined;
+                if (!Array.isArray(queue) || queue.length === 0) return;
+                if (queue[0].remainingMs > 1) {
+                    queue[0].remainingMs = Math.max(1, queue[0].remainingMs - bonusTrainMs);
+                }
+            });
         }
 
         // War exhaustion & over-mobilization reduce urban commerce/tax output without penalizing food.
@@ -648,6 +657,9 @@ export class EconomySystem {
         }
         if (!isStarving && chainSummary && chainSummary.happinessBonus > 0) {
             happinessChange += chainSummary.happinessBonus;
+        }
+        if (!isStarving && districtBonuses && districtBonuses.happinessBonus > 0) {
+            happinessChange += districtBonuses.happinessBonus;
         }
 
         // A fed, uncrowded village can recover from a crisis by forgoing taxes.

@@ -290,4 +290,39 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     expect(formatSettlementWorldLabel({ name: 'East Fort', role: 'fort', status: 'under_attack' })).toBe('♜ East Fort ⚔');
     expect(formatSettlementWorldLabel({ name: 'West Hamlet', role: 'satellite_village', status: 'isolated' })).toBe('⚑ West Hamlet ◌');
   });
+
+  it('caches thriving district bonuses, prefixes thriving world labels with ✦, and drops bonuses during a raid', () => {
+    const buildings = [
+      makeBuilding(BuildingType.MARKET, 500, 500),
+      makeBuilding(BuildingType.MARKET, 560, 510),
+      makeBuilding(BuildingType.MARKET, 530, 550),
+    ];
+    const units: any[] = [];
+    const { scene, system, createdLabels } = makeHarness(buildings, 1000, units);
+    const snapshots: any[] = [];
+    scene.game.events.on(DISTRICT_EVENTS.SNAPSHOT, (snap: any) => snapshots.push(snap));
+
+    system.recompute();
+
+    expect(system.getDistrictBonuses().thrivingCount).toBe(1);
+    expect(system.getDistrictBonuses().goldBonusPerTick).toBe(2);
+    expect(snapshots[snapshots.length - 1]?.bonuses?.goldBonusPerTick).toBe(2);
+    expect(createdLabels[0]?.text).toContain('✦ ');
+
+    // Enemy raiding unit enters the Market District -> under_attack pauses the bonus
+    units.push({
+      x: 540,
+      y: 520,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 100 : k === 'unitType' ? 'Hoplite' : undefined),
+    });
+    system.recompute();
+
+    expect(system.getDistrictBonuses().thrivingCount).toBe(0);
+    expect(system.getDistrictBonuses().disruptedCount).toBe(1);
+    expect(system.getDistrictBonuses().goldBonusPerTick).toBe(0);
+    expect(createdLabels[0]?.text).toContain('⚔ ');
+
+    system.destroy();
+  });
 });
