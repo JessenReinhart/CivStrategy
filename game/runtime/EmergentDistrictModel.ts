@@ -404,3 +404,121 @@ export function findDistrictAt(
   }
   return best;
 }
+
+export interface DistrictBonusSummary {
+  readonly thrivingCount: number;
+  readonly disruptedCount: number;
+  readonly foodBonusPerTick: number;
+  readonly woodBonusPerTick: number;
+  readonly goldBonusPerTick: number;
+  readonly happinessBonus: number;
+  readonly trainingSpeedMultiplier: number;
+}
+
+export const DISTRICT_MARKET_GOLD_PER_THRIVING = 2;
+export const DISTRICT_MARKET_GOLD_CAP = 6;
+export const DISTRICT_FARMLANDS_FOOD_PER_THRIVING = 2;
+export const DISTRICT_FARMLANDS_FOOD_CAP = 6;
+export const DISTRICT_CRAFTSMEN_WOOD_PER_THRIVING = 2;
+export const DISTRICT_CRAFTSMEN_WOOD_CAP = 6;
+export const DISTRICT_CIVIC_HAPPINESS_PER_THRIVING = 1;
+export const DISTRICT_CIVIC_HAPPINESS_CAP = 2;
+export const DISTRICT_MILITARY_TRAINING_STEP = 0.1;
+export const DISTRICT_MILITARY_TRAINING_CAP = 1.2;
+
+export const EMPTY_DISTRICT_BONUS_SUMMARY: DistrictBonusSummary = {
+  thrivingCount: 0,
+  disruptedCount: 0,
+  foodBonusPerTick: 0,
+  woodBonusPerTick: 0,
+  goldBonusPerTick: 0,
+  happinessBonus: 0,
+  trainingSpeedMultiplier: 1.0,
+};
+
+const ARCHETYPE_EFFECT_LABEL: Record<DistrictArchetype, string> = {
+  market: `+${DISTRICT_MARKET_GOLD_PER_THRIVING} Gold/s`,
+  farmlands: `+${DISTRICT_FARMLANDS_FOOD_PER_THRIVING} Food/s`,
+  craftsmen: `+${DISTRICT_CRAFTSMEN_WOOD_PER_THRIVING} Wood/s`,
+  civic: `+${DISTRICT_CIVIC_HAPPINESS_PER_THRIVING} Happiness`,
+  residential: `+${DISTRICT_CIVIC_HAPPINESS_PER_THRIVING} Happiness`,
+  military: `+${Math.round(DISTRICT_MILITARY_TRAINING_STEP * 100)}% Training`,
+};
+
+/**
+ * Single source of truth for concise HUD copy describing what a thriving
+ * emergent district of the given archetype contributes to the settlement.
+ */
+export function getDistrictArchetypeEffectLabel(archetype: DistrictArchetype): string {
+  return ARCHETYPE_EFFECT_LABEL[archetype];
+}
+
+/**
+ * Pure deterministic evaluator translating emergent district prosperity & combat
+ * state into bounded settlement bonuses (EPIC #116 Phase 6 & Core Rule 4).
+ *
+ * Only `thriving` districts grant bonuses; `damaged` or `under_attack` districts
+ * immediately pause their bonus until repaired and secured.
+ */
+export function evaluateDistrictBonuses(
+  districts: readonly EmergentDistrict[],
+): DistrictBonusSummary {
+  if (districts.length === 0) {
+    return EMPTY_DISTRICT_BONUS_SUMMARY;
+  }
+
+  let thrivingCount = 0;
+  let disruptedCount = 0;
+  let foodBonus = 0;
+  let woodBonus = 0;
+  let goldBonus = 0;
+  let happinessBonus = 0;
+  let trainingBonus = 0;
+
+  for (let i = 0; i < districts.length; i++) {
+    const d = districts[i];
+    if (d.status === 'damaged' || d.status === 'under_attack') {
+      disruptedCount++;
+      continue;
+    }
+    if (d.status !== 'thriving') {
+      continue;
+    }
+    thrivingCount++;
+    switch (d.archetype) {
+      case 'market':
+        goldBonus += DISTRICT_MARKET_GOLD_PER_THRIVING;
+        break;
+      case 'farmlands':
+        foodBonus += DISTRICT_FARMLANDS_FOOD_PER_THRIVING;
+        break;
+      case 'craftsmen':
+        woodBonus += DISTRICT_CRAFTSMEN_WOOD_PER_THRIVING;
+        break;
+      case 'civic':
+      case 'residential':
+        happinessBonus += DISTRICT_CIVIC_HAPPINESS_PER_THRIVING;
+        break;
+      case 'military':
+        trainingBonus += DISTRICT_MILITARY_TRAINING_STEP;
+        break;
+    }
+  }
+
+  if (thrivingCount === 0 && disruptedCount === 0) {
+    return EMPTY_DISTRICT_BONUS_SUMMARY;
+  }
+
+  const trainingSpeedMultiplier =
+    Math.round(Math.min(DISTRICT_MILITARY_TRAINING_CAP, 1.0 + trainingBonus) * 100) / 100;
+
+  return {
+    thrivingCount,
+    disruptedCount,
+    foodBonusPerTick: Math.min(DISTRICT_FARMLANDS_FOOD_CAP, foodBonus),
+    woodBonusPerTick: Math.min(DISTRICT_CRAFTSMEN_WOOD_CAP, woodBonus),
+    goldBonusPerTick: Math.min(DISTRICT_MARKET_GOLD_CAP, goldBonus),
+    happinessBonus: Math.min(DISTRICT_CIVIC_HAPPINESS_CAP, happinessBonus),
+    trainingSpeedMultiplier,
+  };
+}

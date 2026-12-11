@@ -1,13 +1,11 @@
 import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
+import { TERRAIN_CONFIG } from '../../constants';
 import { Age, type SerializedEmergentRoads } from '../../types';
-import { toIsoElev } from '../utils/iso';
+import { toIso, toIsoElev } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
-import {
-  EMERGENT_ROAD_ATLAS_DATA_URI,
-  EMERGENT_ROAD_ATLAS_META,
-} from '../../assets/textures/generated/emergentRoadAtlasData';
+import { EMERGENT_ROAD_ATLAS_DATA_URI } from '../../assets/textures/generated/emergentRoadAtlasData';
 
 export enum RoadTier {
   NONE = 0,
@@ -20,6 +18,12 @@ export interface RoadTerrainProbe {
   getHeightAt(wx: number, wy: number): number;
   getWaterLevel(): number;
   getSlopeAt(wx: number, wy: number): { slope: number; isBuildable: boolean };
+  visualSprite?: {
+    x: number;
+    y: number;
+    displayWidth: number;
+    displayHeight: number;
+  } | null;
 }
 
 export interface RoadBuildingAnchor {
@@ -34,6 +38,35 @@ export interface EmergentRoadStats {
   readonly pavedCells: number;
   readonly totalActiveCells: number;
   readonly rebuildCount: number;
+}
+
+export type RoadStrokePrimitive =
+  | { readonly kind: 'dot'; readonly x: number; readonly y: number }
+  | { readonly kind: 'line'; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number }
+  | {
+    readonly kind: 'quad';
+    readonly x0: number;
+    readonly y0: number;
+    readonly cx: number;
+    readonly cy: number;
+    readonly x1: number;
+    readonly y1: number;
+  };
+
+export interface RoadPlazaQuad {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly x3: number;
+  readonly y3: number;
+}
+
+export interface SmoothRoadGeometry {
+  readonly strokes: RoadStrokePrimitive[];
+  readonly plazas: RoadPlazaQuad[];
 }
 
 export const ROAD_CELL_SIZE = 48;
@@ -56,21 +89,26 @@ export const ROAD_SPEED_MULTIPLIERS: Record<RoadTier, number> = {
   [RoadTier.PAVED_ROAD]: 1.22,
 };
 
+/**
+ * Sleek core road widths in isometric screen pixels — scaled to villager/cart proportions
+ * rather than filling entire 48px world grid diamonds.
+ */
+export const ROAD_STROKE_WIDTHS: Record<Exclude<RoadTier, RoadTier.NONE>, number> = {
+  [RoadTier.WORN_TRAIL]: 8,
+  [RoadTier.DIRT_ROAD]: 14,
+  [RoadTier.PAVED_ROAD]: 17,
+};
+
 const VILLAGER_TRAFFIC_HEAT = 1.2;
 const UNIT_TRAFFIC_HEAT = 0.8;
 const MAX_CELL_HEAT = 48.0;
 const WORN_TRAIL_DECAY = 0.15;
-const MAX_RENDERED_ROAD_TILES = 1600;
 const SEED_MAX_LINK_DIST = 420;
 const SEED_MAX_LINKS = 24;
 
-// Slightly oversized relative to 48px iso cell (96x48) so adjacent diamonds and plazas feather seamlessly
-const TILE_W = EMERGENT_ROAD_ATLAS_META.tileWidth;
-const TILE_H = EMERGENT_ROAD_ATLAS_META.tileHeight;
-
-const TEXTURE_WORN = '_emergent_road_worn';
-const TEXTURE_DIRT = '_emergent_road_dirt';
-const TEXTURE_PAVED = '_emergent_road_paved';
+export const ROAD_LAYER_TEXTURE_KEY = '_emergent_roads_layer';
+const MAX_ROAD_CANVAS_DIM = 4096;
+const ROAD_PATTERN_TILE_SIZE = 48;
 
 export function resolveRoadTierForHeat(heat: number, age: Age): RoadTier {
   const pavedThreshold = age === Age.VILLAGE
@@ -88,12 +126,128 @@ export function getRoadSpeedMultiplier(tier: RoadTier): number {
 }
 
 /**
- * Living City Phase 3 — Emergent traffic heatmap & tiered visual road system.
+ * Pure smooth road geometry builder.
+ * Converts discrete emergent road cells (`tier >= targetTier`) into continuous,
+ * midpoint-rounded quadratic Bezier curves around corners/junctions, tapered
+ * endpoint stubs, isolated ellipses, and 2x2 plaza interior quads.
+ */
+export function buildSmoothRoadSegments(
+  tierGrid: Uint8Array,
+  cols: number,
+  rows: number,
+  targetTier: RoadTier,
+  projectCell: (gx: number, gy: number) => { x: number; y: number },
+): SmoothRoadGeometry {
+  const strokes: RoadStrokePrimitive[] = [];
+  const plazas: RoadPlazaQuad[] = [];
+  if (targetTier <= RoadTier.NONE || cols <= 0 || rows <= 0) {
+    return { strokes, plazas };
+  }
+
+  const hasCell = (gx: number, gy: number): boolean => (
+    gx >= 0 && gx < cols && gy >= 0 && gy < rows && tierGrid[gy * cols + gx] >= targetTier
+  );
+
+  const projected = new Map<number, { x: number; y: number }>();
+  const getPoint = (gx: number, gy: number): { x: number; y: number } => {
+    const idx = gy * cols + gx;
+    let pt = projected.get(idx);
+    if (!pt) {
+      pt = projectCell(gx, gy);
+      projected.set(idx, pt);
+    }
+    return pt;
+  };
+
+  const neighbors: Array<{ x: number; y: number }> = [];
+
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      if (!hasCell(gx, gy)) continue;
+      const p = getPoint(gx, gy);
+      neighbors.length = 0;
+
+      const hasN = hasCell(gx, gy - 1);
+      const hasE = hasCell(gx + 1, gy);
+      const hasS = hasCell(gx, gy + 1);
+      const hasW = hasCell(gx - 1, gy);
+
+      if (hasN) neighbors.push(getPoint(gx, gy - 1));
+      if (hasE) neighbors.push(getPoint(gx + 1, gy));
+      if (hasS) neighbors.push(getPoint(gx, gy + 1));
+      if (hasW) neighbors.push(getPoint(gx - 1, gy));
+
+      // Diagonal links only when neither shared cardinal cell is active (smooth diagonal paths without X-clutter)
+      if (!hasN && !hasE && hasCell(gx + 1, gy - 1)) neighbors.push(getPoint(gx + 1, gy - 1));
+      if (!hasS && !hasE && hasCell(gx + 1, gy + 1)) neighbors.push(getPoint(gx + 1, gy + 1));
+      if (!hasS && !hasW && hasCell(gx - 1, gy + 1)) neighbors.push(getPoint(gx - 1, gy + 1));
+      if (!hasN && !hasW && hasCell(gx - 1, gy - 1)) neighbors.push(getPoint(gx - 1, gy - 1));
+
+      if (neighbors.length === 0) {
+        strokes.push({ kind: 'dot', x: p.x, y: p.y });
+      } else if (neighbors.length === 1) {
+        const n = neighbors[0];
+        strokes.push({
+          kind: 'line',
+          x0: (n.x + p.x) * 0.5,
+          y0: (n.y + p.y) * 0.5,
+          x1: p.x,
+          y1: p.y,
+        });
+      } else {
+        for (let a = 0; a < neighbors.length; a++) {
+          const na = neighbors[a];
+          const midAx = (na.x + p.x) * 0.5;
+          const midAy = (na.y + p.y) * 0.5;
+          for (let b = a + 1; b < neighbors.length; b++) {
+            const nb = neighbors[b];
+            strokes.push({
+              kind: 'quad',
+              x0: midAx,
+              y0: midAy,
+              cx: p.x,
+              cy: p.y,
+              x1: (p.x + nb.x) * 0.5,
+              y1: (p.y + nb.y) * 0.5,
+            });
+          }
+        }
+      }
+
+      // Fill interior 2x2 plazas smoothly so Town Center squares have no central gap
+      if (
+        targetTier >= RoadTier.DIRT_ROAD
+        && hasE
+        && hasS
+        && hasCell(gx + 1, gy + 1)
+      ) {
+        const pE = getPoint(gx + 1, gy);
+        const pSE = getPoint(gx + 1, gy + 1);
+        const pS = getPoint(gx, gy + 1);
+        plazas.push({
+          x0: p.x,
+          y0: p.y,
+          x1: pE.x,
+          y1: pE.y,
+          x2: pSE.x,
+          y2: pSE.y,
+          x3: pS.x,
+          y3: pS.y,
+        });
+      }
+    }
+  }
+
+  return { strokes, plazas };
+}
+
+/**
+ * Living City Phase 3 — Emergent traffic heatmap & terrain-painted curved road system.
  *
  * Samples moving villagers and military units on a throttled 2 Hz cadence,
  * evolves walkable ground cells through NONE -> WORN_TRAIL -> DIRT_ROAD -> PAVED_ROAD,
- * renders via 3 batched Blitter layers (rebuilt only when a cell changes tier),
- * and exposes movement speed multipliers for both units and villagers.
+ * paints smooth Bezier-curved roads onto a single terrain-aligned canvas layer
+ * (rebuilt only when a cell changes tier), and exposes movement speed multipliers.
  */
 export class EmergentRoadSystem {
   private readonly context: GameContext<MainScene>;
@@ -111,13 +265,19 @@ export class EmergentRoadSystem {
   private seededFromBuildings = false;
   private dirtyVisuals = false;
   private rebuildCount = 0;
-  private texturesReady = false;
   private paintedAtlasLoaded = false;
+  private atlasRequested = false;
   private destroyed = false;
 
-  private wornBlitter: Phaser.GameObjects.Blitter | null = null;
-  private dirtBlitter: Phaser.GameObjects.Blitter | null = null;
-  private pavedBlitter: Phaser.GameObjects.Blitter | null = null;
+  private roadCanvasTex: Phaser.Textures.CanvasTexture | null = null;
+  private roadSprite: Phaser.GameObjects.Sprite | null = null;
+  private originX = 0;
+  private originY = 0;
+  private fullWidth = 0;
+  private fullHeight = 0;
+  private rasterScale = 1;
+  private dirtPattern: CanvasPattern | null = null;
+  private pavedPattern: CanvasPattern | null = null;
 
   private readonly handleSceneUpdate = (): void => {
     const scene = this.context.scene as { isPaused?: boolean; gameTime?: number } | undefined;
@@ -321,7 +481,7 @@ export class EmergentRoadSystem {
       this.runDecayAndAgeRefresh(age);
     }
 
-    // 4. Rebuild batched Blitters only when at least one cell changed tier
+    // 4. Repaint terrain-aligned road canvas only when at least one cell changed tier
     if (this.dirtyVisuals) {
       this.rebuildVisualLayers();
       this.dirtyVisuals = false;
@@ -484,57 +644,212 @@ export class EmergentRoadSystem {
     }
   }
 
-  private ensureTextures(): boolean {
-    if (this.texturesReady) return true;
-    const scene = this.context.scene;
-    if (!scene?.textures || typeof scene.textures.createCanvas !== 'function') {
-      return false;
+  private computeLayerBounds(): { originX: number; originY: number; fullWidth: number; fullHeight: number } {
+    const vs = this.terrain.visualSprite;
+    if (
+      vs
+      && Number.isFinite(vs.x)
+      && Number.isFinite(vs.y)
+      && Number.isFinite(vs.displayWidth)
+      && Number.isFinite(vs.displayHeight)
+      && vs.displayWidth > 0
+      && vs.displayHeight > 0
+    ) {
+      return {
+        originX: vs.x,
+        originY: vs.y,
+        fullWidth: vs.displayWidth,
+        fullHeight: vs.displayHeight,
+      };
     }
 
-    this.createRoadDiamondTexture(scene.textures, TEXTURE_WORN, RoadTier.WORN_TRAIL);
-    this.createRoadDiamondTexture(scene.textures, TEXTURE_DIRT, RoadTier.DIRT_ROAD);
-    this.createRoadDiamondTexture(scene.textures, TEXTURE_PAVED, RoadTier.PAVED_ROAD);
-    this.texturesReady = true;
-    this.loadPaintedRoadAtlasAsync();
-    return true;
+    const corners = [
+      toIso(0, 0),
+      toIso(this.mapWidth, 0),
+      toIso(this.mapWidth, this.mapHeight),
+      toIso(0, this.mapHeight),
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of corners) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const maxLift = Math.max(0, 1 - this.terrain.getWaterLevel()) * TERRAIN_CONFIG.HEIGHT_LIFT;
+    minY -= maxLift;
+    return {
+      originX: minX - 1,
+      originY: minY - 1,
+      fullWidth: Math.ceil(maxX - minX) + 2,
+      fullHeight: Math.ceil(maxY - minY) + 2,
+    };
+  }
+
+  private createProceduralRoadPattern(
+    ctx: CanvasRenderingContext2D,
+    tier: RoadTier.DIRT_ROAD | RoadTier.PAVED_ROAD,
+  ): CanvasPattern | null {
+    if (typeof document === 'undefined' || typeof ctx.createPattern !== 'function') return null;
+    const tile = document.createElement('canvas');
+    tile.width = ROAD_PATTERN_TILE_SIZE;
+    tile.height = ROAD_PATTERN_TILE_SIZE;
+    const tctx = tile.getContext('2d');
+    if (!tctx) return null;
+
+    if (tier === RoadTier.DIRT_ROAD) {
+      tctx.fillStyle = 'rgba(154, 122, 80, 0.86)';
+      tctx.fillRect(0, 0, ROAD_PATTERN_TILE_SIZE, ROAD_PATTERN_TILE_SIZE);
+      tctx.fillStyle = 'rgba(122, 94, 58, 0.34)';
+      const pebbles = [
+        [6, 8, 3, 2], [22, 14, 2, 2], [36, 6, 3, 2], [14, 28, 3, 2],
+        [30, 32, 2, 2], [41, 22, 3, 2], [8, 40, 2, 2], [26, 42, 3, 2],
+      ];
+      for (const [px, py, pw, ph] of pebbles) {
+        tctx.fillRect(px, py, pw, ph);
+      }
+      tctx.fillStyle = 'rgba(182, 150, 104, 0.28)';
+      tctx.fillRect(10, 18, 4, 2);
+      tctx.fillRect(32, 12, 4, 2);
+      tctx.fillRect(20, 36, 4, 2);
+    } else {
+      // Fine-scale miniature Roman cobblestones (sharp 8x5 staggered pavers)
+      tctx.fillStyle = 'rgba(94, 88, 78, 0.94)';
+      tctx.fillRect(0, 0, ROAD_PATTERN_TILE_SIZE, ROAD_PATTERN_TILE_SIZE);
+      const rowH = 6;
+      const stoneW = 8;
+      for (let row = 0; row < ROAD_PATTERN_TILE_SIZE / rowH; row++) {
+        const y = row * rowH;
+        const xOffset = (row % 2) * (stoneW * 0.5);
+        for (let col = -1; col <= ROAD_PATTERN_TILE_SIZE / stoneW; col++) {
+          const x = col * stoneW + xOffset;
+          const shade = ((row * 13 + col * 29) & 7) * 3;
+          tctx.fillStyle = `rgb(${150 + shade}, ${144 + shade}, ${132 + shade})`;
+          tctx.fillRect(x + 1, y + 1, stoneW - 2, rowH - 2);
+          tctx.fillStyle = 'rgba(218, 212, 198, 0.32)';
+          tctx.fillRect(x + 1, y + 1, stoneW - 3, 1);
+        }
+      }
+    }
+
+    return ctx.createPattern(tile, 'repeat');
+  }
+
+  private ensureRoadCanvas(): boolean {
+    if (this.destroyed) return false;
+    const scene = this.context.scene;
+    if (!scene?.textures || typeof scene.textures.createCanvas !== 'function') return false;
+    if (!scene.add || typeof scene.add.sprite !== 'function') return false;
+
+    const bounds = this.computeLayerBounds();
+    const needsRecreate = !this.roadCanvasTex
+      || !this.roadSprite
+      || Math.abs(bounds.originX - this.originX) > 2
+      || Math.abs(bounds.originY - this.originY) > 2
+      || Math.abs(bounds.fullWidth - this.fullWidth) > 2
+      || Math.abs(bounds.fullHeight - this.fullHeight) > 2;
+
+    if (needsRecreate) {
+      if (this.roadSprite) {
+        this.roadSprite.destroy();
+        this.roadSprite = null;
+      }
+      if (typeof scene.textures.exists === 'function' && scene.textures.exists(ROAD_LAYER_TEXTURE_KEY)) {
+        scene.textures.remove?.(ROAD_LAYER_TEXTURE_KEY);
+      }
+
+      this.originX = bounds.originX;
+      this.originY = bounds.originY;
+      this.fullWidth = bounds.fullWidth;
+      this.fullHeight = bounds.fullHeight;
+      this.rasterScale = Math.min(1, MAX_ROAD_CANVAS_DIM / Math.max(1, this.fullWidth, this.fullHeight));
+
+      const canvasW = Math.max(1, Math.ceil(this.fullWidth * this.rasterScale));
+      const canvasH = Math.max(1, Math.ceil(this.fullHeight * this.rasterScale));
+
+      const canvasTex = scene.textures.createCanvas(ROAD_LAYER_TEXTURE_KEY, canvasW, canvasH);
+      if (!canvasTex) return false;
+      this.roadCanvasTex = canvasTex;
+
+      const ctx = canvasTex.context ?? canvasTex.getContext?.();
+      if (ctx) {
+        if (!this.dirtPattern) {
+          this.dirtPattern = this.createProceduralRoadPattern(ctx, RoadTier.DIRT_ROAD);
+        }
+        if (!this.pavedPattern) {
+          this.pavedPattern = this.createProceduralRoadPattern(ctx, RoadTier.PAVED_ROAD);
+        }
+      }
+
+      const sprite = scene.add.sprite(this.originX, this.originY, ROAD_LAYER_TEXTURE_KEY);
+      sprite.setOrigin?.(0, 0);
+      sprite.setDisplaySize?.(this.fullWidth, this.fullHeight);
+      sprite.setDepth?.(-9998.5);
+      scene.worldLayer?.add?.(sprite);
+      this.roadSprite = sprite;
+    }
+
+    if (!this.atlasRequested) {
+      this.atlasRequested = true;
+      this.loadPaintedRoadAtlasAsync();
+    }
+
+    return Boolean(this.roadCanvasTex);
   }
 
   /**
-   * Hot-swaps the 3-tier painted classical Roman road WebP atlas directly into the
-   * existing CanvasTextures in-place so Blitters update with zero bob rebuilds.
+   * Builds fine-scaled repeating surface patterns from the opaque center of the painted
+   * classical Roman road atlas and repaints the terrain-aligned road layer.
    */
   public applyPaintedRoadAtlas(source: CanvasImageSource & { width: number; height: number }): boolean {
     if (this.destroyed || source.width <= 0 || source.height <= 0) return false;
-    const textures = this.context.scene?.textures;
-    if (!textures || typeof textures.exists !== 'function' || typeof textures.get !== 'function') {
+    const ctx = this.roadCanvasTex?.context ?? this.roadCanvasTex?.getContext?.();
+    if (!ctx || typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
       return false;
     }
 
-    const keys = [TEXTURE_WORN, TEXTURE_DIRT, TEXTURE_PAVED] as const;
-    const srcFrameW = source.width / keys.length;
-    const srcFrameH = source.height;
-    let updated = 0;
+    const frameW = source.width / 3;
+    const frameH = source.height;
+    // Crop the opaque interior diamond core (avoiding feathered alpha edges) for seamless tiling
+    const cropW = Math.max(16, Math.round(frameW * 0.42));
+    const cropH = Math.max(16, Math.round(frameH * 0.42));
+    const cropOffsetX = Math.round((frameW - cropW) * 0.5);
+    const cropOffsetY = Math.round((frameH - cropH) * 0.5);
 
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      if (!textures.exists(key)) continue;
-      const canvasTex = textures.get(key) as Phaser.Textures.CanvasTexture | undefined;
-      const ctx = canvasTex?.context ?? canvasTex?.getContext?.();
-      if (!ctx || typeof ctx.drawImage !== 'function') continue;
+    const buildPatternFromFrame = (frameIndex: number): CanvasPattern | null => {
+      const tile = document.createElement('canvas');
+      tile.width = ROAD_PATTERN_TILE_SIZE;
+      tile.height = ROAD_PATTERN_TILE_SIZE;
+      const tctx = tile.getContext('2d');
+      if (!tctx || typeof tctx.drawImage !== 'function') return null;
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = 'high';
+      tctx.drawImage(
+        source,
+        frameIndex * frameW + cropOffsetX,
+        cropOffsetY,
+        cropW,
+        cropH,
+        0,
+        0,
+        ROAD_PATTERN_TILE_SIZE,
+        ROAD_PATTERN_TILE_SIZE,
+      );
+      return ctx.createPattern(tile, 'repeat');
+    };
 
-      ctx.clearRect(0, 0, TILE_W, TILE_H);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, i * srcFrameW, 0, srcFrameW, srcFrameH, 0, 0, TILE_W, TILE_H);
-      canvasTex?.refresh?.();
-      updated++;
-    }
+    const nextDirt = buildPatternFromFrame(1);
+    const nextPaved = buildPatternFromFrame(2);
+    if (!nextDirt && !nextPaved) return false;
 
-    if (updated > 0) {
-      this.paintedAtlasLoaded = true;
-      return true;
-    }
-    return false;
+    if (nextDirt) this.dirtPattern = nextDirt;
+    if (nextPaved) this.pavedPattern = nextPaved;
+    this.paintedAtlasLoaded = true;
+    this.rebuildVisualLayers();
+    return true;
   }
 
   private loadPaintedRoadAtlasAsync(): void {
@@ -555,143 +870,122 @@ export class EmergentRoadSystem {
     img.src = EMERGENT_ROAD_ATLAS_DATA_URI;
   }
 
-  private createRoadDiamondTexture(
-    textures: Phaser.Textures.TextureManager,
-    key: string,
-    tier: RoadTier,
+  private strokePrimitives(
+    ctx: CanvasRenderingContext2D,
+    strokes: readonly RoadStrokePrimitive[],
+    lineWidth: number,
+    style: string | CanvasPattern,
   ): void {
-    if (textures.exists(key)) return;
-    const canvasTex = textures.createCanvas(key, TILE_W, TILE_H);
-    if (!canvasTex) return;
-    const ctx = canvasTex.context;
-    const hw = TILE_W / 2;
-    const hh = TILE_H / 2;
+    if (strokes.length === 0) return;
+    ctx.strokeStyle = style;
+    ctx.fillStyle = style;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
 
-    ctx.clearRect(0, 0, TILE_W, TILE_H);
-    ctx.save();
+    let hasPath = false;
     ctx.beginPath();
-    ctx.moveTo(hw, 2);
-    ctx.lineTo(TILE_W - 2, hh);
-    ctx.lineTo(hw, TILE_H - 2);
-    ctx.lineTo(2, hh);
-    ctx.closePath();
-    ctx.clip();
-
-    // Radial gradient for feathered organic blending into surrounding grass
-    const grad = ctx.createRadialGradient(hw, hh, 4, hw, hh, hw * 0.96);
-    if (tier === RoadTier.WORN_TRAIL) {
-      grad.addColorStop(0, 'rgba(138, 122, 82, 0.44)');
-      grad.addColorStop(0.65, 'rgba(128, 118, 78, 0.24)');
-      grad.addColorStop(1, 'rgba(128, 118, 78, 0.0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, TILE_W, TILE_H);
-    } else if (tier === RoadTier.DIRT_ROAD) {
-      grad.addColorStop(0, 'rgba(154, 121, 78, 0.78)');
-      grad.addColorStop(0.7, 'rgba(138, 108, 70, 0.56)');
-      grad.addColorStop(1, 'rgba(126, 98, 64, 0.0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, TILE_W, TILE_H);
-
-      // Subtle compacted soil & pebble speckles
-      ctx.fillStyle = 'rgba(110, 84, 52, 0.35)';
-      const pebbles = [
-        [hw - 16, hh - 4], [hw + 12, hh + 3], [hw - 4, hh + 9],
-        [hw + 18, hh - 6], [hw - 20, hh + 5], [hw + 4, hh - 10],
-      ];
-      for (const [px, py] of pebbles) {
-        ctx.fillRect(px, py, 3, 2);
+    for (let i = 0; i < strokes.length; i++) {
+      const seg = strokes[i];
+      if (seg.kind === 'line') {
+        ctx.moveTo(seg.x0, seg.y0);
+        ctx.lineTo(seg.x1, seg.y1);
+        hasPath = true;
+      } else if (seg.kind === 'quad') {
+        ctx.moveTo(seg.x0, seg.y0);
+        ctx.quadraticCurveTo(seg.cx, seg.cy, seg.x1, seg.y1);
+        hasPath = true;
       }
-    } else if (tier === RoadTier.PAVED_ROAD) {
-      grad.addColorStop(0, 'rgba(164, 158, 146, 0.92)');
-      grad.addColorStop(0.75, 'rgba(146, 140, 128, 0.80)');
-      grad.addColorStop(1, 'rgba(128, 122, 110, 0.0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, TILE_W, TILE_H);
-
-      // Roman flagstone / cobblestone mortar lines
-      ctx.strokeStyle = 'rgba(92, 86, 76, 0.45)';
-      ctx.lineWidth = 1;
-      for (let offset = -24; offset <= 24; offset += 12) {
-        ctx.beginPath();
-        ctx.moveTo(hw + offset - 28, hh - 14);
-        ctx.lineTo(hw + offset + 28, hh + 14);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(hw + offset - 28, hh + 14);
-        ctx.lineTo(hw + offset + 28, hh - 14);
-        ctx.stroke();
-      }
-
-      // Warm sun-lit flagstone highlights
-      ctx.fillStyle = 'rgba(202, 196, 182, 0.28)';
-      ctx.fillRect(hw - 12, hh - 6, 8, 4);
-      ctx.fillRect(hw + 4, hh + 2, 9, 4);
-      ctx.fillRect(hw - 4, hh - 12, 7, 3);
+    }
+    if (hasPath) {
+      ctx.stroke();
     }
 
-    ctx.restore();
-    canvasTex.refresh();
+    const dotRx = lineWidth * 0.56;
+    const dotRy = lineWidth * 0.34;
+    for (let i = 0; i < strokes.length; i++) {
+      const seg = strokes[i];
+      if (seg.kind !== 'dot') continue;
+      ctx.beginPath();
+      if (typeof ctx.ellipse === 'function') {
+        ctx.ellipse(seg.x, seg.y, dotRx, dotRy, 0, 0, Math.PI * 2);
+      } else {
+        ctx.arc?.(seg.x, seg.y, dotRy, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
   }
 
-  private ensureBlitters(): boolean {
-    const scene = this.context.scene;
-    if (!scene?.add || typeof scene.add.blitter !== 'function') return false;
-    if (!this.ensureTextures()) return false;
-
-    if (!this.wornBlitter) {
-      this.wornBlitter = scene.add.blitter(0, 0, TEXTURE_WORN);
-      this.wornBlitter.setDepth(-9998.8);
-      scene.worldLayer?.add?.(this.wornBlitter);
+  private fillPlazas(
+    ctx: CanvasRenderingContext2D,
+    plazas: readonly RoadPlazaQuad[],
+    style: string | CanvasPattern,
+  ): void {
+    if (plazas.length === 0) return;
+    ctx.fillStyle = style;
+    for (let i = 0; i < plazas.length; i++) {
+      const q = plazas[i];
+      ctx.beginPath();
+      ctx.moveTo(q.x0, q.y0);
+      ctx.lineTo(q.x1, q.y1);
+      ctx.lineTo(q.x2, q.y2);
+      ctx.lineTo(q.x3, q.y3);
+      ctx.closePath();
+      ctx.fill();
     }
-    if (!this.dirtBlitter) {
-      this.dirtBlitter = scene.add.blitter(0, 0, TEXTURE_DIRT);
-      this.dirtBlitter.setDepth(-9998.6);
-      scene.worldLayer?.add?.(this.dirtBlitter);
-    }
-    if (!this.pavedBlitter) {
-      this.pavedBlitter = scene.add.blitter(0, 0, TEXTURE_PAVED);
-      this.pavedBlitter.setDepth(-9998.4);
-      scene.worldLayer?.add?.(this.pavedBlitter);
-    }
-    return true;
   }
 
   public rebuildVisualLayers(): void {
     this.rebuildCount++;
-    if (!this.ensureBlitters()) return;
+    if (!this.ensureRoadCanvas() || !this.roadCanvasTex) return;
 
-    this.wornBlitter!.clear();
-    this.dirtBlitter!.clear();
-    this.pavedBlitter!.clear();
+    const ctx = this.roadCanvasTex.context ?? this.roadCanvasTex.getContext?.();
+    if (!ctx) return;
 
-    let rendered = 0;
-    const halfW = TILE_W * 0.5;
-    const halfH = TILE_H * 0.5;
+    const canvasW = Math.max(1, Math.ceil(this.fullWidth * this.rasterScale));
+    const canvasH = Math.max(1, Math.ceil(this.fullHeight * this.rasterScale));
+    ctx.clearRect(0, 0, canvasW, canvasH);
 
-    // Render higher-tier roads first if approaching the bob budget cap
-    for (let targetTier = RoadTier.PAVED_ROAD; targetTier >= RoadTier.WORN_TRAIL; targetTier--) {
-      const blitter = targetTier === RoadTier.PAVED_ROAD
-        ? this.pavedBlitter!
-        : targetTier === RoadTier.DIRT_ROAD
-          ? this.dirtBlitter!
-          : this.wornBlitter!;
+    const projectCell = (gx: number, gy: number): { x: number; y: number } => {
+      const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      const h = this.terrain.getHeightAt(cx, cy);
+      const iso = toIsoElev(cx, cy, isTerrainValid(h) ? h : 0);
+      return { x: iso.x - this.originX, y: iso.y - this.originY };
+    };
 
-      for (let i = 0; i < this.tierGrid.length; i++) {
-        if (this.tierGrid[i] !== targetTier) continue;
-        if (rendered >= MAX_RENDERED_ROAD_TILES) return;
+    ctx.save();
+    ctx.scale?.(this.rasterScale, this.rasterScale);
 
-        const gx = i % this.cols;
-        const gy = (i - gx) / this.cols;
-        const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-        const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-        const h = this.terrain.getHeightAt(cx, cy);
-        const iso = toIsoElev(cx, cy, isTerrainValid(h) ? h : 0);
-
-        blitter.create(iso.x - halfW, iso.y - halfH);
-        rendered++;
-      }
+    // 1. Worn footpath trails (slender grass-blended desire paths)
+    const worn = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.WORN_TRAIL, projectCell);
+    if (worn.strokes.length > 0) {
+      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL] + 6, 'rgba(128, 114, 76, 0.22)');
+      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL], 'rgba(142, 122, 82, 0.44)');
     }
+
+    // 2. Dirt roads (sleek compacted earth with soft dusty shoulder & cart-track highlight)
+    const dirt = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.DIRT_ROAD, projectCell);
+    if (dirt.strokes.length > 0 || dirt.plazas.length > 0) {
+      const dirtFill: string | CanvasPattern = this.dirtPattern ?? 'rgba(154, 122, 80, 0.80)';
+      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, 'rgba(132, 104, 66, 0.28)');
+      this.fillPlazas(ctx, dirt.plazas, dirtFill);
+      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD], dirtFill);
+      this.strokePrimitives(ctx, dirt.strokes, 5, 'rgba(178, 146, 102, 0.34)');
+    }
+
+    // 3. Paved Roman cobblestone roads (crisp dark curb + fine-scaled repeating flagstones)
+    const paved = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.PAVED_ROAD, projectCell);
+    if (paved.strokes.length > 0 || paved.plazas.length > 0) {
+      const pavedFill: string | CanvasPattern = this.pavedPattern ?? 'rgba(164, 158, 146, 0.92)';
+      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, 'rgba(124, 114, 96, 0.32)');
+      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 4, 'rgba(88, 82, 72, 0.72)');
+      this.fillPlazas(ctx, paved.plazas, pavedFill);
+      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], pavedFill);
+    }
+
+    ctx.restore();
+    this.roadCanvasTex.refresh?.();
   }
 
   public destroy(): void {
@@ -699,11 +993,14 @@ export class EmergentRoadSystem {
     const events = this.context.scene?.events;
     events?.off?.('update', this.handleSceneUpdate);
     events?.off?.('shutdown', this.handleSceneShutdown);
-    this.wornBlitter?.destroy();
-    this.wornBlitter = null;
-    this.dirtBlitter?.destroy();
-    this.dirtBlitter = null;
-    this.pavedBlitter?.destroy();
-    this.pavedBlitter = null;
+    this.roadSprite?.destroy();
+    this.roadSprite = null;
+    const textures = this.context.scene?.textures;
+    if (textures && typeof textures.exists === 'function' && textures.exists(ROAD_LAYER_TEXTURE_KEY)) {
+      textures.remove?.(ROAD_LAYER_TEXTURE_KEY);
+    }
+    this.roadCanvasTex = null;
+    this.dirtPattern = null;
+    this.pavedPattern = null;
   }
 }

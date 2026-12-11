@@ -546,9 +546,9 @@ export const TERRAIN_CONFIG = {
   // Min neighbor drop before rock cliff face. Low values paint dark cracks on every slope.
   CLIFF_FACE_MIN_DROP: 0.10,
 
-  // Pattern tile size in world px — tiles 384x384 seamless biome textures at 2:1 supersampled scale
-  // (192 = 12 cells) so grass tufts, pebbles, and foliage read at natural miniature RTS proportion.
-  TEX_PERIOD: 192,
+  // Pattern tile size in world px — tiles 384x384 seamless biome textures at 4:1 supersampled scale
+  // (96 = 6 cells) so grass tufts, pebbles, and foliage read crisp and sharp at miniature RTS proportion.
+  TEX_PERIOD: 96,
 
   BIOME_VARIANCE: 12,         // per-cell random color variance (±)
   // Soft-blend half-width around biome thresholds (smoothstep). Wider = less Minecraft.

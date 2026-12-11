@@ -185,3 +185,80 @@ describe('happiness-critical warning at the floor', () => {
         expect(scene.feedbackSystem.notifyHappinessCritical).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('thriving emergent district bonuses (Living City Phase 6 #517)', () => {
+    it('applies thriving district resource, happiness, and Barracks training bonuses and pauses them when disrupted', () => {
+        const trainQueue = [{ unitType: 'Hoplite', remainingMs: 5000, totalMs: 5000 }];
+        const barracksData = new Map<string, unknown>([
+            ['owner', 0],
+            ['def', { type: BuildingType.BARRACKS, workerNeeds: 0 }],
+            ['trainQueue', trainQueue],
+        ]);
+        const barracks = {
+            x: 200,
+            y: 200,
+            active: true,
+            getData: (k: string) => barracksData.get(k),
+            setData: (k: string, v: unknown) => { barracksData.set(k, v); return v; },
+        };
+
+        let bonuses = {
+            thrivingCount: 5,
+            disruptedCount: 0,
+            foodBonusPerTick: 2,
+            woodBonusPerTick: 2,
+            goldBonusPerTick: 2,
+            happinessBonus: 1,
+            trainingSpeedMultiplier: 1.1,
+        };
+
+        const scene = {
+            resources: { wood: 100, food: 100, gold: 100 },
+            population: 2,
+            maxPopulation: 10,
+            happiness: 60,
+            taxRate: 1,
+            buildings: { getChildren: () => [barracks] },
+            emergentDistrictSystem: {
+                getDistrictBonuses: () => bonuses,
+            },
+            feedbackSystem: {
+                showFloatingResource: vi.fn(),
+                notifyHappinessCritical: vi.fn(),
+                notifyEnemyApproaching: vi.fn(),
+            },
+            peacefulMode: true,
+            gameTime: 1000,
+            treatyLength: 0,
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        vi.spyOn(economy, 'updateStats').mockImplementation(() => {});
+        economy.tickEconomy();
+
+        // +2 wood, +2 food (-2 pop consumption = net 0), +3 gold (+1 base tax + 2 district), +1 happiness, -100ms Barracks train queue
+        expect(scene.resources.wood).toBe(102);
+        expect(scene.resources.food).toBe(100);
+        expect(scene.resources.gold).toBe(103);
+        expect(scene.happiness).toBe(61);
+        expect(trainQueue[0].remainingMs).toBe(4900);
+
+        // Once districts are disrupted during a raid, bonuses drop immediately to 0 / 1.0x (only +1 base tax gold remains)
+        bonuses = {
+            thrivingCount: 0,
+            disruptedCount: 2,
+            foodBonusPerTick: 0,
+            woodBonusPerTick: 0,
+            goldBonusPerTick: 0,
+            happinessBonus: 0,
+            trainingSpeedMultiplier: 1.0,
+        };
+        economy.tickEconomy();
+
+        expect(scene.resources.wood).toBe(102);
+        expect(scene.resources.food).toBe(98);
+        expect(scene.resources.gold).toBe(104);
+        expect(scene.happiness).toBe(61);
+        expect(trainQueue[0].remainingMs).toBe(4900);
+    });
+});

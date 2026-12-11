@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import Phaser from 'phaser';
 import { Check, Crown, Eye, EyeOff, MapPin, Pencil, X } from 'lucide-react';
 
-import type { DistrictStatus, EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
+import { getDistrictArchetypeEffectLabel, type DistrictStatus, type EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
 import type { RealmOverview, RealmSettlement, SettlementStatus } from '../game/runtime/RealmSettlementModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 
@@ -225,6 +225,21 @@ export function DistrictListContent({
                   <span className="uppercase tracking-wider text-stone-500">
                     {district.archetype}
                   </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px]">
+                  {district.status === 'thriving' ? (
+                    <span className="font-semibold text-emerald-300">
+                      ✦ Active: {getDistrictArchetypeEffectLabel(district.archetype)}
+                    </span>
+                  ) : district.status === 'damaged' || district.status === 'under_attack' ? (
+                    <span className="text-amber-300/85">
+                      Bonus paused ({getDistrictArchetypeEffectLabel(district.archetype)})
+                    </span>
+                  ) : (
+                    <span className="text-stone-500">
+                      Thriving unlocks {getDistrictArchetypeEffectLabel(district.archetype)}
+                    </span>
+                  )}
                 </div>
               </div>
             );
