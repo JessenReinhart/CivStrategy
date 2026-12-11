@@ -153,6 +153,13 @@ export class EntityFactory {
         }
     }
 
+    private shouldUseWallSpriteStacks(): boolean {
+        const qualityLevel = (
+            this.context.scene as unknown as { graphicsQuality?: { getStatus?: () => { level?: string } } }
+        )?.graphicsQuality?.getStatus?.()?.level;
+        return qualityLevel !== 'low';
+    }
+
     private collectActiveWallEntries(): Array<{
         building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
         node: WallPlacementNode;
@@ -325,16 +332,18 @@ export class EntityFactory {
             b.setData('wallMask', topology.mask);
             b.setData('wallShape', topology.shape);
 
-            const accentColor = this.context.scene.getFactionColor?.(owner);
-            const wallStack = createSpriteStack(this.context.scene, getWallStackSpec(topology.shape), {
-                parentContainer: visual,
-                factionAccentColor: accentColor,
-                initialIsoAngle: topology.isoAngle,
-            });
-            if (wallStack) {
-                visual.setData('wallStack', wallStack);
-                spriteUsed = true;
-                wallStackUsed = true;
+            if (this.shouldUseWallSpriteStacks()) {
+                const accentColor = this.context.scene.getFactionColor?.(owner);
+                const wallStack = createSpriteStack(this.context.scene, getWallStackSpec(topology.shape), {
+                    parentContainer: visual,
+                    factionAccentColor: accentColor,
+                    initialIsoAngle: topology.isoAngle,
+                });
+                if (wallStack) {
+                    visual.setData('wallStack', wallStack);
+                    spriteUsed = true;
+                    wallStackUsed = true;
+                }
             }
         }
 

@@ -28,6 +28,7 @@ import {
   isoAngleToSlicePlaneAngle,
 } from './SpriteStackModel';
 import { EntityFactory } from '../systems/EntityFactory';
+import { BUILDING_SPRITE_VISUALS } from '../systems/BuildingSpriteVisuals';
 import { BuildingType } from '../../types';
 import { BUILDINGS } from '../../constants';
 
@@ -130,7 +131,7 @@ describe('WallConnectivityModel', () => {
 });
 
 describe('EntityFactory connected 3D wall lifecycle', () => {
-  function createMockWallFactory() {
+  function createMockWallFactory(options: { qualityLevel?: 'high' | 'low' } = {}) {
     const buildings: Array<Record<string, unknown>> = [];
     const createdTextures = new Map<string, { frames: Set<string> }>();
 
@@ -199,7 +200,7 @@ describe('EntityFactory connected 3D wall lifecycle', () => {
 
     const scene = {
       textures: {
-        exists: (key: string) => createdTextures.has(key),
+        exists: (key: string) => key === BUILDING_SPRITE_VISUALS[BuildingType.WALL].key || createdTextures.has(key),
         get: (key: string) => {
           const tex = createdTextures.get(key);
           return tex ? { has: (f: string) => tex.frames.has(f) } : undefined;
@@ -231,6 +232,9 @@ describe('EntityFactory connected 3D wall lifecycle', () => {
       uiCamera: { ignore: vi.fn() },
       events: { once: vi.fn() },
       getFactionColor: (owner: number) => (owner === 0 ? 0x2563eb : 0xdc2626),
+      graphicsQuality: options.qualityLevel
+        ? { getStatus: () => ({ level: options.qualityLevel }) }
+        : undefined,
     };
 
     const context = {
@@ -285,6 +289,7 @@ describe('EntityFactory connected 3D wall lifecycle', () => {
     return {
       factory: new EntityFactory(context as never),
       buildings,
+      createdTextures,
     };
   }
 
@@ -327,5 +332,24 @@ describe('EntityFactory connected 3D wall lifecycle', () => {
     wallA.takeDamage(500);
     expect(wallB.getData('wallShape')).toBe('pillar');
     expect(wallC.getData('wallShape')).toBe('pillar');
+  });
+
+  it('skips 3D wall sprite stacks on low graphics quality while preserving topology tracking', () => {
+    const { factory, createdTextures } = createMockWallFactory({ qualityLevel: 'low' });
+    const w = BUILDINGS[BuildingType.WALL].width;
+
+    const wallA = factory.spawnBuilding(BuildingType.WALL, 160, 160, 0) as unknown as {
+      getData: (k: string) => unknown;
+      visual: { getData: (k: string) => unknown };
+    };
+    const wallB = factory.spawnBuilding(BuildingType.WALL, 160 + w, 160, 0) as unknown as typeof wallA;
+
+    expect(wallA.visual.getData('wallStack')).toBeUndefined();
+    expect(wallB.visual.getData('wallStack')).toBeUndefined();
+    expect(wallA.visual.getData('buildingSprite')).toBeDefined();
+    expect(wallB.visual.getData('buildingSprite')).toBeDefined();
+    expect(createdTextures.size).toBe(0);
+    expect(wallA.getData('wallShape')).toBe('end');
+    expect(wallB.getData('wallShape')).toBe('end');
   });
 });
