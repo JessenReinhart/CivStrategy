@@ -2,12 +2,44 @@ import Phaser from 'phaser';
 
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 
-import { BuildingType, MapMode } from '../../types';
+import { Age, BuildingType, MapMode } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import {
+  STEADY_STOCKPILE_PROFILE,
+  computeDesiredPropCount,
+  resolveBuildingHealthTier,
+  resolveContextualPropKinds,
+  resolveProsperityTier,
+  resolveStockpileBand,
+  resolveStockpileProfile,
+  type BuildingHealthTier,
+  type DistrictPropContext,
+  type PropEvolutionModifiers,
+  type PropKind,
+  type SettlementProsperityTier,
+  type StockpileBand,
+  type StockpileProfile,
+} from '../runtime/ContextualPropModel';
 import { toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
+
+export {
+  computeDesiredPropCount,
+  resolveBuildingHealthTier,
+  resolveContextualPropKinds,
+  resolveProsperityTier,
+  resolveStockpileBand,
+  resolveStockpileProfile,
+  type BuildingHealthTier,
+  type DistrictPropContext,
+  type PropEvolutionModifiers,
+  type PropKind,
+  type SettlementProsperityTier,
+  type StockpileBand,
+  type StockpileProfile,
+};
 
 const MAX_PROPS = 420;
 const RECONCILE_INTERVAL_MS = 1000;
@@ -24,70 +56,12 @@ const SOURCE_TEXTURE_KEY = 'props-atlas';
 const TEXTURE_KEY = 'props-atlas-world-scale';
 const DEFAULT_FRAME = 'crate_01';
 
-export type PropKind = 'barrel' | 'cart' | 'crate' | 'fence' | 'garden' | 'hay' | 'sack';
-export type BuildingHealthTier = 'healthy' | 'damaged' | 'critical';
-export type SettlementProsperityTier = 'struggling' | 'steady' | 'thriving';
-
-const PROSPERITY_BONUS_BUILDINGS = new Set<BuildingType>([
-  BuildingType.MARKET,
-  BuildingType.TOWN_CENTER,
-  BuildingType.HOUSE,
-  BuildingType.FARM,
-  BuildingType.TAVERN,
-  BuildingType.BATHHOUSE,
-  BuildingType.AMPHITHEATER,
-]);
-
 const ROADSIDE_PREFERRED_BUILDINGS = new Set<BuildingType>([
   BuildingType.MARKET,
   BuildingType.TOWN_CENTER,
   BuildingType.TAVERN,
   BuildingType.HOUSE,
 ]);
-
-export function resolveBuildingHealthTier(hp?: number, maxHp?: number): BuildingHealthTier {
-  if (
-    typeof hp !== 'number' ||
-    typeof maxHp !== 'number' ||
-    !Number.isFinite(hp) ||
-    !Number.isFinite(maxHp) ||
-    maxHp <= 0
-  ) {
-    return 'healthy';
-  }
-  const ratio = hp / maxHp;
-  if (ratio <= 0.25) return 'critical';
-  if (ratio <= 0.5) return 'damaged';
-  return 'healthy';
-}
-
-export function resolveProsperityTier(happiness?: number): SettlementProsperityTier {
-  if (typeof happiness !== 'number' || !Number.isFinite(happiness)) {
-    return 'steady';
-  }
-  if (happiness >= 75) return 'thriving';
-  if (happiness < 40) return 'struggling';
-  return 'steady';
-}
-
-export function computeDesiredPropCount(
-  baseCount: number,
-  buildingType: BuildingType,
-  healthTier: BuildingHealthTier,
-  prosperityTier: SettlementProsperityTier,
-): number {
-  if (healthTier === 'critical') return 0;
-  let count = Math.max(0, Math.floor(baseCount));
-  if (prosperityTier === 'thriving' && PROSPERITY_BONUS_BUILDINGS.has(buildingType)) {
-    count += 1;
-  } else if (prosperityTier === 'struggling' && count > 1) {
-    count -= 1;
-  }
-  if (healthTier === 'damaged') {
-    return Math.max(1, Math.floor(count * 0.5));
-  }
-  return count;
-}
 
 export interface PropPlacementConfig {
   readonly kinds: readonly PropKind[];
@@ -122,6 +96,7 @@ interface ActiveBuildingRecord {
   readonly healthTier: BuildingHealthTier;
   readonly entranceX?: number;
   readonly entranceY?: number;
+  readonly district: DistrictPropContext | null;
 }
 
 interface PlacedProp {
@@ -283,9 +258,10 @@ function createMulberry32(seed: number): () => number {
  * Procedurally decorates completed settlements with non-blocking barrels,
  * crates, carts, sacks, fences, hay, and gardens from the generated prop atlas.
  * Props keep emergent roads clear, prefer roadside shoulders around civic and
- * commercial buildings, shed under siege damage, and scale with settlement
- * prosperity—rendered through a single Phaser Blitter with pooled bobs, zero
- * Arcade bodies, deterministic save/reload continuity, and frustum culling.
+ * commercial buildings, shed under siege damage or district raids, evolve across
+ * ages, reflect stockpile fullness, and adapt to emergent district identity—
+ * rendered through a single Phaser Blitter with pooled bobs, zero Arcade bodies,
+ * deterministic save/reload continuity, and frustum culling.
  */
 export class ContextualPropSystem {
   private readonly context: GameContext<MainScene>;
@@ -472,6 +448,35 @@ export class ContextualPropSystem {
     return resolveProsperityTier(happiness);
   }
 
+  private getPlayerAge(): Age {
+    const sceneAge = (this.scene as MainScene & { currentAge?: Age }).currentAge;
+    return sceneAge ?? this.context.state?.getSnapshot?.().currentAge ?? Age.VILLAGE;
+  }
+
+  private getPlayerStockpileProfile(): StockpileProfile {
+    const economy =
+      this.context.systems?.getEconomySystem?.() ??
+      (this.scene as MainScene & {
+        economySystem?: { getStorageStats?: () => { utilization?: { food?: number; wood?: number; gold?: number } } };
+      }).economySystem;
+    const utilization = economy?.getStorageStats?.()?.utilization;
+    return utilization ? resolveStockpileProfile(utilization) : STEADY_STOCKPILE_PROFILE;
+  }
+
+  private getDistrictContextAt(x: number, y: number, owner: number): DistrictPropContext | null {
+    if (owner !== 0) return null;
+    const districtSystem =
+      this.context.systems?.getEmergentDistrictSystem?.() ??
+      (this.scene as MainScene & {
+        emergentDistrictSystem?: {
+          getDistrictAt?: (wx: number, wy: number) => DistrictPropContext | null;
+        };
+      }).emergentDistrictSystem;
+    const district = districtSystem?.getDistrictAt?.(x, y);
+    if (!district) return null;
+    return { archetype: district.archetype, status: district.status };
+  }
+
   private getRoadFingerprint(): string {
     const stats = this.scene.terrainSystem?.emergentRoads?.getStats?.();
     if (!stats) return '0';
@@ -498,7 +503,10 @@ export class ContextualPropSystem {
     const buildings = this.scene.buildings?.getChildren?.() ?? [];
     const activeBuildings: ActiveBuildingRecord[] = [];
     const playerProsperity = this.getPlayerProsperityTier();
-    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${this.getRoadFingerprint()}|`;
+    const playerAge = this.getPlayerAge();
+    const playerStockpile = this.getPlayerStockpileProfile();
+    const stockpileKey = `${playerStockpile.food}:${playerStockpile.wood}:${playerStockpile.gold}`;
+    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${playerAge}|${stockpileKey}|${this.getRoadFingerprint()}|`;
 
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
@@ -524,11 +532,22 @@ export class ContextualPropSystem {
         typeof entrance.y === 'number' &&
         Number.isFinite(entrance.x) &&
         Number.isFinite(entrance.y);
+      const district = this.getDistrictContextAt(building.x, building.y, owner);
 
       activeBuildings.push(
         hasEntrance
-          ? { x: building.x, y: building.y, owner, type, clearance, healthTier, entranceX: entrance.x, entranceY: entrance.y }
-          : { x: building.x, y: building.y, owner, type, clearance, healthTier },
+          ? {
+              x: building.x,
+              y: building.y,
+              owner,
+              type,
+              clearance,
+              healthTier,
+              entranceX: entrance.x,
+              entranceY: entrance.y,
+              district,
+            }
+          : { x: building.x, y: building.y, owner, type, clearance, healthTier, district },
       );
     }
 
@@ -545,7 +564,8 @@ export class ContextualPropSystem {
         bld.entranceX !== undefined && bld.entranceY !== undefined
           ? `@${Math.round(bld.entranceX)},${Math.round(bld.entranceY)}`
           : '';
-      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier}${entranceKey};`;
+      const districtKey = bld.district ? `#${bld.district.archetype}:${bld.district.status}` : '';
+      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier}${entranceKey}${districtKey};`;
     }
 
     if (fingerprint === this.lastBuildingFingerprint) {
@@ -567,10 +587,15 @@ export class ContextualPropSystem {
       const countSpan = config.maxCount - config.minCount + 1;
       const baseDesired = config.minCount + Math.floor(rng() * countSpan);
       const prosperityTier = bld.owner === 0 ? playerProsperity : 'steady';
-      const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier);
+      const modifiers: PropEvolutionModifiers =
+        bld.owner === 0
+          ? { age: playerAge, stockpile: playerStockpile, district: bld.district }
+          : { age: Age.VILLAGE, stockpile: STEADY_STOCKPILE_PROFILE, district: null };
+      const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier, modifiers);
+      const effectiveKinds = resolveContextualPropKinds(config.kinds, bld.type, modifiers);
 
       for (let p = 0; p < desired && nextIndex < MAX_PROPS; p++) {
-        const kind = config.kinds[Math.floor(rng() * config.kinds.length)];
+        const kind = effectiveKinds[Math.floor(rng() * effectiveKinds.length)];
         const variant = rng() < 0.5 ? '01' : '02';
         const frameKey = `${kind}_${variant}`;
 
