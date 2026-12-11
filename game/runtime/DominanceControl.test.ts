@@ -155,4 +155,62 @@ describe('DominanceControl player expansion gate', () => {
     checkSpatialDominance(contestedScene);
     expect(contestedScene.playerTerritoryPercent).toBeLessThan(buildingOnlyPct);
   });
+
+  it('expands frontier territory around a supplied garrisoned Border Fort and collapses it when raided or ungarrisoned', () => {
+    const playerTownCenter = createBuilding(0, BuildingType.TOWN_CENTER, 64, 64, 200);
+    const playerExpansion = Array.from(
+      { length: DOMINANCE_MIN_BUILDINGS },
+      (_, index) => createBuilding(0, BuildingType.HOUSE, 56 + index * 8, 56, 120),
+    );
+    const fortCastle = createBuilding(0, BuildingType.CASTLE, 640, 640, 180);
+
+    const baseScene = createScene([playerTownCenter, ...playerExpansion, fortCastle], {
+      mapWidth: 1024,
+      mapHeight: 1024,
+    });
+    checkSpatialDominance(baseScene);
+    const baselinePct = baseScene.playerTerritoryPercent;
+
+    const makeRealmScene = (status: 'connected' | 'raided', militaryGarrison: number) => {
+      const scene = createScene([playerTownCenter, ...playerExpansion, fortCastle], {
+        mapWidth: 1024,
+        mapHeight: 1024,
+      });
+      (scene as unknown as { emergentDistrictSystem: { getRealmOverview: () => unknown } }).emergentDistrictSystem = {
+        getRealmOverview: () => ({
+          settlements: [
+            {
+              id: 'settlement_0_fort_3_3',
+              owner: 0,
+              role: 'fort',
+              name: 'South Border Fort',
+              centroid: { x: 640, y: 640 },
+              anchor: { x: 640, y: 640 },
+              radius: 260,
+              buildingCount: 1,
+              militaryGarrison,
+              status,
+            },
+          ],
+          regionalRoutes: [],
+          satelliteCount: 1,
+          connectedSatellites: status === 'connected' ? 1 : 0,
+          raidedRoutes: status === 'raided' ? 1 : 0,
+        }),
+      };
+      return scene;
+    };
+
+    const suppliedGarrisoned = makeRealmScene('connected', 3);
+    checkSpatialDominance(suppliedGarrisoned);
+    expect(suppliedGarrisoned.playerTerritoryPercent).toBeGreaterThan(baselinePct);
+
+    const raidedFort = makeRealmScene('raided', 3);
+    checkSpatialDominance(raidedFort);
+    expect(raidedFort.playerTerritoryPercent).toBeCloseTo(baselinePct, 6);
+
+    const ungarrisonedFort = makeRealmScene('connected', 0);
+    checkSpatialDominance(ungarrisonedFort);
+    expect(ungarrisonedFort.playerTerritoryPercent).toBeCloseTo(baselinePct, 6);
+  });
 });

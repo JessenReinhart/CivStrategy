@@ -124,4 +124,85 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('Bonus paused (+2 Gold/s)');
     expect(markup).toContain('Thriving unlocks +2 Wood/s');
   });
+
+  it('renders active, paused, and isolated satellite settlement role bonuses in RealmSettlementList', () => {
+    const markup = renderToStaticMarkup(
+      <DistrictListContent
+        districts={[]}
+        realm={{
+          settlements: [
+            {
+              id: 'settlement_0_capital_1_1',
+              owner: 0,
+              role: 'capital',
+              name: 'Capital',
+              centroid: { x: 400, y: 400 },
+              anchor: { x: 400, y: 400 },
+              radius: 220,
+              buildingCount: 6,
+              militaryGarrison: 3,
+              status: 'connected',
+            },
+            {
+              id: 'settlement_0_port_4_1',
+              owner: 0,
+              role: 'port',
+              name: 'East Harbor Port',
+              centroid: { x: 1100, y: 400 },
+              anchor: { x: 1100, y: 400 },
+              radius: 130,
+              buildingCount: 2,
+              militaryGarrison: 0,
+              status: 'connected',
+            },
+            {
+              id: 'settlement_0_fort_4_4',
+              owner: 0,
+              role: 'fort',
+              name: 'South Border Fort',
+              centroid: { x: 1100, y: 1100 },
+              anchor: { x: 1100, y: 1100 },
+              radius: 140,
+              buildingCount: 1,
+              militaryGarrison: 0,
+              status: 'connected',
+            },
+            {
+              id: 'settlement_0_farming_1_4',
+              owner: 0,
+              role: 'farming_settlement',
+              name: 'South Farming Settlement',
+              centroid: { x: 400, y: 1100 },
+              anchor: { x: 400, y: 1100 },
+              radius: 130,
+              buildingCount: 3,
+              militaryGarrison: 0,
+              status: 'raided',
+            },
+            {
+              id: 'settlement_0_mining_9_1',
+              owner: 0,
+              role: 'mining_settlement',
+              name: 'Far Mining Outpost',
+              centroid: { x: 3500, y: 400 },
+              anchor: { x: 3500, y: 400 },
+              radius: 120,
+              buildingCount: 1,
+              militaryGarrison: 0,
+              status: 'isolated',
+            },
+          ],
+          regionalRoutes: [],
+          satelliteCount: 4,
+          connectedSatellites: 2,
+          raidedRoutes: 1,
+        }}
+      />,
+    );
+
+    expect(markup).toContain('✦ Active: +2 Gold/s Maritime Trade');
+    expect(markup).toContain('(garrison to project territory)');
+    expect(markup).toContain('Bonus paused (+2 Food/s)');
+    expect(markup).toContain('Link to Capital for +1 Wood/s, +1 Gold/s');
+  });
 });

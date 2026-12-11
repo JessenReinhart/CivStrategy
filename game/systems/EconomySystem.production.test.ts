@@ -261,4 +261,80 @@ describe('thriving emergent district bonuses (Living City Phase 6 #517)', () => 
         expect(scene.happiness).toBe(61);
         expect(trainQueue[0].remainingMs).toBe(4900);
     });
+
+    it('applies supplied realm satellite bonuses to resources, happiness, and Barracks training, and pauses them on supply disruption', () => {
+        const trainQueue = [{ unitType: 'Soldier', remainingMs: 5000, totalMs: 5000 }];
+        const barracks = {
+            x: 300,
+            y: 300,
+            active: true,
+            getData: (k: string) => {
+                if (k === 'owner') return 0;
+                if (k === 'hp') return 500;
+                if (k === 'def') return { type: BuildingType.BARRACKS };
+                if (k === 'trainQueue') return trainQueue;
+                return undefined;
+            },
+        };
+
+        let realmBonuses = {
+            activeSatelliteCount: 3,
+            disruptedSatelliteCount: 0,
+            foodBonusPerTick: 3,
+            woodBonusPerTick: 1,
+            goldBonusPerTick: 3,
+            happinessBonus: 1,
+            trainingSpeedMultiplier: 1.1,
+            suppliedFortCount: 1,
+        };
+
+        const scene = {
+            resources: { wood: 100, food: 100, gold: 100 },
+            population: 2,
+            maxPopulation: 10,
+            happiness: 60,
+            taxRate: 1,
+            buildings: { getChildren: () => [barracks] },
+            emergentDistrictSystem: {
+                getRealmBonuses: () => realmBonuses,
+            },
+            feedbackSystem: {
+                showFloatingResource: vi.fn(),
+                notifyHappinessCritical: vi.fn(),
+                notifyEnemyApproaching: vi.fn(),
+            },
+            peacefulMode: true,
+            gameTime: 1000,
+            treatyLength: 0,
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        vi.spyOn(economy, 'updateStats').mockImplementation(() => {});
+        economy.tickEconomy();
+
+        // +1 wood, +3 food (-2 pop = net +1), +4 gold (+1 base tax + 3 realm), +1 happiness, -100ms Barracks train queue
+        expect(scene.resources.wood).toBe(101);
+        expect(scene.resources.food).toBe(101);
+        expect(scene.resources.gold).toBe(104);
+        expect(scene.happiness).toBe(61);
+        expect(trainQueue[0].remainingMs).toBe(4900);
+
+        realmBonuses = {
+            activeSatelliteCount: 0,
+            disruptedSatelliteCount: 3,
+            foodBonusPerTick: 0,
+            woodBonusPerTick: 0,
+            goldBonusPerTick: 0,
+            happinessBonus: 0,
+            trainingSpeedMultiplier: 1.0,
+            suppliedFortCount: 0,
+        };
+        economy.tickEconomy();
+
+        expect(scene.resources.wood).toBe(101);
+        expect(scene.resources.food).toBe(99);
+        expect(scene.resources.gold).toBe(105);
+        expect(scene.happiness).toBe(61);
+        expect(trainQueue[0].remainingMs).toBe(4900);
+    });
 });

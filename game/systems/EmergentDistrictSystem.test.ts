@@ -325,4 +325,38 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
 
     system.destroy();
   });
+
+  it('caches realm satellite bonuses and drops them when a satellite is attacked', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.FARM, 1200, 400),
+      makeBuilding(BuildingType.FARM, 1260, 420),
+    ];
+    const units: any[] = [];
+    const { scene, system } = makeHarness(buildings, 1000, units);
+    const snapshots: any[] = [];
+    scene.game.events.on(DISTRICT_EVENTS.SNAPSHOT, (snap: any) => snapshots.push(snap));
+
+    system.recompute();
+
+    expect(system.getRealmBonuses().activeSatelliteCount).toBe(1);
+    expect(system.getRealmBonuses().foodBonusPerTick).toBe(2);
+    expect(snapshots[snapshots.length - 1]?.realmBonuses?.foodBonusPerTick).toBe(2);
+
+    // Enemy raiding unit threatens the Farming Settlement -> bonus suspends immediately
+    units.push({
+      x: 1230,
+      y: 410,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 100 : k === 'unitType' ? 'Hoplite' : undefined),
+    });
+    system.recompute();
+
+    expect(system.getRealmBonuses().activeSatelliteCount).toBe(0);
+    expect(system.getRealmBonuses().disruptedSatelliteCount).toBe(1);
+    expect(system.getRealmBonuses().foodBonusPerTick).toBe(0);
+
+    system.destroy();
+  });
 });

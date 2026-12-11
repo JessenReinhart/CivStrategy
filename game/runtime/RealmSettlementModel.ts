@@ -504,3 +504,180 @@ export function detectRealmOverview(
     raidedRoutes,
   };
 }
+
+export interface RealmSatelliteBonuses {
+  readonly activeSatelliteCount: number;
+  readonly disruptedSatelliteCount: number;
+  readonly foodBonusPerTick: number;
+  readonly woodBonusPerTick: number;
+  readonly goldBonusPerTick: number;
+  readonly happinessBonus: number;
+  readonly trainingSpeedMultiplier: number;
+  readonly suppliedFortCount: number;
+}
+
+export interface FortTerritoryProjection {
+  readonly settlementId: string;
+  readonly owner: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export const REALM_FARMING_FOOD_PER_SATELLITE = 2;
+export const REALM_FARMING_FOOD_CAP = 6;
+export const REALM_MINING_WOOD_PER_SATELLITE = 1;
+export const REALM_MINING_WOOD_CAP = 3;
+export const REALM_MINING_GOLD_PER_SATELLITE = 1;
+export const REALM_MINING_GOLD_CAP = 3;
+export const REALM_PORT_GOLD_PER_SATELLITE = 2;
+export const REALM_PORT_GOLD_CAP = 6;
+export const REALM_VILLAGE_HAPPINESS_PER_SATELLITE = 1;
+export const REALM_VILLAGE_HAPPINESS_CAP = 2;
+export const REALM_VILLAGE_FOOD_PER_SATELLITE = 1;
+export const REALM_VILLAGE_FOOD_CAP = 3;
+export const REALM_FORT_TRAINING_STEP = 0.1;
+export const REALM_FORT_TRAINING_CAP = 1.2;
+export const REALM_FORT_TERRITORY_PROJECTION_BONUS = 140;
+export const REALM_FORT_MIN_TERRITORY_RADIUS = 380;
+
+export const EMPTY_REALM_SATELLITE_BONUSES: RealmSatelliteBonuses = {
+  activeSatelliteCount: 0,
+  disruptedSatelliteCount: 0,
+  foodBonusPerTick: 0,
+  woodBonusPerTick: 0,
+  goldBonusPerTick: 0,
+  happinessBonus: 0,
+  trainingSpeedMultiplier: 1.0,
+  suppliedFortCount: 0,
+};
+
+const SETTLEMENT_ROLE_EFFECT_LABEL: Record<SettlementRole, string> = {
+  capital: 'Realm Seat',
+  farming_settlement: `+${REALM_FARMING_FOOD_PER_SATELLITE} Food/s`,
+  mining_settlement: `+${REALM_MINING_WOOD_PER_SATELLITE} Wood/s, +${REALM_MINING_GOLD_PER_SATELLITE} Gold/s`,
+  port: `+${REALM_PORT_GOLD_PER_SATELLITE} Gold/s Maritime Trade`,
+  satellite_village: `+${REALM_VILLAGE_FOOD_PER_SATELLITE} Food/s, +${REALM_VILLAGE_HAPPINESS_PER_SATELLITE} Happiness`,
+  fort: `+${Math.round(REALM_FORT_TRAINING_STEP * 100)}% Training & Frontier Control`,
+};
+
+/**
+ * Concise HUD copy describing what a supplied satellite settlement contributes.
+ */
+export function getSettlementRoleEffectLabel(role: SettlementRole): string {
+  return SETTLEMENT_ROLE_EFFECT_LABEL[role];
+}
+
+/**
+ * Pure deterministic evaluator translating supplied satellite settlements into
+ * bounded realm-wide economic, morale, and training bonuses (EPIC #116 Phase 7).
+ *
+ * Only `connected` satellites contribute bonuses; `raided`, `under_attack`, and
+ * `isolated` satellites immediately suspend their effects until supply resumes.
+ */
+export function evaluateRealmSatelliteBonuses(
+  overview: RealmOverview,
+): RealmSatelliteBonuses {
+  const { settlements } = overview;
+  if (settlements.length <= 1) {
+    return EMPTY_REALM_SATELLITE_BONUSES;
+  }
+
+  let activeSatelliteCount = 0;
+  let disruptedSatelliteCount = 0;
+  let farmingFood = 0;
+  let villageFood = 0;
+  let miningWood = 0;
+  let miningGold = 0;
+  let portGold = 0;
+  let villageHappiness = 0;
+  let fortTrainingBonus = 0;
+  let suppliedFortCount = 0;
+
+  for (let i = 0; i < settlements.length; i++) {
+    const s = settlements[i];
+    if (s.role === 'capital') continue;
+    if (s.status === 'raided' || s.status === 'under_attack') {
+      disruptedSatelliteCount++;
+      continue;
+    }
+    if (s.status !== 'connected') {
+      continue;
+    }
+
+    activeSatelliteCount++;
+    switch (s.role) {
+      case 'farming_settlement':
+        farmingFood += REALM_FARMING_FOOD_PER_SATELLITE;
+        break;
+      case 'mining_settlement':
+        miningWood += REALM_MINING_WOOD_PER_SATELLITE;
+        miningGold += REALM_MINING_GOLD_PER_SATELLITE;
+        break;
+      case 'port':
+        portGold += REALM_PORT_GOLD_PER_SATELLITE;
+        break;
+      case 'satellite_village':
+        villageFood += REALM_VILLAGE_FOOD_PER_SATELLITE;
+        villageHappiness += REALM_VILLAGE_HAPPINESS_PER_SATELLITE;
+        break;
+      case 'fort':
+        fortTrainingBonus += REALM_FORT_TRAINING_STEP;
+        if (s.militaryGarrison > 0) {
+          suppliedFortCount++;
+        }
+        break;
+    }
+  }
+
+  if (activeSatelliteCount === 0 && disruptedSatelliteCount === 0) {
+    return EMPTY_REALM_SATELLITE_BONUSES;
+  }
+
+  const foodBonusPerTick =
+    Math.min(REALM_FARMING_FOOD_CAP, farmingFood)
+    + Math.min(REALM_VILLAGE_FOOD_CAP, villageFood);
+  const woodBonusPerTick = Math.min(REALM_MINING_WOOD_CAP, miningWood);
+  const goldBonusPerTick =
+    Math.min(REALM_MINING_GOLD_CAP, miningGold)
+    + Math.min(REALM_PORT_GOLD_CAP, portGold);
+  const happinessBonus = Math.min(REALM_VILLAGE_HAPPINESS_CAP, villageHappiness);
+  const trainingSpeedMultiplier =
+    Math.round(Math.min(REALM_FORT_TRAINING_CAP, 1.0 + fortTrainingBonus) * 100) / 100;
+
+  return {
+    activeSatelliteCount,
+    disruptedSatelliteCount,
+    foodBonusPerTick,
+    woodBonusPerTick,
+    goldBonusPerTick,
+    happinessBonus,
+    trainingSpeedMultiplier,
+    suppliedFortCount,
+  };
+}
+
+/**
+ * Returns expanded frontier territory circles projected by connected, garrisoned
+ * Border Forts. Cutting a fort's regional supply route or pulling its garrison
+ * immediately removes the extra projection.
+ */
+export function getSuppliedFortTerritoryProjections(
+  overview: RealmOverview,
+): FortTerritoryProjection[] {
+  const projections: FortTerritoryProjection[] = [];
+  for (let i = 0; i < overview.settlements.length; i++) {
+    const s = overview.settlements[i];
+    if (s.role !== 'fort' || s.status !== 'connected' || s.militaryGarrison <= 0) {
+      continue;
+    }
+    projections.push({
+      settlementId: s.id,
+      owner: s.owner,
+      x: s.anchor.x,
+      y: s.anchor.y,
+      radius: Math.max(s.radius + REALM_FORT_TERRITORY_PROJECTION_BONUS, REALM_FORT_MIN_TERRITORY_RADIUS),
+    });
+  }
+  return projections;
+}

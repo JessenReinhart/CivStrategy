@@ -553,16 +553,24 @@ export class EconomySystem {
             foodGen += chainSummary.foodBonusPerTick;
             goldGen += chainSummary.goldBonusPerTick;
         }
-        const districtBonuses = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictBonuses?.();
+        const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+        const districtBonuses = districtSystem?.getDistrictBonuses?.();
         if (districtBonuses) {
             woodGen += districtBonuses.woodBonusPerTick;
             foodGen += districtBonuses.foodBonusPerTick;
             goldGen += districtBonuses.goldBonusPerTick;
         }
-        // Armaments logistics & thriving Military Quarters accelerate active Barracks training queues.
+        const realmBonuses = districtSystem?.getRealmBonuses?.();
+        if (realmBonuses) {
+            woodGen += realmBonuses.woodBonusPerTick;
+            foodGen += realmBonuses.foodBonusPerTick;
+            goldGen += realmBonuses.goldBonusPerTick;
+        }
+        // Armaments logistics, thriving Military Quarters, and supplied Border Forts accelerate Barracks training.
         const combinedTrainBonus =
             Math.max(0, (chainSummary?.trainingSpeedMultiplier ?? 1) - 1)
-            + Math.max(0, (districtBonuses?.trainingSpeedMultiplier ?? 1) - 1);
+            + Math.max(0, (districtBonuses?.trainingSpeedMultiplier ?? 1) - 1)
+            + Math.max(0, (realmBonuses?.trainingSpeedMultiplier ?? 1) - 1);
         if (combinedTrainBonus > 0) {
             const bonusTrainMs = Math.round(1000 * combinedTrainBonus);
             this.context.entities.getBuildings().getChildren().forEach((bObj) => {
@@ -660,6 +668,9 @@ export class EconomySystem {
         }
         if (!isStarving && districtBonuses && districtBonuses.happinessBonus > 0) {
             happinessChange += districtBonuses.happinessBonus;
+        }
+        if (!isStarving && realmBonuses && realmBonuses.happinessBonus > 0) {
+            happinessChange += realmBonuses.happinessBonus;
         }
 
         // A fed, uncrowded village can recover from a crisis by forgoing taxes.

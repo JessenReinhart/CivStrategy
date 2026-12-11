@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { BuildingType } from '../../types';
 import {
   detectRealmOverview,
+  evaluateRealmSatelliteBonuses,
+  getSettlementRoleEffectLabel,
+  getSuppliedFortTerritoryProjections,
   type RealmBuildingInput,
 } from './RealmSettlementModel';
 
@@ -112,5 +115,70 @@ describe('RealmSettlementModel (Living City Phase 7)', () => {
     expect(disrupted.raidedRoutes).toBe(1);
     expect(disrupted.connectedSatellites).toBe(0);
     expect(fort?.status).toBe('under_attack');
+  });
+
+  it('evaluates bounded role-specific bonuses for connected satellites and suspends them when raided, attacked, or isolated', () => {
+    const buildings: RealmBuildingInput[] = [
+      bld(BuildingType.TOWN_CENTER, 1000, 1000),
+      bld(BuildingType.HOUSE, 1060, 1020),
+      // Farming settlement (+2 food)
+      bld(BuildingType.FARM, 200, 1000),
+      bld(BuildingType.FARM, 260, 1020),
+      // Mining outpost (+1 wood, +1 gold)
+      bld(BuildingType.LUMBER_CAMP, 1000, 200),
+      // Coastal port (+2 gold)
+      bld(BuildingType.MARKET, 1800, 1000),
+      // Satellite village (+1 food, +1 happiness)
+      bld(BuildingType.HOUSE, 1000, 1800),
+      bld(BuildingType.HOUSE, 1060, 1820),
+      // Garrisoned Border Fort (+10% training & frontier projection)
+      bld(BuildingType.CASTLE, 1800, 1800),
+      // Far isolated outpost (>2600px) -> must contribute 0
+      bld(BuildingType.LUMBER_CAMP, 4200, 1000),
+    ];
+
+    const overview = detectRealmOverview(
+      buildings,
+      [{ x: 1810, y: 1810, owner: 0, hp: 100, isMilitary: true }],
+      { isWaterAt: (x) => x >= 1950 },
+    );
+
+    const bonuses = evaluateRealmSatelliteBonuses(overview);
+    expect(bonuses.activeSatelliteCount).toBe(5);
+    expect(bonuses.disruptedSatelliteCount).toBe(0);
+    expect(bonuses.foodBonusPerTick).toBe(3); // 2 farming + 1 village
+    expect(bonuses.woodBonusPerTick).toBe(1); // 1 mining
+    expect(bonuses.goldBonusPerTick).toBe(3); // 1 mining + 2 port
+    expect(bonuses.happinessBonus).toBe(1); // 1 village
+    expect(bonuses.trainingSpeedMultiplier).toBe(1.1); // 1 fort
+    expect(bonuses.suppliedFortCount).toBe(1);
+
+    const fortProjections = getSuppliedFortTerritoryProjections(overview);
+    expect(fortProjections).toHaveLength(1);
+    expect(fortProjections[0].radius).toBeGreaterThanOrEqual(380);
+
+    // Disrupt the fort route and attack the port -> both immediately stop contributing
+    const fortRoute = overview.regionalRoutes.find((r) => r.cargo === 'military');
+    expect(fortRoute).toBeDefined();
+    const disrupted = detectRealmOverview(
+      buildings,
+      [
+        { x: 1810, y: 1810, owner: 0, hp: 100, isMilitary: true },
+        { x: 1820, y: 1010, owner: 1, hp: 100, isMilitary: true },
+      ],
+      {
+        isWaterAt: (x) => x >= 1950,
+        disruptedRouteIds: new Set([fortRoute!.id]),
+      },
+    );
+
+    const disruptedBonuses = evaluateRealmSatelliteBonuses(disrupted);
+    expect(disruptedBonuses.activeSatelliteCount).toBe(3);
+    expect(disruptedBonuses.disruptedSatelliteCount).toBe(2);
+    expect(disruptedBonuses.goldBonusPerTick).toBe(1); // port suspended, mining remains
+    expect(disruptedBonuses.trainingSpeedMultiplier).toBe(1.0); // fort suspended
+    expect(disruptedBonuses.suppliedFortCount).toBe(0);
+    expect(getSuppliedFortTerritoryProjections(disrupted)).toHaveLength(0);
+    expect(getSettlementRoleEffectLabel('port')).toContain('Gold/s');
   });
 });

@@ -7,6 +7,10 @@ import {
 import { BuildingType, GameResult, MapMode, MapPreset, VictoryType } from '../../types';
 import type { GameContext } from './GameContext';
 import type { MainScene } from '../MainScene';
+import {
+  getSuppliedFortTerritoryProjections,
+  type RealmOverview,
+} from './RealmSettlementModel';
 
 const DOMINANCE_SAMPLE_SIZE = 128;
 const DEFAULT_BUILDING_INFLUENCE_RADIUS = 256;
@@ -199,6 +203,54 @@ export function checkSpatialDominance(target: DominanceTarget): void {
           ownerBySample[index] !== owner
         ) {
           ownerBySample[index] = -1;
+        }
+      }
+    }
+  }
+
+  // EPIC #116 Phase 7: Supplied, garrisoned Border Forts project expanded
+  // frontier territory; cutting their supply route or vacating their garrison
+  // immediately collapses the extra reach.
+  const districtSystem =
+    asContext.systems?.emergentDistrictSystem ??
+    (asContext.systems as { getEmergentDistrictSystem?: () => { getRealmOverview?(): RealmOverview } | undefined } | undefined)?.getEmergentDistrictSystem?.() ??
+    (target as { emergentDistrictSystem?: { getRealmOverview?(): RealmOverview } }).emergentDistrictSystem ??
+    (sceneAccessor?.emergentDistrictSystem as { getRealmOverview?(): RealmOverview } | undefined);
+  const realmOverview = districtSystem?.getRealmOverview?.();
+  if (realmOverview) {
+    const fortProjections = getSuppliedFortTerritoryProjections(realmOverview);
+    for (let fIndex = 0; fIndex < fortProjections.length; fIndex++) {
+      const fort = fortProjections[fIndex];
+      if (fort.owner !== 0 && fort.owner !== 1) continue;
+      const radius = fort.radius;
+      const radiusSq = radius * radius;
+      const minCol = Math.max(0, Math.floor((fort.x - radius) / DOMINANCE_SAMPLE_SIZE));
+      const maxCol = Math.min(cols - 1, Math.floor((fort.x + radius) / DOMINANCE_SAMPLE_SIZE));
+      const minRow = Math.max(0, Math.floor((fort.y - radius) / DOMINANCE_SAMPLE_SIZE));
+      const maxRow = Math.min(rows - 1, Math.floor((fort.y + radius) / DOMINANCE_SAMPLE_SIZE));
+
+      for (let gy = minRow; gy <= maxRow; gy++) {
+        const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+        for (let gx = minCol; gx <= maxCol; gx++) {
+          const index = gy * cols + gx;
+          if (!land[index]) continue;
+
+          const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+          const dx = x - fort.x;
+          const dy = y - fort.y;
+          const distanceSq = dx * dx + dy * dy;
+          if (distanceSq > radiusSq) continue;
+
+          const nearest = nearestDistanceSq[index];
+          if (distanceSq + DISTANCE_TIE_EPSILON < nearest) {
+            nearestDistanceSq[index] = distanceSq;
+            ownerBySample[index] = fort.owner;
+          } else if (
+            Math.abs(distanceSq - nearest) <= DISTANCE_TIE_EPSILON &&
+            ownerBySample[index] !== fort.owner
+          ) {
+            ownerBySample[index] = -1;
+          }
         }
       }
     }
