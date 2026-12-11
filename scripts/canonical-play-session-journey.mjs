@@ -507,6 +507,8 @@ try {
     return {
       queueLength: queue.length,
       queuedType: queue[0]?.type,
+      food: scene.resources.food,
+      gold: scene.resources.gold,
       population: scene.population,
       reserved: scene.getQueuedTrainingPopulation(),
       military: scene.units.getChildren().filter((u) => u.getData('owner') === 0).length,
@@ -517,6 +519,10 @@ try {
     || evidence.queuedTraining.reserved !== 1 || evidence.queuedTraining.military !== evidence.queuedTraining.beforeMilitary
     || evidence.queuedTraining.population !== evidence.beforeTraining.population) {
     throw new Error(`Pikesman was not queued as a timed job: ${JSON.stringify(evidence.queuedTraining)}`);
+  }
+  if (evidence.queuedTraining.food !== evidence.beforeTraining.food - 100
+    || evidence.queuedTraining.gold !== evidence.beforeTraining.gold - 50) {
+    throw new Error(`Pikesman training charged the wrong resources on queue: ${JSON.stringify(evidence.queuedTraining)}`);
   }
   await page.evaluate(() => { window.__civStrategyGame.scene.getScene('MainScene').gameSpeed = 4; });
   // Prove the job ticks on the simulation clock, then fast-forward the rest:
@@ -548,9 +554,6 @@ try {
     };
   }, evidence.preMilitary.previousGameSpeed);
   if (evidence.afterTraining.type !== 'Pikesman') throw new Error('Barracks UI did not train a Pikesman.');
-  if (evidence.afterTraining.food !== evidence.beforeTraining.food - 100 || evidence.afterTraining.gold !== evidence.beforeTraining.gold - 50) {
-    throw new Error('Pikesman training charged the wrong resources.');
-  }
 
   evidence.phase = 'move';
   await waitForCameraSync(page);
