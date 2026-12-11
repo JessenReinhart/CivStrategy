@@ -5,6 +5,7 @@ import {
   CART_WOOD_STACK_SPEC,
   WAR_CHARIOT_STACK_SPEC,
   computeSliceLayouts,
+  isoAngleToSlicePlaneAngle,
   worldVectorToIsoAngle,
 } from '../runtime/SpriteStackModel';
 import {
@@ -68,12 +69,15 @@ function createMockScene() {
   const createdContainers: Array<{
     x: number;
     y: number;
+    scaleX: number;
+    scaleY: number;
     depth: number;
     visible: boolean;
     alpha: number;
     children: unknown[];
     destroyed: boolean;
     add: ReturnType<typeof vi.fn>;
+    setScale: ReturnType<typeof vi.fn>;
     setPosition: ReturnType<typeof vi.fn>;
     setDepth: ReturnType<typeof vi.fn>;
     setVisible: ReturnType<typeof vi.fn>;
@@ -113,6 +117,8 @@ function createMockScene() {
         const c = {
           x,
           y,
+          scaleX: 1,
+          scaleY: 1,
           depth: 0,
           visible: true,
           alpha: 1,
@@ -120,6 +126,11 @@ function createMockScene() {
           destroyed: false,
           add: vi.fn((child: unknown) => {
             c.children.push(child);
+            return c;
+          }),
+          setScale: vi.fn((sx: number, sy?: number) => {
+            c.scaleX = sx;
+            c.scaleY = sy ?? sx;
             return c;
           }),
           setPosition: vi.fn((nx: number, ny: number) => {
@@ -220,7 +231,10 @@ describe('SpriteStackRenderer', () => {
     // Contact shadow is baked into the atlas instead of emitting an Ellipse Shape
     expect(addEllipse).not.toHaveBeenCalled();
     expect(createdImages).toHaveLength(expectedLayers + 1);
-    expect(createdContainers).toHaveLength(1);
+    // Root vehicle container + foreshortened slice-plane container
+    expect(createdContainers).toHaveLength(2);
+    expect(createdContainers[1].scaleX).toBe(1);
+    expect(createdContainers[1].scaleY).toBeCloseTo(WAR_CHARIOT_STACK_SPEC.isoForeshortenY, 5);
 
     const sliceImages = createdImages.filter((img) => img.frame !== 'shadow');
     expect(sliceImages).toHaveLength(expectedLayers);
@@ -236,12 +250,15 @@ describe('SpriteStackRenderer', () => {
       expect(sliceImages[i].y).toBeLessThan(sliceImages[i - 1].y);
     }
 
-    // Rotating to a world heading updates every slice image to the exact 2:1 isometric angle
+    // Rotating to a world heading updates every slice image to the un-foreshortened plane angle
+    // while keeping slice scales uniform so rotated vehicles never squish thin
     expect(stack!.setWorldHeading(1, 0)).toBe(true);
     const expectedIso = worldVectorToIsoAngle(1, 0)!;
+    const expectedPlaneAngle = isoAngleToSlicePlaneAngle(expectedIso, WAR_CHARIOT_STACK_SPEC.isoForeshortenY);
     expect(stack!.getHeading()).toBeCloseTo(expectedIso, 5);
     for (const img of sliceImages) {
-      expect(img.rotation).toBeCloseTo(expectedIso, 5);
+      expect(img.rotation).toBeCloseTo(expectedPlaneAngle, 5);
+      expect(img.scaleX).toBeCloseTo(img.scaleY, 5);
     }
 
     // Tint override applies and clears back to per-layer AO tints

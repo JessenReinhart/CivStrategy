@@ -157,6 +157,27 @@ export function worldAngleToIsoAngle(worldAngleRad: number): number {
 }
 
 /**
+ * Convert a screen-space 2:1 isometric heading (`isoAngleRad`) into the un-foreshortened
+ * horizontal plane rotation needed before vertical isometric foreshortening (`S(1, foreshorten)`).
+ *
+ * Ensures that `S(1, foreshorten) * R(planeAngle) * (1, 0)` points along `isoAngleRad`
+ * without squishing vehicle width into a thin sliver when traveling diagonally/vertically.
+ */
+export function isoAngleToSlicePlaneAngle(
+  isoAngleRad: number,
+  isoForeshortenY = DEFAULT_ISO_FORESHORTEN_Y,
+): number {
+  if (!Number.isFinite(isoAngleRad)) return 0;
+  const foreshorten =
+    Number.isFinite(isoForeshortenY) && isoForeshortenY > 0.05
+      ? isoForeshortenY
+      : DEFAULT_ISO_FORESHORTEN_Y;
+  return normalizeAngle(
+    Math.atan2(Math.sin(isoAngleRad) / foreshorten, Math.cos(isoAngleRad)),
+  );
+}
+
+/**
  * Shortest-arc angular step from `current` toward `target`, clamped by `maxStep` radians.
  */
 export function stepIsoAngle(current: number, target: number, maxStep: number): number {
@@ -230,39 +251,40 @@ export type SupplyCartCargoType = 'food' | 'wood' | 'goods' | 'military';
 
 function createSupplyCartBaseSlices(wheelRim: string, bedFill: string): SpriteStackSlice[] {
   return [
-    // Layer 0: 4 spoked wheels + axles + front draft shafts (+X)
+    // Layers 0-1: 4 sturdy spoked wheels + wide axles + front draft shafts (+X)
     {
       primitives: [
         // Front & rear axles
-        { kind: 'rect', x: -8, y: -9, w: 3, h: 18, fill: '#3d2817' },
-        { kind: 'rect', x: 5, y: -9, w: 3, h: 18, fill: '#3d2817' },
-        // 4 wheels (left/right, front/rear)
-        { kind: 'rect', x: -10, y: -11, w: 6, h: 3, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1 },
-        { kind: 'rect', x: -10, y: 8, w: 6, h: 3, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1 },
-        { kind: 'rect', x: 4, y: -11, w: 6, h: 3, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1 },
-        { kind: 'rect', x: 4, y: 8, w: 6, h: 3, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1 },
+        { kind: 'rect', x: -9, y: -11.5, w: 3.5, h: 23, fill: '#3d2817' },
+        { kind: 'rect', x: 5.5, y: -11.5, w: 3.5, h: 23, fill: '#3d2817' },
+        // 4 wider wooden wheels (left/right, front/rear)
+        { kind: 'rect', x: -11.5, y: -13.5, w: 7.5, h: 4, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1.1 },
+        { kind: 'rect', x: -11.5, y: 9.5, w: 7.5, h: 4, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1.1 },
+        { kind: 'rect', x: 4, y: -13.5, w: 7.5, h: 4, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1.1 },
+        { kind: 'rect', x: 4, y: 9.5, w: 7.5, h: 4, fill: '#4a2e16', stroke: wheelRim, lineWidth: 1.1 },
         // Front draft shafts extending forward (+X)
-        { kind: 'rect', x: 10, y: -5, w: 9, h: 2, fill: '#6d4423' },
-        { kind: 'rect', x: 10, y: 3, w: 9, h: 2, fill: '#6d4423' },
-        { kind: 'rect', x: 17, y: -5, w: 2, h: 10, fill: '#57351a' },
+        { kind: 'rect', x: 11, y: -6, w: 9, h: 2.4, fill: '#6d4423' },
+        { kind: 'rect', x: 11, y: 3.6, w: 9, h: 2.4, fill: '#6d4423' },
+        { kind: 'rect', x: 18, y: -6, w: 2.2, h: 12, fill: '#57351a' },
       ],
       repeat: 2,
     },
-    // Layer 2: Solid timber wagon bed
+    // Layer 2: Broad, solid timber wagon bed
     {
       primitives: [
-        { kind: 'rect', x: -12, y: -8, w: 23, h: 16, fill: bedFill, stroke: '#3d2511', lineWidth: 1 },
-        { kind: 'line', x1: -11, y1: -3, x2: 10, y2: -3, stroke: '#5a381d', lineWidth: 1 },
-        { kind: 'line', x1: -11, y1: 3, x2: 10, y2: 3, stroke: '#5a381d', lineWidth: 1 },
+        { kind: 'rect', x: -13, y: -10, w: 25, h: 20, fill: bedFill, stroke: '#3d2511', lineWidth: 1.1 },
+        { kind: 'line', x1: -12, y1: -4, x2: 11, y2: -4, stroke: '#5a381d', lineWidth: 1.1 },
+        { kind: 'line', x1: -12, y1: 0, x2: 11, y2: 0, stroke: '#5a381d', lineWidth: 1 },
+        { kind: 'line', x1: -12, y1: 4, x2: 11, y2: 4, stroke: '#5a381d', lineWidth: 1.1 },
       ],
     },
-    // Layer 3: Raised wagon side-rails & corner stakes
+    // Layers 3-4: Chunky raised wagon side-rails & corner stakes
     {
       primitives: [
-        { kind: 'rect', x: -12, y: -8, w: 23, h: 2.5, fill: '#8f5d32', stroke: '#422813', lineWidth: 0.8 },
-        { kind: 'rect', x: -12, y: 5.5, w: 23, h: 2.5, fill: '#8f5d32', stroke: '#422813', lineWidth: 0.8 },
-        { kind: 'rect', x: -12, y: -8, w: 2.5, h: 16, fill: '#7d4f28' },
-        { kind: 'rect', x: 8.5, y: -8, w: 2.5, h: 16, fill: '#7d4f28' },
+        { kind: 'rect', x: -13, y: -10, w: 25, h: 3, fill: '#8f5d32', stroke: '#422813', lineWidth: 0.9 },
+        { kind: 'rect', x: -13, y: 7, w: 25, h: 3, fill: '#8f5d32', stroke: '#422813', lineWidth: 0.9 },
+        { kind: 'rect', x: -13, y: -10, w: 3, h: 20, fill: '#7d4f28' },
+        { kind: 'rect', x: 9, y: -10, w: 3, h: 20, fill: '#7d4f28' },
       ],
       repeat: 2,
     },
@@ -272,31 +294,31 @@ function createSupplyCartBaseSlices(wheelRim: string, bedFill: string): SpriteSt
 export const CART_FOOD_STACK_SPEC: SpriteStackSpec = {
   id: 'stack_cart_food',
   mode: 'dynamic',
-  sliceWidth: 44,
-  sliceHeight: 28,
-  layerStepY: 1.45,
+  sliceWidth: 48,
+  sliceHeight: 34,
+  layerStepY: 1.75,
   isoForeshortenY: DEFAULT_ISO_FORESHORTEN_Y,
-  baseScale: 0.82,
+  baseScale: 0.88,
   minShade: 0.78,
   maxShade: 1.0,
-  shadow: { rx: 14, ry: 7.5, offsetY: 2, alpha: 0.34 },
+  shadow: { rx: 16, ry: 9, offsetY: 2.5, alpha: 0.36 },
   slices: [
     ...createSupplyCartBaseSlices('#6e4824', '#7a4f2a'),
-    // Lower grain sacks filling the wagon bed
+    // Lower plump grain sacks filling the wide wagon bed
     {
       primitives: [
-        { kind: 'ellipse', cx: -5, cy: -3, rx: 5.5, ry: 3.5, fill: '#d9a441', stroke: '#8c6118', lineWidth: 1 },
-        { kind: 'ellipse', cx: 3, cy: -2.5, rx: 5, ry: 3.5, fill: '#e5b84b', stroke: '#8c6118', lineWidth: 1 },
-        { kind: 'ellipse', cx: -4, cy: 3, rx: 5.5, ry: 3.5, fill: '#cfa03c', stroke: '#8c6118', lineWidth: 1 },
-        { kind: 'ellipse', cx: 4, cy: 3, rx: 5, ry: 3.5, fill: '#e8c15a', stroke: '#8c6118', lineWidth: 1 },
+        { kind: 'ellipse', cx: -5.5, cy: -4, rx: 6.5, ry: 4.8, fill: '#d9a441', stroke: '#8c6118', lineWidth: 1.1 },
+        { kind: 'ellipse', cx: 3.5, cy: -3.5, rx: 6, ry: 4.6, fill: '#e5b84b', stroke: '#8c6118', lineWidth: 1.1 },
+        { kind: 'ellipse', cx: -4.5, cy: 4, rx: 6.5, ry: 4.8, fill: '#cfa03c', stroke: '#8c6118', lineWidth: 1.1 },
+        { kind: 'ellipse', cx: 4.5, cy: 3.8, rx: 6, ry: 4.6, fill: '#e8c15a', stroke: '#8c6118', lineWidth: 1.1 },
       ],
       repeat: 2,
     },
     // Top mounded golden grain sacks & tied sheaf crest
     {
       primitives: [
-        { kind: 'ellipse', cx: -1, cy: 0, rx: 7, ry: 4.5, fill: '#f4d36c', stroke: '#9c7120', lineWidth: 1 },
-        { kind: 'line', x1: -1, y1: -4.5, x2: -1, y2: 4.5, stroke: '#9c7120', lineWidth: 1.2 },
+        { kind: 'ellipse', cx: -0.5, cy: 0, rx: 8.2, ry: 5.8, fill: '#f4d36c', stroke: '#9c7120', lineWidth: 1.1 },
+        { kind: 'line', x1: -0.5, y1: -5.6, x2: -0.5, y2: 5.6, stroke: '#9c7120', lineWidth: 1.3 },
       ],
     },
   ],
@@ -305,43 +327,43 @@ export const CART_FOOD_STACK_SPEC: SpriteStackSpec = {
 export const CART_WOOD_STACK_SPEC: SpriteStackSpec = {
   id: 'stack_cart_wood',
   mode: 'dynamic',
-  sliceWidth: 44,
-  sliceHeight: 28,
-  layerStepY: 1.45,
+  sliceWidth: 48,
+  sliceHeight: 34,
+  layerStepY: 1.75,
   isoForeshortenY: DEFAULT_ISO_FORESHORTEN_Y,
-  baseScale: 0.82,
+  baseScale: 0.88,
   minShade: 0.78,
   maxShade: 1.0,
-  shadow: { rx: 14, ry: 7.5, offsetY: 2, alpha: 0.34 },
+  shadow: { rx: 16, ry: 9, offsetY: 2.5, alpha: 0.36 },
   slices: [
     ...createSupplyCartBaseSlices('#5c3b1e', '#6f4725'),
-    // Bottom row of timber logs running lengthwise (+X)
+    // Bottom row of thick timber logs running lengthwise (+X)
     {
       primitives: [
-        { kind: 'rect', x: -13, y: -6, w: 25, h: 3.6, fill: '#7c4e29', stroke: '#3e2410', lineWidth: 0.9 },
-        { kind: 'rect', x: -13, y: -1.8, w: 25, h: 3.6, fill: '#8c5a30', stroke: '#3e2410', lineWidth: 0.9 },
-        { kind: 'rect', x: -13, y: 2.4, w: 25, h: 3.6, fill: '#744825', stroke: '#3e2410', lineWidth: 0.9 },
-        // Pale sawn log ends at front/back
-        { kind: 'rect', x: 10.5, y: -5.5, w: 1.6, h: 2.6, fill: '#d8b484' },
-        { kind: 'rect', x: 10.5, y: -1.3, w: 1.6, h: 2.6, fill: '#e0be90' },
-        { kind: 'rect', x: 10.5, y: 2.9, w: 1.6, h: 2.6, fill: '#d2ad7b' },
+        { kind: 'rect', x: -14, y: -7.6, w: 27, h: 4.6, fill: '#7c4e29', stroke: '#3e2410', lineWidth: 1 },
+        { kind: 'rect', x: -14, y: -2.3, w: 27, h: 4.6, fill: '#8c5a30', stroke: '#3e2410', lineWidth: 1 },
+        { kind: 'rect', x: -14, y: 3.0, w: 27, h: 4.6, fill: '#744825', stroke: '#3e2410', lineWidth: 1 },
+        // Pale sawn log ends at front
+        { kind: 'rect', x: 11, y: -7, w: 1.8, h: 3.4, fill: '#d8b484' },
+        { kind: 'rect', x: 11, y: -1.7, w: 1.8, h: 3.4, fill: '#e0be90' },
+        { kind: 'rect', x: 11, y: 3.6, w: 1.8, h: 3.4, fill: '#d2ad7b' },
       ],
       repeat: 2,
     },
     // Upper pyramid of 2 logs
     {
       primitives: [
-        { kind: 'rect', x: -12, y: -4, w: 23, h: 3.6, fill: '#9a6538', stroke: '#452812', lineWidth: 0.9 },
-        { kind: 'rect', x: -12, y: 0.4, w: 23, h: 3.6, fill: '#8f5c31', stroke: '#452812', lineWidth: 0.9 },
-        { kind: 'rect', x: 9.5, y: -3.5, w: 1.6, h: 2.6, fill: '#e6c598' },
-        { kind: 'rect', x: 9.5, y: 0.9, w: 1.6, h: 2.6, fill: '#dec092' },
+        { kind: 'rect', x: -13, y: -5.2, w: 25, h: 4.6, fill: '#9a6538', stroke: '#452812', lineWidth: 1 },
+        { kind: 'rect', x: -13, y: 0.6, w: 25, h: 4.6, fill: '#8f5c31', stroke: '#452812', lineWidth: 1 },
+        { kind: 'rect', x: 10, y: -4.6, w: 1.8, h: 3.4, fill: '#e6c598' },
+        { kind: 'rect', x: 10, y: 1.2, w: 1.8, h: 3.4, fill: '#dec092' },
       ],
     },
     // Top ridge log
     {
       primitives: [
-        { kind: 'rect', x: -11, y: -1.8, w: 21, h: 3.6, fill: '#a97242', stroke: '#4a2b14', lineWidth: 0.9 },
-        { kind: 'rect', x: 8.5, y: -1.3, w: 1.6, h: 2.6, fill: '#eed0a6' },
+        { kind: 'rect', x: -12, y: -2.3, w: 23, h: 4.6, fill: '#a97242', stroke: '#4a2b14', lineWidth: 1 },
+        { kind: 'rect', x: 9, y: -1.7, w: 1.8, h: 3.4, fill: '#eed0a6' },
       ],
     },
   ],
@@ -350,38 +372,38 @@ export const CART_WOOD_STACK_SPEC: SpriteStackSpec = {
 export const CART_GOODS_STACK_SPEC: SpriteStackSpec = {
   id: 'stack_cart_goods',
   mode: 'dynamic',
-  sliceWidth: 44,
-  sliceHeight: 28,
-  layerStepY: 1.45,
+  sliceWidth: 48,
+  sliceHeight: 34,
+  layerStepY: 1.75,
   isoForeshortenY: DEFAULT_ISO_FORESHORTEN_Y,
-  baseScale: 0.82,
+  baseScale: 0.88,
   minShade: 0.78,
   maxShade: 1.0,
-  shadow: { rx: 14, ry: 7.5, offsetY: 2, alpha: 0.34 },
+  shadow: { rx: 16, ry: 9, offsetY: 2.5, alpha: 0.36 },
   slices: [
     ...createSupplyCartBaseSlices('#6e4824', '#7a4f2a'),
     // Lower merchant crates + barrels
     {
       primitives: [
-        { kind: 'rect', x: -10, y: -6, w: 9, h: 12, fill: '#3b82f6', stroke: '#1e3a8a', lineWidth: 1 },
-        { kind: 'rect', x: 0, y: -6, w: 9, h: 12, fill: '#60a5fa', stroke: '#1e3a8a', lineWidth: 1 },
+        { kind: 'rect', x: -11, y: -7.5, w: 10, h: 15, fill: '#3b82f6', stroke: '#1e3a8a', lineWidth: 1.1 },
+        { kind: 'rect', x: 0, y: -7.5, w: 10, h: 15, fill: '#60a5fa', stroke: '#1e3a8a', lineWidth: 1.1 },
       ],
       repeat: 2,
     },
     // Arched cloth canopy base
     {
       primitives: [
-        { kind: 'rect', x: -11, y: -6.5, w: 21, h: 13, fill: '#e2e8f0', stroke: '#64748b', lineWidth: 1 },
-        { kind: 'line', x1: -5, y1: -6.5, x2: -5, y2: 6.5, stroke: '#3b82f6', lineWidth: 2 },
-        { kind: 'line', x1: 3, y1: -6.5, x2: 3, y2: 6.5, stroke: '#3b82f6', lineWidth: 2 },
+        { kind: 'rect', x: -12, y: -8, w: 23, h: 16, fill: '#e2e8f0', stroke: '#64748b', lineWidth: 1.1 },
+        { kind: 'line', x1: -5.5, y1: -8, x2: -5.5, y2: 8, stroke: '#3b82f6', lineWidth: 2.4 },
+        { kind: 'line', x1: 3.5, y1: -8, x2: 3.5, y2: 8, stroke: '#3b82f6', lineWidth: 2.4 },
       ],
     },
     // Canopy crown
     {
       primitives: [
-        { kind: 'rect', x: -10, y: -4, w: 19, h: 8, fill: '#f8fafc', stroke: '#94a3b8', lineWidth: 0.9 },
-        { kind: 'line', x1: -5, y1: -4, x2: -5, y2: 4, stroke: '#2563eb', lineWidth: 2 },
-        { kind: 'line', x1: 3, y1: -4, x2: 3, y2: 4, stroke: '#2563eb', lineWidth: 2 },
+        { kind: 'rect', x: -11, y: -5.2, w: 21, h: 10.4, fill: '#f8fafc', stroke: '#94a3b8', lineWidth: 1 },
+        { kind: 'line', x1: -5.5, y1: -5.2, x2: -5.5, y2: 5.2, stroke: '#2563eb', lineWidth: 2.4 },
+        { kind: 'line', x1: 3.5, y1: -5.2, x2: 3.5, y2: 5.2, stroke: '#2563eb', lineWidth: 2.4 },
       ],
     },
   ],
@@ -390,29 +412,29 @@ export const CART_GOODS_STACK_SPEC: SpriteStackSpec = {
 export const CART_MILITARY_STACK_SPEC: SpriteStackSpec = {
   id: 'stack_cart_military',
   mode: 'dynamic',
-  sliceWidth: 44,
-  sliceHeight: 28,
-  layerStepY: 1.45,
+  sliceWidth: 48,
+  sliceHeight: 34,
+  layerStepY: 1.75,
   isoForeshortenY: DEFAULT_ISO_FORESHORTEN_Y,
-  baseScale: 0.82,
+  baseScale: 0.88,
   minShade: 0.78,
   maxShade: 1.0,
-  shadow: { rx: 14, ry: 7.5, offsetY: 2, alpha: 0.36 },
+  shadow: { rx: 16, ry: 9, offsetY: 2.5, alpha: 0.38 },
   slices: [
     ...createSupplyCartBaseSlices('#94a3b8', '#5c3c24'),
     // Iron-banded supply chests & spear shafts
     {
       primitives: [
-        { kind: 'rect', x: -10, y: -6, w: 10, h: 12, fill: '#7f1d1d', stroke: '#cbd5e1', lineWidth: 1.1 },
-        { kind: 'rect', x: 1, y: -6, w: 8, h: 12, fill: '#475569', stroke: '#cbd5e1', lineWidth: 1 },
+        { kind: 'rect', x: -11, y: -7.5, w: 11, h: 15, fill: '#7f1d1d', stroke: '#cbd5e1', lineWidth: 1.2 },
+        { kind: 'rect', x: 1, y: -7.5, w: 9, h: 15, fill: '#475569', stroke: '#cbd5e1', lineWidth: 1.1 },
       ],
       repeat: 2,
     },
     // Top war-chest & strapped shields/spears
     {
       primitives: [
-        { kind: 'rect', x: -8, y: -4.5, w: 15, h: 9, fill: '#b91c1c', stroke: '#e2e8f0', lineWidth: 1 },
-        { kind: 'line', x1: -12, y1: 0, x2: 12, y2: 0, stroke: '#e2e8f0', lineWidth: 1.4 },
+        { kind: 'rect', x: -9, y: -5.8, w: 17, h: 11.6, fill: '#b91c1c', stroke: '#e2e8f0', lineWidth: 1.1 },
+        { kind: 'line', x1: -13, y1: 0, x2: 13, y2: 0, stroke: '#e2e8f0', lineWidth: 1.6 },
       ],
     },
   ],

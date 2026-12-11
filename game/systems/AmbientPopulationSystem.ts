@@ -70,7 +70,7 @@ interface AmbientCitizen {
   anchorIndex: number;
   retargetAt: number;
   active: boolean;
-  bob: Phaser.GameObjects.Bob;
+  sprite: Phaser.GameObjects.Image;
   role: AmbientRole;
   tier: number;
   frameKey: string;
@@ -171,7 +171,7 @@ export function computeRoadAwareStepDirection(
 }
 
 /**
- * Decorative city population rendered as lightweight Blitter bobs.
+ * Decorative city population rendered as pooled world-layer sprites sorted by iso.y.
  *
  * These citizens are deliberately NOT gameplay entities: they have no Arcade
  * bodies, spatial-hash entries, selection state, combat state, or pathfinder
@@ -183,8 +183,8 @@ export class AmbientPopulationSystem {
   private get scene(): MainScene {
     return this.context.scene;
   }
-  private readonly blitter: Phaser.GameObjects.Blitter;
   private readonly citizens: AmbientCitizen[] = [];
+  private hiddenByStress = false;
   private anchors: AmbientAnchor[] = [];
   private desiredCitizenCount = 0;
   private lastAnchorRefresh = -Infinity;
@@ -203,9 +203,6 @@ export class AmbientPopulationSystem {
     const scene = this.context.scene;
     this.ensureTextures();
 
-    this.blitter = scene.add.blitter(0, 0, TEXTURE_KEY);
-    this.blitter.setDepth(-9998);
-    scene.worldLayer?.add(this.blitter);
 
     scene.events.on(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
@@ -235,8 +232,8 @@ export class AmbientPopulationSystem {
    */
   public forEachVisibleCitizen(visitor: (x: number, y: number, alpha: number) => void): void {
     for (const citizen of this.citizens) {
-      if (!citizen.active || citizen.bob.x === OFFSCREEN_POS || citizen.bob.y === OFFSCREEN_POS) continue;
-      visitor(citizen.bob.x, citizen.bob.y, citizen.bob.alpha);
+      if (!citizen.active || !citizen.sprite.visible) continue;
+      visitor(citizen.sprite.x, citizen.sprite.y, citizen.sprite.alpha);
     }
   }
 
@@ -430,13 +427,9 @@ export class AmbientPopulationSystem {
     img.onload = () => {
       if (this.destroyed || !this.scene.textures) return;
       if (!this.buildScaledAtlasTexture(img)) return;
-      this.blitter?.setTexture(TEXTURE_KEY);
       for (let i = 0; i < this.citizens.length; i++) {
         const citizen = this.citizens[i];
-        const frame = this.blitter?.texture?.get(citizen.frameKey);
-        if (frame) {
-          citizen.bob.setFrame(frame);
-        }
+        citizen.sprite.setTexture(TEXTURE_KEY, citizen.frameKey);
       }
     };
     img.src = CIVILIAN_ATLAS_DATA_URI;
@@ -460,10 +453,15 @@ export class AmbientPopulationSystem {
   private handleUpdate(_time: number, delta: number): void {
     const stressConfig = this.scene.stressTestConfig as { city?: boolean; density?: string } | null | undefined;
     if (stressConfig && !stressConfig.city) {
-      this.blitter.setVisible(false);
+      if (!this.hiddenByStress) {
+        this.hiddenByStress = true;
+        for (let i = 0; i < this.citizens.length; i++) {
+          this.citizens[i].sprite.setVisible(false);
+        }
+      }
       return;
     }
-    this.blitter.setVisible(true);
+    this.hiddenByStress = false;
 
     const now = this.scene.gameTime;
     if (now - this.lastAnchorRefresh >= ANCHOR_REFRESH_MS || now < this.lastAnchorRefresh) {
@@ -505,8 +503,7 @@ export class AmbientPopulationSystem {
       if (!citizen.active) continue;
 
       if (citizen.shelteredUntil > 0) {
-        citizen.bob.x = OFFSCREEN_POS;
-        citizen.bob.y = OFFSCREEN_POS;
+        citizen.sprite.setVisible(false);
         if (now >= citizen.shelteredUntil && !this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ)) {
           citizen.shelteredUntil = 0;
           citizen.panicking = false;
@@ -543,8 +540,7 @@ export class AmbientPopulationSystem {
         flatIso.y < view.top - VIEW_PADDING ||
         flatIso.y > view.bottom + VIEW_PADDING
       ) {
-        citizen.bob.x = OFFSCREEN_POS;
-        citizen.bob.y = OFFSCREEN_POS;
+        citizen.sprite.setVisible(false);
         continue;
       }
 
@@ -579,8 +575,7 @@ export class AmbientPopulationSystem {
           if (shelterStillStanding) {
             citizen.shelteredUntil = now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
             citizen.panicking = false;
-            citizen.bob.x = OFFSCREEN_POS;
-            citizen.bob.y = OFFSCREEN_POS;
+            citizen.sprite.setVisible(false);
             continue;
           }
           const threat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ);
@@ -631,21 +626,24 @@ export class AmbientPopulationSystem {
 
       const height = this.scene.terrainSystem.getHeightAt(citizen.x, citizen.y);
       const iso = toIsoElev(citizen.x, citizen.y, height);
-      citizen.bob.x = iso.x;
-      citizen.bob.y = iso.y;
+      citizen.sprite.setPosition(iso.x, iso.y);
+      citizen.sprite.setDepth(iso.y);
+      if (!citizen.sprite.visible) {
+        citizen.sprite.setVisible(true);
+      }
     }
   }
 
   private applyTextureForTier(citizen: AmbientCitizen): void {
     if (citizen.tier === 0) {
       citizen.frameKey = `${citizen.role}.near`;
-      citizen.bob.setFrame(citizen.frameKey);
+      citizen.sprite.setFrame(citizen.frameKey);
     } else if (citizen.tier === 1) {
       citizen.frameKey = `${citizen.role}.mid`;
-      citizen.bob.setFrame(citizen.frameKey);
+      citizen.sprite.setFrame(citizen.frameKey);
     } else {
       citizen.frameKey = `${citizen.role}.far`;
-      citizen.bob.setFrame(citizen.frameKey);
+      citizen.sprite.setFrame(citizen.frameKey);
     }
   }
 
@@ -699,7 +697,10 @@ export class AmbientPopulationSystem {
 
   private reconcileCitizenCount(): void {
     while (this.citizens.length < this.desiredCitizenCount) {
-      const bob = this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, FRAME_NEAR);
+      const sprite = this.scene.add.image(OFFSCREEN_POS, OFFSCREEN_POS, TEXTURE_KEY, FRAME_NEAR);
+      sprite.setOrigin(0.5, 0.91);
+      sprite.setVisible(false);
+      this.scene.worldLayer?.add(sprite);
       const citizen: AmbientCitizen = {
         x: 0,
         y: 0,
@@ -710,7 +711,7 @@ export class AmbientPopulationSystem {
         anchorIndex: -1,
         retargetAt: 0,
         active: false,
-        bob,
+        sprite,
         role: AmbientRole.CIVILIAN,
         tier: 0,
         frameKey: FRAME_NEAR,
@@ -732,8 +733,7 @@ export class AmbientPopulationSystem {
         citizen.panicking = false;
         citizen.shelteredUntil = 0;
         citizen.shelterAnchorIndex = -1;
-        citizen.bob.x = OFFSCREEN_POS;
-        citizen.bob.y = OFFSCREEN_POS;
+        citizen.sprite.setVisible(false);
       }
     }
   }
@@ -751,7 +751,7 @@ export class AmbientPopulationSystem {
     citizen.speed = 13 + Math.random() * 13;
     citizen.role = this.roleForAnchor(anchor.type);
     this.applyTextureForTier(citizen);
-    citizen.bob.tint = this.pickCitizenTint(citizen.role, citizen.owner);
+    citizen.sprite.setTint(this.pickCitizenTint(citizen.role, citizen.owner));
 
     const point = this.pickDryPoint(anchor);
     citizen.x = point.x;
@@ -1041,10 +1041,12 @@ export class AmbientPopulationSystem {
   public destroy(): void {
     this.destroyed = true;
     this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    for (let i = 0; i < this.citizens.length; i++) {
+      this.citizens[i].sprite.destroy();
+    }
     this.citizens.length = 0;
     this.anchors = [];
     this.threats.length = 0;
     this.threatCount = 0;
-    this.blitter.destroy();
   }
 }

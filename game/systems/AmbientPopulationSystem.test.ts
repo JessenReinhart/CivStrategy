@@ -41,7 +41,7 @@ interface MockSceneOptions {
 }
 
 function makeMockScene(options: MockSceneOptions = {}): MainScene {
-  const bobs: any[] = [];
+  const sprites: any[] = [];
   const textures: Record<string, { frames: Record<string, unknown> }> = {};
 
   const makeTexture = (key: string, canvas: HTMLCanvasElement) => {
@@ -95,24 +95,52 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
       }),
     },
     add: {
-      blitter: vi.fn(() => ({
-        setDepth: vi.fn(),
-        setVisible: vi.fn(),
-        destroy: vi.fn(),
-        create: vi.fn((x: number, y: number, frame?: string) => {
-          const bob = {
-            x,
-            y,
-            tint: 0xffffff,
-            frame: { name: frame ?? '__BASE' },
-            setFrame: function (name: string) {
-              this.frame.name = name;
-            },
-          };
-          bobs.push(bob);
-          return bob;
-        }),
-      })),
+      image: vi.fn((x: number, y: number, _key: string, frame?: string) => {
+        const sprite: any = {
+          x,
+          y,
+          depth: 0,
+          alpha: 1,
+          visible: true,
+          tint: 0xffffff,
+          originX: 0.5,
+          originY: 0.5,
+          frame: { name: frame ?? '__BASE' },
+          setOrigin: vi.fn((ox: number, oy?: number) => {
+            sprite.originX = ox;
+            sprite.originY = oy ?? ox;
+            return sprite;
+          }),
+          setPosition: vi.fn((nx: number, ny: number) => {
+            sprite.x = nx;
+            sprite.y = ny;
+            return sprite;
+          }),
+          setDepth: vi.fn((d: number) => {
+            sprite.depth = d;
+            return sprite;
+          }),
+          setVisible: vi.fn((v: boolean) => {
+            sprite.visible = v;
+            return sprite;
+          }),
+          setTint: vi.fn((t: number) => {
+            sprite.tint = t;
+            return sprite;
+          }),
+          setFrame: vi.fn((name: string) => {
+            sprite.frame.name = name;
+            return sprite;
+          }),
+          setTexture: vi.fn((_k: string, f?: string) => {
+            if (f) sprite.frame.name = f;
+            return sprite;
+          }),
+          destroy: vi.fn(),
+        };
+        sprites.push(sprite);
+        return sprite;
+      }),
     },
     make: {
       graphics: vi.fn(() => ({
@@ -135,7 +163,7 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
     },
   } as unknown as MainScene;
 
-  (scene as any).__bobs = bobs;
+  (scene as any).__sprites = sprites;
   (scene as any).__handlers = {};
   return scene;
 
@@ -522,7 +550,7 @@ describe('AmbientPopulationSystem', () => {
           };
           const sys = new AmbientPopulationSystem(mockScene);
           tickUpdate(mockScene, sys, 16);
-          const bob = (mockScene as any).__bobs[0];
+          const bob = (mockScene as any).__sprites[0];
           const startX = bob.x;
           const startY = bob.y;
           for (let step = 0; step < 20; step++) {
@@ -674,9 +702,32 @@ describe('AmbientPopulationSystem', () => {
       expect(enemyStats.panickingCount + enemyStats.shelteredCount).toBeGreaterThan(0);
     });
   });
+  describe('isometric z-order depth sorting', () => {
+    it('sorts each visible citizen by iso.y above cast shadows so townsfolk walk in front of and behind houses cleanly', () => {
+      scene = makeMockScene({
+        population: 10,
+        maxPopulation: 10,
+        buildings: [makeBuilding(BuildingType.HOUSE, 500, 500, 0, 100)],
+      });
+      (scene as any).cameras.main.worldView = {
+        left: -600, top: -600, right: 1600, bottom: 1600, centerX: 500, centerY: 500,
+      };
+      ambient = new AmbientPopulationSystem(scene);
+      tickUpdate(scene, ambient, 16);
+
+      const createdSprites = (scene as any).__sprites as any[];
+      expect(createdSprites.length).toBeGreaterThan(0);
+      for (const sprite of createdSprites) {
+        if (!sprite.visible) continue;
+        // Depth matches feet iso.y and sits well above cast shadows (-1800)
+        expect(sprite.depth).toBeCloseTo(sprite.y, 4);
+        expect(sprite.depth).toBeGreaterThan(-1800);
+        expect(sprite.originX).toBe(0.5);
+        expect(sprite.originY).toBeCloseTo(0.91, 2);
+      }
+    });
+  });
 });
-
-
 
 function makeBuilding(
   type: BuildingType,
