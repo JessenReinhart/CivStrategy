@@ -1,0 +1,24 @@
+name: apply-match-end-world-actors
+on:
+  push:
+    branches: [fix/match-end-world-actors]
+permissions:
+  contents: write
+jobs:
+  apply:
+    if: github.actor == 'JessenReinhart'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/match-end-world-actors
+      - name: Apply patch
+        run: python3 scripts/apply-match-end-world-actors.py
+      - name: Commit and remove temp files
+        run: |
+          git config user.name "JessenReinhart"
+          git config user.email "26574668+JessenReinhart@users.noreply.github.com"
+          git rm -q scripts/apply-match-end-world-actors.py .github/workflows/apply-match-end-world-actors.yml
+          git add -A
+          git commit -m "fix(world): stop construction and training after the match ends (#564)"
+          git push origin HEAD:fix/match-end-world-actors
