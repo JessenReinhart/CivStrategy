@@ -5,6 +5,8 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitType, FormationType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
 import { UNIT_STATS, STRESS_RENDER_INTERVAL, FRONT_RANK_RADIUS, CROWD_PUSH_SCALE, COMBAT_JITTER_AMPLITUDE, COMBAT_JITTER_PERIOD_MS, CHARGE_THRUST_RATIO, CROWD_PUSH_FORWARD_RATIO, CHARGE_TIMER_DECAY_MS, CHARGE_IMPULSE_DURATION_MS } from '../../constants';
 import { toIsoElev } from '../utils/iso';
+import { getVehicleStackSpecForUnit, worldAngleToIsoAngle, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
+import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { FormationSystem } from './FormationSystem';
 
@@ -197,13 +199,37 @@ export class SquadSystem {
         if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(container);
         if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(container);
 
-        // Acquire soldier sprites from pool and add to container
+        // Acquire soldier sprites (or pseudo-3D stacked vehicle instances for chariots)
         const textureKey = TEXTURE_KEY_MAP[type] || 'unit_pikesman';
         const soldierSprites: Phaser.GameObjects.Sprite[] = [];
-        for (let i = 0; i < stats.squadSize; i++) {
-            const sprite = this.acquireSprite(textureKey);
-            soldierSprites.push(sprite);
-            container.add(sprite);
+        const vehicleSpec = getVehicleStackSpecForUnit(type);
+        const vehicleStacks: SpriteStackInstance[] = [];
+        const factionColor = typeof this.context.scene.getFactionColor === 'function'
+            ? this.context.scene.getFactionColor(_owner)
+            : undefined;
+        if (vehicleSpec) {
+            for (let i = 0; i < stats.squadSize; i++) {
+                const stack = createSpriteStack(this.context.scene, vehicleSpec, {
+                    parentContainer: container,
+                    factionAccentColor: factionColor,
+                });
+                if (!stack) {
+                    for (let j = 0; j < vehicleStacks.length; j++) vehicleStacks[j].destroy();
+                    vehicleStacks.length = 0;
+                    break;
+                }
+                vehicleStacks.push(stack);
+            }
+        }
+        if (vehicleStacks.length === 0) {
+            for (let i = 0; i < stats.squadSize; i++) {
+                const sprite = this.acquireSprite(textureKey);
+                soldierSprites.push(sprite);
+                container.add(sprite);
+            }
+        }
+        if (vehicleStacks.length > 0) {
+            unit.setData('vehicleStacks', vehicleStacks);
         }
 
         const roleIcon = this.context.scene.add.image(0, -OVERHEAD_ICON_SCREEN_OFFSET, 'unit-icons', UNIT_ICON_FRAME[type] ?? 0)
@@ -266,22 +292,33 @@ export class SquadSystem {
 
         for (let i = 0; i < unitCount; i++) {
             const unit = allUnits[i] as unknown as GameUnit;
-            const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
-            if (!container) continue;
+            const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const visual = (unit as any).visual as Phaser.GameObjects.Container | undefined;
+            if (!container && !visual) continue;
 
             const h = this.context.systems.getTerrainSystem().getHeightInterpolated(unit.x, unit.y);
             const commanderIso = toIsoElev(unit.x, unit.y, h);
-            container.setPosition(commanderIso.x, commanderIso.y);
-            container.setDepth(commanderIso.y);
+            if (container) {
+                container.setPosition(commanderIso.x, commanderIso.y);
+                container.setDepth(commanderIso.y);
+            }
 
             // The interactive commander visual must follow the authoritative unit even
-            // while culling hides the rendered squad. Otherwise off-screen movement can
-            // leave a stale hit target that never re-enters the viewport correctly.
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const visual = (unit as any).visual as Phaser.GameObjects.Container;
+            // while culling hides the rendered squad. Single-entity vehicles (e.g. RAM)
+            // also sync their container position and pseudo-3D stack heading here.
             if (visual) {
                 visual.setPosition(commanderIso.x, commanderIso.y);
                 visual.setDepth(commanderIso.y);
+                const vehicleStack = visual.getData?.('vehicleStack') as SpriteStackInstance | undefined;
+                if (vehicleStack && !vehicleStack.isDestroyed()) {
+                    const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
+                    if (body && Math.hypot(body.velocity.x, body.velocity.y) > 4) {
+                        vehicleStack.smoothTurnToWorldHeading(body.velocity.x, body.velocity.y, 0.16);
+                    } else if (unit.target && typeof unit.target.x === 'number' && typeof unit.target.y === 'number') {
+                        vehicleStack.smoothTurnToWorldHeading(unit.target.x - unit.x, unit.target.y - unit.y, 0.16);
+                    }
+                }
             }
         }
     }
@@ -546,6 +583,12 @@ export class SquadSystem {
                 sprites[i].setVisible(false);
             }
         }
+        const stacks = unit.getData('vehicleStacks') as SpriteStackInstance[] | undefined;
+        if (stacks) {
+            for (let i = 0; i < stacks.length; i++) {
+                stacks[i].setVisible(false);
+            }
+        }
     }
 
     /**
@@ -609,6 +652,7 @@ export class SquadSystem {
         const owner = unit.getData('owner') as number;
         const color = this.context.scene.getFactionColor(owner);
         const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[];
+        const vehicleStacks = unit.getData('vehicleStacks') as SpriteStackInstance[] | undefined;
 
         // Selection circle (Graphics overlay, always visible if selected)
         const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
@@ -725,6 +769,28 @@ export class SquadSystem {
 
             // Determine visibility based on LOD step
             const visible = (i % step === 0);
+            const vehicleStack = vehicleStacks?.[i];
+            if (vehicleStack) {
+                if (!visible) {
+                    vehicleStack.setVisible(false);
+                    continue;
+                }
+                const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
+                const relX = isoSoldier.x - commanderIso.x;
+                const relY = isoSoldier.y - commanderIso.y - soldier.z * 0.5;
+                vehicleStack.setPosition(relX, relY);
+                const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
+                const velIsoAngle = (body && isMoving)
+                    ? worldVectorToIsoAngle(body.velocity.x, body.velocity.y)
+                    : null;
+                const targetIsoAngle = velIsoAngle ?? worldAngleToIsoAngle(angle);
+                vehicleStack.smoothTurnToIsoAngle(targetIsoAngle, Math.max(0.2, dtSec * 10));
+                vehicleStack.setVisible(true);
+                gfx.fillStyle(color, 0.9);
+                gfx.fillEllipse(relX, relY + 6, 6, 3);
+                continue;
+            }
+
             const sprite = soldierSprites[i];
             if (!sprite) continue;
 
@@ -767,6 +833,11 @@ export class SquadSystem {
         // Hide extra sprites beyond current soldier count
         for (let i = soldiers.length; i < soldierSprites.length; i++) {
             soldierSprites[i].setVisible(false);
+        }
+        if (vehicleStacks) {
+            for (let i = soldiers.length; i < vehicleStacks.length; i++) {
+                vehicleStacks[i].setVisible(false);
+            }
         }
     }
 
@@ -885,6 +956,13 @@ export class SquadSystem {
                 this.releaseSprite(sprite);
             }
             unit.setData('soldierSprites', null);
+        }
+        const vehicleStacks = unit.getData('vehicleStacks') as SpriteStackInstance[] | undefined;
+        if (vehicleStacks) {
+            for (const stack of vehicleStacks) {
+                stack.destroy();
+            }
+            unit.setData('vehicleStacks', null);
         }
         if (container) {
             container.destroy();
