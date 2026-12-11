@@ -455,4 +455,79 @@ describe('EconomySystem Phase 4 migration and military casualty economics', () =
         expect(scene.happiness).toBe(79); // Tax rate 2 (-1) no longer offset
         expect(barracksQueue[0].remainingMs).toBe(7800); // Armaments raided: no further bonus acceleration
     });
+
+    it('dampens urban gold commerce without penalizing food during widespread civilian raid panic and throttles alerts', () => {
+        const tc = makeDataObject(0, 0, {
+            owner: 0,
+            hp: 500,
+            def: { type: TOWN_CENTER },
+        });
+        const farm = makeDataObject(80, 0, {
+            owner: 0,
+            hp: 200,
+            def: { type: 'Farm' },
+            assignedWorker: { active: true },
+        });
+        let panicSnapshot = { activeCount: 20, panickingCount: 0, shelteredCount: 0 };
+        const addNotification = vi.fn();
+        const scene = {
+            population: 12,
+            maxPopulation: 24,
+            happiness: 80,
+            taxRate: 2,
+            gameTime: 1000,
+            peacefulMode: false,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 100, food: 100, gold: 0 },
+            buildings: { getChildren: () => [tc, farm] },
+            units: { getChildren: () => [] },
+            ambientSystem: {
+                getPanicStats: vi.fn((owner?: number) => (owner === 0 ? panicSnapshot : { activeCount: 0, panickingCount: 0, shelteredCount: 0 })),
+            },
+            feedbackSystem: {
+                showFloatingResource: vi.fn(),
+                notifyHappinessCritical: vi.fn(),
+                notifyEnemyApproaching: vi.fn(),
+                addNotification,
+                getNotifications: () => [],
+            },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            game: { events: { emit: vi.fn() } },
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        economy.tickEconomy();
+        const calmGold = scene.resources.gold;
+        const calmFood = scene.resources.food;
+        expect(calmGold).toBeGreaterThan(0);
+        expect(addNotification).not.toHaveBeenCalled();
+
+        // Trigger widespread civilian raid panic (80% fleeing or sheltering)
+        panicSnapshot = { activeCount: 20, panickingCount: 6, shelteredCount: 10 };
+        scene.resources.gold = 0;
+        scene.resources.food = 100;
+        scene.gameTime = 2000;
+        economy.tickEconomy();
+        const raidedGold = scene.resources.gold;
+        const raidedFood = scene.resources.food;
+
+        expect(raidedGold).toBeLessThan(calmGold);
+        expect(raidedFood).toBe(calmFood);
+        expect(addNotification).toHaveBeenCalledTimes(1);
+
+        // Next tick within 30s cooldown does not spam the panic notification
+        scene.gameTime = 5000;
+        economy.tickEconomy();
+        expect(addNotification).toHaveBeenCalledTimes(1);
+
+        // Clearing the raid restores calm gold commerce immediately
+        panicSnapshot = { activeCount: 20, panickingCount: 0, shelteredCount: 0 };
+        scene.resources.gold = 0;
+        scene.resources.food = 100;
+        scene.gameTime = 6000;
+        economy.tickEconomy();
+        expect(scene.resources.gold).toBe(calmGold);
+    });
 });
