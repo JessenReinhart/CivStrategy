@@ -1,0 +1,27 @@
+name: apply-match-end-freeze
+
+on:
+  push:
+    branches: [fix/match-end-freeze]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/match-end-freeze
+      - name: Apply patch
+        run: python3 scripts/apply-match-end-freeze.py
+      - name: Commit and remove temp files
+        run: |
+          git rm --quiet scripts/apply-match-end-freeze.py .github/workflows/apply-match-end-freeze.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "fix(simulation): stop the battle once the match result is decided (#558)"
+          git push
