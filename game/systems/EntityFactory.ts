@@ -9,7 +9,14 @@ import { Age, BuildingType, UnitType, UnitState, BuildingDef, FormationType, Uni
 import { BUILDINGS, EVENTS, UNIT_STATS, FORMATION_BONUSES, UNIT_DAMAGE, UNIT_ARMOR, BUILDING_ARMOR, TERRAIN_CONFIG, FARM_TERRAIN_YIELD, UNIT_NAMES, FACTION_BONUSES, MIN_DAMAGE } from '../../constants';
 import { toIso, toIsoElev } from '../utils/iso';
 import { getVehicleStackSpecForUnit } from '../runtime/SpriteStackModel';
-import { createSpriteStack } from './SpriteStackRenderer';
+import {
+    computeWallNeighborMask,
+    getWallStackSpec,
+    isCardinalWallNeighbor,
+    resolveWallTopology,
+    type WallPlacementNode,
+} from '../runtime/WallConnectivityModel';
+import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
 import {
     applyBuildingSpriteTexture,
@@ -146,6 +153,91 @@ export class EntityFactory {
         }
     }
 
+    private collectActiveWallEntries(): Array<{
+        building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+        node: WallPlacementNode;
+    }> {
+        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        const entries: Array<{
+            building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+            node: WallPlacementNode;
+        }> = [];
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+            if (!b || !b.active) continue;
+            const hp = b.getData?.('hp') as number | undefined;
+            if (typeof hp === 'number' && hp <= 0) continue;
+            const bDef = b.getData?.('def') as BuildingDef | undefined;
+            if (!bDef || bDef.type !== BuildingType.WALL) continue;
+            const bOwner = b.getData?.('owner') as number | undefined;
+            if (typeof b.x !== 'number' || typeof b.y !== 'number' || typeof bOwner !== 'number') continue;
+            entries.push({
+                building: b,
+                node: { x: b.x, y: b.y, width: bDef.width, height: bDef.height, owner: bOwner },
+            });
+        }
+        return entries;
+    }
+
+    private syncWallVisualTopology(
+        b: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container },
+        node: WallPlacementNode,
+        allWallNodes: readonly WallPlacementNode[],
+    ): void {
+        const mask = computeWallNeighborMask(node, allWallNodes);
+        const topology = resolveWallTopology(mask);
+        b.setData?.('wallMask', topology.mask);
+        b.setData?.('wallShape', topology.shape);
+
+        const wallStack = b.visual?.getData?.('wallStack') as SpriteStackInstance | undefined;
+        if (!wallStack || wallStack.isDestroyed()) return;
+        const accentColor = this.context.scene.getFactionColor?.(node.owner);
+        wallStack.setSpec(getWallStackSpec(topology.shape), accentColor);
+        wallStack.setHeading(topology.isoAngle);
+    }
+
+    /**
+     * Recompute connected 3D wall topology for immediate cardinal same-owner
+     * neighbors around (x, y) after a wall is spawned, breached, or demolished.
+     */
+    public refreshWallsNear(
+        x: number,
+        y: number,
+        owner: number,
+        exclude?: Phaser.GameObjects.GameObject,
+    ): void {
+        const entries = this.collectActiveWallEntries();
+        if (entries.length === 0) return;
+        const wallDef = BUILDINGS[BuildingType.WALL];
+        const pivot: WallPlacementNode = {
+            x,
+            y,
+            width: wallDef.width,
+            height: wallDef.height,
+            owner,
+        };
+        const allNodes = entries.map((e) => e.node);
+        for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (exclude && entry.building === exclude) continue;
+            if (!isCardinalWallNeighbor(pivot, entry.node)) continue;
+            this.syncWallVisualTopology(entry.building, entry.node, allNodes);
+        }
+    }
+
+    /**
+     * Recompute connected 3D wall topology across all active walls (used after
+     * save/reload so restored city fortifications reconnect seamlessly).
+     */
+    public refreshConnectedWalls(): void {
+        const entries = this.collectActiveWallEntries();
+        if (entries.length === 0) return;
+        const allNodes = entries.map((e) => e.node);
+        for (let i = 0; i < entries.length; i++) {
+            this.syncWallVisualTopology(entries[i].building, entries[i].node, allNodes);
+        }
+    }
+
     public spawnBuilding(type: BuildingType, x: number, y: number, owner: number = 0): Phaser.GameObjects.GameObject {
         const def = BUILDINGS[type];
         const b = this.context.scene.add.rectangle(x, y, def.width, def.height, 0x000000, 0);
@@ -223,16 +315,41 @@ export class EntityFactory {
             }
         }
 
-        const buildingSprite = setupSprite(initialSpriteKey, spriteConfig.scaleMultiplier, spriteConfig.originY);
-        if (buildingSprite) {
-            spriteUsed = true;
-            if (pendingHouseVariant) {
-                const variantKey = pendingHouseVariant;
-                const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !buildingSprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                });
+        let wallStackUsed = false;
+        let buildingSprite: Phaser.GameObjects.Image | null = null;
+        if (type === BuildingType.WALL) {
+            const wallEntries = this.collectActiveWallEntries();
+            const wallNodes = wallEntries.map((e) => e.node);
+            const selfNode: WallPlacementNode = { x, y, width: def.width, height: def.height, owner };
+            const topology = resolveWallTopology(computeWallNeighborMask(selfNode, wallNodes));
+            b.setData('wallMask', topology.mask);
+            b.setData('wallShape', topology.shape);
+
+            const accentColor = this.context.scene.getFactionColor?.(owner);
+            const wallStack = createSpriteStack(this.context.scene, getWallStackSpec(topology.shape), {
+                parentContainer: visual,
+                factionAccentColor: accentColor,
+                initialIsoAngle: topology.isoAngle,
+            });
+            if (wallStack) {
+                visual.setData('wallStack', wallStack);
+                spriteUsed = true;
+                wallStackUsed = true;
+            }
+        }
+
+        if (!wallStackUsed) {
+            buildingSprite = setupSprite(initialSpriteKey, spriteConfig.scaleMultiplier, spriteConfig.originY);
+            if (buildingSprite) {
+                spriteUsed = true;
+                if (pendingHouseVariant) {
+                    const variantKey = pendingHouseVariant;
+                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
+                    ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
+                        if (!b.active || !buildingSprite?.active || b.getData?.('houseVariantKey') !== variantKey) return;
+                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
+                    });
+                }
             }
         }
         this.applyRoadFacingOrientation(b, def, buildingSprite);
@@ -286,9 +403,12 @@ export class EntityFactory {
 
         // Cycle 5 — directional ground shadow: a soft dark ellipse offset
         // down-sun (matches terrain LIGHT_DIR), static sprite, zero per-frame cost.
-        const shadow = this.context.scene.add.ellipse(def.width * 0.18, def.height * 0.08, def.width * 0.95, def.height * 0.30, 0x000000, 0.28);
-        shadow.setName('groundShadow');
-        visual.addAt(shadow, 0);
+        // Sprite-stacked walls render their own integrated contact shadow.
+        if (!wallStackUsed) {
+            const shadow = this.context.scene.add.ellipse(def.width * 0.18, def.height * 0.08, def.width * 0.95, def.height * 0.30, 0x000000, 0.28);
+            shadow.setName('groundShadow');
+            visual.addAt(shadow, 0);
+        }
 
         // Cycle 5 — construction progress bar (hidden until under construction).
         // Anchored 10px above the HP bar so it never overlaps the sprite.
@@ -351,6 +471,9 @@ export class EntityFactory {
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (b as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any
+        if (type === BuildingType.WALL) {
+            this.refreshWallsNear(x, y, owner, b);
+        }
 
         // Position set earlier
 
@@ -667,6 +790,10 @@ export class EntityFactory {
         if (sprite && typeof sprite.setTint === 'function') {
             sprite.setTint(state === 'heavy' ? 0x9a7a5a : state === 'light' ? 0xc0a080 : 0xffffff);
         }
+        const wallStack = visual.getData?.('wallStack') as SpriteStackInstance | undefined;
+        if (wallStack && !wallStack.isDestroyed()) {
+            wallStack.setTintOverride(state === 'heavy' ? 0x9a7a5a : state === 'light' ? 0xc0a080 : null);
+        }
     }
 
     private handleDamage(entity: Phaser.GameObjects.GameObject, amount: number, isUnit: boolean, attackShare = 1) {
@@ -810,8 +937,14 @@ export class EntityFactory {
                 buildingManager.releaseGarrisonedUnits?.(entity);
                 buildingManager.markTerritoryDirty?.();
             }
+            const destroyedWallPos = !isUnit && entity.getData('def')?.type === BuildingType.WALL
+                ? { x: (entity as any).x as number, y: (entity as any).y as number, owner: entity.getData('owner') as number } // eslint-disable-line @typescript-eslint/no-explicit-any
+                : null;
             if (visual) visual.destroy();
             entity.destroy();
+            if (destroyedWallPos) {
+                this.refreshWallsNear(destroyedWallPos.x, destroyedWallPos.y, destroyedWallPos.owner);
+            }
             if (!isUnit) {
                 this.context.systems.getEconomySystem?.()?.updateStats?.();
             }
