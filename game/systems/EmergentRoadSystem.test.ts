@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi } from 'vitest';
 
+vi.mock('phaser', () => ({ default: {} }));
+
 import { Age } from '../../types';
 import {
   buildSmoothRoadSegments,
@@ -372,5 +374,56 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     expect(pavedOnly).toEqual([RoadTier.PAVED_ROAD]);
 
     sys.destroy();
+  });
+
+  it('triggers entityFactory.refreshRoadFacingBuildings via TerrainSystem.updateEmergentRoads only when road tiers evolve (#524)', async () => {
+    const { TerrainSystem } = await import('./TerrainSystem');
+    const syncRoadCosts = vi.fn();
+    const refreshRoadFacingBuildings = vi.fn();
+    const fakeStats = { wornCells: 0, dirtCells: 0, pavedCells: 0 };
+    const fakeTerrain = Object.create(TerrainSystem.prototype) as {
+      emergentRoads: { update: ReturnType<typeof vi.fn>; getStats: () => typeof fakeStats };
+      lastRoadCostSyncTime: number;
+      lastRoadCostSyncSignature: number;
+      context: {
+        scene: {
+          pathfinder: { syncRoadCosts: ReturnType<typeof vi.fn> };
+          entityFactory: { refreshRoadFacingBuildings: ReturnType<typeof vi.fn> };
+        };
+      };
+      updateEmergentRoads: (t: number) => void;
+    };
+    fakeTerrain.emergentRoads = {
+      update: vi.fn(),
+      getStats: () => fakeStats,
+    };
+    fakeTerrain.lastRoadCostSyncTime = 0;
+    fakeTerrain.lastRoadCostSyncSignature = 0;
+    fakeTerrain.context = {
+      scene: {
+        pathfinder: { syncRoadCosts },
+        entityFactory: { refreshRoadFacingBuildings },
+      },
+    };
+
+    // Unchanged signature -> no refresh
+    fakeTerrain.updateEmergentRoads(5000);
+    expect(syncRoadCosts).not.toHaveBeenCalled();
+    expect(refreshRoadFacingBuildings).not.toHaveBeenCalled();
+
+    // Road tier evolves -> triggers both pathfinder cost sync and building road-facing refresh
+    fakeStats.wornCells = 4;
+    fakeTerrain.updateEmergentRoads(5000);
+    expect(syncRoadCosts).toHaveBeenCalledTimes(1);
+    expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(1);
+
+    // Within 4s throttle window -> skipped even if stats change
+    fakeStats.dirtCells = 2;
+    fakeTerrain.updateEmergentRoads(7000);
+    expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(1);
+
+    // After 4s throttle window with changed tier signature -> refreshes again
+    fakeTerrain.updateEmergentRoads(9500);
+    expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(2);
   });
 });

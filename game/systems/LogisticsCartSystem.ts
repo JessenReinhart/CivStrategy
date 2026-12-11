@@ -19,6 +19,9 @@ export interface SupplyBuildingNode {
   readonly y: number;
   readonly owner: number;
   readonly type: BuildingType;
+  /** Optional street-facing doorway/loading apron point; falls back to `(x, y)` when absent. */
+  readonly entranceX?: number;
+  readonly entranceY?: number;
 }
 
 export interface SupplyRoute {
@@ -387,19 +390,37 @@ export function deriveSupplyRoutes(
     const seen = new Set<string>();
     const routes: SupplyRoute[] = [];
 
-    const pushRoute = (cargo: SupplyCargoType, from: SupplyBuildingNode, to: SupplyBuildingNode, distance: number) => {
+    const resolveEndpoint = (node: SupplyBuildingNode): { x: number; y: number } => ({
+      x: typeof node.entranceX === 'number' && Number.isFinite(node.entranceX) ? node.entranceX : node.x,
+      y: typeof node.entranceY === 'number' && Number.isFinite(node.entranceY) ? node.entranceY : node.y,
+    });
+
+    const resolveAnchorEntrance = (anchorX: number, anchorY: number): { x: number; y: number } => {
+      for (let i = 0; i < owned.length; i++) {
+        const b = owned[i];
+        if (Math.abs(b.x - anchorX) < 1 && Math.abs(b.y - anchorY) < 1) {
+          return resolveEndpoint(b);
+        }
+      }
+      return { x: anchorX, y: anchorY };
+    };
+
+    const pushRoute = (cargo: SupplyCargoType, from: SupplyBuildingNode, to: SupplyBuildingNode, fallbackDistance: number) => {
       const id = `${owner}:${cargo}:${Math.round(from.x)},${Math.round(from.y)}->${Math.round(to.x)},${Math.round(to.y)}`;
       if (seen.has(id)) return;
       seen.add(id);
+      const fromPt = resolveEndpoint(from);
+      const toPt = resolveEndpoint(to);
+      const entranceDist = dist(fromPt.x, fromPt.y, toPt.x, toPt.y);
       routes.push({
         id,
         owner,
         cargo,
-        fromX: from.x,
-        fromY: from.y,
-        toX: to.x,
-        toY: to.y,
-        distance,
+        fromX: fromPt.x,
+        fromY: fromPt.y,
+        toX: toPt.x,
+        toY: toPt.y,
+        distance: entranceDist >= 1 ? entranceDist : fallbackDistance,
       });
     };
 
@@ -442,15 +463,18 @@ export function deriveSupplyRoutes(
     for (const regional of realm.regionalRoutes) {
       if (seen.has(regional.id)) continue;
       seen.add(regional.id);
+      const fromPt = resolveAnchorEntrance(regional.fromX, regional.fromY);
+      const toPt = resolveAnchorEntrance(regional.toX, regional.toY);
+      const regionalEntranceDist = dist(fromPt.x, fromPt.y, toPt.x, toPt.y);
       routes.push({
         id: regional.id,
         owner,
         cargo: regional.cargo,
-        fromX: regional.fromX,
-        fromY: regional.fromY,
-        toX: regional.toX,
-        toY: regional.toY,
-        distance: regional.distance,
+        fromX: fromPt.x,
+        fromY: fromPt.y,
+        toX: toPt.x,
+        toY: toPt.y,
+        distance: regionalEntranceDist >= 1 ? regionalEntranceDist : regional.distance,
         isRegional: true,
         routeLabel: `${regional.fromName} → ${regional.toName}`,
       });
@@ -811,7 +835,18 @@ export class LogisticsCartSystem {
       const owner = b.getData?.('owner') as number | undefined;
       if (!def?.type || typeof owner !== 'number') continue;
       if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
-      nodes.push({ x: b.x, y: b.y, owner, type: def.type });
+      const entrance = b.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
+      const hasEntrance =
+        entrance != null &&
+        typeof entrance.x === 'number' &&
+        typeof entrance.y === 'number' &&
+        Number.isFinite(entrance.x) &&
+        Number.isFinite(entrance.y);
+      nodes.push(
+        hasEntrance
+          ? { x: b.x, y: b.y, owner, type: def.type, entranceX: entrance.x, entranceY: entrance.y }
+          : { x: b.x, y: b.y, owner, type: def.type },
+      );
     }
 
     return nodes;
