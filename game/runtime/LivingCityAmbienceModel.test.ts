@@ -1,0 +1,244 @@
+import { describe, it, expect } from 'vitest';
+import { BuildingType } from '../../types';
+import {
+  AMBIENCE_FULL_ZOOM,
+  AMBIENCE_MIN_ZOOM,
+  RAID_ALARM_COOLDOWN_MS,
+  computeDiurnalActivityFactor,
+  computeLivingCitySoundscape,
+  computeZoomAmbienceFactor,
+  detectCivicBellTransition,
+  type AmbienceBuildingSample,
+} from './LivingCityAmbienceModel';
+
+function makeBuilding(
+  overrides: Partial<AmbienceBuildingSample> & { type: BuildingType },
+): AmbienceBuildingSample {
+  return {
+    worldX: 0,
+    worldY: 0,
+    isoX: 0,
+    isoY: 0,
+    hp: 100,
+    maxHp: 100,
+    ...overrides,
+  };
+}
+
+describe('LivingCityAmbienceModel', () => {
+  it('attenuates street-level ambience at strategic zoom and reaches full gain when zoomed in', () => {
+    expect(computeZoomAmbienceFactor(AMBIENCE_MIN_ZOOM)).toBe(0);
+    expect(computeZoomAmbienceFactor(0.25)).toBe(0);
+    expect(computeZoomAmbienceFactor(AMBIENCE_FULL_ZOOM)).toBe(1);
+    expect(computeZoomAmbienceFactor(1.4)).toBe(1);
+
+    const midZoom = computeZoomAmbienceFactor(0.65);
+    expect(midZoom).toBeGreaterThan(0.4);
+    expect(midZoom).toBeLessThan(0.6);
+  });
+
+  it('swells market murmur and pans toward nearby civic/commercial clusters', () => {
+    const buildings: AmbienceBuildingSample[] = [
+      makeBuilding({ type: BuildingType.MARKET, isoX: 180, isoY: 0, worldX: 90, worldY: 90 }),
+      makeBuilding({ type: BuildingType.TOWN_CENTER, isoX: 140, isoY: 20, worldX: 70, worldY: 70 }),
+      makeBuilding({ type: BuildingType.HOUSE, isoX: 200, isoY: 40, worldX: 100, worldY: 100 }),
+    ];
+
+    const closeState = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 1000,
+      cameraHeight: 700,
+      cameraZoom: 1.1,
+      buildings,
+      ambientCitizenCount: 45,
+      panicRatio: 0,
+      hour: 12,
+    });
+
+    const farState = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 1000,
+      cameraHeight: 700,
+      cameraZoom: 0.3,
+      buildings,
+      ambientCitizenCount: 45,
+      panicRatio: 0,
+      hour: 12,
+    });
+
+    expect(closeState.marketMurmurGain).toBeGreaterThan(0.45);
+    expect(closeState.marketPan).toBeGreaterThan(0.2);
+    expect(closeState.civicAnchor).toEqual({ worldX: 70, worldY: 70 });
+    expect(farState.marketMurmurGain).toBe(0);
+  });
+
+  it('quiets general markets at night while keeping Taverns lively into evening', () => {
+    expect(computeDiurnalActivityFactor(12, false)).toBe(1);
+    expect(computeDiurnalActivityFactor(2, false)).toBeCloseTo(0.12, 2);
+    expect(computeDiurnalActivityFactor(21.5, true)).toBeGreaterThan(0.8);
+
+    const marketOnly = [makeBuilding({ type: BuildingType.MARKET, isoX: 20, isoY: 0 })];
+    const tavernOnly = [makeBuilding({ type: BuildingType.TAVERN, isoX: 20, isoY: 0 })];
+
+    const nightMarket = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 1.0,
+      buildings: marketOnly,
+      ambientCitizenCount: 30,
+      panicRatio: 0,
+      hour: 22,
+    });
+
+    const nightTavern = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 1.0,
+      buildings: tavernOnly,
+      ambientCitizenCount: 30,
+      panicRatio: 0,
+      hour: 22,
+    });
+
+    expect(nightTavern.marketMurmurGain).toBeGreaterThan(nightMarket.marketMurmurGain * 3);
+  });
+
+  it('selects intact smithy/timber workshop sources during daylight and suppresses them under raid panic', () => {
+    const buildings = [
+      makeBuilding({ type: BuildingType.BARRACKS, worldX: 120, worldY: 40, isoX: 60, isoY: 10 }),
+      makeBuilding({ type: BuildingType.LUMBER_CAMP, worldX: 300, worldY: 100, isoX: 240, isoY: 30 }),
+    ];
+
+    const calmDay = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 1.0,
+      buildings,
+      ambientCitizenCount: 25,
+      panicRatio: 0,
+      hour: 11,
+    });
+
+    expect(calmDay.workshopSource).toEqual({ worldX: 120, worldY: 40, kind: 'smithy' });
+    expect(calmDay.workshopActivityGain).toBeGreaterThan(0.5);
+
+    const raidPanic = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 1.0,
+      buildings,
+      ambientCitizenCount: 25,
+      panicRatio: 0.65,
+      hour: 11,
+    });
+
+    expect(raidPanic.workshopSource).toBeNull();
+    expect(raidPanic.workshopActivityGain).toBe(0);
+  });
+
+  it('raises fire crackle gain for damaged buildings and keeps audible altitude floor at strategic zoom', () => {
+    const burningBuildings = [
+      makeBuilding({ type: BuildingType.HOUSE, isoX: -160, isoY: 0, hp: 30, maxHp: 100 }),
+      makeBuilding({ type: BuildingType.MARKET, isoX: -120, isoY: 20, hp: 40, maxHp: 200 }),
+    ];
+
+    const streetFire = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 1.0,
+      buildings: burningBuildings,
+      ambientCitizenCount: 20,
+      panicRatio: 0.5,
+      hour: 23,
+    });
+
+    const strategicFire = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 800,
+      cameraHeight: 600,
+      cameraZoom: 0.3,
+      buildings: burningBuildings,
+      ambientCitizenCount: 20,
+      panicRatio: 0.5,
+      hour: 23,
+    });
+
+    expect(streetFire.burningBuildingCount).toBe(2);
+    expect(streetFire.fireCrackleGain).toBeGreaterThan(0.4);
+    expect(streetFire.firePan).toBeLessThan(-0.2);
+    expect(strategicFire.fireCrackleGain).toBeGreaterThan(0.1);
+    expect(strategicFire.fireCrackleGain).toBeLessThan(streetFire.fireCrackleGain);
+  });
+
+  it('detects dawn/dusk civic bells and raid alarm transitions with cooldown and jump guards', () => {
+    expect(
+      detectCivicBellTransition({
+        prevHour: 5.9,
+        currentHour: 6.05,
+        panicRatio: 0,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: -RAID_ALARM_COOLDOWN_MS,
+        nowMs: 10_000,
+      }),
+    ).toBe('dawn');
+
+    expect(
+      detectCivicBellTransition({
+        prevHour: 18.9,
+        currentHour: 19.1,
+        panicRatio: 0,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: -RAID_ALARM_COOLDOWN_MS,
+        nowMs: 10_000,
+      }),
+    ).toBe('dusk');
+
+    // Large clock jump (e.g. save/reload) should not spuriously ring a bell
+    expect(
+      detectCivicBellTransition({
+        prevHour: 2.0,
+        currentHour: 8.0,
+        panicRatio: 0,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: -RAID_ALARM_COOLDOWN_MS,
+        nowMs: 10_000,
+      }),
+    ).toBeNull();
+
+    // Raid panic triggers alarm bell once, then respects cooldown
+    expect(
+      detectCivicBellTransition({
+        prevHour: 12.0,
+        currentHour: 12.05,
+        panicRatio: 0.5,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: -RAID_ALARM_COOLDOWN_MS,
+        nowMs: 10_000,
+      }),
+    ).toBe('alarm');
+
+    expect(
+      detectCivicBellTransition({
+        prevHour: 12.05,
+        currentHour: 12.1,
+        panicRatio: 0.6,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: 10_000,
+        nowMs: 15_000,
+      }),
+    ).toBeNull();
+  });
+});
