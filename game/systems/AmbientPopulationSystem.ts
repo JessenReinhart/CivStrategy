@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
+import { AmbientRole, BuildingType, MapMode, Season, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -171,6 +171,171 @@ export function computeRoadAwareStepDirection(
 }
 
 /**
+ * Computes effective anchor weight for ambient citizen destination selection
+ * given the current solar intensity (0 = night, 1 = noon) and season.
+ *
+ * - Dusk/Night: outdoor work/parks/markets quiet down while taverns, bonfires,
+ *   houses, bathhouses, and town centers become warm evening gathering hubs.
+ * - Seasons: autumn boosts harvest & markets; spring/summer favor outdoor
+ *   plazas; winter draws townsfolk toward hearths and sheltered civic venues.
+ */
+export function computeContextualAnchorWeight(
+  type: BuildingType,
+  baseWeight: number,
+  sunIntensity: number,
+  season?: Season,
+): number {
+  if (!Number.isFinite(baseWeight) || baseWeight <= 0) return 0;
+
+  const sun = Number.isFinite(sunIntensity) ? Math.min(1, Math.max(0, sunIntensity)) : 1;
+  const nightFactor = sun >= 0.5 ? 0 : (0.5 - sun) / 0.5;
+
+  let diurnalDelta = 0;
+  switch (type) {
+    case BuildingType.BONFIRE:
+      diurnalDelta = 1.10;
+      break;
+    case BuildingType.TAVERN:
+      diurnalDelta = 0.85;
+      break;
+    case BuildingType.HOUSE:
+      diurnalDelta = 0.55;
+      break;
+    case BuildingType.BATHHOUSE:
+      diurnalDelta = 0.30;
+      break;
+    case BuildingType.TOWN_CENTER:
+      diurnalDelta = 0.25;
+      break;
+    case BuildingType.FARM:
+      diurnalDelta = -0.78;
+      break;
+    case BuildingType.LUMBER_CAMP:
+    case BuildingType.HUNTERS_LODGE:
+      diurnalDelta = -0.72;
+      break;
+    case BuildingType.SMALL_PARK:
+      diurnalDelta = -0.68;
+      break;
+    case BuildingType.MARKET:
+      diurnalDelta = -0.58;
+      break;
+    case BuildingType.AMPHITHEATER:
+      diurnalDelta = -0.35;
+      break;
+    default:
+      diurnalDelta = 0;
+      break;
+  }
+
+  let seasonMult = 1.0;
+  if (season === Season.WINTER) {
+    switch (type) {
+      case BuildingType.BONFIRE:
+        seasonMult = 1.60;
+        break;
+      case BuildingType.TAVERN:
+        seasonMult = 1.45;
+        break;
+      case BuildingType.BATHHOUSE:
+        seasonMult = 1.35;
+        break;
+      case BuildingType.HOUSE:
+        seasonMult = 1.30;
+        break;
+      case BuildingType.TOWN_CENTER:
+        seasonMult = 1.15;
+        break;
+      case BuildingType.SMALL_PARK:
+        seasonMult = 0.40;
+        break;
+      case BuildingType.FARM:
+        seasonMult = 0.45;
+        break;
+      case BuildingType.AMPHITHEATER:
+        seasonMult = 0.60;
+        break;
+      case BuildingType.MARKET:
+        seasonMult = 0.85;
+        break;
+      default:
+        seasonMult = 1.0;
+        break;
+    }
+  } else if (season === Season.AUTUMN) {
+    switch (type) {
+      case BuildingType.FARM:
+        seasonMult = 1.45;
+        break;
+      case BuildingType.MARKET:
+        seasonMult = 1.25;
+        break;
+      case BuildingType.TAVERN:
+        seasonMult = 1.15;
+        break;
+      default:
+        seasonMult = 1.0;
+        break;
+    }
+  } else if (season === Season.SPRING) {
+    switch (type) {
+      case BuildingType.SMALL_PARK:
+        seasonMult = 1.25;
+        break;
+      case BuildingType.FARM:
+        seasonMult = 1.20;
+        break;
+      case BuildingType.AMPHITHEATER:
+        seasonMult = 1.15;
+        break;
+      default:
+        seasonMult = 1.0;
+        break;
+    }
+  } else if (season === Season.SUMMER) {
+    switch (type) {
+      case BuildingType.AMPHITHEATER:
+        seasonMult = 1.20;
+        break;
+      case BuildingType.SMALL_PARK:
+        seasonMult = 1.15;
+        break;
+      case BuildingType.MARKET:
+        seasonMult = 1.10;
+        break;
+      default:
+        seasonMult = 1.0;
+        break;
+    }
+  }
+
+  const diurnalMult = Math.max(0.15, 1 + nightFactor * diurnalDelta);
+  return Math.max(0.1, baseWeight * diurnalMult * seasonMult);
+}
+
+/**
+ * Seasonal strolling tempo adjustment for non-panicking ambient citizens.
+ * Winter eases outdoor walking speed and increases lingering pauses; autumn
+ * adds subtle harvest bustle. Raid panic speed is unaffected.
+ */
+export function getSeasonalActivityTempo(season?: Season): {
+  speedMultiplier: number;
+  pauseBonus: number;
+} {
+  switch (season) {
+    case Season.WINTER:
+      return { speedMultiplier: 0.86, pauseBonus: 0.08 };
+    case Season.AUTUMN:
+      return { speedMultiplier: 1.05, pauseBonus: -0.02 };
+    case Season.SPRING:
+      return { speedMultiplier: 1.02, pauseBonus: 0 };
+    case Season.SUMMER:
+    default:
+      return { speedMultiplier: 1.0, pauseBonus: 0 };
+  }
+}
+
+/**
  * Decorative city population rendered as pooled world-layer sprites sorted by iso.y.
  *
  * These citizens are deliberately NOT gameplay entities: they have no Arcade
@@ -195,6 +360,8 @@ export class AmbientPopulationSystem {
   private frameCounter = 0;
   private destroyed = false;
   private readonly steerDir = { x: 0, y: 0 };
+  private readonly nearbyIndexScratch: number[] = [];
+  private readonly nearbyWeightScratch: number[] = [];
   private readonly sampleRoadTier = (wx: number, wy: number): number =>
     this.scene.terrainSystem?.getRoadTierAt?.(wx, wy) ?? 0;
 
@@ -310,6 +477,13 @@ export class AmbientPopulationSystem {
   /** Read-only: whether the citizen at index i is currently sheltered indoors. */
   public isCitizenSheltered(i: number): boolean {
     return (this.citizens[i]?.shelteredUntil ?? 0) > 0;
+  }
+
+  /** Read-only: building type of the anchor currently targeted by citizen i, or null. */
+  public getCitizenAnchorType(i: number): BuildingType | null {
+    const citizen = this.citizens[i];
+    if (!citizen || !citizen.active) return null;
+    return this.anchors[citizen.anchorIndex]?.type ?? null;
   }
 
   /**
@@ -487,6 +661,7 @@ export class AmbientPopulationSystem {
           this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
         ).dayNightSystem?.getState?.().sunIntensity
       : undefined;
+    const seasonalSpeedMult = getSeasonalActivityTempo(this.scene.currentSeason).speedMultiplier;
     const terrain = this.scene.terrainSystem;
     const hasRoadTierProbe = typeof terrain?.getRoadTierAt === 'function';
     const hasRoadSpeedProbe = typeof terrain?.getRoadSpeedMultiplierAt === 'function';
@@ -592,7 +767,7 @@ export class AmbientPopulationSystem {
             ? PANIC_SPEED_MULTIPLIER
             : (typeof rawSun === 'number'
               ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
-              : 1.0);
+              : 1.0) * seasonalSpeedMult;
           const rawRoadMult = hasRoadSpeedProbe ? terrain.getRoadSpeedMultiplierAt(citizen.x, citizen.y) : 1.0;
           const roadSpeedMult = Number.isFinite(rawRoadMult) && rawRoadMult > 0 ? rawRoadMult : 1.0;
           const distance = Math.sqrt(distSq);
@@ -780,11 +955,15 @@ export class AmbientPopulationSystem {
     const rawSun = (
       this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
     ).dayNightSystem?.getState?.().sunIntensity;
-    const pauseBonus = typeof rawSun === 'number'
+    const daylightPause = typeof rawSun === 'number'
       ? this.getDaylightActivityTempo(rawSun, citizen.role).pauseBonus
       : 0;
+    const seasonalPause = getSeasonalActivityTempo(this.scene.currentSeason).pauseBonus;
+    const pauseChance = profile
+      ? Math.max(0, Math.min(0.85, profile.pauseChance + daylightPause + seasonalPause))
+      : 0;
 
-    if (profile && Math.random() < Math.min(0.85, profile.pauseChance + pauseBonus)) {
+    if (profile && Math.random() < pauseChance) {
       citizen.retargetAt = now + 2000 + Math.random() * 3000;
       citizen.targetX = citizen.x;
       citizen.targetY = citizen.y;
@@ -913,30 +1092,66 @@ export class AmbientPopulationSystem {
     citizen.targetY = targetY;
   }
 
+  private getContextualSunIntensity(): number {
+    const rawSun = (
+      this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
+    ).dayNightSystem?.getState?.().sunIntensity;
+    return typeof rawSun === 'number' && Number.isFinite(rawSun) ? rawSun : 1;
+  }
+
   private pickNearbyAnchor(citizen: AmbientCitizen): number {
     const current = this.anchors[citizen.anchorIndex];
     if (!current) return this.pickWeightedAnchor();
 
+    const sun = this.getContextualSunIntensity();
+    const season = this.scene.currentSeason;
     const maxDistSq = NEARBY_ANCHOR_DISTANCE * NEARBY_ANCHOR_DISTANCE;
+    this.nearbyIndexScratch.length = 0;
+    this.nearbyWeightScratch.length = 0;
+    let totalWeight = 0;
+
     for (let attempt = 0; attempt < 8; attempt++) {
       const candidateIndex = Math.floor(Math.random() * this.anchors.length);
       const candidate = this.anchors[candidateIndex];
       if (candidate.owner !== citizen.owner) continue;
       const dx = candidate.x - current.x;
       const dy = candidate.y - current.y;
-      if (dx * dx + dy * dy <= maxDistSq) return candidateIndex;
+      if (dx * dx + dy * dy > maxDistSq) continue;
+      const weight = computeContextualAnchorWeight(candidate.type, candidate.weight, sun, season);
+      if (weight <= 0) continue;
+      this.nearbyIndexScratch.push(candidateIndex);
+      this.nearbyWeightScratch.push(weight);
+      totalWeight += weight;
     }
-    return citizen.anchorIndex;
+
+    if (this.nearbyIndexScratch.length === 0 || totalWeight <= 0) {
+      return citizen.anchorIndex;
+    }
+
+    let roll = Math.random() * totalWeight;
+    for (let i = 0; i < this.nearbyIndexScratch.length; i++) {
+      roll -= this.nearbyWeightScratch[i];
+      if (roll <= 0) return this.nearbyIndexScratch[i];
+    }
+    return this.nearbyIndexScratch[this.nearbyIndexScratch.length - 1];
   }
 
   private pickWeightedAnchor(): number {
     if (this.anchors.length <= 1) return 0;
 
+    const sun = this.getContextualSunIntensity();
+    const season = this.scene.currentSeason;
     let total = 0;
-    for (const anchor of this.anchors) total += anchor.weight;
+    for (let i = 0; i < this.anchors.length; i++) {
+      const anchor = this.anchors[i];
+      total += computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season);
+    }
+    if (total <= 0) return 0;
+
     let roll = Math.random() * total;
     for (let i = 0; i < this.anchors.length; i++) {
-      roll -= this.anchors[i].weight;
+      const anchor = this.anchors[i];
+      roll -= computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season);
       if (roll <= 0) return i;
     }
     return this.anchors.length - 1;
