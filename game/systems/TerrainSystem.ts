@@ -206,6 +206,7 @@ export class TerrainSystem {
     this.lastRoadCostSyncSignature = signature;
     this.lastRoadCostSyncTime = gameTimeMs;
     this.scene?.pathfinder?.syncRoadCosts?.(this);
+    this.scene?.entityFactory?.refreshRoadFacingBuildings?.();
   }
 
   getMovementModifier(wx: number, wy: number): number {
