@@ -1,0 +1,166 @@
+import { Season } from '../../types';
+import type { DistrictArchetype, DistrictStatus } from './EmergentDistrictModel';
+
+export interface MinimapSeasonPalette {
+  readonly groundColor: number;
+  readonly fertileColor: number;
+  readonly fertileAlpha: number;
+  readonly treeColor: number;
+  readonly treeAlpha: number;
+}
+
+export interface MinimapDistrictStyle {
+  readonly fillColor: number;
+  readonly fillAlpha: number;
+  readonly strokeColor: number;
+  readonly strokeAlpha: number;
+  readonly strokeWidth: number;
+  readonly pulseAlert: boolean;
+}
+
+export interface MinimapCaravanStyle {
+  readonly color: number;
+  readonly radius: number;
+  readonly alpha: number;
+}
+
+const SPRING_PALETTE: MinimapSeasonPalette = Object.freeze({
+  groundColor: 0x064e3b,
+  fertileColor: 0x451a03,
+  fertileAlpha: 0.5,
+  treeColor: 0x022c22,
+  treeAlpha: 0.8,
+});
+
+const SUMMER_PALETTE: MinimapSeasonPalette = Object.freeze({
+  groundColor: 0x14532d,
+  fertileColor: 0x713f12,
+  fertileAlpha: 0.48,
+  treeColor: 0x052e16,
+  treeAlpha: 0.82,
+});
+
+const AUTUMN_PALETTE: MinimapSeasonPalette = Object.freeze({
+  groundColor: 0x3f3a1e,
+  fertileColor: 0x78350f,
+  fertileAlpha: 0.48,
+  treeColor: 0xb45309,
+  treeAlpha: 0.8,
+});
+
+const WINTER_PALETTE: MinimapSeasonPalette = Object.freeze({
+  groundColor: 0x94a3b8,
+  fertileColor: 0x64748b,
+  fertileAlpha: 0.45,
+  treeColor: 0x334155,
+  treeAlpha: 0.82,
+});
+
+const ARCHETYPE_COLORS: Readonly<Record<DistrictArchetype, number>> = Object.freeze({
+  civic: 0xfbbf24,
+  market: 0xf59e0b,
+  craftsmen: 0xea580c,
+  farmlands: 0x84cc16,
+  residential: 0x38bdf8,
+  military: 0x818cf8,
+});
+
+const STATUS_STYLE_TABLE: Readonly<Record<DistrictArchetype, Readonly<Record<DistrictStatus, MinimapDistrictStyle>>>> =
+  Object.freeze(
+    (Object.keys(ARCHETYPE_COLORS) as DistrictArchetype[]).reduce(
+      (acc, archetype) => {
+        const baseColor = ARCHETYPE_COLORS[archetype];
+        acc[archetype] = Object.freeze({
+          thriving: Object.freeze({
+            fillColor: baseColor,
+            fillAlpha: 0.22,
+            strokeColor: baseColor,
+            strokeAlpha: 0.82,
+            strokeWidth: 1.25,
+            pulseAlert: false,
+          }),
+          stable: Object.freeze({
+            fillColor: baseColor,
+            fillAlpha: 0.14,
+            strokeColor: baseColor,
+            strokeAlpha: 0.58,
+            strokeWidth: 1.0,
+            pulseAlert: false,
+          }),
+          damaged: Object.freeze({
+            fillColor: baseColor,
+            fillAlpha: 0.14,
+            strokeColor: 0xf97316,
+            strokeAlpha: 0.88,
+            strokeWidth: 1.4,
+            pulseAlert: false,
+          }),
+          under_attack: Object.freeze({
+            fillColor: 0xef4444,
+            fillAlpha: 0.24,
+            strokeColor: 0xef4444,
+            strokeAlpha: 0.96,
+            strokeWidth: 1.75,
+            pulseAlert: true,
+          }),
+        });
+        return acc;
+      },
+      {} as Record<DistrictArchetype, Readonly<Record<DistrictStatus, MinimapDistrictStyle>>>,
+    ),
+  );
+
+const CARAVAN_DISRUPTED: MinimapCaravanStyle = Object.freeze({
+  color: 0xef4444,
+  radius: 2.2,
+  alpha: 1.0,
+});
+
+const CARAVAN_PLAYER: MinimapCaravanStyle = Object.freeze({
+  color: 0xfde047,
+  radius: 1.8,
+  alpha: 0.95,
+});
+
+const CARAVAN_OTHER: MinimapCaravanStyle = Object.freeze({
+  color: 0xfdba74,
+  radius: 1.6,
+  alpha: 0.85,
+});
+
+/**
+ * Returns a pre-allocated, frozen minimap terrain/canopy palette for the active season.
+ * Spring preserves the exact original baseline colors.
+ */
+export function resolveMinimapSeasonPalette(season?: Season): MinimapSeasonPalette {
+  switch (season) {
+    case Season.SUMMER:
+      return SUMMER_PALETTE;
+    case Season.AUTUMN:
+      return AUTUMN_PALETTE;
+    case Season.WINTER:
+      return WINTER_PALETTE;
+    case Season.SPRING:
+    default:
+      return SPRING_PALETTE;
+  }
+}
+
+/**
+ * Returns a pre-allocated, frozen minimap footprint & ring style for an emergent district.
+ */
+export function resolveDistrictMinimapStyle(
+  archetype: DistrictArchetype,
+  status: DistrictStatus,
+): MinimapDistrictStyle {
+  const byArchetype = STATUS_STYLE_TABLE[archetype] ?? STATUS_STYLE_TABLE.civic;
+  return byArchetype[status] ?? byArchetype.stable;
+}
+
+/**
+ * Returns a pre-allocated, frozen minimap dot style for an active logistics caravan.
+ */
+export function resolveCaravanMinimapStyle(owner: number, disrupted: boolean): MinimapCaravanStyle {
+  if (disrupted) return CARAVAN_DISRUPTED;
+  return owner === 0 ? CARAVAN_PLAYER : CARAVAN_OTHER;
+}
