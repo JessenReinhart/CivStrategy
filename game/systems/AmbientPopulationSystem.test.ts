@@ -1,7 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 
-import { AmbientPopulationSystem } from './AmbientPopulationSystem';
+import {
+  AMBIENT_FOOT_TRAFFIC_HEAT,
+  AMBIENT_FOOT_TRAFFIC_INTERVAL_MS,
+  AmbientPopulationSystem,
+  computeRoadAwareStepDirection,
+} from './AmbientPopulationSystem';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
@@ -30,6 +35,9 @@ interface MockSceneOptions {
   heightAt?: number;
   buildings?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
   units?: Array<{ x: number; y: number; active?: boolean; getData: (key: string) => unknown }>;
+  getRoadTierAt?: (wx: number, wy: number) => number;
+  getRoadSpeedMultiplierAt?: (wx: number, wy: number) => number;
+  recordTrafficAt?: (wx: number, wy: number, amount: number) => void;
 }
 
 function makeMockScene(options: MockSceneOptions = {}): MainScene {
@@ -69,6 +77,9 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
     terrainSystem: {
       getWaterLevel: () => options.waterLevel ?? 0.3,
       getHeightAt: () => options.heightAt ?? 0.4,
+      ...(options.getRoadTierAt ? { getRoadTierAt: options.getRoadTierAt } : {}),
+      ...(options.getRoadSpeedMultiplierAt ? { getRoadSpeedMultiplierAt: options.getRoadSpeedMultiplierAt } : {}),
+      ...(options.recordTrafficAt ? { emergentRoads: { recordTrafficAt: options.recordTrafficAt } } : {}),
     },
     buildings: {
       getChildren: () => options.buildings ?? [],
@@ -466,6 +477,144 @@ describe('AmbientPopulationSystem', () => {
       const canvas = addCanvasCall[1] as { width: number; height: number };
       expect(canvas.width).toBe(Math.round(CIVILIAN_ATLAS_META.legacyWidth * WORLD_CHARACTER_SCALE));
       expect(canvas.height).toBe(Math.round(CIVILIAN_ATLAS_META.legacyHeight * WORLD_CHARACTER_SCALE));
+    });
+  });
+
+  describe('emergent road routing, speed synergy, and pedestrian foot traffic', () => {
+    it('steers toward a flanking emergent road corridor while guaranteeing positive forward progress', () => {
+      // Road corridor runs along y >= 108 (to the right-hand/+y flank of heading east from y=100).
+      const roadToSouth = (_wx: number, wy: number) => (wy >= 106 ? 3 : 0);
+      const steered = computeRoadAwareStepDirection(100, 100, 1, 0, roadToSouth);
+
+      expect(steered.y).toBeGreaterThan(0.2);
+      expect(steered.x).toBeGreaterThan(0.85);
+      expect(Math.hypot(steered.x, steered.y)).toBeCloseTo(1, 5);
+
+      // When straight ahead is already a paved road (tier 3), keep heading straight without probing flanks.
+      const probe = vi.fn(() => 3);
+      const straight = computeRoadAwareStepDirection(100, 100, 1, 0, probe);
+      expect(straight.x).toBeCloseTo(1, 5);
+      expect(straight.y).toBeCloseTo(0, 5);
+      expect(probe).toHaveBeenCalledTimes(1);
+
+      // When no road exists nearby, keep heading directly toward the target.
+      const offRoad = computeRoadAwareStepDirection(100, 100, 0, 1, () => 0);
+      expect(offRoad.x).toBeCloseTo(0, 5);
+      expect(offRoad.y).toBeCloseTo(1, 5);
+    });
+
+    it('moves citizens faster on emergent roads than off-road under identical conditions', () => {
+      const runSample = (roadSpeedMult: number): number => {
+        const originalRandom = Math.random;
+        let seq = 0;
+        // Deterministic sequence: non-pause roll, steady speed, consistent anchor offset.
+        const values = [0.6, 0.5, 0.7, 0.8, 0.9, 0.4, 0.65, 0.75, 0.85, 0.55];
+        Math.random = () => values[seq++ % values.length];
+        try {
+          const mockScene = makeMockScene({
+            population: 10,
+            maxPopulation: 10,
+            buildings: [makeBuilding(BuildingType.HOUSE, 400, 300, 0, 100)],
+            getRoadSpeedMultiplierAt: () => roadSpeedMult,
+          });
+          (mockScene as any).cameras.main.worldView = {
+            left: -500, top: -500, right: 1500, bottom: 1500, centerX: 400, centerY: 300,
+          };
+          const sys = new AmbientPopulationSystem(mockScene);
+          tickUpdate(mockScene, sys, 16);
+          const bob = (mockScene as any).__bobs[0];
+          const startX = bob.x;
+          const startY = bob.y;
+          for (let step = 0; step < 20; step++) {
+            tickUpdate(mockScene, sys, 50);
+          }
+          const moved = Math.hypot(bob.x - startX, bob.y - startY);
+          sys.destroy();
+          return moved;
+        } finally {
+          Math.random = originalRandom;
+        }
+      };
+
+      const offRoadDist = runSample(1.0);
+      const pavedRoadDist = runSample(1.35);
+      expect(offRoadDist).toBeGreaterThan(0);
+      expect(pavedRoadDist).toBeGreaterThan(offRoadDist * 1.2);
+    });
+
+    it('prefers emergent road cells for anchor promenades and reports on-road citizens in telemetry', () => {
+      const originalRandom = Math.random;
+      let seq = 0;
+      const values = [0.1, 0.5, 0.25, 0.5, 0.6, 0.8, 0.75, 0.9, 0.4, 0.5];
+      Math.random = () => values[seq++ % values.length];
+      try {
+        scene = makeMockScene({
+          population: 20,
+          maxPopulation: 20,
+          buildings: [makeBuilding(BuildingType.MARKET, 400, 300, 0, 200)],
+          // Broad paved street running along the east side of the market (x >= 400).
+          getRoadTierAt: (wx) => (wx >= 400 ? 3 : 0),
+        });
+        (scene as any).cameras.main.worldView = {
+          left: -500, top: -500, right: 1500, bottom: 1500, centerX: 400, centerY: 300,
+        };
+        ambient = new AmbientPopulationSystem(scene);
+        tickUpdate(scene, ambient, 16);
+
+        const stats = ambient.getRoadRoutingStats();
+        expect(stats.activeCount).toBeGreaterThan(0);
+        expect(stats.onRoadCount).toBe(stats.activeCount);
+      } finally {
+        Math.random = originalRandom;
+      }
+    });
+
+    it('stamps throttled pedestrian foot-traffic heat for near/mid moving citizens and skips far-LOD crowds', () => {
+      const originalRandom = Math.random;
+      let seq = 0;
+      // Distinct deterministic values (> 0.25 pauseChance) so spawn and target coordinates differ.
+      const values = [0.35, 0.75, 0.85, 0.45, 0.65, 0.92, 0.52, 0.28];
+      Math.random = () => values[seq++ % values.length];
+      try {
+        const recordTrafficAt = vi.fn();
+        scene = makeMockScene({
+          population: 12,
+          maxPopulation: 20,
+          buildings: [makeBuilding(BuildingType.HOUSE, 400, 300, 0, 100)],
+          recordTrafficAt,
+        });
+        (scene as any).cameras.main.worldView = {
+          left: -500, top: -500, right: 1500, bottom: 1500, centerX: 400, centerY: 300,
+        };
+        ambient = new AmbientPopulationSystem(scene);
+
+        // First movement tick triggers initial throttled foot-traffic stamp.
+        tickUpdate(scene, ambient, 50);
+        const initialCalls = recordTrafficAt.mock.calls.length;
+        expect(initialCalls).toBeGreaterThan(0);
+        expect(recordTrafficAt).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), AMBIENT_FOOT_TRAFFIC_HEAT);
+
+        // Next tick within the throttle window must NOT stamp again.
+        tickUpdate(scene, ambient, 100);
+        expect(recordTrafficAt.mock.calls.length).toBe(initialCalls);
+
+        // Once AMBIENT_FOOT_TRAFFIC_INTERVAL_MS elapses, stamping resumes.
+        tickUpdate(scene, ambient, AMBIENT_FOOT_TRAFFIC_INTERVAL_MS);
+        expect(recordTrafficAt.mock.calls.length).toBeGreaterThan(initialCalls);
+
+        // Far-LOD citizens (tier 2) must NOT stamp foot traffic to preserve frame budget.
+        recordTrafficAt.mockClear();
+        (scene as any).cameras.main.worldView = {
+          left: -3000, top: -3000, right: 3000, bottom: 3000, centerX: -2000, centerY: -2000,
+        };
+        for (let step = 0; step < 4; step++) {
+          tickUpdate(scene, ambient, AMBIENT_FOOT_TRAFFIC_INTERVAL_MS);
+        }
+        expect(ambient.getCitizenTier(0)).toBe(2);
+        expect(recordTrafficAt).not.toHaveBeenCalled();
+      } finally {
+        Math.random = originalRandom;
+      }
     });
   });
 });
