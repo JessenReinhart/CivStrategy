@@ -3,11 +3,14 @@ import { describe, it, expect, vi } from 'vitest';
 
 import { Age } from '../../types';
 import {
+  buildSmoothRoadSegments,
   EmergentRoadSystem,
   ROAD_DECAY_INTERVAL_MS,
   ROAD_HEAT_THRESHOLDS,
+  ROAD_LAYER_TEXTURE_KEY,
   ROAD_SAMPLE_INTERVAL_MS,
   ROAD_SPEED_MULTIPLIERS,
+  ROAD_STROKE_WIDTHS,
   RoadTier,
   resolveRoadTierForHeat,
   type RoadTerrainProbe,
@@ -28,10 +31,10 @@ function makeMockContext(opts: {
   units?: any[];
   buildings?: any[];
   stressTestConfig?: unknown;
-  withBlitter?: boolean;
+  withCanvasLayer?: boolean;
 } = {}): any {
-  const blitters: Array<{ key: string; bobs: Array<{ x: number; y: number }>; destroyed: boolean; depth: number }> = [];
-  const createdTextures = new Set<string>();
+  const sprites: Array<{ key: string; x: number; y: number; depth: number; destroyed: boolean }> = [];
+  const createdTextures = new Map<string, { context: any; refresh: ReturnType<typeof vi.fn> }>();
 
   const scene: any = {
     currentAge: opts.age ?? Age.VILLAGE,
@@ -39,50 +42,57 @@ function makeMockContext(opts: {
     worldLayer: { add: vi.fn() },
   };
 
-  if (opts.withBlitter) {
-    const fakeCtx = {
-      clearRect: vi.fn(),
-      save: vi.fn(),
-      restore: vi.fn(),
-      beginPath: vi.fn(),
-      moveTo: vi.fn(),
-      lineTo: vi.fn(),
-      closePath: vi.fn(),
-      clip: vi.fn(),
-      fillRect: vi.fn(),
-      stroke: vi.fn(),
-      createRadialGradient: () => ({ addColorStop: vi.fn() }),
-      fillStyle: '',
-      strokeStyle: '',
-      lineWidth: 1,
-    };
+  if (opts.withCanvasLayer) {
     scene.textures = {
       exists: (k: string) => createdTextures.has(k),
-      createCanvas: (k: string) => {
-        createdTextures.add(k);
-        return { context: fakeCtx, refresh: vi.fn() };
+      remove: (k: string) => {
+        createdTextures.delete(k);
       },
+      createCanvas: (k: string) => {
+        const fakeCtx = {
+          clearRect: vi.fn(),
+          save: vi.fn(),
+          restore: vi.fn(),
+          scale: vi.fn(),
+          beginPath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          quadraticCurveTo: vi.fn(),
+          ellipse: vi.fn(),
+          arc: vi.fn(),
+          closePath: vi.fn(),
+          fill: vi.fn(),
+          fillRect: vi.fn(),
+          stroke: vi.fn(),
+          createPattern: vi.fn(() => ({ __pattern: true })),
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+        };
+        const rec = { context: fakeCtx, refresh: vi.fn() };
+        createdTextures.set(k, rec);
+        return rec;
+      },
+      get: (k: string) => createdTextures.get(k),
     };
     scene.add = {
-      blitter: (_x: number, _y: number, key: string) => {
-        const record = { key, bobs: [] as Array<{ x: number; y: number }>, destroyed: false, depth: 0 };
-        blitters.push(record);
-        const blitterObj: any = {
+      sprite: (x: number, y: number, key: string) => {
+        const record = { key, x, y, depth: 0, destroyed: false };
+        sprites.push(record);
+        const spriteObj: any = {
+          setOrigin: () => spriteObj,
+          setDisplaySize: () => spriteObj,
           setDepth: (d: number) => {
             record.depth = d;
-            return blitterObj;
-          },
-          clear: () => {
-            record.bobs.length = 0;
-          },
-          create: (x: number, y: number) => {
-            record.bobs.push({ x, y });
+            return spriteObj;
           },
           destroy: () => {
             record.destroyed = true;
           },
         };
-        return blitterObj;
+        return spriteObj;
       },
     };
   }
@@ -99,7 +109,8 @@ function makeMockContext(opts: {
       getVillagerSystem: () => ({ getAllVillagers: () => opts.villagers ?? [] }),
     },
     scene,
-    _blitters: blitters,
+    _sprites: sprites,
+    _textures: createdTextures,
   };
 }
 
@@ -201,9 +212,39 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     expect(roadsA.getRoadTierAt(280, 200)).toBe(RoadTier.DIRT_ROAD);
   });
 
-  it('rebuilds batched Blitters only on tier transitions, skips stress mode, and cleans up on destroy', () => {
+  it('builds smooth quadratic Bezier road curves around corners, diagonal links, and 2x2 plaza fills', () => {
+    const cols = 5;
+    const rows = 5;
+    const grid = new Uint8Array(cols * rows);
+    const project = (gx: number, gy: number) => ({ x: gx * 40, y: gy * 20 });
+
+    // L-turn corner: (1,1) -> (2,1) -> (2,2)
+    grid[1 * cols + 1] = RoadTier.DIRT_ROAD;
+    grid[1 * cols + 2] = RoadTier.DIRT_ROAD;
+    grid[2 * cols + 2] = RoadTier.DIRT_ROAD;
+    // Isolated cell at (4,4)
+    grid[4 * cols + 4] = RoadTier.DIRT_ROAD;
+
+    const lTurn = buildSmoothRoadSegments(grid, cols, rows, RoadTier.DIRT_ROAD, project);
+    expect(lTurn.strokes.filter((s) => s.kind === 'quad')).toHaveLength(1);
+    expect(lTurn.strokes.filter((s) => s.kind === 'line')).toHaveLength(2);
+    expect(lTurn.strokes.filter((s) => s.kind === 'dot')).toHaveLength(1);
+    expect(lTurn.plazas).toHaveLength(0);
+
+    // Complete 2x2 plaza at (1,1)-(2,2) -> emits 1 interior plaza quad
+    grid[2 * cols + 1] = RoadTier.DIRT_ROAD;
+    const plaza = buildSmoothRoadSegments(grid, cols, rows, RoadTier.DIRT_ROAD, project);
+    expect(plaza.plazas).toHaveLength(1);
+
+    // Road widths stay sleek and proportional (not 112px grid diamonds)
+    expect(ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL]).toBeLessThan(12);
+    expect(ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD]).toBeLessThan(20);
+    expect(ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD]).toBeLessThan(24);
+  });
+
+  it('repaints the single terrain-aligned road canvas only on tier transitions, skips stress mode, and cleans up on destroy', () => {
     const villager = { x: 100, y: 100, hp: 50 };
-    const ctx = makeMockContext({ villagers: [villager], withBlitter: true });
+    const ctx = makeMockContext({ villagers: [villager], withCanvasLayer: true });
     const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 1024, 1024);
 
     roads.update(0);
@@ -215,10 +256,13 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
       roads.update(step * ROAD_SAMPLE_INTERVAL_MS);
     }
     expect(roads.getStats().rebuildCount).toBe(1);
-    expect(ctx._blitters).toHaveLength(3);
-    expect(ctx._blitters[0].bobs.length).toBe(1);
+    expect(ctx._sprites).toHaveLength(1);
+    expect(ctx._sprites[0].key).toBe(ROAD_LAYER_TEXTURE_KEY);
+    const layerTex = ctx._textures.get(ROAD_LAYER_TEXTURE_KEY);
+    expect(layerTex).toBeDefined();
+    expect(layerTex.refresh).toHaveBeenCalledTimes(1);
 
-    // Subsequent steady ticks with no tier changes do not trigger Blitter rebuilds
+    // Subsequent steady ticks with no tier changes do not trigger canvas repaints
     roads.update(4 * ROAD_SAMPLE_INTERVAL_MS);
     roads.update(5 * ROAD_SAMPLE_INTERVAL_MS);
     expect(roads.getStats().rebuildCount).toBe(1);
@@ -230,7 +274,8 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     expect(stressRoads.getStats().totalActiveCells).toBe(0);
 
     roads.destroy();
-    expect(ctx._blitters.every((b: { destroyed: boolean }) => b.destroyed)).toBe(true);
+    expect(ctx._sprites[0].destroyed).toBe(true);
+    expect(ctx._textures.has(ROAD_LAYER_TEXTURE_KEY)).toBe(false);
   });
 
   it('round-trips earned road tiers via sparse serialization and clears stale roads on legacy saves', () => {
@@ -247,7 +292,7 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     const snapshot = source.serializeState();
     expect(snapshot.cells).toHaveLength(3);
 
-    const restored = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN, withBlitter: true }), terrain, 1024, 1024);
+    const restored = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN, withCanvasLayer: true }), terrain, 1024, 1024);
     // Inject a malformed water cell and out-of-bounds cell to verify defensive sanitization.
     const dirtySnapshot = {
       ...snapshot,
@@ -267,55 +312,40 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     restored.destroy();
   });
 
-  it('hot-swaps painted Roman road atlas frames onto existing canvas textures in-place and guards after destroy (#477)', () => {
-    const texMap = new Map<string, { context: any; refresh: ReturnType<typeof vi.fn> }>();
-    const ctx = makeMockContext({ withBlitter: true });
-    ctx.scene.textures = {
-      exists: (k: string) => texMap.has(k),
-      createCanvas: (k: string) => {
-        const fakeCtx = {
-          clearRect: vi.fn(),
-          save: vi.fn(),
-          restore: vi.fn(),
-          beginPath: vi.fn(),
-          moveTo: vi.fn(),
-          lineTo: vi.fn(),
-          closePath: vi.fn(),
-          clip: vi.fn(),
-          fillRect: vi.fn(),
-          stroke: vi.fn(),
-          drawImage: vi.fn(),
-          createRadialGradient: () => ({ addColorStop: vi.fn() }),
-          fillStyle: '',
-          strokeStyle: '',
-          lineWidth: 1,
-          imageSmoothingEnabled: false,
-          imageSmoothingQuality: 'low',
-        };
-        const record = { context: fakeCtx, refresh: vi.fn() };
-        texMap.set(k, record);
-        return record;
-      },
-      get: (k: string) => texMap.get(k),
+  it('builds fine-scaled repeating patterns from the painted Roman road atlas and guards after destroy (#477)', () => {
+    const ctx = makeMockContext({ withCanvasLayer: true });
+    const fakeTileCtx = {
+      fillRect: vi.fn(),
+      fillStyle: '',
+      drawImage: vi.fn(),
+      imageSmoothingEnabled: false,
+      imageSmoothingQuality: 'low',
+    };
+    const origDoc = globalThis.document;
+    (globalThis as any).document = {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => fakeTileCtx,
+      }),
     };
 
-    const sys = new EmergentRoadSystem(ctx, makeFlatTerrain(), 480, 480);
-    sys.recordTrafficAt(120, 120, ROAD_HEAT_THRESHOLDS.DIRT_ROAD);
-    sys.rebuildVisualLayers();
+    try {
+      const sys = new EmergentRoadSystem(ctx, makeFlatTerrain(), 480, 480);
+      sys.recordTrafficAt(120, 120, ROAD_HEAT_THRESHOLDS.DIRT_ROAD);
+      sys.rebuildVisualLayers();
 
-    const fakeImg = { width: 672, height: 120 } as unknown as CanvasImageSource & { width: number; height: number };
-    expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(true);
+      const fakeImg = { width: 672, height: 120 } as unknown as CanvasImageSource & { width: number; height: number };
+      expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(true);
+      expect(fakeTileCtx.drawImage).toHaveBeenCalledTimes(2);
+      const layerTex = ctx._textures.get(ROAD_LAYER_TEXTURE_KEY);
+      expect(layerTex.refresh).toHaveBeenCalledTimes(2);
 
-    for (const key of ['_emergent_road_worn', '_emergent_road_dirt', '_emergent_road_paved']) {
-      const rec = texMap.get(key);
-      expect(rec).toBeDefined();
-      expect(rec!.context.drawImage).toHaveBeenCalledTimes(1);
-      // 1 refresh during procedural fallback + 1 refresh during painted atlas hot-swap
-      expect(rec!.refresh).toHaveBeenCalledTimes(2);
+      sys.destroy();
+      expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(false);
+    } finally {
+      (globalThis as any).document = origDoc;
     }
-
-    sys.destroy();
-    expect(sys.applyPaintedRoadAtlas(fakeImg)).toBe(false);
   });
 
   it('iterates active road cells with minTier filtering for minimap projection', () => {
