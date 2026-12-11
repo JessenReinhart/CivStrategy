@@ -509,4 +509,66 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
             expect(s.destroy).toHaveBeenCalled();
         }
     });
+
+    it('emits healthy smoke/steam from Tavern, Bathhouse, and Amphitheater civic buildings', () => {
+        buildings.push(
+            createMockBuilding({ type: BuildingType.TAVERN, isoX: 250, isoY: 250 }),
+            createMockBuilding({ type: BuildingType.BATHHOUSE, isoX: 350, isoY: 260 }),
+            createMockBuilding({ type: BuildingType.AMPHITHEATER, isoX: 460, isoY: 280 }),
+        );
+        const system = new AtmosphericSystem(mockScene);
+
+        for (let i = 1; i <= 6; i++) {
+            system.update(i * 200, 200);
+        }
+        expect(system.getActiveHearthSmokeCount()).toBeGreaterThanOrEqual(3);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+        expect(system.getActiveEmberSparkCount()).toBe(0);
+    });
+
+    it('emits pooled dark battle-damage smoke at <= 50% HP, adds rising embers at <= 28% HP, and clears on repair or destroy', () => {
+        const damagedHouse = createMockBuilding({ type: BuildingType.HOUSE, isoX: 320, isoY: 260, hp: 45, maxHp: 100 });
+        const criticalBarracks = createMockBuilding({ type: BuildingType.BARRACKS, isoX: 460, isoY: 300, hp: 20, maxHp: 100 });
+        buildings.push(damagedHouse, criticalBarracks);
+
+        const system = new AtmosphericSystem(mockScene);
+        for (let i = 1; i <= 6; i++) {
+            system.update(i * 180, 180);
+        }
+
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+        expect(system.getActiveDamageSmokeCount()).toBeGreaterThan(0);
+        expect(system.getActiveEmberSparkCount()).toBeGreaterThan(0);
+
+        // Zoom out below LOD threshold hides damage smoke & embers
+        mockCamera.zoom = 0.35;
+        system.update(1400, 180);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+        expect(system.getActiveEmberSparkCount()).toBe(0);
+
+        // Zoom back in & enforce pool caps under heavy raid damage
+        mockCamera.zoom = 1.0;
+        for (let i = 0; i < 15; i++) {
+            buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 120 + i * 35, isoY: 220, hp: 15, maxHp: 100 }));
+        }
+        for (let i = 1; i <= 50; i++) {
+            system.update(1500 + i * 160, 160);
+        }
+        expect(system.getDamageSmokePoolSize()).toBeLessThanOrEqual(24);
+        expect(system.getEmberSparkPoolSize()).toBeLessThanOrEqual(24);
+
+        // Disable PostFX hides all active damage atmosphere
+        system.setPostFXEnabled(false);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+        expect(system.getActiveEmberSparkCount()).toBe(0);
+
+        // Destroy tears down all damage smoke & ember sprites
+        const allSprites = [...spawnedSprites];
+        system.destroy();
+        expect(system.getDamageSmokePoolSize()).toBe(0);
+        expect(system.getEmberSparkPoolSize()).toBe(0);
+        for (const s of allSprites) {
+            expect(s.destroy).toHaveBeenCalled();
+        }
+    });
 });

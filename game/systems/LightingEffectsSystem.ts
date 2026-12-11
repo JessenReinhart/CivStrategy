@@ -5,6 +5,8 @@ import { MainScene } from '../MainScene';
 import {
   calculateLanternGlow,
   calculateLocalLightAlpha,
+  calculateRaidFireFlicker,
+  calculateRaidFirelightAlpha,
   calculateSettlementLightAlpha,
   calculateSunlightStyle,
   calculateTorchFlicker,
@@ -23,9 +25,13 @@ const BONFIRE_SYNC_INTERVAL_MS = 250;
 const SUN_SHADE_COLOR = 0x343a31;
 
 const MAX_SETTLEMENT_LIGHTS = 40;
+const MAX_RAID_FIRELIGHTS = 16;
 const SETTLEMENT_LIGHT_VIEW_PAD = 140;
 const SETTLEMENT_LIGHT_DAMAGE_THRESHOLD = 0.35;
 const SETTLEMENT_LIGHT_MIN_ALPHA = 0.004;
+const RAID_FIRELIGHT_HP_RATIO = 0.50;
+const RAID_FIRELIGHT_CRITICAL_RATIO = 0.28;
+const RAID_FIRELIGHT_MIN_AMBIENT = 0.10;
 
 type BuildingWithVisual = Phaser.GameObjects.GameObject & {
   visual?: Phaser.GameObjects.Container;
@@ -50,6 +56,17 @@ interface SettlementLightTarget {
   readonly building: Phaser.GameObjects.GameObject;
   readonly visual: Phaser.GameObjects.Container;
   readonly profile: SettlementLightProfile;
+  readonly seed: number;
+}
+
+interface RaidFirelightTarget {
+  readonly building: Phaser.GameObjects.GameObject;
+  readonly visual: Phaser.GameObjects.Container;
+  readonly hpRatio: number;
+  readonly critical: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly offsetY: number;
   readonly seed: number;
 }
 
@@ -80,6 +97,33 @@ const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightPro
     offsetY: -26,
     flicker: 0.20,
     priority: 8,
+  },
+  [BuildingType.AMPHITHEATER]: {
+    width: 245,
+    height: 150,
+    alphaScale: 0.92,
+    tint: 0xffa84c,
+    offsetY: -24,
+    flicker: 0.45,
+    priority: 8,
+  },
+  [BuildingType.TAVERN]: {
+    width: 190,
+    height: 118,
+    alphaScale: 0.90,
+    tint: 0xffb347,
+    offsetY: -18,
+    flicker: 0.50,
+    priority: 8,
+  },
+  [BuildingType.BATHHOUSE]: {
+    width: 185,
+    height: 115,
+    alphaScale: 0.82,
+    tint: 0xffd28c,
+    offsetY: -16,
+    flicker: 0.25,
+    priority: 7,
   },
   [BuildingType.MARKET]: {
     width: 195,
@@ -146,6 +190,9 @@ export class LightingEffectsSystem {
   private readonly settlementLightPool: Phaser.GameObjects.Image[] = [];
   private readonly visibleSettlementTargets: SettlementLightTarget[] = [];
   private activeSettlementLightCount = 0;
+  private readonly raidFirelightPool: Phaser.GameObjects.Image[] = [];
+  private readonly visibleRaidFireTargets: RaidFirelightTarget[] = [];
+  private activeRaidFirelightCount = 0;
   private readonly generatedTextureKeys: string[] = [];
   private lastBonfireSync = Number.NEGATIVE_INFINITY;
   private destroyed = false;
@@ -196,6 +243,14 @@ export class LightingEffectsSystem {
     return this.settlementLightPool.length;
   }
 
+  public getActiveRaidFirelightCount(): number {
+    return this.activeRaidFirelightCount;
+  }
+
+  public getRaidFirelightPoolSize(): number {
+    return this.raidFirelightPool.length;
+  }
+
   private createGlowTexture(): void {
     if (this.scene.textures.exists(LIGHT_GLOW_KEY)) return;
 
@@ -242,10 +297,16 @@ export class LightingEffectsSystem {
       } else {
         this.visibleSettlementTargets.length = 0;
       }
+      if (state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT) {
+        this.syncRaidFirelights();
+      } else {
+        this.visibleRaidFireTargets.length = 0;
+      }
     }
 
     this.updateBonfireLights(timeMs, state.sunIntensity, state.ambientAlpha);
     this.updateSettlementLights(timeMs, settlementAlpha);
+    this.updateRaidFirelights(timeMs, state.sunIntensity, state.ambientAlpha);
   }
 
   private updateSunlight(
@@ -500,6 +561,117 @@ export class LightingEffectsSystem {
     this.activeSettlementLightCount = 0;
   }
 
+  private syncRaidFirelights(): void {
+    this.visibleRaidFireTargets.length = 0;
+    const buildings = this.scene.buildings?.getChildren?.();
+    if (!buildings || buildings.length === 0) return;
+
+    const view = this.scene.cameras.main.worldView;
+    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
+
+    for (let i = 0; i < buildings.length; i++) {
+      const building = buildings[i];
+      if (!building || !building.active) continue;
+      if (building.getData('constructionComplete') === false) continue;
+
+      const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
+      if (!def?.type || def.type === BuildingType.SMALL_PARK) continue;
+
+      const maxHp = (building.getData('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+      const hp = (building.getData('hp') as number | undefined) ?? maxHp;
+      if (hp <= 0 || maxHp <= 0) continue;
+      const hpRatio = hp / maxHp;
+      if (hpRatio > RAID_FIRELIGHT_HP_RATIO) continue;
+
+      const visual = this.getBuildingVisual(building);
+      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+      if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
+
+      const critical = hpRatio <= RAID_FIRELIGHT_CRITICAL_RATIO;
+      const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
+      const baseWidth = profile?.width ?? 145;
+      const baseHeight = profile?.height ?? 90;
+      const scaleBoost = critical ? 1.15 : 0.92;
+
+      this.visibleRaidFireTargets.push({
+        building,
+        visual,
+        hpRatio,
+        critical,
+        width: baseWidth * scaleBoost,
+        height: baseHeight * scaleBoost,
+        offsetY: (profile?.offsetY ?? -14) - (critical ? 4 : 0),
+        seed: visual.x * 0.023 + visual.y * 0.017,
+      });
+    }
+
+    if (this.visibleRaidFireTargets.length > MAX_RAID_FIRELIGHTS) {
+      // Prioritize most critically burning buildings first
+      this.visibleRaidFireTargets.sort((a, b) => a.hpRatio - b.hpRatio);
+      this.visibleRaidFireTargets.length = MAX_RAID_FIRELIGHTS;
+    }
+  }
+
+  private getOrCreateRaidFirelight(index: number): Phaser.GameObjects.Image {
+    const existing = this.raidFirelightPool[index];
+    if (existing) return existing;
+
+    const image = this.scene.add
+      .image(0, 0, LIGHT_GLOW_KEY)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setDepth(LOCAL_LIGHT_DEPTH)
+      .setAlpha(0)
+      .setVisible(false);
+    this.scene.worldLayer.add(image);
+    this.raidFirelightPool[index] = image;
+    return image;
+  }
+
+  private updateRaidFirelights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
+    if (ambientAlpha <= RAID_FIRELIGHT_MIN_AMBIENT || this.visibleRaidFireTargets.length === 0) {
+      this.hideAllRaidFirelights();
+      return;
+    }
+
+    let activeCount = 0;
+    const count = Math.min(this.visibleRaidFireTargets.length, MAX_RAID_FIRELIGHTS);
+
+    for (let i = 0; i < count; i++) {
+      const target = this.visibleRaidFireTargets[i];
+      if (!target.building.active || !target.visual.active || !target.visual.visible || target.visual.alpha <= 0.01) {
+        continue;
+      }
+
+      const fireAlpha = calculateRaidFirelightAlpha(sunIntensity, ambientAlpha, target.hpRatio);
+      if (fireAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) continue;
+
+      const flicker = calculateRaidFireFlicker(timeMs, target.seed, target.critical);
+      const image = this.getOrCreateRaidFirelight(activeCount);
+      image
+        .setVisible(true)
+        .setPosition(target.visual.x, target.visual.y + target.offsetY)
+        .setDisplaySize(target.width * flicker.scale, target.height * flicker.scale)
+        .setTint(flicker.tint)
+        .setAlpha(fireAlpha * flicker.alpha * target.visual.alpha);
+      activeCount++;
+    }
+
+    for (let i = activeCount; i < this.raidFirelightPool.length; i++) {
+      this.raidFirelightPool[i].setVisible(false);
+    }
+    this.activeRaidFirelightCount = activeCount;
+  }
+
+  private hideAllRaidFirelights(): void {
+    for (let i = 0; i < this.raidFirelightPool.length; i++) {
+      this.raidFirelightPool[i].setVisible(false);
+    }
+    this.activeRaidFirelightCount = 0;
+  }
+
   private updateBonfireLights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
     const baseAlpha = calculateLocalLightAlpha(sunIntensity, ambientAlpha);
 
@@ -550,6 +722,7 @@ export class LightingEffectsSystem {
     for (const light of this.bonfireLights.values()) light.image.setVisible(visible);
     if (!visible) {
       this.hideAllSettlementLights();
+      this.hideAllRaidFirelights();
     }
   }
 
@@ -569,6 +742,10 @@ export class LightingEffectsSystem {
     this.settlementLightPool.length = 0;
     this.visibleSettlementTargets.length = 0;
     this.activeSettlementLightCount = 0;
+    for (const light of this.raidFirelightPool) light.destroy();
+    this.raidFirelightPool.length = 0;
+    this.visibleRaidFireTargets.length = 0;
+    this.activeRaidFirelightCount = 0;
 
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);

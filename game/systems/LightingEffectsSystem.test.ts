@@ -237,4 +237,51 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
     expect(settlementImage.destroy).toHaveBeenCalledTimes(1);
     expect(system.getSettlementLightPoolSize()).toBe(0);
   });
+
+  it('illuminates Tavern, Bathhouse, and Amphitheater civic structures at night', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.TAVERN, x: 220, y: 240 }),
+      createMockBuilding({ type: BuildingType.BATHHOUSE, x: 340, y: 260 }),
+      createMockBuilding({ type: BuildingType.AMPHITHEATER, x: 480, y: 290 }),
+    );
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    expect(system.getActiveSettlementLightCount()).toBe(3);
+    expect(system.getActiveRaidFirelightCount()).toBe(0);
+  });
+
+  it('casts pooled flickering raid firelight on damaged buildings at dusk/night and caps at 16', () => {
+    for (let i = 0; i < 20; i++) {
+      buildings.push(
+        createMockBuilding({
+          type: BuildingType.HOUSE,
+          x: 80 + (i % 5) * 90,
+          y: 80 + Math.floor(i / 5) * 90,
+          hp: i < 4 ? 18 : 42,
+          maxHp: 100,
+        }),
+      );
+    }
+    const system = new LightingEffectsSystem(mockScene);
+
+    // Bright noon -> no firelight
+    dayNightState = { hour: 12, sunIntensity: 1, sunElevation: 1, sunAzimuthRad: 0, ambientAlpha: 0.05 };
+    updateCallback?.(1000);
+    expect(system.getActiveRaidFirelightCount()).toBe(0);
+
+    // Dusk/night -> capped at 16 pooled firelights
+    dayNightState = { hour: 21, sunIntensity: 0.1, sunElevation: 0.05, sunAzimuthRad: 0, ambientAlpha: 0.44 };
+    updateCallback?.(1300);
+    expect(system.getActiveRaidFirelightCount()).toBe(16);
+    expect(system.getRaidFirelightPoolSize()).toBe(16);
+
+    // Stress test mode hides firelights; destroy cleans up pool
+    mockScene.stressTestConfig = { enabled: true };
+    updateCallback?.(1600);
+    expect(system.getActiveRaidFirelightCount()).toBe(0);
+
+    system.destroy();
+    expect(system.getRaidFirelightPoolSize()).toBe(0);
+  });
 });
