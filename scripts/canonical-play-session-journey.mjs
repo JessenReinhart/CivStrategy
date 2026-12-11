@@ -161,10 +161,13 @@ async function preparePlacement(page, type) {
           ?? scene.terrainSystem?.getHeightAt?.(center.x, center.y)
           ?? 0;
         const iso = toIsoElev(center.x, center.y, h);
+        const previousGameSpeed = scene.gameSpeed;
+        scene.gameSpeed = 0;
+        scene.inputManager?.cancelCameraMotion?.();
         scene.cameras.main.setZoom(1.5);
         scene.cameras.main.centerOn(iso.x, iso.y);
         window.__canonicalPlaySessionPlacementBaseline = new Set(scene.buildings.getChildren());
-        return { iso };
+        return { iso, previousGameSpeed };
       }
     }
     throw new Error(`No valid ${buildingType} placement found.`);
@@ -173,41 +176,49 @@ async function preparePlacement(page, type) {
 
 async function placeThroughUi(page, canvas, category, type) {
   const setup = await preparePlacement(page, type);
-  await waitForCameraSync(page);
-  await page.getByRole('button', { name: new RegExp(category, 'i') }).click();
-  await page.getByRole('button', { name: new RegExp(type, 'i') }).click();
-  await page.waitForFunction((buildingType) => (
-    window.__civStrategyGame.scene.getScene('MainScene').buildingManager.previewBuildingType === buildingType
-  ), type, { timeout: 5_000 });
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error('Canvas unavailable for placement.');
-  const point = await screenPointForIso(page, setup.iso);
-  await page.mouse.move(box.x + point.x, box.y + point.y);
-  await page.mouse.click(box.x + point.x, box.y + point.y);
-  await page.waitForFunction((buildingType) => {
-    const scene = window.__civStrategyGame.scene.getScene('MainScene');
-    const baseline = window.__canonicalPlaySessionPlacementBaseline;
-    return scene.buildings.getChildren().some((b) => (
-      !baseline.has(b) && b.getData('owner') === 0 && b.getData('def')?.type === buildingType
-    ));
-  }, type, { timeout: 5_000 });
-  const result = await page.evaluate((buildingType) => {
-    const scene = window.__civStrategyGame.scene.getScene('MainScene');
-    const baseline = window.__canonicalPlaySessionPlacementBaseline;
-    const building = scene.buildings.getChildren().find((b) => (
-      !baseline.has(b) && b.getData('owner') === 0 && b.getData('def')?.type === buildingType
-    ));
-    window.__canonicalPlaySessionProbe[buildingType === 'Barracks' ? 'barracks' : 'house'] = building;
-    return {
-      wood: scene.resources.wood,
-      food: scene.resources.food,
-      gold: scene.resources.gold,
-      population: scene.population,
-      maxPopulation: scene.maxPopulation,
-    };
-  }, type);
-  await page.keyboard.press('Escape');
-  return result;
+  try {
+    await waitForCameraSync(page);
+    await page.getByRole('button', { name: new RegExp(category, 'i') }).click();
+    await page.getByRole('button', { name: new RegExp(type, 'i') }).click();
+    await page.waitForFunction((buildingType) => (
+      window.__civStrategyGame.scene.getScene('MainScene').buildingManager.previewBuildingType === buildingType
+    ), type, { timeout: 5_000 });
+    await waitForCameraSync(page);
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('Canvas unavailable for placement.');
+    const point = await screenPointForIso(page, setup.iso);
+    await page.mouse.move(box.x + point.x, box.y + point.y);
+    await page.mouse.click(box.x + point.x, box.y + point.y);
+    await page.waitForFunction((buildingType) => {
+      const scene = window.__civStrategyGame.scene.getScene('MainScene');
+      const baseline = window.__canonicalPlaySessionPlacementBaseline;
+      return scene.buildings.getChildren().some((b) => (
+        !baseline.has(b) && b.getData('owner') === 0 && b.getData('def')?.type === buildingType
+      ));
+    }, type, { timeout: 5_000 });
+    const result = await page.evaluate((buildingType) => {
+      const scene = window.__civStrategyGame.scene.getScene('MainScene');
+      const baseline = window.__canonicalPlaySessionPlacementBaseline;
+      const building = scene.buildings.getChildren().find((b) => (
+        !baseline.has(b) && b.getData('owner') === 0 && b.getData('def')?.type === buildingType
+      ));
+      window.__canonicalPlaySessionProbe[buildingType === 'Barracks' ? 'barracks' : 'house'] = building;
+      return {
+        wood: scene.resources.wood,
+        food: scene.resources.food,
+        gold: scene.resources.gold,
+        population: scene.population,
+        maxPopulation: scene.maxPopulation,
+      };
+    }, type);
+    await page.keyboard.press('Escape');
+    return result;
+  } finally {
+    await page.evaluate((speed) => {
+      const scene = window.__civStrategyGame?.scene?.getScene?.('MainScene');
+      if (scene && typeof speed === 'number') scene.gameSpeed = speed;
+    }, setup.previousGameSpeed);
+  }
 }
 
 await mkdir(ARTIFACT_DIR, { recursive: true });
@@ -542,13 +553,18 @@ try {
   }
 
   evidence.phase = 'move';
-  await page.evaluate(() => {
+  await waitForCameraSync(page);
+  const movePreviousGameSpeed = await page.evaluate(() => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
     const player = window.__canonicalPlaySessionProbe.player;
+    const prevSpeed = scene.gameSpeed;
+    scene.gameSpeed = 0;
+    scene.inputManager?.cancelCameraMotion?.();
     scene.inputManager.clearSelection();
     scene.inputManager.deselectBuilding?.();
     scene.cameras.main.setZoom(1.5);
     scene.cameras.main.centerOn(player.visual.x, player.visual.y);
+    return prevSpeed;
   });
   await waitForCameraSync(page);
   evidence.moveTarget = await page.evaluate(async () => {
@@ -577,6 +593,10 @@ try {
   await page.waitForFunction(() => (
     window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedUnits.includes(window.__canonicalPlaySessionProbe.player)
   ), undefined, { timeout: 5_000 });
+  await page.evaluate((speed) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    scene.gameSpeed = speed || 1;
+  }, movePreviousGameSpeed);
 
   // Select army through a control group: Ctrl+1 binds, the HUD chip appears, and both the
   // hotkey and the chip recall the trained unit after the selection is cleared.
