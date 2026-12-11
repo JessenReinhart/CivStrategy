@@ -1,0 +1,26 @@
+name: apply-ability-readiness
+
+on:
+  push:
+    branches: [fix/ability-readiness-feedback]
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/ability-readiness-feedback
+      - name: Apply UnitSystem patch
+        run: python3 scripts/apply-ability-readiness.py
+      - name: Commit patch and remove temporary files
+        run: |
+          rm -f scripts/apply-ability-readiness.py .github/workflows/apply-ability-readiness.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "fix(abilities): refuse ability presses that cannot act and keep the cooldown (#552)"
+          git push origin HEAD:fix/ability-readiness-feedback
