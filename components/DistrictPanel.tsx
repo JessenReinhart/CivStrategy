@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import { Check, Crown, Eye, EyeOff, MapPin, Pencil, X } from 'lucide-react';
 
 import { getDistrictArchetypeEffectLabel, type DistrictStatus, type EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
-import type { RealmOverview, RealmSettlement, SettlementStatus } from '../game/runtime/RealmSettlementModel';
+import { getSettlementRoleEffectLabel, type RealmOverview, type RealmSettlement, type SettlementStatus } from '../game/runtime/RealmSettlementModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 
 interface DistrictPanelProps {
@@ -96,6 +96,26 @@ export function RealmSettlementList({
                   {settlement.buildingCount} {settlement.buildingCount === 1 ? 'structure' : 'structures'}
                   {settlement.militaryGarrison > 0 ? ` · ${settlement.militaryGarrison} garrison` : ''}
                 </div>
+                {settlement.role !== 'capital' && (
+                  <div className="mt-0.5 text-[10px]">
+                    {settlement.status === 'connected' ? (
+                      <span className="font-semibold text-emerald-300">
+                        ✦ Active: {getSettlementRoleEffectLabel(settlement.role)}
+                        {settlement.role === 'fort' && settlement.militaryGarrison === 0
+                          ? ' (garrison to project territory)'
+                          : ''}
+                      </span>
+                    ) : settlement.status === 'raided' || settlement.status === 'under_attack' ? (
+                      <span className="text-amber-300/85">
+                        Bonus paused ({getSettlementRoleEffectLabel(settlement.role)})
+                      </span>
+                    ) : (
+                      <span className="text-stone-500">
+                        Link to Capital for {getSettlementRoleEffectLabel(settlement.role)}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               {settlement.role !== 'capital' || settlement.status === 'under_attack' ? (
                 <span className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${badge.className}`}>

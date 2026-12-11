@@ -16,7 +16,10 @@ import {
 } from '../runtime/EmergentDistrictModel';
 import {
   detectRealmOverview,
+  EMPTY_REALM_SATELLITE_BONUSES,
+  evaluateRealmSatelliteBonuses,
   type RealmOverview,
+  type RealmSatelliteBonuses,
   type RealmSettlement,
   type RealmUnitInput,
   type SettlementRole,
@@ -38,6 +41,7 @@ export interface DistrictSnapshot {
   readonly districts: readonly EmergentDistrict[];
   readonly bonuses?: DistrictBonusSummary;
   readonly realm?: RealmOverview;
+  readonly realmBonuses?: RealmSatelliteBonuses;
   readonly labelsVisible: boolean;
 }
 
@@ -104,6 +108,7 @@ export class EmergentDistrictSystem {
   private districts: EmergentDistrict[] = [];
   private districtBonuses: DistrictBonusSummary = EMPTY_DISTRICT_BONUS_SUMMARY;
   private realm: RealmOverview = EMPTY_REALM;
+  private realmBonuses: RealmSatelliteBonuses = EMPTY_REALM_SATELLITE_BONUSES;
   private readonly customNames = new Map<string, string>();
   private readonly announcedIds = new Set<string>();
   private readonly announcedSettlementIds = new Set<string>();
@@ -217,6 +222,7 @@ export class EmergentDistrictSystem {
         : undefined,
       disruptedRouteIds,
     });
+    this.realmBonuses = evaluateRealmSatelliteBonuses(this.realm);
     this.processSettlementAlerts(wasInitialized, gameTime);
     this.syncWorldLabels();
     this.emitSnapshot();
@@ -233,6 +239,10 @@ export class EmergentDistrictSystem {
 
   public getRealmOverview(): RealmOverview {
     return this.realm;
+  }
+
+  public getRealmBonuses(): RealmSatelliteBonuses {
+    return this.realmBonuses;
   }
 
   public getDistrictAt(x: number, y: number): EmergentDistrict | null {
@@ -355,6 +365,7 @@ export class EmergentDistrictSystem {
       districts: this.districts,
       bonuses: this.districtBonuses,
       realm: this.realm,
+      realmBonuses: this.realmBonuses,
       labelsVisible: this.labelsVisible,
     };
     this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);
