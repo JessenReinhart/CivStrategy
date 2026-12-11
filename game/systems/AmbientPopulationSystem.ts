@@ -27,6 +27,13 @@ const SHELTER_ARRIVAL_RADIUS_SQ = 24 * 24;
 const SHELTER_MIN_DURATION_MS = 4500;
 const SHELTER_MAX_DURATION_MS = 8500;
 const FLEE_FALLBACK_DISTANCE = 180;
+export const AMBIENT_ROAD_STEER_LOOKAHEAD = 20;
+export const AMBIENT_ROAD_STEER_BLEND = 0.55;
+export const AMBIENT_FOOT_TRAFFIC_HEAT = 0.14;
+export const AMBIENT_FOOT_TRAFFIC_INTERVAL_MS = 1200;
+const ROAD_STEER_ANGLE_RAD = Math.PI / 5.5;
+const ROAD_STEER_COS = Math.cos(ROAD_STEER_ANGLE_RAD);
+const ROAD_STEER_SIN = Math.sin(ROAD_STEER_ANGLE_RAD);
 
 const SOURCE_TEXTURE_KEY = 'civilian-atlas';
 const TEXTURE_KEY = 'civilian-atlas-world-scale';
@@ -93,6 +100,77 @@ function distanceBetween(x1: number, y1: number, x2: number, y2: number): number
 }
 
 /**
+ * O(1) local road-corridor steering for decorative civilians (zero pathfinder cost).
+ * Probes ahead and ±32.7° flanks; if a flank sits on a higher emergent road tier
+ * than straight ahead, blends toward that corridor while preserving forward progress.
+ */
+export function computeRoadAwareStepDirection(
+  x: number,
+  y: number,
+  dirX: number,
+  dirY: number,
+  getRoadTierAt: (wx: number, wy: number) => number,
+  out: { x: number; y: number } = { x: 0, y: 0 },
+): { x: number; y: number } {
+  const aheadTier = getRoadTierAt(
+    x + dirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
+    y + dirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
+  );
+  if (aheadTier >= 3) {
+    out.x = dirX;
+    out.y = dirY;
+    return out;
+  }
+
+  const leftDirX = dirX * ROAD_STEER_COS - dirY * ROAD_STEER_SIN;
+  const leftDirY = dirX * ROAD_STEER_SIN + dirY * ROAD_STEER_COS;
+  const leftTier = getRoadTierAt(
+    x + leftDirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
+    y + leftDirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
+  );
+
+  const rightDirX = dirX * ROAD_STEER_COS + dirY * ROAD_STEER_SIN;
+  const rightDirY = -dirX * ROAD_STEER_SIN + dirY * ROAD_STEER_COS;
+  const rightTier = getRoadTierAt(
+    x + rightDirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
+    y + rightDirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
+  );
+
+  let bestFlankX = 0;
+  let bestFlankY = 0;
+  let bestTier = aheadTier;
+
+  if (leftTier > bestTier) {
+    bestTier = leftTier;
+    bestFlankX = leftDirX;
+    bestFlankY = leftDirY;
+  }
+  if (rightTier > bestTier) {
+    bestTier = rightTier;
+    bestFlankX = rightDirX;
+    bestFlankY = rightDirY;
+  }
+
+  if (bestTier <= aheadTier) {
+    out.x = dirX;
+    out.y = dirY;
+    return out;
+  }
+
+  const bx = dirX * (1 - AMBIENT_ROAD_STEER_BLEND) + bestFlankX * AMBIENT_ROAD_STEER_BLEND;
+  const by = dirY * (1 - AMBIENT_ROAD_STEER_BLEND) + bestFlankY * AMBIENT_ROAD_STEER_BLEND;
+  const len = Math.hypot(bx, by);
+  if (len > 0.0001) {
+    out.x = bx / len;
+    out.y = by / len;
+  } else {
+    out.x = dirX;
+    out.y = dirY;
+  }
+  return out;
+}
+
+/**
  * Decorative city population rendered as lightweight Blitter bobs.
  *
  * These citizens are deliberately NOT gameplay entities: they have no Arcade
@@ -111,10 +189,14 @@ export class AmbientPopulationSystem {
   private desiredCitizenCount = 0;
   private lastAnchorRefresh = -Infinity;
   private lastThreatScan = -Infinity;
+  private lastFootTrafficStamp = -Infinity;
   private readonly threats: ThreatPoint[] = [];
   private threatCount = 0;
   private frameCounter = 0;
   private destroyed = false;
+  private readonly steerDir = { x: 0, y: 0 };
+  private readonly sampleRoadTier = (wx: number, wy: number): number =>
+    this.scene.terrainSystem?.getRoadTierAt?.(wx, wy) ?? 0;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
@@ -245,6 +327,23 @@ export class AmbientPopulationSystem {
       if (citizen.shelteredUntil > 0) shelteredCount++;
     }
     return { activeCount, panickingCount, shelteredCount };
+  }
+
+  /** Read-only count of active unsheltered citizens currently walking on an emergent road cell. */
+  public getRoadRoutingStats(): { activeCount: number; onRoadCount: number } {
+    const terrain = this.scene.terrainSystem;
+    const hasRoadProbe = typeof terrain?.getRoadTierAt === 'function';
+    let activeCount = 0;
+    let onRoadCount = 0;
+    for (let i = 0; i < this.citizens.length; i++) {
+      const citizen = this.citizens[i];
+      if (!citizen.active) continue;
+      activeCount++;
+      if (citizen.shelteredUntil <= 0 && hasRoadProbe && terrain.getRoadTierAt(citizen.x, citizen.y) >= 1) {
+        onRoadCount++;
+      }
+    }
+    return { activeCount, onRoadCount };
   }
 
   private ensureTextures(): void {
@@ -385,6 +484,16 @@ export class AmbientPopulationSystem {
           this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
         ).dayNightSystem?.getState?.().sunIntensity
       : undefined;
+    const terrain = this.scene.terrainSystem;
+    const hasRoadTierProbe = typeof terrain?.getRoadTierAt === 'function';
+    const hasRoadSpeedProbe = typeof terrain?.getRoadSpeedMultiplierAt === 'function';
+    const shouldStampFootTraffic =
+      dtSeconds > 0
+      && typeof terrain?.emergentRoads?.recordTrafficAt === 'function'
+      && (now - this.lastFootTrafficStamp >= AMBIENT_FOOT_TRAFFIC_INTERVAL_MS || now < this.lastFootTrafficStamp);
+    if (shouldStampFootTraffic) {
+      this.lastFootTrafficStamp = now;
+    }
 
     for (let i = 0; i < this.desiredCitizenCount; i++) {
       const citizen = this.citizens[i];
@@ -479,15 +588,34 @@ export class AmbientPopulationSystem {
         } else if (!citizen.panicking && (distSq < 16 || now >= citizen.retargetAt)) {
           this.assignTarget(citizen, now);
         } else if (dtSeconds > 0 && distSq > 0.0001) {
-          const speedMult = citizen.panicking
+          const baseSpeedMult = citizen.panicking
             ? PANIC_SPEED_MULTIPLIER
             : (typeof rawSun === 'number'
               ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
               : 1.0);
+          const rawRoadMult = hasRoadSpeedProbe ? terrain.getRoadSpeedMultiplierAt(citizen.x, citizen.y) : 1.0;
+          const roadSpeedMult = Number.isFinite(rawRoadMult) && rawRoadMult > 0 ? rawRoadMult : 1.0;
           const distance = Math.sqrt(distSq);
-          const step = Math.min(distance, citizen.speed * speedMult * dtSeconds);
-          citizen.x += (dx / distance) * step;
-          citizen.y += (dy / distance) * step;
+          let moveDirX = dx / distance;
+          let moveDirY = dy / distance;
+          if (!citizen.panicking && tier <= 1 && hasRoadTierProbe && distance > AMBIENT_ROAD_STEER_LOOKAHEAD) {
+            const steered = computeRoadAwareStepDirection(
+              citizen.x,
+              citizen.y,
+              moveDirX,
+              moveDirY,
+              this.sampleRoadTier,
+              this.steerDir,
+            );
+            moveDirX = steered.x;
+            moveDirY = steered.y;
+          }
+          const step = Math.min(distance, citizen.speed * baseSpeedMult * roadSpeedMult * dtSeconds);
+          citizen.x += moveDirX * step;
+          citizen.y += moveDirY * step;
+          if (shouldStampFootTraffic && !citizen.panicking && tier <= 1) {
+            terrain.emergentRoads.recordTrafficAt(citizen.x, citizen.y, AMBIENT_FOOT_TRAFFIC_HEAT);
+          }
         }
       }
 
@@ -800,9 +928,15 @@ export class AmbientPopulationSystem {
   }
 
   private pickDryPoint(anchor: AmbientAnchor): { x: number; y: number } {
-    const waterLevel = this.scene.terrainSystem.getWaterLevel();
+    const terrain = this.scene.terrainSystem;
+    const waterLevel = terrain.getWaterLevel();
+    const hasRoadProbe = typeof terrain?.getRoadTierAt === 'function';
     const config = this.getAnchorConfig(anchor.type);
     const profile = config?.profile;
+    let fallbackDry: { x: number; y: number } | null = null;
+    let bestRoadPoint: { x: number; y: number } | null = null;
+    let bestRoadTier = 0;
+
     for (let attempt = 0; attempt < 6; attempt++) {
       const angle = Math.random() * Math.PI * 2;
       const radius = profile ? profile.jitterRadius : anchor.radius;
@@ -813,11 +947,24 @@ export class AmbientPopulationSystem {
       if (this.scene.mapMode === MapMode.FIXED) {
         if (x < 0 || y < 0 || x > this.scene.mapWidth || y > this.scene.mapHeight) continue;
       }
-      if (this.scene.terrainSystem.getHeightAt(x, y) > waterLevel + 0.01) {
-        return { x, y };
+      if (terrain.getHeightAt(x, y) > waterLevel + 0.01) {
+        if (!hasRoadProbe) {
+          return { x, y };
+        }
+        const roadTier = terrain.getRoadTierAt(x, y);
+        if (roadTier >= 2) {
+          return { x, y };
+        }
+        if (roadTier > bestRoadTier) {
+          bestRoadTier = roadTier;
+          bestRoadPoint = { x, y };
+        }
+        if (!fallbackDry) {
+          fallbackDry = { x, y };
+        }
       }
     }
-    return { x: anchor.x, y: anchor.y };
+    return bestRoadPoint ?? fallbackDry ?? { x: anchor.x, y: anchor.y };
   }
 
   private pickCitizenTint(role: AmbientRole, owner: number): number {
