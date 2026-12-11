@@ -308,7 +308,7 @@ export class ContextualPropSystem {
     this.ensureTextures();
 
     this.blitter = scene.add.blitter(0, 0, TEXTURE_KEY);
-    this.blitter.setDepth(-9999);
+    this.blitter.setDepth(-9998.2);
     scene.worldLayer?.add(this.blitter);
 
     scene.events.on(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
@@ -354,6 +354,9 @@ export class ContextualPropSystem {
       const sourceTexture = this.scene.textures.get(SOURCE_TEXTURE_KEY);
       const source = sourceTexture.getSourceImage() as CanvasImageSource & { width: number; height: number };
       if (this.buildScaledAtlasTexture(source)) {
+        if (source.width < PROPS_ATLAS_META.width) {
+          this.loadAtlasAsync();
+        }
         return;
       }
     }

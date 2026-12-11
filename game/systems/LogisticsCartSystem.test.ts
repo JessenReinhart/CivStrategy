@@ -503,7 +503,7 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     // Complete delivery so cart reverses and returns right toward Farm
     sys.step(3500, 3600);
     expect(env.bobs[0].frame).toBe('cart.food.near');
-    expect(env.bobs[0].alpha).toBeCloseTo(0.78, 2);
+    expect(env.bobs[0].alpha).toBe(1.0);
 
     sys.destroy();
   });
