@@ -240,6 +240,11 @@ describe('ProceduralSoundSystem — audio node graph (P0)', () => {
         ['playUIClick', () => sound.playUIClick(), 0],
         ['playCommandAck', () => sound.playCommandAck(100, 100), 0],
         ['playAgeAdvance', () => sound.playAgeAdvance(100, 100), 0],
+        ['playSmithyAnvil', () => sound.playSmithyAnvil(100, 100), 0],
+        ['playWorkshopMallet', () => sound.playWorkshopMallet(100, 100), 0],
+        ['playCivicBell (dawn)', () => sound.playCivicBell(100, 100, 'dawn'), 0],
+        ['playCivicBell (dusk)', () => sound.playCivicBell(100, 100, 'dusk'), 0],
+        ['playCivicBell (alarm)', () => sound.playCivicBell(100, 100, 'alarm'), 0],
     ];
 
     for (const [name, fn, bursts] of methods) {
@@ -268,5 +273,135 @@ describe('ProceduralSoundSystem — audio node graph (P0)', () => {
         expect(zoomedIn.stereoWidth).toBeGreaterThan(neutral.stereoWidth);
         expect(zoomedOut.stereoWidth).toBeLessThan(neutral.stereoWidth);
         expect(zoomedIn.gain).toBeGreaterThan(zoomedOut.gain);
+    });
+});
+
+describe('ProceduralSoundSystem — Living City spatial soundscape', () => {
+    it('samples settlement acoustics on a throttled interval, ramps beds, and triggers civic/workshop cues', () => {
+        recorder.edges = [];
+        recorder.nodes = new Set();
+        recorder.createdThisCall = new Set();
+        recorder.masterGain = null;
+        recorder.destination = null;
+        (globalThis as any).window = { AudioContext: makeAudioContext };
+        (globalThis as any).Phaser = {
+            Math: { Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)) },
+        };
+
+        let hour = 5.95;
+        let panickingCount = 0;
+        let isPaused = false;
+        const buildings = [
+            {
+                active: true,
+                x: 0,
+                y: 0,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Market', maxHp: 200 };
+                    if (k === 'hp') return 200;
+                    if (k === 'maxHp') return 200;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: 40,
+                y: 20,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Barracks', maxHp: 300 };
+                    if (k === 'hp') return 300;
+                    if (k === 'maxHp') return 300;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: -30,
+                y: 10,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'House', maxHp: 100 };
+                    if (k === 'hp') return 30;
+                    if (k === 'maxHp') return 100;
+                    return undefined;
+                },
+            },
+        ];
+
+        const fakeScene: any = {
+            peacefulMode: false,
+            cameras: { main: { scrollX: -400, scrollY: -300, width: 800, height: 600, zoom: 1.05 } },
+            buildings: { getChildren: () => buildings },
+            ambientPopulationSystem: {
+                getPanicStats: () => ({ activeCount: 40, panickingCount, shelteredCount: 0 }),
+                getCitizenCount: () => 40,
+            },
+            dayNightSystem: { getState: () => ({ hour }) },
+            isPaused: false,
+            gameSpeed: 1,
+        };
+
+        const fakeCtx: any = {
+            scene: fakeScene,
+            entities: { getBuildings: () => fakeScene.buildings },
+            systems: {
+                getAmbientSystem: () => fakeScene.ambientPopulationSystem,
+                getDayNightSystem: () => fakeScene.dayNightSystem,
+            },
+            state: {
+                getSnapshot: () => ({ isPaused, gameSpeed: isPaused ? 0 : 1 }),
+            },
+        };
+
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        const anvilSpy = vi.spyOn(sound, 'playSmithyAnvil');
+        const bellSpy = vi.spyOn(sound, 'playCivicBell');
+
+        sound.startAmbientWind();
+
+        // Sub-threshold update should not sample yet
+        sound.update(100);
+        expect(sound.getLivingCitySoundscapeState()).toBeNull();
+
+        // Cross 350ms sampling interval -> populates market murmur + fire crackle
+        sound.update(260);
+        const state = sound.getLivingCitySoundscapeState();
+        expect(state).not.toBeNull();
+        expect(state!.marketMurmurGain).toBeGreaterThan(0.15);
+        expect(state!.fireCrackleGain).toBeGreaterThan(0.2);
+        expect(state!.workshopSource?.kind).toBe('smithy');
+
+        // Advance hour across dawn (6:00) -> triggers dawn civic bell
+        hour = 6.1;
+        sound.update(200);
+        sound.update(200);
+        expect(bellSpy).toHaveBeenCalledWith(0, 0, 'dawn');
+        expect(sound.getLivingCitySoundscapeState()!.marketMurmurGain).toBeGreaterThan(state!.marketMurmurGain);
+
+        // Advance elapsed time past 3800ms -> triggers smithy anvil strike
+        for (let i = 0; i < 20; i++) {
+            sound.update(200);
+        }
+        expect(anvilSpy).toHaveBeenCalled();
+
+        // Pause silences cadence triggers
+        const anvilCountBeforePause = anvilSpy.mock.calls.length;
+        isPaused = true;
+        for (let i = 0; i < 25; i++) {
+            sound.update(200);
+        }
+        expect(anvilSpy.mock.calls.length).toBe(anvilCountBeforePause);
+
+        // Unpause + raid panic -> triggers alarm bell and suppresses workshops
+        isPaused = false;
+        panickingCount = 28;
+        sound.update(200);
+        sound.update(200);
+        expect(bellSpy).toHaveBeenCalledWith(0, 0, 'alarm');
+        expect(sound.getLivingCitySoundscapeState()!.workshopSource).toBeNull();
+
+        // Mute / unmute / destroy cleanly tears down beds without throwing
+        sound.setMuted(true);
+        sound.setMuted(false);
+        sound.destroy();
     });
 });

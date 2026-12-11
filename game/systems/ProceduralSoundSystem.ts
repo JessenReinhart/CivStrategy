@@ -2,7 +2,14 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso } from '../utils/iso';
-import { DamageType } from '../../types';
+import { BuildingDef, BuildingType, DamageType } from '../../types';
+import {
+    computeLivingCitySoundscape,
+    detectCivicBellTransition,
+    type AmbienceBuildingSample,
+    type CivicBellMode,
+    type LivingCitySoundscapeState,
+} from '../runtime/LivingCityAmbienceModel';
 import { loadAllSFXBuffers, SFXBufferMap } from './SFXAssetLoader';
 
 /**
@@ -31,6 +38,26 @@ export class ProceduralSoundSystem {
     private windFilter: BiquadFilterNode | null = null;
     private windLfo: OscillatorNode | null = null;
     private windLfoGain: GainNode | null = null;
+    // Living City continuous ambient beds (city murmur + raid fire crackle)
+    private cityMurmurNode: AudioBufferSourceNode | null = null;
+    private cityMurmurFilter: BiquadFilterNode | null = null;
+    private cityMurmurLfo: OscillatorNode | null = null;
+    private cityMurmurLfoGain: GainNode | null = null;
+    private cityMurmurGain: GainNode | null = null;
+    private cityMurmurPanner: StereoPannerNode | null = null;
+    private fireCrackleNode: AudioBufferSourceNode | null = null;
+    private fireCrackleFilter: BiquadFilterNode | null = null;
+    private fireCrackleGain: GainNode | null = null;
+    private fireCracklePanner: StereoPannerNode | null = null;
+    private readonly LIVING_CITY_SAMPLE_INTERVAL_MS = 350;
+    private ambienceSampleElapsedMs = 0;
+    private ambienceClockMs = 0;
+    private workshopCadenceElapsedMs = 0;
+    private workshopCadenceStep = 0;
+    private lastDayNightHour: number | null = null;
+    private lastAlarmBellAtMs = -30_000;
+    private lastSoundscapeState: LivingCitySoundscapeState | null = null;
+    private buildingSampleScratch: AmbienceBuildingSample[] = [];
     private initialized = false;
     private activeSources: AudioBufferSourceNode[] = [];
     private readonly MAX_CONCURRENT = 16;
@@ -953,6 +980,322 @@ export class ProceduralSoundSystem {
     }
 
     /**
+     * Diegetic smithy anvil strike for active military workshops (Barracks / Castle).
+     */
+    public playSmithyAnvil(worldX: number, worldY: number): void {
+        const ctx = this.ensureAudioContext();
+        if (!ctx) return;
+
+        const { gain: distGain } = this.getDistanceGain(worldX, worldY);
+        const pan = this.getPan(worldX, worldY);
+        const volume = 0.085 * distGain;
+
+        const ring = this.tone('sine', 1320, 0.002, 0.24, volume);
+        const harmonic = this.tone('triangle', 2680, 0.002, 0.14, volume * 0.45);
+        const strike = this.noiseBurst('bandpass', 1800, 3.0, 0.002, 0.04, volume * 0.4, this.noiseBufferShort);
+
+        this.applyPan(pan, ring);
+        this.applyPan(pan, harmonic);
+        this.applyPan(pan, strike);
+    }
+
+    /**
+     * Diegetic wooden mallet / carpenter knock for rural timber and farm workshops.
+     */
+    public playWorkshopMallet(worldX: number, worldY: number): void {
+        const ctx = this.ensureAudioContext();
+        if (!ctx) return;
+
+        const { gain: distGain } = this.getDistanceGain(worldX, worldY);
+        const pan = this.getPan(worldX, worldY);
+        const volume = 0.08 * distGain;
+
+        const woodBody = this.tone('triangle', 260, 0.003, 0.09, volume);
+        const knock = this.noiseBurst('bandpass', 720, 2.2, 0.002, 0.055, volume * 0.65, this.noiseBufferShort);
+
+        this.applyPan(pan, woodBody);
+        this.applyPan(pan, knock);
+    }
+
+    /**
+     * Diegetic Roman bronze civic bell for dawn/dusk transitions or raid panic alarm.
+     */
+    public playCivicBell(worldX: number, worldY: number, mode: CivicBellMode = 'dawn'): void {
+        const ctx = this.ensureAudioContext();
+        if (!ctx) return;
+
+        const { gain: distGain } = this.getDistanceGain(worldX, worldY);
+        const pan = this.getPan(worldX, worldY);
+        const baseVolume = (mode === 'alarm' ? 0.14 : 0.095) * distGain;
+
+        const fundamentalFreq = mode === 'alarm' ? 440 : (mode === 'dusk' ? 293.66 : 329.63);
+        const overtoneFreq = mode === 'alarm' ? 587.33 : fundamentalFreq * 2.01;
+        const decaySec = mode === 'alarm' ? 0.65 : 1.15;
+
+        const fundamental = this.tone('sine', fundamentalFreq, 0.008, decaySec, baseVolume);
+        const overtone = this.tone('triangle', overtoneFreq, 0.006, decaySec * 0.65, baseVolume * 0.42);
+        const clapper = this.noiseBurst('bandpass', 1600, 2.5, 0.002, 0.035, baseVolume * 0.35, this.noiseBufferShort);
+
+        this.applyPan(pan, fundamental);
+        this.applyPan(pan, overtone);
+        this.applyPan(pan, clapper);
+    }
+
+    /**
+     * Expose latest throttled Living City soundscape sample for diagnostics/tests.
+     */
+    public getLivingCitySoundscapeState(): LivingCitySoundscapeState | null {
+        return this.lastSoundscapeState;
+    }
+
+    private startLivingCityBeds(): void {
+        this.stopLivingCityBeds();
+        const ctx = this.ctx;
+        if (!ctx || this._muted) return;
+
+        const destination = this.ambienceGain || this.masterGain;
+        if (!destination) return;
+        const startTime = ctx.currentTime;
+
+        // 1. Warm market / settlement murmur bed (pink-filtered noise + slow LFO)
+        const murmurLen = ctx.sampleRate * 4;
+        const murmurBuf = ctx.createBuffer(1, murmurLen, ctx.sampleRate);
+        const murmurData = murmurBuf.getChannelData(0);
+        let b0 = 0;
+        let b1 = 0;
+        for (let i = 0; i < murmurLen; i++) {
+            const white = Math.random() * 2 - 1;
+            b0 = 0.96 * b0 + white * 0.08;
+            b1 = 0.85 * b1 + white * 0.15;
+            murmurData[i] = (b0 + b1) * 1.4;
+        }
+
+        const murmurNode = ctx.createBufferSource();
+        murmurNode.buffer = murmurBuf;
+        murmurNode.loop = true;
+
+        const murmurFilter = ctx.createBiquadFilter();
+        murmurFilter.type = 'bandpass';
+        murmurFilter.frequency.value = 520;
+        murmurFilter.Q.value = 0.85;
+
+        const murmurLfo = ctx.createOscillator();
+        murmurLfo.type = 'sine';
+        murmurLfo.frequency.value = 0.22;
+        const murmurLfoGain = ctx.createGain();
+        murmurLfoGain.gain.value = 140;
+        murmurLfo.connect(murmurLfoGain);
+        murmurLfoGain.connect(murmurFilter.frequency);
+
+        const murmurGain = ctx.createGain();
+        murmurGain.gain.value = 0;
+
+        murmurNode.connect(murmurFilter);
+        murmurFilter.connect(murmurGain);
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const pannerCtx = ctx as any;
+        if (typeof pannerCtx.createStereoPanner === 'function') {
+            const panner = pannerCtx.createStereoPanner() as StereoPannerNode;
+            panner.pan.value = 0;
+            murmurGain.connect(panner);
+            panner.connect(destination);
+            this.cityMurmurPanner = panner;
+        } else {
+            murmurGain.connect(destination);
+            this.cityMurmurPanner = null;
+        }
+
+        murmurNode.start(startTime);
+        murmurLfo.start(startTime);
+
+        this.cityMurmurNode = murmurNode;
+        this.cityMurmurFilter = murmurFilter;
+        this.cityMurmurLfo = murmurLfo;
+        this.cityMurmurLfoGain = murmurLfoGain;
+        this.cityMurmurGain = murmurGain;
+
+        // 2. Raid / battle-damage fire crackle bed (sparse crackle impulses + warm hiss)
+        const fireLen = ctx.sampleRate * 3;
+        const fireBuf = ctx.createBuffer(1, fireLen, ctx.sampleRate);
+        const fireData = fireBuf.getChannelData(0);
+        for (let i = 0; i < fireLen; i++) {
+            const base = (Math.random() * 2 - 1) * 0.12;
+            const spark = Math.random() < 0.0025 ? (Math.random() * 2 - 1) * 0.95 : 0;
+            fireData[i] = base + spark;
+        }
+
+        const fireNode = ctx.createBufferSource();
+        fireNode.buffer = fireBuf;
+        fireNode.loop = true;
+
+        const fireFilter = ctx.createBiquadFilter();
+        fireFilter.type = 'bandpass';
+        fireFilter.frequency.value = 2200;
+        fireFilter.Q.value = 1.3;
+
+        const fireGain = ctx.createGain();
+        fireGain.gain.value = 0;
+
+        fireNode.connect(fireFilter);
+        fireFilter.connect(fireGain);
+
+        if (typeof pannerCtx.createStereoPanner === 'function') {
+            const panner = pannerCtx.createStereoPanner() as StereoPannerNode;
+            panner.pan.value = 0;
+            fireGain.connect(panner);
+            panner.connect(destination);
+            this.fireCracklePanner = panner;
+        } else {
+            fireGain.connect(destination);
+            this.fireCracklePanner = null;
+        }
+
+        fireNode.start(startTime);
+
+        this.fireCrackleNode = fireNode;
+        this.fireCrackleFilter = fireFilter;
+        this.fireCrackleGain = fireGain;
+    }
+
+    private stopLivingCityBeds(): void {
+        try { this.cityMurmurNode?.stop(); } catch { /* already stopped */ }
+        try { this.cityMurmurLfo?.stop(); } catch { /* already stopped */ }
+        try { this.fireCrackleNode?.stop(); } catch { /* already stopped */ }
+        this.cityMurmurNode = null;
+        this.cityMurmurFilter = null;
+        this.cityMurmurLfo = null;
+        this.cityMurmurLfoGain = null;
+        this.cityMurmurGain = null;
+        this.cityMurmurPanner = null;
+        this.fireCrackleNode = null;
+        this.fireCrackleFilter = null;
+        this.fireCrackleGain = null;
+        this.fireCracklePanner = null;
+    }
+
+    private updateLivingCityAmbience(deltaMs: number): void {
+        if (this._muted) return;
+        const safeDelta = Number.isFinite(deltaMs) && deltaMs > 0 ? Math.min(deltaMs, 250) : 16;
+        this.ambienceSampleElapsedMs += safeDelta;
+        this.ambienceClockMs += safeDelta;
+        if (this.ambienceSampleElapsedMs < this.LIVING_CITY_SAMPLE_INTERVAL_MS) return;
+        const stepMs = this.ambienceSampleElapsedMs;
+        this.ambienceSampleElapsedMs = 0;
+
+        const cam = this.scene?.cameras?.main;
+        const buildingsGroup = this.context.entities?.getBuildings?.();
+        if (!cam || !buildingsGroup?.getChildren) return;
+
+        const snapshot = this.context.state?.getSnapshot?.();
+        const isPaused = Boolean(snapshot?.isPaused) || snapshot?.gameSpeed === 0;
+        const now = this.ctx?.currentTime ?? 0;
+
+        if (isPaused) {
+            this.cityMurmurGain?.gain.linearRampToValueAtTime(0, now + 0.2);
+            this.fireCrackleGain?.gain.linearRampToValueAtTime(0, now + 0.2);
+            return;
+        }
+
+        const children = buildingsGroup.getChildren();
+        const scratch = this.buildingSampleScratch;
+        scratch.length = 0;
+
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
+            if (!b || b.active === false) continue;
+            const def = b.getData?.('def') as BuildingDef | undefined;
+            if (!def || !def.type) continue;
+            const worldX = typeof b.x === 'number' ? b.x : 0;
+            const worldY = typeof b.y === 'number' ? b.y : 0;
+            const iso = toIso(worldX, worldY);
+            const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+            const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+            scratch.push({
+                type: def.type as BuildingType,
+                worldX,
+                worldY,
+                isoX: iso.x,
+                isoY: iso.y,
+                hp,
+                maxHp,
+                underConstruction: b.getData?.('constructionComplete') === false,
+            });
+        }
+
+        const ambientPop = this.context.systems?.getAmbientSystem?.();
+        const panicStats = ambientPop?.getPanicStats?.(0);
+        const ambientCitizenCount = panicStats?.activeCount ?? ambientPop?.getCitizenCount?.() ?? 0;
+        const panicRatio = panicStats && panicStats.activeCount > 0
+            ? panicStats.panickingCount / panicStats.activeCount
+            : 0;
+
+        const dayNightState = this.context.systems?.getDayNightSystem?.()?.getState?.();
+        const hour = typeof dayNightState?.hour === 'number' ? dayNightState.hour : 12;
+
+        const state = computeLivingCitySoundscape({
+            cameraIsoX: cam.scrollX + cam.width / 2,
+            cameraIsoY: cam.scrollY + cam.height / 2,
+            cameraWidth: cam.width,
+            cameraHeight: cam.height,
+            cameraZoom: typeof cam.zoom === 'number' ? cam.zoom : 1.0,
+            buildings: scratch,
+            ambientCitizenCount,
+            panicRatio,
+            hour,
+        });
+        this.lastSoundscapeState = state;
+
+        // Smoothly ramp continuous ambient beds
+        if (this.cityMurmurGain && this.ctx) {
+            this.cityMurmurGain.gain.linearRampToValueAtTime(state.marketMurmurGain * 0.24, now + 0.32);
+            if (this.cityMurmurPanner) {
+                this.cityMurmurPanner.pan.linearRampToValueAtTime(state.marketPan, now + 0.32);
+            }
+        }
+        if (this.fireCrackleGain && this.ctx) {
+            this.fireCrackleGain.gain.linearRampToValueAtTime(state.fireCrackleGain * 0.22, now + 0.32);
+            if (this.fireCracklePanner) {
+                this.fireCracklePanner.pan.linearRampToValueAtTime(state.firePan, now + 0.32);
+            }
+        }
+
+        // Civic dawn/dusk/alarm bell transitions
+        const bellMode = detectCivicBellTransition({
+            prevHour: this.lastDayNightHour,
+            currentHour: hour,
+            panicRatio,
+            hasCivicAnchor: state.civicAnchor !== null,
+            lastAlarmAtMs: this.lastAlarmBellAtMs,
+            nowMs: this.ambienceClockMs,
+        });
+        this.lastDayNightHour = hour;
+        if (bellMode && state.civicAnchor) {
+            if (bellMode === 'alarm') {
+                this.lastAlarmBellAtMs = this.ambienceClockMs;
+            }
+            this.playCivicBell(state.civicAnchor.worldX, state.civicAnchor.worldY, bellMode);
+        }
+
+        // Periodic diegetic workshop / smithy cadence when zoomed into an active district
+        if (state.workshopSource && state.workshopActivityGain > 0.12) {
+            this.workshopCadenceElapsedMs += stepMs;
+            const targetCadenceMs = 3800 + (this.workshopCadenceStep % 3) * 800;
+            if (this.workshopCadenceElapsedMs >= targetCadenceMs) {
+                this.workshopCadenceElapsedMs = 0;
+                this.workshopCadenceStep++;
+                if (state.workshopSource.kind === 'smithy') {
+                    this.playSmithyAnvil(state.workshopSource.worldX, state.workshopSource.worldY);
+                } else {
+                    this.playWorkshopMallet(state.workshopSource.worldX, state.workshopSource.worldY);
+                }
+            }
+        } else {
+            this.workshopCadenceElapsedMs = 0;
+        }
+    }
+
+    /**
      * Start continuous ambient wind loop.
      */
     public startAmbientWind(): void {
@@ -1007,6 +1350,8 @@ export class ProceduralSoundSystem {
         this.windFilter = filter;
         this.windLfo = lfo;
         this.windLfoGain = lfoGain;
+
+        this.startLivingCityBeds();
     }
     /**
      * Adjust wind character based on season.
@@ -1040,6 +1385,7 @@ export class ProceduralSoundSystem {
         try { this.windLfo?.stop(); } catch { /* already stopped */ }
         this.windNode = null;
         this.windLfo = null;
+        this.stopLivingCityBeds();
     }
 
     /**
@@ -1069,9 +1415,16 @@ export class ProceduralSoundSystem {
     /**
      * Call once per frame to clean up completed audio nodes.
      */
-    public update(): void {
+    public update(deltaMs?: number): void {
         if (!this.ctx || this.ctx.state === 'closed') return;
         this.cleanupFinishedSources();
+        const sceneDelta = (this.scene as unknown as { game?: { loop?: { delta?: number } } })?.game?.loop?.delta;
+        const resolvedDelta = typeof deltaMs === 'number' && Number.isFinite(deltaMs)
+            ? deltaMs
+            : (typeof sceneDelta === 'number' && Number.isFinite(sceneDelta) && sceneDelta > 0
+                ? Math.min(sceneDelta, 100)
+                : 16);
+        this.updateLivingCityAmbience(resolvedDelta);
     }
 
     /**
