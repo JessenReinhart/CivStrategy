@@ -654,19 +654,34 @@ export class EntityFactory {
         const maxHp = entity.getData('maxHp');
 
         // E13: Defensive layers (applied exactly once, in documented order):
-        //   1. Per-type armor    — computed in UnitSystem.computeDamage before this call.
-        //   2. Formation defense — multiplicative reduction, floored at MIN_DAMAGE·share.
-        //   3. Research armor    — flat additive reduction, floored at MIN_DAMAGE·share.
+        //   1. Per-type armor        — computed in UnitSystem.computeDamage before this call.
+        //   2. Formation defense     — multiplicative reduction, floored at MIN_DAMAGE·share.
+        //   3. Urban district cover  — multiplicative reduction for friendly units inside intact districts.
+        //   4. Research armor        — flat additive reduction, floored at MIN_DAMAGE·share.
 
         // Formation defense is applied exactly once, here in the damage-reduction
         // stage. UnitSystem deliberately does NOT fold FORMATION_BONUSES[formation]
         // .defense into attacker profile scaling, which would double-count it.
+        const entityOwner = entity.getData('owner') as number;
         if (isUnit) {
             const formation = entity.getData('formation') as FormationType || FormationType.BOX;
             const defBonus = FORMATION_BONUSES[formation]?.defense || 0;
             // Reduce damage by the formation defense fraction, floored at the
             // shared minimum damage so armor can never zero an attack out.
             amount = Math.max(MIN_DAMAGE * attackShare, amount * (1 - defBonus));
+
+            // EPIC #116 Core Rule 6: intact urban districts reinforce friendly defenders
+            // against all incoming damage (melee, ranged volleys, and enemy towers).
+            if (entityOwner === 0) {
+                const pos = entity as unknown as { x?: number; y?: number };
+                if (typeof pos.x === 'number' && typeof pos.y === 'number') {
+                    const districtDefense =
+                        this.context.systems.getEmergentDistrictSystem?.()?.getCombatModifiersAt?.(pos.x, pos.y, entityOwner)?.defenseBonus ?? 0;
+                    if (districtDefense > 0) {
+                        amount = Math.max(MIN_DAMAGE * attackShare, amount * (1 - districtDefense));
+                    }
+                }
+            }
 
             // REACTIVE DEFENSE: If holding ground and attacked, switch to Defensive to fight back
             // unless it's an Animal (which flees/wanders) or Villager (which flees)
@@ -678,7 +693,6 @@ export class EntityFactory {
         }
 
         // Apply research armor bonus (flat reduction per research snapshot)
-        const entityOwner = entity.getData('owner') as number;
         const armorAdd = this.context.systems.getResearchManager()?.getSnapshot(entityOwner).armorAdd ?? 0;
         if (armorAdd > 0) {
             // Flat research armor reduction, floored at the shared minimum
