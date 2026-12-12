@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { Age, BuildingType } from '../../types';
+import { Age, BuildingType, Season } from '../../types';
 import {
   MAX_PROPS_PER_BUILDING,
   STEADY_STOCKPILE_PROFILE,
   computeDesiredPropCount,
   getAgePropBonus,
   getDistrictPropDelta,
+  getSeasonPropDelta,
   getStockpilePropDelta,
   resolveBuildingHealthTier,
   resolveContextualPropKinds,
+  resolvePropAtmosphere,
+  resolvePropBobTint,
+  resolvePropTimeBand,
   resolveProsperityTier,
   resolveStockpileBand,
   resolveStockpileProfile,
@@ -138,5 +142,81 @@ describe('ContextualPropModel', () => {
     expect(resolveProsperityTier(20)).toBe('struggling');
     expect(resolveProsperityTier(60)).toBe('steady');
     expect(resolveProsperityTier(80)).toBe('thriving');
+  });
+
+  it('applies autumn harvest abundance and winter dormancy deltas cleanly', () => {
+    expect(getSeasonPropDelta(Season.AUTUMN, BuildingType.FARM)).toBe(1);
+    expect(getSeasonPropDelta(Season.AUTUMN, BuildingType.MARKET)).toBe(1);
+    expect(getSeasonPropDelta(Season.AUTUMN, BuildingType.TAVERN)).toBe(1);
+    expect(getSeasonPropDelta(Season.AUTUMN, BuildingType.BARRACKS)).toBe(0);
+
+    expect(getSeasonPropDelta(Season.WINTER, BuildingType.FARM)).toBe(-1);
+    expect(getSeasonPropDelta(Season.WINTER, BuildingType.SMALL_PARK)).toBe(-1);
+    expect(getSeasonPropDelta(Season.WINTER, BuildingType.AMPHITHEATER)).toBe(-1);
+    expect(getSeasonPropDelta(Season.WINTER, BuildingType.BARRACKS)).toBe(0);
+
+    expect(getSeasonPropDelta(Season.SPRING, BuildingType.FARM)).toBe(0);
+    expect(getSeasonPropDelta(Season.SUMMER, BuildingType.FARM)).toBe(0);
+    expect(getSeasonPropDelta(undefined, BuildingType.FARM)).toBe(0);
+
+    const springFarm = computeDesiredPropCount(3, BuildingType.FARM, 'healthy', 'steady', {
+      season: Season.SPRING,
+    });
+    const autumnFarm = computeDesiredPropCount(3, BuildingType.FARM, 'healthy', 'steady', {
+      season: Season.AUTUMN,
+    });
+    const winterFarm = computeDesiredPropCount(3, BuildingType.FARM, 'healthy', 'steady', {
+      season: Season.WINTER,
+    });
+    expect(autumnFarm).toBe(springFarm + 1);
+    expect(winterFarm).toBe(springFarm - 1);
+  });
+
+  it('replaces blooming winter gardens with sheltered winter stores and weights autumn harvest yards', () => {
+    const houseBase: readonly PropKind[] = ['garden', 'fence', 'barrel', 'sack'];
+    expect(resolveContextualPropKinds(houseBase, BuildingType.HOUSE, { season: Season.SPRING })).toBe(houseBase);
+
+    const winterHouse = resolveContextualPropKinds(houseBase, BuildingType.HOUSE, { season: Season.WINTER });
+    expect(winterHouse).not.toContain('garden');
+    expect(winterHouse).toContain('crate');
+
+    const farmBase: readonly PropKind[] = ['hay', 'fence', 'garden', 'sack'];
+    const winterFarm = resolveContextualPropKinds(farmBase, BuildingType.FARM, { season: Season.WINTER });
+    expect(winterFarm).not.toContain('garden');
+    expect(winterFarm.filter((k) => k === 'hay').length).toBeGreaterThan(1);
+
+    const autumnFarm = resolveContextualPropKinds(farmBase, BuildingType.FARM, { season: Season.AUTUMN });
+    expect(autumnFarm.filter((k) => k === 'hay').length).toBeGreaterThan(1);
+    expect(autumnFarm.filter((k) => k === 'sack').length).toBeGreaterThan(1);
+  });
+
+  it('resolves diurnal time bands, frozen seasonal atmosphere profiles, and warm lantern hub tints', () => {
+    expect(resolvePropTimeBand(12)).toBe('day');
+    expect(resolvePropTimeBand(6)).toBe('dusk');
+    expect(resolvePropTimeBand(18.5)).toBe('dusk');
+    expect(resolvePropTimeBand(22)).toBe('night');
+    expect(resolvePropTimeBand(2)).toBe('night');
+    expect(resolvePropTimeBand(-2)).toBe('night');
+    expect(resolvePropTimeBand(26)).toBe('night');
+    expect(resolvePropTimeBand(Number.NaN)).toBe('day');
+
+    const springDay = resolvePropAtmosphere(Season.SPRING, 12);
+    expect(springDay).toBe(resolvePropAtmosphere(Season.SPRING, 14));
+    expect(Object.isFrozen(springDay)).toBe(true);
+    expect(springDay.tint).toBe(0xffffff);
+    expect(springDay.alpha).toBe(1);
+
+    const winterDay = resolvePropAtmosphere(Season.WINTER, 12);
+    expect(winterDay.tint).not.toBe(springDay.tint);
+
+    const springNight = resolvePropAtmosphere(Season.SPRING, 23);
+    expect(springNight.alpha).toBeLessThan(1);
+
+    const houseNightTint = resolvePropBobTint(Season.AUTUMN, 22, BuildingType.HOUSE);
+    const tavernNightTint = resolvePropBobTint(Season.AUTUMN, 22, BuildingType.TAVERN);
+    const marketDuskTint = resolvePropBobTint(Season.SPRING, 19, BuildingType.MARKET);
+    const farmDuskTint = resolvePropBobTint(Season.SPRING, 19, BuildingType.FARM);
+    expect(tavernNightTint).not.toBe(houseNightTint);
+    expect(marketDuskTint).not.toBe(farmDuskTint);
   });
 });

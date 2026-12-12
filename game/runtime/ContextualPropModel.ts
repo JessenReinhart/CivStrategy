@@ -1,10 +1,11 @@
-import { Age, BuildingType } from '../../types';
+import { Age, BuildingType, Season } from '../../types';
 import type { DistrictArchetype, DistrictStatus } from './EmergentDistrictModel';
 
 export type PropKind = 'barrel' | 'cart' | 'crate' | 'fence' | 'garden' | 'hay' | 'sack';
 export type BuildingHealthTier = 'healthy' | 'damaged' | 'critical';
 export type SettlementProsperityTier = 'struggling' | 'steady' | 'thriving';
 export type StockpileBand = 'scarce' | 'steady' | 'abundant';
+export type PropTimeBand = 'day' | 'dusk' | 'night';
 
 export interface StockpileProfile {
   readonly food: StockpileBand;
@@ -21,6 +22,12 @@ export interface PropEvolutionModifiers {
   readonly age?: Age;
   readonly stockpile?: StockpileProfile;
   readonly district?: DistrictPropContext | null;
+  readonly season?: Season;
+}
+
+export interface PropAtmosphereStyle {
+  readonly tint: number;
+  readonly alpha: number;
 }
 
 export const STOCKPILE_SCARCE_THRESHOLD = 0.25;
@@ -78,6 +85,27 @@ const DISTRICT_ADAPTIVE_BUILDINGS = new Set<BuildingType>([
   BuildingType.SMALL_PARK,
 ]);
 
+const AUTUMN_HARVEST_BUILDINGS = new Set<BuildingType>([
+  BuildingType.FARM,
+  BuildingType.MARKET,
+  BuildingType.TOWN_CENTER,
+  BuildingType.TAVERN,
+]);
+
+const WINTER_DORMANT_BUILDINGS = new Set<BuildingType>([
+  BuildingType.FARM,
+  BuildingType.SMALL_PARK,
+  BuildingType.AMPHITHEATER,
+  BuildingType.BATHHOUSE,
+]);
+
+const LANTERN_LIT_PROP_BUILDINGS = new Set<BuildingType>([
+  BuildingType.TAVERN,
+  BuildingType.MARKET,
+  BuildingType.TOWN_CENTER,
+  BuildingType.CATHEDRAL,
+]);
+
 const DISTRICT_SIGNATURE_PROPS: Record<DistrictArchetype, readonly PropKind[]> = {
   market: ['cart', 'crate', 'sack'],
   farmlands: ['hay', 'fence', 'garden'],
@@ -86,6 +114,57 @@ const DISTRICT_SIGNATURE_PROPS: Record<DistrictArchetype, readonly PropKind[]> =
   civic: ['garden', 'barrel', 'cart'],
   residential: ['garden', 'fence', 'barrel'],
 };
+
+/**
+ * Pre-allocated frozen seasonal & diurnal prop atmosphere profiles so
+ * `ContextualPropSystem` incurs zero heap allocations during rendering.
+ */
+const DAY_PROP_ATMOSPHERE: Record<Season, PropAtmosphereStyle> = {
+  [Season.SPRING]: Object.freeze({ tint: 0xffffff, alpha: 1.0 }),
+  [Season.SUMMER]: Object.freeze({ tint: 0xfff8ea, alpha: 1.0 }),
+  [Season.AUTUMN]: Object.freeze({ tint: 0xf4dec4, alpha: 1.0 }),
+  [Season.WINTER]: Object.freeze({ tint: 0xdbe8f5, alpha: 1.0 }),
+};
+
+const DUSK_PROP_ATMOSPHERE: Record<Season, PropAtmosphereStyle> = {
+  [Season.SPRING]: Object.freeze({ tint: 0xe8c9a8, alpha: 0.96 }),
+  [Season.SUMMER]: Object.freeze({ tint: 0xf0cfa8, alpha: 0.96 }),
+  [Season.AUTUMN]: Object.freeze({ tint: 0xe6be9a, alpha: 0.96 }),
+  [Season.WINTER]: Object.freeze({ tint: 0xbccce0, alpha: 0.96 }),
+};
+
+const NIGHT_PROP_ATMOSPHERE: Record<Season, PropAtmosphereStyle> = {
+  [Season.SPRING]: Object.freeze({ tint: 0x8ea0ba, alpha: 0.92 }),
+  [Season.SUMMER]: Object.freeze({ tint: 0x94a4bc, alpha: 0.92 }),
+  [Season.AUTUMN]: Object.freeze({ tint: 0x929cb0, alpha: 0.92 }),
+  [Season.WINTER]: Object.freeze({ tint: 0x869db8, alpha: 0.92 }),
+};
+
+const DUSK_LANTERN_TINTS: Record<Season, number> = {
+  [Season.SPRING]: 0xf7dbb8,
+  [Season.SUMMER]: 0xfbe0be,
+  [Season.AUTUMN]: 0xf4cfa4,
+  [Season.WINTER]: 0xdce4ee,
+};
+
+const NIGHT_LANTERN_TINTS: Record<Season, number> = {
+  [Season.SPRING]: 0xd4b994,
+  [Season.SUMMER]: 0xd9be98,
+  [Season.AUTUMN]: 0xd2b38c,
+  [Season.WINTER]: 0xc2c8d4,
+};
+
+function resolveSafeSeason(season: Season | undefined): Season {
+  if (
+    season === Season.SPRING ||
+    season === Season.SUMMER ||
+    season === Season.AUTUMN ||
+    season === Season.WINTER
+  ) {
+    return season;
+  }
+  return Season.SPRING;
+}
 
 export function resolveBuildingHealthTier(hp?: number, maxHp?: number): BuildingHealthTier {
   if (
@@ -207,6 +286,24 @@ export function getDistrictPropDelta(
   return 0;
 }
 
+/**
+ * Seasonal yard density modifier: Autumn harvests overflow around farms,
+ * markets, taverns, and town centers; Winter thins exposed outdoor clutter
+ * around dormant farms and open-air civic spaces.
+ */
+export function getSeasonPropDelta(
+  season: Season | undefined,
+  buildingType: BuildingType,
+): number {
+  if (season === Season.AUTUMN && AUTUMN_HARVEST_BUILDINGS.has(buildingType)) {
+    return 1;
+  }
+  if (season === Season.WINTER && WINTER_DORMANT_BUILDINGS.has(buildingType)) {
+    return -1;
+  }
+  return 0;
+}
+
 export function computeDesiredPropCount(
   baseCount: number,
   buildingType: BuildingType,
@@ -226,6 +323,7 @@ export function computeDesiredPropCount(
     count += getAgePropBonus(modifiers.age, buildingType);
     count += getStockpilePropDelta(modifiers.stockpile, buildingType);
     count += getDistrictPropDelta(modifiers.district, buildingType);
+    count += getSeasonPropDelta(modifiers.season, buildingType);
   }
 
   count = Math.min(MAX_PROPS_PER_BUILDING, Math.max(0, count));
@@ -241,8 +339,8 @@ export function computeDesiredPropCount(
 
 /**
  * Computes the effective weighted prop kind palette for a building based on
- * its emergent district archetype and stockpile abundance, returning the
- * original `baseKinds` reference unchanged when no contextual shift applies.
+ * its emergent district archetype, stockpile abundance, and active season,
+ * returning the original `baseKinds` reference unchanged when no shift applies.
  */
 export function resolveContextualPropKinds(
   baseKinds: readonly PropKind[],
@@ -253,6 +351,7 @@ export function resolveContextualPropKinds(
 
   const district = modifiers.district;
   const stockpile = modifiers.stockpile;
+  const season = modifiers.season;
   const hasDistrictShift = Boolean(district && DISTRICT_ADAPTIVE_BUILDINGS.has(buildingType));
   const hasFoodAbundance =
     stockpile?.food === 'abundant' &&
@@ -262,8 +361,18 @@ export function resolveContextualPropKinds(
   const hasGoldAbundance =
     stockpile?.gold === 'abundant' &&
     (buildingType === BuildingType.MARKET || buildingType === BuildingType.TOWN_CENTER);
+  const hasAutumnHarvest =
+    season === Season.AUTUMN && AUTUMN_HARVEST_BUILDINGS.has(buildingType);
+  const hasWinterShift = season === Season.WINTER && baseKinds.includes('garden');
 
-  if (!hasDistrictShift && !hasFoodAbundance && !hasWoodAbundance && !hasGoldAbundance) {
+  if (
+    !hasDistrictShift &&
+    !hasFoodAbundance &&
+    !hasWoodAbundance &&
+    !hasGoldAbundance &&
+    !hasAutumnHarvest &&
+    !hasWinterShift
+  ) {
     return baseKinds;
   }
 
@@ -287,5 +396,81 @@ export function resolveContextualPropKinds(
   if (hasGoldAbundance) {
     palette.push('cart', 'crate');
   }
+  if (hasAutumnHarvest) {
+    if (buildingType === BuildingType.FARM) {
+      palette.push('hay', 'sack');
+    } else if (buildingType === BuildingType.TAVERN) {
+      palette.push('barrel', 'crate');
+    } else {
+      palette.push('sack', 'barrel');
+    }
+  }
+
+  // Winter swaps blooming garden beds for sheltered winter stores so snowy
+  // settlements never show lush summer foliage around buildings.
+  if (season === Season.WINTER) {
+    const winterReplacement: PropKind =
+      buildingType === BuildingType.FARM
+        ? 'hay'
+        : buildingType === BuildingType.SMALL_PARK
+          ? 'barrel'
+          : 'crate';
+    for (let i = 0; i < palette.length; i++) {
+      if (palette[i] === 'garden') {
+        palette[i] = winterReplacement;
+      }
+    }
+  }
+
   return palette;
+}
+
+/**
+ * Classifies a 24-hour clock value into day, dawn/dusk twilight, or night.
+ * Wraps out-of-range values modulo 24 and falls back to midday for non-finite inputs.
+ */
+export function resolvePropTimeBand(timeOfDayHours: number): PropTimeBand {
+  if (!Number.isFinite(timeOfDayHours)) return 'day';
+  const hour = ((timeOfDayHours % 24) + 24) % 24;
+  if (hour >= 20 || hour < 5) return 'night';
+  if ((hour >= 5 && hour < 7) || (hour >= 18 && hour < 20)) return 'dusk';
+  return 'day';
+}
+
+/**
+ * Returns the pre-allocated frozen seasonal & diurnal prop atmosphere style.
+ */
+export function resolvePropAtmosphere(
+  season: Season | undefined,
+  timeOfDayHours: number,
+): PropAtmosphereStyle {
+  const safeSeason = resolveSafeSeason(season);
+  const band = resolvePropTimeBand(timeOfDayHours);
+  if (band === 'night') return NIGHT_PROP_ATMOSPHERE[safeSeason];
+  if (band === 'dusk') return DUSK_PROP_ATMOSPHERE[safeSeason];
+  return DAY_PROP_ATMOSPHERE[safeSeason];
+}
+
+/**
+ * Resolves the per-bob tint for a prop, preserving warm lantern-lit highlights
+ * around taverns, markets, town centers, and cathedrals at dusk and night.
+ */
+export function resolvePropBobTint(
+  season: Season | undefined,
+  timeOfDayHours: number,
+  buildingType: BuildingType,
+): number {
+  const safeSeason = resolveSafeSeason(season);
+  const band = resolvePropTimeBand(timeOfDayHours);
+  if (band === 'night') {
+    return LANTERN_LIT_PROP_BUILDINGS.has(buildingType)
+      ? NIGHT_LANTERN_TINTS[safeSeason]
+      : NIGHT_PROP_ATMOSPHERE[safeSeason].tint;
+  }
+  if (band === 'dusk') {
+    return LANTERN_LIT_PROP_BUILDINGS.has(buildingType)
+      ? DUSK_LANTERN_TINTS[safeSeason]
+      : DUSK_PROP_ATMOSPHERE[safeSeason].tint;
+  }
+  return DAY_PROP_ATMOSPHERE[safeSeason].tint;
 }
