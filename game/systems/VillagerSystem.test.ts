@@ -24,7 +24,17 @@ vi.mock('../MainScene', () => ({
     MainScene: class {},
 }));
 
-import { facingFromMovement, VillagerSystem } from './VillagerSystem';
+import {
+    computeWorkerMotionPose,
+    facingFromMovement,
+    resolveBuildingApproachPoint,
+    resolveVillagerWorkCadence,
+    VILLAGER_CARRY_TRAFFIC_HEAT,
+    VILLAGER_ROAD_STAMP_INTERVAL_MS,
+    VILLAGER_WALK_TRAFFIC_HEAT,
+    VillagerSystem,
+} from './VillagerSystem';
+import { Season } from '../../types';
 import type { VillagerData } from '../../types';
 import type { MainScene } from '../MainScene';
 
@@ -527,5 +537,154 @@ describe('VillagerSystem resource production', () => {
         expect(depositResource).toHaveBeenCalledTimes(1);
         expect(depositResource).toHaveBeenCalledWith(0, 'gold', 10, nearbyPlayerMarket);
         expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 290, y: 0 }), expect.objectContaining({ x: 300, y: 0 }));
+    });
+});
+
+describe('VillagerSystem Living City integration', () => {
+    it('routes workers and carry drop-offs to road-facing building entrance points when present', () => {
+        const camp = makeBuilding(LUMBER_CAMP, 100, 100);
+        camp.setData('entrancePoint', { x: 124, y: 112 });
+        const noEntranceFarm = makeBuilding(FARM, 40, 60);
+
+        expect(resolveBuildingApproachPoint(camp as never)).toEqual({ x: 124, y: 112 });
+        expect(resolveBuildingApproachPoint(noEntranceFarm as never)).toEqual({ x: 40, y: 60 });
+
+        const villager = makeVillager(10, 10);
+        const findPath = vi.fn(() => [{ x: 10, y: 10 }, { x: 124, y: 112 }]);
+        const system = new VillagerSystem(makeScene(findPath, [], vi.fn(), [camp]));
+
+        system.assignJob(villager, camp as never);
+        expect(findPath).toHaveBeenCalledWith(
+            expect.objectContaining({ x: 10, y: 10 }),
+            expect.objectContaining({ x: 124, y: 112 }),
+        );
+
+        // Returning with cargo deposits immediately upon reaching the entrance point (<20px)
+        const depositResource = vi.fn();
+        const dropSystem = new VillagerSystem(makeScene(vi.fn(), [], depositResource, [camp]));
+        const carrier = makeVillager(120, 110); // 4.5px from entrance (124, 112), 22.4px from center (100, 100)
+        (dropSystem as unknown as { villagers: VillagerData[] }).villagers.push(carrier);
+        carrier.jobBuilding = camp as never;
+        carrier.state = CARRYING as VillagerData['state'];
+        carrier.carryType = 'wood';
+        carrier.carryAmount = 10;
+
+        dropSystem.update(0, 600);
+        expect(depositResource).toHaveBeenCalledWith(0, 'wood', 10, camp);
+    });
+
+    it('stamps throttled emergent road traffic with heavier heat while carrying cargo', () => {
+        const recordTrafficAt = vi.fn();
+        const scene = makeScene(vi.fn());
+        (scene as unknown as Record<string, unknown>).terrainSystem = {
+            getHeightAt: () => 0,
+            getRoadSpeedMultiplierAt: () => 1.0,
+            emergentRoads: { recordTrafficAt },
+        };
+
+        const system = new VillagerSystem(scene);
+        const walker = makeVillager(0, 0);
+        walker.state = MOVING_TO_WORK as VillagerData['state'];
+        walker.path = [{ x: 200, y: 0 }] as never;
+        walker.pathStep = 0;
+
+        const carrier = makeVillager(0, 50);
+        carrier.id = 'villager_carrier';
+        carrier.state = CARRYING as VillagerData['state'];
+        carrier.path = [{ x: 200, y: 50 }] as never;
+        carrier.pathStep = 0;
+
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(walker, carrier);
+
+        // Below throttle interval: no traffic stamped yet
+        system.update(0, VILLAGER_ROAD_STAMP_INTERVAL_MS - 100);
+        expect(recordTrafficAt).not.toHaveBeenCalled();
+
+        // Crossing throttle interval stamps both walker and carrier with distinct weights
+        system.update(VILLAGER_ROAD_STAMP_INTERVAL_MS, 150);
+        expect(recordTrafficAt).toHaveBeenCalledTimes(2);
+        expect(recordTrafficAt).toHaveBeenNthCalledWith(1, expect.any(Number), expect.any(Number), VILLAGER_WALK_TRAFFIC_HEAT);
+        expect(recordTrafficAt).toHaveBeenNthCalledWith(2, expect.any(Number), expect.any(Number), VILLAGER_CARRY_TRAFFIC_HEAT);
+        expect(VILLAGER_CARRY_TRAFFIC_HEAT).toBeGreaterThan(VILLAGER_WALK_TRAFFIC_HEAT);
+    });
+
+    it('modulates farm harvest and nocturnal work cadence deterministically while preserving daylight Summer baseline', () => {
+        expect(resolveVillagerWorkCadence({})).toEqual({ moveSpeedMultiplier: 1, gatherRateMultiplier: 1 });
+        expect(resolveVillagerWorkCadence({ carryType: 'food', season: Season.SUMMER, sunIntensity: 0.9 })).toEqual({
+            moveSpeedMultiplier: 1,
+            gatherRateMultiplier: 1,
+        });
+
+        const autumnFarm = resolveVillagerWorkCadence({ carryType: 'food', season: Season.AUTUMN, sunIntensity: 0.9 });
+        const winterFarm = resolveVillagerWorkCadence({ carryType: 'food', season: Season.WINTER, sunIntensity: 0.9 });
+        const nightWood = resolveVillagerWorkCadence({ carryType: 'wood', season: Season.SUMMER, sunIntensity: 0.0 });
+
+        expect(autumnFarm.gatherRateMultiplier).toBeGreaterThan(1.1);
+        expect(winterFarm.gatherRateMultiplier).toBeLessThan(0.9);
+        expect(winterFarm.moveSpeedMultiplier).toBeLessThan(1.0);
+        expect(nightWood.moveSpeedMultiplier).toBeLessThan(1.0);
+        expect(nightWood.gatherRateMultiplier).toBeLessThan(1.0);
+
+        // Live farm gathering progresses faster in Autumn than Winter for identical elapsed delta
+        const runFarmGather = (season: Season): number => {
+            const farm = makeBuilding(FARM, 0, 0);
+            const scene = makeScene(vi.fn(() => [{ x: 0, y: 0 }]), [], vi.fn(), [farm]);
+            (scene as unknown as Record<string, unknown>).currentSeason = season;
+            const sys = new VillagerSystem(scene);
+            const v = makeVillager(0, 0);
+            (sys as unknown as { villagers: VillagerData[] }).villagers.push(v);
+            sys.assignJob(v, farm as never);
+            sys.update(0, 2300);
+            return v.carryAmount;
+        };
+
+        expect(runFarmGather(Season.AUTUMN)).toBeGreaterThan(runFarmGather(Season.WINTER));
+    });
+
+    it('applies deterministic walk bob and gather sway and resets pose when idle', () => {
+        expect(computeWorkerMotionPose('idle', 500, false)).toEqual({ offsetY: 0, rotation: 0 });
+        const walkPose = computeWorkerMotionPose('walk', 150, false);
+        const gatherPose = computeWorkerMotionPose('gather', 180, false);
+        expect(walkPose.offsetY).toBeLessThan(0);
+        expect(Math.abs(gatherPose.rotation)).toBeGreaterThan(0);
+
+        const setY = vi.fn();
+        const setRotation = vi.fn();
+        const visualData = new Map<string, unknown>([
+            ['villagerSprite', { setY, setRotation, setTexture: vi.fn() }],
+            ['villagerFacing', 'east'],
+        ]);
+        const mockVisual = {
+            getData: (k: string) => visualData.get(k),
+            setData: (k: string, val: unknown) => { visualData.set(k, val); },
+            setPosition: vi.fn(),
+            setDepth: vi.fn(),
+        };
+
+        const scene = makeScene(vi.fn());
+        (scene as unknown as Record<string, unknown>).terrainSystem = {
+            getHeightAt: () => 0,
+            getRoadSpeedMultiplierAt: () => 1.0,
+        };
+        const system = new VillagerSystem(scene);
+        const villager = makeVillager(0, 0);
+        villager.visual = mockVisual as never;
+        villager.state = MOVING_TO_WORK as VillagerData['state'];
+        villager.path = [{ x: 200, y: 0 }] as never;
+        villager.pathStep = 0;
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(villager);
+
+        system.update(0, 120);
+        expect(setY).toHaveBeenCalled();
+        expect(setRotation).toHaveBeenCalled();
+
+        // Transitioning to idle resets child sprite transform cleanly
+        setY.mockClear();
+        setRotation.mockClear();
+        villager.path = undefined;
+        villager.state = IDLE as VillagerData['state'];
+        system.update(120, 100);
+        expect(setY).toHaveBeenCalledWith(0);
+        expect(setRotation).toHaveBeenCalledWith(0);
     });
 });
