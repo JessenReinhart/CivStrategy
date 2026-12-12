@@ -1,8 +1,9 @@
-import type {
-  ProductionChainId,
-  ProductionChainState,
-  ProductionChainStatus,
-  ProductionChainSummary,
+import {
+  Season,
+  type ProductionChainId,
+  type ProductionChainState,
+  type ProductionChainStatus,
+  type ProductionChainSummary,
 } from '../../types';
 
 export type ProductionChainCargo = 'food' | 'wood' | 'goods' | 'military';
@@ -12,6 +13,8 @@ export interface SupplyRouteStatus {
   readonly cargo: ProductionChainCargo;
   readonly disrupted: boolean;
   readonly isRegional?: boolean;
+  /** True when the supply corridor runs along an upgraded paved Roman stone road. */
+  readonly isPaved?: boolean;
 }
 
 export const REGIONAL_ROUTE_LINK_WEIGHT = 2;
@@ -28,6 +31,14 @@ export const CRAFTED_GOODS_GOLD_CAP = CRAFTED_GOODS_GOLD_PER_LINK * CRAFTED_GOOD
 
 export const ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.2;
 export const REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.3;
+
+export const PAVED_ROAD_PROVISIONS_FOOD_BONUS = 1;
+export const PAVED_ROAD_CRAFTED_GOODS_GOLD_BONUS = 1;
+export const PAVED_ROAD_ARMAMENTS_TRAINING_BONUS = 0.05;
+export const MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.35;
+
+export const AUTUMN_HARVEST_PROVISIONS_BONUS = 1;
+export const WINTER_UNPAVED_PROVISIONS_PENALTY = 1;
 
 export const EMPTY_PRODUCTION_CHAIN_SUMMARY: ProductionChainSummary = {
   chains: [
@@ -100,15 +111,17 @@ function resolveSingleLegChain(
  *
  * Translates active vs. raided local and regional supply routes into three readable settlement chains:
  * - Provisions (Farm/Lodge -> Market -> Town): bonus food throughput + happiness stability
- *   (elevated when fed by active regional satellite convoys).
+ *   (boosted by Autumn harvest, paved Roman stone roads, and regional satellite convoys;
+ *   unpaved local-only chains suffer mild Winter frost drag while paved/regional corridors stay resilient).
  * - Goods (Lumber -> Market/Town -> Commerce): domestic gold income even during active war
- *   (regional convoys count for double throughput up to the anti-inflation cap).
+ *   (elevated by paved Roman roads and regional convoys up to the anti-inflation cap).
  * - Armaments (Hub -> Barracks/Castle): faster Barracks unit training
- *   (enhanced further when regional frontier military convoys remain intact).
+ *   (enhanced further by paved Roman roads and intact regional frontier military convoys).
  */
 export function evaluateProductionChains(
   routes: readonly SupplyRouteStatus[],
   owner = 0,
+  season?: Season,
 ): ProductionChainSummary {
   if (routes.length === 0) {
     return EMPTY_PRODUCTION_CHAIN_SUMMARY;
@@ -124,6 +137,9 @@ export function evaluateProductionChains(
   let militaryDisrupted = 0;
   let regionalFoodOrGoodsActive = false;
   let regionalMilitaryActive = false;
+  let pavedFoodOrGoodsActive = false;
+  let pavedWoodOrGoodsActive = false;
+  let pavedMilitaryActive = false;
 
   for (let i = 0; i < routes.length; i++) {
     const route = routes[i];
@@ -136,6 +152,7 @@ export function evaluateProductionChains(
         } else {
           foodActive += linkWeight;
           if (route.isRegional) regionalFoodOrGoodsActive = true;
+          if (route.isPaved) pavedFoodOrGoodsActive = true;
         }
         break;
       case 'wood':
@@ -143,6 +160,7 @@ export function evaluateProductionChains(
           woodDisrupted++;
         } else {
           woodActive += linkWeight;
+          if (route.isPaved) pavedWoodOrGoodsActive = true;
         }
         break;
       case 'goods':
@@ -151,6 +169,10 @@ export function evaluateProductionChains(
         } else {
           goodsActive += linkWeight;
           if (route.isRegional) regionalFoodOrGoodsActive = true;
+          if (route.isPaved) {
+            pavedFoodOrGoodsActive = true;
+            pavedWoodOrGoodsActive = true;
+          }
         }
         break;
       case 'military':
@@ -159,6 +181,7 @@ export function evaluateProductionChains(
         } else {
           militaryActive += linkWeight;
           if (route.isRegional) regionalMilitaryActive = true;
+          if (route.isPaved) pavedMilitaryActive = true;
         }
         break;
     }
@@ -189,18 +212,44 @@ export function evaluateProductionChains(
     militaryDisrupted,
   );
 
-  const foodBonusPerTick = provisions.status === 'active'
-    ? Math.min(PROVISIONS_FOOD_CAP, provisions.activeLinks * PROVISIONS_FOOD_PER_LINK)
-    : 0;
+  let foodBonusPerTick = 0;
+  if (provisions.status === 'active') {
+    let rawFood = provisions.activeLinks * PROVISIONS_FOOD_PER_LINK;
+    if (pavedFoodOrGoodsActive) {
+      rawFood += PAVED_ROAD_PROVISIONS_FOOD_BONUS;
+    }
+    if (season === Season.AUTUMN) {
+      rawFood += AUTUMN_HARVEST_PROVISIONS_BONUS;
+    } else if (season === Season.WINTER && !pavedFoodOrGoodsActive && !regionalFoodOrGoodsActive) {
+      rawFood = Math.max(1, rawFood - WINTER_UNPAVED_PROVISIONS_PENALTY);
+    }
+    foodBonusPerTick = Math.min(PROVISIONS_FOOD_CAP, rawFood);
+  }
+
   const happinessBonus = provisions.status === 'active'
     ? (regionalFoodOrGoodsActive ? REGIONAL_PROVISIONS_HAPPINESS_BONUS : PROVISIONS_HAPPINESS_BONUS)
     : 0;
-  const goldBonusPerTick = craftedGoods.status === 'active'
-    ? Math.min(CRAFTED_GOODS_GOLD_CAP, craftedGoods.activeLinks * CRAFTED_GOODS_GOLD_PER_LINK)
-    : 0;
-  const trainingSpeedMultiplier = armaments.status === 'active'
-    ? (regionalMilitaryActive ? REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER : ARMAMENTS_TRAINING_SPEED_MULTIPLIER)
-    : 1.0;
+
+  let goldBonusPerTick = 0;
+  if (craftedGoods.status === 'active') {
+    let rawGold = craftedGoods.activeLinks * CRAFTED_GOODS_GOLD_PER_LINK;
+    if (pavedWoodOrGoodsActive) {
+      rawGold += PAVED_ROAD_CRAFTED_GOODS_GOLD_BONUS;
+    }
+    goldBonusPerTick = Math.min(CRAFTED_GOODS_GOLD_CAP, rawGold);
+  }
+
+  let trainingSpeedMultiplier = 1.0;
+  if (armaments.status === 'active') {
+    let rawMult = regionalMilitaryActive
+      ? REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER
+      : ARMAMENTS_TRAINING_SPEED_MULTIPLIER;
+    if (pavedMilitaryActive) {
+      rawMult += PAVED_ROAD_ARMAMENTS_TRAINING_BONUS;
+    }
+    trainingSpeedMultiplier =
+      Math.round(Math.min(MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER, rawMult) * 100) / 100;
+  }
 
   return {
     chains: [provisions, craftedGoods, armaments],

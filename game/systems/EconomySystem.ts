@@ -102,7 +102,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo, type MarketTradeRequest } from '../../types';
+import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo, type MarketTradeRequest, type ProductionChainStatus, type ProductionChainSummary } from '../../types';
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 import { calculateSettlementStorage, getBuildingStorageContribution } from '../runtime/SettlementStorageModel';
@@ -110,6 +110,7 @@ import { calculateSettlementStorage, getBuildingStorageContribution } from '../r
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
 const PRODUCTION_HISTORY_TICKS = 10;
+const CHAIN_ALERT_COOLDOWN_MS = 20_000;
 
 export class EconomySystem {
     private readonly context: GameContext<MainScene>;
@@ -119,6 +120,8 @@ export class EconomySystem {
     private lastHappinessWarning: number = 0;
     private lastEnemyCheck: number = 0;
     private lastCivilianPanicNotice: number = -Infinity;
+    private previousChainStatus = new Map<string, ProductionChainStatus>();
+    private chainAlertCooldownUntil = new Map<string, number>();
     // Per-building production attribution. `history` holds exactly one entry per
     // economy tick (the last PRODUCTION_HISTORY_TICKS ticks), so `perTick` is a
     // true per-tick rate that the selected-building panel can expose and a
@@ -554,6 +557,7 @@ export class EconomySystem {
         if (chainSummary) {
             foodGen += chainSummary.foodBonusPerTick;
             goldGen += chainSummary.goldBonusPerTick;
+            this.processProductionChainAlerts(chainSummary, tickTime);
         }
         const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
         const districtBonuses = districtSystem?.getDistrictBonuses?.();
@@ -1042,5 +1046,36 @@ export class EconomySystem {
         feedback?.showFloatingResource?.(market.x, market.y, goldGain, 'Gold');
         this.updateStats();
         return true;
+    }
+
+    private processProductionChainAlerts(chainSummary: ProductionChainSummary, tickTime: number): void {
+        const feedback = this.context.systems.getFeedbackSystem?.();
+        for (let i = 0; i < chainSummary.chains.length; i++) {
+            const chain = chainSummary.chains[i];
+            const prev = this.previousChainStatus.get(chain.id);
+            this.previousChainStatus.set(chain.id, chain.status);
+
+            if (prev === 'active' && chain.status === 'disrupted') {
+                const key = `${chain.id}:disrupted`;
+                const cooldownUntil = this.chainAlertCooldownUntil.get(key) ?? -Infinity;
+                if (tickTime >= cooldownUntil) {
+                    this.chainAlertCooldownUntil.set(key, tickTime + CHAIN_ALERT_COOLDOWN_MS);
+                    const message =
+                        chain.id === 'provisions'
+                            ? 'Provisions supply chain disrupted — food convoy raided!'
+                            : chain.id === 'crafted_goods'
+                                ? 'Crafted Goods supply chain disrupted — commerce slowed!'
+                                : 'Armaments supply chain disrupted — Barracks supply slowed!';
+                    feedback?.addNotification?.(message, 'warning', 4500);
+                }
+            } else if (prev === 'disrupted' && chain.status === 'active') {
+                const key = `${chain.id}:restored`;
+                const cooldownUntil = this.chainAlertCooldownUntil.get(key) ?? -Infinity;
+                if (tickTime >= cooldownUntil) {
+                    this.chainAlertCooldownUntil.set(key, tickTime + CHAIN_ALERT_COOLDOWN_MS);
+                    feedback?.addNotification?.(`${chain.label} supply chain restored`, 'info', 3500);
+                }
+            }
+        }
     }
 }

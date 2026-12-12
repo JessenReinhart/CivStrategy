@@ -9,6 +9,7 @@ import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/c
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
 import {
+  PAVED_ROAD_MULTIPLIER_THRESHOLD,
   resolveCaravanDustAlpha,
   resolveCaravanDustIntervalMs,
   resolveCaravanSpeedMultiplier,
@@ -566,22 +567,27 @@ export class LogisticsCartSystem {
 
   public getRouteStatuses(nowMs?: number): SupplyRouteStatus[] {
     const now = nowMs ?? this.getSimulationTimeMs();
+    const terrain = this.context.systems?.getTerrainSystem?.();
     const statuses: SupplyRouteStatus[] = [];
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
       if (!c.active) continue;
+      const midRoadMult =
+        terrain?.getRoadSpeedMultiplierAt?.((c.fromX + c.toX) * 0.5, (c.fromY + c.toY) * 0.5) ?? 1.0;
       statuses.push({
         owner: c.owner,
         cargo: c.cargo,
         disrupted: (this.disruptedUntil.get(c.routeId) ?? 0) > now,
         isRegional: c.isRegional,
+        isPaved: midRoadMult >= PAVED_ROAD_MULTIPLIER_THRESHOLD,
       });
     }
     return statuses;
   }
 
   public getProductionChains(owner = 0, nowMs?: number): ProductionChainSummary {
-    return evaluateProductionChains(this.getRouteStatuses(nowMs), owner);
+    const season = this.context.state?.getSnapshot?.()?.currentSeason;
+    return evaluateProductionChains(this.getRouteStatuses(nowMs), owner, season);
   }
 
   public getStats(): LogisticsStats {
