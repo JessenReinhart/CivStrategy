@@ -48,6 +48,7 @@ export class MinimapSystem {
     private fogRT: Phaser.GameObjects.RenderTexture;
     private fogBrush: Phaser.GameObjects.Graphics;
     private isDragging = false;
+    private documentContextMenu: ((event: MouseEvent) => void) | null = null;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -679,6 +680,26 @@ export class MinimapSystem {
         this.context.scene.input.on('pointerdown', this.onPointerDown, this);
         this.context.scene.input.on('pointermove', this.onPointerMove, this);
         this.context.scene.input.on('pointerup', this.onPointerUp, this);
+
+        // The HUD draws its own minimap panel directly above the canvas, so
+        // Phaser never receives pointers that land on the minimap. The browser
+        // still dispatches `contextmenu` on that panel, so the order is issued
+        // from the bubbling document event after a hit-test in game space.
+        const canvas = this.context.scene.game?.canvas;
+        const ownerDocument = canvas?.ownerDocument;
+        if (ownerDocument?.addEventListener) {
+            this.documentContextMenu = (event: MouseEvent) => this.handleDocumentContextMenu(event);
+            ownerDocument.addEventListener('contextmenu', this.documentContextMenu, true);
+        }
+    }
+
+    private handleDocumentContextMenu(event: MouseEvent) {
+        const scale = this.context.scene.scale;
+        const gameX = scale.transformX(event.clientX);
+        const gameY = scale.transformY(event.clientY);
+        if (!this.isPointerOnMinimap({ x: gameX, y: gameY } as Phaser.Input.Pointer)) return;
+        event.preventDefault();
+        this.commandSelectionAt(gameX, gameY, event.shiftKey === true);
     }
 
     /** Public check: is this pointer on the minimap circle? */
@@ -700,10 +721,39 @@ export class MinimapSystem {
     }
 
     private onPointerDown(pointer: Phaser.Input.Pointer) {
-        if (pointer.leftButtonDown() && this.isPointerOnMinimap(pointer)) {
+        if (!this.isPointerOnMinimap(pointer)) return;
+        if (pointer.rightButtonDown()) {
+            this.commandSelectionAt(pointer.x, pointer.y, pointer.event?.shiftKey === true);
+            return;
+        }
+        if (pointer.leftButtonDown()) {
             this.isDragging = true;
             this.moveCameraToMinimapPos(pointer.x, pointer.y);
         }
+    }
+
+    /**
+     * Sends the live selection to the world point under a minimap position.
+     * This is the usual RTS order for a right-click on the minimap, so it uses
+     * the same `UnitSystem.commandMove` path as a map right-click.
+     */
+    private commandSelectionAt(gameX: number, gameY: number, queue: boolean) {
+        const buildingManager = this.context.systems.getBuildingManager?.();
+        if (buildingManager?.previewBuildingType || buildingManager?.isDemolishMode) return;
+
+        const selection = this.context.scene.inputManager?.selectedUnits ?? [];
+        const units = selection.filter((unit) => unit.active !== false);
+        if (units.length === 0) return;
+
+        const unitSystem = this.context.systems.getUnitSystem?.();
+        if (!unitSystem) return;
+
+        const mini = this.screenToMinimap(gameX, gameY);
+        const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
+        // `UnitSystem` reads only `x`/`y` from an order target; a plain point
+        // keeps the real Phaser runtime out of this otherwise headless system.
+        const target = { x: worldPos.x, y: worldPos.y } as Phaser.Math.Vector2;
+        unitSystem.commandMove(units, target, queue);
     }
 
     private onPointerMove(pointer: Phaser.Input.Pointer) {
@@ -730,6 +780,11 @@ export class MinimapSystem {
         this.context.scene.input.off('pointerdown', this.onPointerDown, this);
         this.context.scene.input.off('pointermove', this.onPointerMove, this);
         this.context.scene.input.off('pointerup', this.onPointerUp, this);
+        const ownerDocument = this.context.scene.game?.canvas?.ownerDocument;
+        if (this.documentContextMenu && ownerDocument?.removeEventListener) {
+            ownerDocument.removeEventListener('contextmenu', this.documentContextMenu, true);
+            this.documentContextMenu = null;
+        }
         if (this.fogRT) this.fogRT.destroy();
         if (this.fogBrush) this.fogBrush.destroy();
         if (this.renderTexture) this.renderTexture.destroy();
