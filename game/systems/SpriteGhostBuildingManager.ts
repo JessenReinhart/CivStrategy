@@ -17,6 +17,14 @@ import {
     type HouseVariantKey,
 } from './HouseVariantResolver';
 import {
+    ensureMarketVariantTexture,
+    preloadMarketVariantTextures,
+    resolveMarketVariantKey,
+    TOWN_MARKET_VARIANTS,
+    VILLAGE_MARKET_VARIANTS,
+    type MarketVariantKey,
+} from './MarketVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -110,6 +118,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveMarketGhostVariantKey(centerX: number, centerY: number): MarketVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveMarketVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncMarketGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: MarketVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('marketVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureMarketVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('marketVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -150,6 +183,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const targetWidth = def.width * config.scaleMultiplier;
         let initialKey = config.key;
         let pendingHouseVariant: HouseVariantKey | null = null;
+        let pendingMarketVariant: MarketVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -160,6 +194,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 initialKey = defaultVariant;
             } else {
                 pendingHouseVariant = defaultVariant;
+            }
+        } else if (buildingType === BuildingType.MARKET) {
+            preloadMarketVariantTextures(this.ghostScene.textures);
+            const defaultVariant: MarketVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_MARKET_VARIANTS[0]
+                : TOWN_MARKET_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingMarketVariant = defaultVariant;
             }
         }
 
@@ -174,6 +218,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         if (pendingHouseVariant) {
             this.syncHouseGhostTexture(sprite, pendingHouseVariant, targetWidth);
+        } else if (pendingMarketVariant) {
+            this.syncMarketGhostTexture(sprite, pendingMarketVariant, targetWidth);
         }
     }
 
@@ -205,6 +251,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 neighbors,
             );
             this.syncHouseGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.MARKET) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.MARKET];
+            const variantKey = this.resolveMarketGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncMarketGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;
