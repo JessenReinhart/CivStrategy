@@ -8,6 +8,11 @@ import { toIsoElev } from '../utils/iso';
 import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
+import {
+  resolveCaravanDustAlpha,
+  resolveCaravanDustIntervalMs,
+  resolveCaravanSpeedMultiplier,
+} from '../runtime/CaravanConditionsModel';
 import { getCartStackSpec, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
 import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import {
@@ -1054,7 +1059,7 @@ export class LogisticsCartSystem {
     }
   }
 
-  private emitDustPuff(isoX: number, isoY: number, facingLeft: boolean): void {
+  private emitDustPuff(isoX: number, isoY: number, facingLeft: boolean, baseAlpha = 0.42): void {
     if (!this.blitter) return;
     let puff: CartDustPuff | null = null;
     for (let i = 0; i < this.dustPuffs.length; i++) {
@@ -1087,7 +1092,7 @@ export class LogisticsCartSystem {
     puff.isoY = isoY - 2;
     puff.vx = facingLeft ? 5 : -5;
     puff.vy = -9;
-    puff.baseAlpha = 0.42;
+    puff.baseAlpha = baseAlpha;
     puff.bob.x = puff.isoX - FAR_BADGE_SIZE * 0.5;
     puff.bob.y = puff.isoY - FAR_BADGE_SIZE * 0.5;
     puff.bob.alpha = puff.baseAlpha;
@@ -1251,6 +1256,8 @@ export class LogisticsCartSystem {
     const cam = this.scene?.cameras?.main;
     const view = cam?.worldView;
     const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
+    const currentSeason = this.context.state?.getSnapshot?.().currentSeason;
+    const currentHour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
@@ -1264,8 +1271,9 @@ export class LogisticsCartSystem {
       }
 
       const roadMult = terrain?.getRoadSpeedMultiplierAt?.(cart.x, cart.y) ?? 1.0;
+      const envSpeedMult = resolveCaravanSpeedMultiplier(currentSeason, currentHour, roadMult, cart.cargo);
       const baseSpeed = cart.returning ? CART_RETURN_SPEED : CART_OUTBOUND_SPEED;
-      const stepDist = baseSpeed * roadMult * dtSec;
+      const stepDist = baseSpeed * roadMult * envSpeedMult * dtSec;
       cart.progress += cart.distance > 0 ? stepDist / cart.distance : 0;
 
       if (cart.progress >= 1) {
@@ -1335,11 +1343,15 @@ export class LogisticsCartSystem {
         cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
       }
 
-      if (!useFarLod && roadMult < DUST_ROAD_MAX_MULTIPLIER && deltaMs > 0) {
+      const dustAlpha = !useFarLod && deltaMs > 0
+        ? resolveCaravanDustAlpha(currentSeason, currentHour, roadMult, cart.returning)
+        : 0;
+      if (dustAlpha > 0) {
+        const dustIntervalMs = resolveCaravanDustIntervalMs(currentSeason, roadMult, CART_DUST_INTERVAL_MS);
         cart.dustAccumulatorMs += deltaMs;
-        if (cart.dustAccumulatorMs >= CART_DUST_INTERVAL_MS) {
-          cart.dustAccumulatorMs %= CART_DUST_INTERVAL_MS;
-          this.emitDustPuff(iso.x, iso.y, facingLeft);
+        if (cart.dustAccumulatorMs >= dustIntervalMs) {
+          cart.dustAccumulatorMs %= dustIntervalMs;
+          this.emitDustPuff(iso.x, iso.y, facingLeft, dustAlpha);
         }
       } else {
         cart.dustAccumulatorMs = 0;
