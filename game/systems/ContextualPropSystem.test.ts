@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ContextualPropSystem, ENTRANCE_CLEARANCE_RADIUS, computeDesiredPropCount, resolveBuildingHealthTier, resolveProsperityTier } from './ContextualPropSystem';
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
-import { Age, BuildingType, MapMode } from '../../types';
+import { Age, BuildingType, MapMode, Season } from '../../types';
 import type { MainScene } from '../MainScene';
 
 vi.mock('phaser', () => ({
@@ -62,6 +62,10 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
   const blitter = {
     visible: true,
     setDepth: vi.fn(),
+    alpha: 1,
+    setAlpha: vi.fn(function (this: any, a: number) {
+      this.alpha = a;
+    }),
     setVisible: vi.fn(function (this: any, v: boolean) {
       this.visible = v;
     }),
@@ -70,6 +74,7 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
       const bob = {
         x,
         y,
+        tint: 0xffffff,
         frame: { name: frame ?? '__BASE' },
         setFrame(name: string) {
           this.frame.name = name;
@@ -570,5 +575,76 @@ describe('ContextualPropSystem — Age, Storage & Emergent District Evolution', 
     districtState = { archetype: 'market', status: 'thriving' };
     tickUpdate(scene, props, 1000);
     expect(props.getPropsSnapshot()).toEqual(thrivingMarketSnap);
+  });
+
+  it('reconciles seasonal prop composition across Spring, Autumn harvest, and Winter dormancy', () => {
+    const buildings = [
+      makeBuilding(BuildingType.FARM, 450, 450, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.FARM, 700, 450, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.SMALL_PARK, 450, 700, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.HOUSE, 700, 700, 0, 120, { maxHp: 120 }),
+    ];
+
+    scene = makeMockScene({ mapSeed: 27182, buildings });
+    (scene as any).currentSeason = Season.SPRING;
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+    const springCount = props.getPropCount();
+
+    (scene as any).currentSeason = Season.AUTUMN;
+    tickUpdate(scene, props, 1000);
+    const autumnCount = props.getPropCount();
+    expect(autumnCount).toBeGreaterThan(springCount);
+
+    (scene as any).currentSeason = Season.WINTER;
+    tickUpdate(scene, props, 1000);
+    const winterSnap = props.getPropsSnapshot();
+    expect(winterSnap.length).toBeLessThan(springCount);
+    expect(winterSnap.some((p) => p.frameKey.startsWith('garden_'))).toBe(false);
+  });
+
+  it('applies seasonal/diurnal tints with warm lantern hubs at night and skips redundant updates', () => {
+    const buildings = [
+      makeBuilding(BuildingType.HOUSE, 450, 450, 0, 120, { maxHp: 120 }),
+      makeBuilding(BuildingType.TAVERN, 720, 450, 0, 120, { maxHp: 120 }),
+    ];
+
+    let hour = 12;
+    scene = makeMockScene({ mapSeed: 99123, buildings });
+    (scene as any).currentSeason = Season.SPRING;
+    (scene as any).dayNightSystem = { getState: () => ({ hour }) };
+    props = new ContextualPropSystem(scene);
+
+    tickUpdate(scene, props, 1000);
+    const blitter = (scene as any).__blitter;
+    const bobs = (scene as any).__bobs as Array<{ tint: number }>;
+    const initialAlphaCalls = blitter.setAlpha.mock.calls.length;
+    expect(props.getAtmosphereState()).toMatchObject({
+      season: Season.SPRING,
+      timeBand: 'day',
+      tint: 0xffffff,
+      alpha: 1,
+    });
+
+    // Same season + day band on subsequent frames should not re-apply blitter alpha
+    hour = 14;
+    tickUpdate(scene, props, 16);
+    expect(blitter.setAlpha.mock.calls.length).toBe(initialAlphaCalls);
+
+    // Transition to Winter night -> updates blitter alpha and differentiates tavern lantern tint from house tint
+    (scene as any).currentSeason = Season.WINTER;
+    hour = 22;
+    tickUpdate(scene, props, 1000);
+    expect(props.getAtmosphereState().season).toBe(Season.WINTER);
+    expect(props.getAtmosphereState().timeBand).toBe('night');
+    expect(props.getAtmosphereState().alpha).toBeLessThan(1);
+    expect(blitter.setAlpha.mock.calls.length).toBeGreaterThan(initialAlphaCalls);
+
+    const activeSnapshot = props.getPropsSnapshot();
+    const houseIdx = activeSnapshot.findIndex((p) => p.buildingType === BuildingType.HOUSE);
+    const tavernIdx = activeSnapshot.findIndex((p) => p.buildingType === BuildingType.TAVERN);
+    expect(houseIdx).toBeGreaterThanOrEqual(0);
+    expect(tavernIdx).toBeGreaterThanOrEqual(0);
+    expect(bobs[tavernIdx].tint).not.toBe(bobs[houseIdx].tint);
   });
 });

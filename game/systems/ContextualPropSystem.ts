@@ -2,22 +2,28 @@ import Phaser from 'phaser';
 
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from '../../assets/textures/generated/propsAtlasData';
 
-import { Age, BuildingType, MapMode } from '../../types';
+import { Age, BuildingType, MapMode, Season } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import {
   STEADY_STOCKPILE_PROFILE,
   computeDesiredPropCount,
+  getSeasonPropDelta,
   resolveBuildingHealthTier,
   resolveContextualPropKinds,
+  resolvePropAtmosphere,
+  resolvePropBobTint,
+  resolvePropTimeBand,
   resolveProsperityTier,
   resolveStockpileBand,
   resolveStockpileProfile,
   type BuildingHealthTier,
   type DistrictPropContext,
+  type PropAtmosphereStyle,
   type PropEvolutionModifiers,
   type PropKind,
+  type PropTimeBand,
   type SettlementProsperityTier,
   type StockpileBand,
   type StockpileProfile,
@@ -28,15 +34,21 @@ import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/c
 
 export {
   computeDesiredPropCount,
+  getSeasonPropDelta,
   resolveBuildingHealthTier,
   resolveContextualPropKinds,
+  resolvePropAtmosphere,
+  resolvePropBobTint,
+  resolvePropTimeBand,
   resolveProsperityTier,
   resolveStockpileBand,
   resolveStockpileProfile,
   type BuildingHealthTier,
   type DistrictPropContext,
+  type PropAtmosphereStyle,
   type PropEvolutionModifiers,
   type PropKind,
+  type PropTimeBand,
   type SettlementProsperityTier,
   type StockpileBand,
   type StockpileProfile,
@@ -275,6 +287,18 @@ export class ContextualPropSystem {
   private visiblePropCount = 0;
   private lastReconcile = -Infinity;
   private lastBuildingFingerprint = '';
+  private lastAtmosphereKey = '';
+  private currentAtmosphereState: {
+    season: Season;
+    timeBand: PropTimeBand;
+    tint: number;
+    alpha: number;
+  } = {
+    season: Season.SPRING,
+    timeBand: 'day',
+    tint: 0xffffff,
+    alpha: 1.0,
+  };
   private destroyed = false;
   private lastViewLeft = NaN;
   private lastViewTop = NaN;
@@ -309,6 +333,16 @@ export class ContextualPropSystem {
   /** Read-only count of props currently visible inside the camera frustum. */
   public getVisiblePropCount(): number {
     return this.visiblePropCount;
+  }
+
+  /** Read-only snapshot of active seasonal & diurnal prop atmosphere styling. */
+  public getAtmosphereState(): Readonly<{
+    season: Season;
+    timeBand: PropTimeBand;
+    tint: number;
+    alpha: number;
+  }> {
+    return { ...this.currentAtmosphereState };
   }
 
   /** Read-only snapshot of active props for deterministic tests and telemetry. */
@@ -427,6 +461,8 @@ export class ContextualPropSystem {
       placementsChanged = this.reconcileProps();
     }
 
+    this.syncAtmosphere(placementsChanged);
+
     const view = this.scene.cameras.main.worldView;
     const cameraMoved =
       view.left !== this.lastViewLeft ||
@@ -454,6 +490,49 @@ export class ContextualPropSystem {
   private getPlayerAge(): Age {
     const sceneAge = (this.scene as MainScene & { currentAge?: Age }).currentAge;
     return sceneAge ?? this.context.state?.getSnapshot?.().currentAge ?? Age.VILLAGE;
+  }
+
+  private getCurrentSeason(): Season {
+    const sceneSeason = (this.scene as MainScene & { currentSeason?: Season }).currentSeason;
+    return sceneSeason ?? this.context.state?.getSnapshot?.().currentSeason ?? Season.SPRING;
+  }
+
+  private getCurrentTimeOfDay(): number {
+    const dayNight =
+      this.context.systems?.getDayNightSystem?.() ??
+      (this.scene as MainScene & {
+        dayNightSystem?: { getState?: () => { hour?: number } };
+      }).dayNightSystem;
+    const hour = dayNight?.getState?.()?.hour;
+    return typeof hour === 'number' && Number.isFinite(hour) ? hour : 12;
+  }
+
+  private syncAtmosphere(force: boolean): void {
+    const season = this.getCurrentSeason();
+    const timeOfDay = this.getCurrentTimeOfDay();
+    const timeBand = resolvePropTimeBand(timeOfDay);
+    const key = `${season}:${timeBand}`;
+    if (!force && key === this.lastAtmosphereKey) return;
+
+    this.lastAtmosphereKey = key;
+    const atmosphere = resolvePropAtmosphere(season, timeOfDay);
+    this.currentAtmosphereState = {
+      season,
+      timeBand,
+      tint: atmosphere.tint,
+      alpha: atmosphere.alpha,
+    };
+
+    const blitterWithAlpha = this.blitter as Phaser.GameObjects.Blitter & {
+      setAlpha?: (value?: number) => unknown;
+    };
+    blitterWithAlpha.setAlpha?.(atmosphere.alpha);
+
+    for (let i = 0; i < this.activePropCount; i++) {
+      const prop = this.props[i];
+      if (!prop.active) continue;
+      prop.bob.tint = resolvePropBobTint(season, timeOfDay, prop.buildingType);
+    }
   }
 
   private getPlayerStockpileProfile(): StockpileProfile {
@@ -507,9 +586,10 @@ export class ContextualPropSystem {
     const activeBuildings: ActiveBuildingRecord[] = [];
     const playerProsperity = this.getPlayerProsperityTier();
     const playerAge = this.getPlayerAge();
+    const currentSeason = this.getCurrentSeason();
     const playerStockpile = this.getPlayerStockpileProfile();
     const stockpileKey = `${playerStockpile.food}:${playerStockpile.wood}:${playerStockpile.gold}`;
-    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${playerAge}|${stockpileKey}|${this.getRoadFingerprint()}|`;
+    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${playerAge}|${currentSeason}|${stockpileKey}|${this.getRoadFingerprint()}|`;
 
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
@@ -592,8 +672,8 @@ export class ContextualPropSystem {
       const prosperityTier = bld.owner === 0 ? playerProsperity : 'steady';
       const modifiers: PropEvolutionModifiers =
         bld.owner === 0
-          ? { age: playerAge, stockpile: playerStockpile, district: bld.district }
-          : { age: Age.VILLAGE, stockpile: STEADY_STOCKPILE_PROFILE, district: null };
+          ? { age: playerAge, stockpile: playerStockpile, district: bld.district, season: currentSeason }
+          : { age: Age.VILLAGE, stockpile: STEADY_STOCKPILE_PROFILE, district: null, season: currentSeason };
       const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier, modifiers);
       const effectiveKinds = resolveContextualPropKinds(config.kinds, bld.type, modifiers);
 
@@ -763,6 +843,7 @@ export class ContextualPropSystem {
     this.activePropCount = 0;
     this.visiblePropCount = 0;
     this.lastBuildingFingerprint = '';
+    this.lastAtmosphereKey = '';
     this.blitter.destroy();
   }
 }
