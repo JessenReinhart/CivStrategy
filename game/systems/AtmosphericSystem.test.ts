@@ -661,4 +661,103 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
         middaySys.destroy();
         nightSys.destroy();
     });
+
+    it('modulates hearth smoke cadence, scale, and tint warmth by settlement prosperity and diurnal hour (#591)', () => {
+        buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260 }));
+
+        const thrivingSprites: any[] = [];
+        const strainedSprites: any[] = [];
+
+        const thrivingScene = {
+            ...mockScene,
+            happiness: 88,
+            dayNightSystem: { getState: () => ({ hour: 19.5 }) },
+            add: {
+                ...mockScene.add,
+                sprite: vi.fn().mockImplementation(() => {
+                    const s = createMockSprite();
+                    thrivingSprites.push(s);
+                    return s;
+                }),
+            },
+        };
+        const strainedScene = {
+            ...mockScene,
+            happiness: 25,
+            dayNightSystem: { getState: () => ({ hour: 23.0 }) },
+            add: {
+                ...mockScene.add,
+                sprite: vi.fn().mockImplementation(() => {
+                    const s = createMockSprite();
+                    strainedSprites.push(s);
+                    return s;
+                }),
+            },
+        };
+
+        const thrivingSys = new AtmosphericSystem(thrivingScene as any);
+        const strainedSys = new AtmosphericSystem(strainedScene as any);
+
+        // Advance 250ms: thriving evening Spring (~188ms interval) has emitted while strained night (~310ms) has not
+        thrivingSys.update(125, 125);
+        thrivingSys.update(250, 125);
+        strainedSys.update(125, 125);
+        strainedSys.update(250, 125);
+
+        expect(thrivingSys.getActiveHearthSmokeCount()).toBe(1);
+        expect(strainedSys.getActiveHearthSmokeCount()).toBe(0);
+
+        // Advance further so strained emits too, then compare hearth puff scale & warm-vs-cool tint
+        strainedSys.update(420, 170);
+        expect(strainedSys.getActiveHearthSmokeCount()).toBe(1);
+
+        const thrivingHearth = thrivingSprites.find((s) => s.setTint.mock.calls.length > 0 && s.scaleX > 0.35);
+        const strainedHearth = strainedSprites.find((s) => s.setTint.mock.calls.length > 0 && s.scaleX < 0.35);
+        expect(thrivingHearth).toBeDefined();
+        expect(strainedHearth).toBeDefined();
+        expect(thrivingHearth.scaleX).toBeGreaterThan(strainedHearth.scaleX);
+        expect(thrivingHearth.tint).not.toBe(strainedHearth.tint);
+
+        const thrivingRed = (thrivingHearth.tint >> 16) & 0xff;
+        const strainedRed = (strainedHearth.tint >> 16) & 0xff;
+        expect(thrivingRed).toBeGreaterThan(strainedRed);
+
+        thrivingSys.destroy();
+        strainedSys.destroy();
+    });
+
+    it('dampens peaceful hearth smoke during an active district raid and suppresses hearths under stressTestConfig (#591)', () => {
+        buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260 }));
+
+        const peacefulScene = {
+            ...mockScene,
+            happiness: 60,
+            emergentDistrictSystem: { getDistricts: () => [{ status: 'thriving' }] },
+        };
+        const raidedScene = {
+            ...mockScene,
+            happiness: 60,
+            emergentDistrictSystem: { getDistricts: () => [{ status: 'under_attack' }] },
+        };
+
+        const peacefulSys = new AtmosphericSystem(peacefulScene as any);
+        const raidedSys = new AtmosphericSystem(raidedScene as any);
+
+        // Spring neutral = 270ms vs Spring under_attack = 392ms
+        peacefulSys.update(150, 150);
+        peacefulSys.update(300, 150);
+        raidedSys.update(150, 150);
+        raidedSys.update(300, 150);
+
+        expect(peacefulSys.getActiveHearthSmokeCount()).toBe(1);
+        expect(raidedSys.getActiveHearthSmokeCount()).toBe(0);
+
+        // Enabling stressTestConfig hides active hearth smoke immediately
+        (peacefulScene as any).stressTestConfig = { enabled: true };
+        peacefulSys.update(450, 150);
+        expect(peacefulSys.getActiveHearthSmokeCount()).toBe(0);
+
+        peacefulSys.destroy();
+        raidedSys.destroy();
+    });
 });
