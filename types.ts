@@ -551,6 +551,7 @@ export interface SaveGame {
   currentFormation?: FormationType;
   currentStance?: UnitStance;
   districtCustomNames?: Record<string, string>;
+  settlementCustomNames?: Record<string, string>;
   emergentRoads?: SerializedEmergentRoads;
   logisticsState?: SerializedLogisticsState;
   recentMilitaryCasualties?: number;
