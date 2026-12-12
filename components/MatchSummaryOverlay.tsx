@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { subscribeMatchSummary, type MatchSummary } from '../game/runtime/matchSummary';
+import {
+    describeMatchOutcome,
+    subscribeMatchSummary,
+    subscribeMatchSummaryCleared,
+    type MatchSummary,
+} from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
@@ -11,7 +16,9 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
     );
 }
 
-export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () => void }> = ({ summary, onDismiss }) => (
+export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () => void }> = ({ summary, onDismiss }) => {
+    const outcome = describeMatchOutcome(summary.result, summary.victoryType);
+    return (
     <article
         aria-label="Match report"
         className="pointer-events-auto w-[280px] rounded-xl border border-amber-500/40 p-5 shadow-[0_0_40px_rgba(0,0,0,0.55)]"
@@ -37,6 +44,14 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
                 </button>
             )}
         </div>
+        {outcome && (
+            <div data-testid="match-report-outcome" className="mb-3">
+                <div className={`text-sm font-bold tracking-[0.2em] uppercase ${outcome.label === 'Victory' ? 'text-emerald-400' : 'text-red-400'}`}>
+                    {outcome.label}
+                </div>
+                <div className="text-[11px] text-stone-400">{outcome.detail}</div>
+            </div>
+        )}
         <div className="flex flex-col">
             <SummaryRow label="Match time" value={formatMatchDuration(summary.matchTimeSeconds)} />
             <SummaryRow label="Age reached" value={summary.age} />
@@ -49,17 +64,26 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
             )}
         </div>
     </article>
-);
+    );
+};
 
 /**
  * Listens for the summary the simulation publishes when a match ends. The game
  * HUD owns the victory/defeat banner, so this panel only adds the report beside
- * it and never blocks the rest of the screen.
+ * it and never blocks the rest of the screen. It outlives the match inside the
+ * React root, so it drops the report when the match session ends.
  */
 export const MatchSummaryOverlay: React.FC = () => {
     const [summary, setSummary] = useState<MatchSummary | null>(null);
 
-    useEffect(() => subscribeMatchSummary(setSummary), []);
+    useEffect(() => {
+        const unsubscribeSummary = subscribeMatchSummary(setSummary);
+        const unsubscribeCleared = subscribeMatchSummaryCleared(() => setSummary(null));
+        return () => {
+            unsubscribeSummary();
+            unsubscribeCleared();
+        };
+    }, []);
 
     const dismiss = useCallback(() => setSummary(null), []);
 
