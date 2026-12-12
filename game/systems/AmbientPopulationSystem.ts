@@ -90,6 +90,8 @@ interface AmbientCitizen {
   walkPhase: number;
   facingLeft: boolean;
   isMoving: boolean;
+  lastStrideRot: number;
+  lastStrideScaleY: number;
 }
 
 interface AnchorConfig {
@@ -779,6 +781,7 @@ export class AmbientPopulationSystem {
           if (shelterStillStanding) {
             citizen.shelteredUntil = now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
             citizen.panicking = false;
+            citizen.isMoving = false;
             citizen.sprite.setVisible(false);
             continue;
           }
@@ -847,8 +850,14 @@ export class AmbientPopulationSystem {
       citizen.sprite.setDepth(iso.y);
       const strideRot = resolveCitizenStrideRotation(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
       const strideScaleY = resolveCitizenStrideScaleY(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
-      citizen.sprite.setRotation?.(strideRot);
-      citizen.sprite.setScale?.(1, strideScaleY);
+      if (Math.abs(strideRot - citizen.lastStrideRot) > 0.0005) {
+        citizen.lastStrideRot = strideRot;
+        citizen.sprite.setRotation?.(strideRot);
+      }
+      if (Math.abs(strideScaleY - citizen.lastStrideScaleY) > 0.0005) {
+        citizen.lastStrideScaleY = strideScaleY;
+        citizen.sprite.setScale?.(1, strideScaleY);
+      }
       if (!citizen.sprite.visible) {
         citizen.sprite.setVisible(true);
       }
@@ -943,6 +952,8 @@ export class AmbientPopulationSystem {
         walkPhase: Math.random() * Math.PI * 2,
         facingLeft: false,
         isMoving: false,
+        lastStrideRot: 0,
+        lastStrideScaleY: 1,
       };
       this.citizens.push(citizen);
     }
@@ -959,6 +970,18 @@ export class AmbientPopulationSystem {
         citizen.shelteredUntil = 0;
         citizen.shelterAnchorIndex = -1;
         citizen.isMoving = false;
+        if (citizen.facingLeft) {
+          citizen.facingLeft = false;
+          citizen.sprite.setFlipX?.(false);
+        }
+        if (citizen.lastStrideRot !== 0) {
+          citizen.lastStrideRot = 0;
+          citizen.sprite.setRotation?.(0);
+        }
+        if (citizen.lastStrideScaleY !== 1) {
+          citizen.lastStrideScaleY = 1;
+          citizen.sprite.setScale?.(1, 1);
+        }
         citizen.sprite.setVisible(false);
       }
     }
@@ -975,6 +998,18 @@ export class AmbientPopulationSystem {
     citizen.shelteredUntil = 0;
     citizen.shelterAnchorIndex = -1;
     citizen.isMoving = false;
+    if (citizen.facingLeft) {
+      citizen.facingLeft = false;
+      citizen.sprite.setFlipX?.(false);
+    }
+    if (citizen.lastStrideRot !== 0) {
+      citizen.lastStrideRot = 0;
+      citizen.sprite.setRotation?.(0);
+    }
+    if (citizen.lastStrideScaleY !== 1) {
+      citizen.lastStrideScaleY = 1;
+      citizen.sprite.setScale?.(1, 1);
+    }
     citizen.walkPhase = Math.random() * Math.PI * 2;
     citizen.speed = 13 + Math.random() * 13;
     citizen.role = this.roleForAnchor(anchor.type);

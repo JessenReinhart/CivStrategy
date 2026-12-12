@@ -315,4 +315,51 @@ describe('AmbientPopulationSystem prosperity street life, facing & stride cadenc
 
     ambient.destroy();
   });
+
+  it('skips redundant transform mutations when stationary and resets stride/facing on pool recycle', () => {
+    const scene = makeMockScene({
+      population: 10,
+      maxPopulation: 20,
+      buildings: [makeBuilding(BuildingType.TOWN_CENTER, 400, 400, 0, 500)],
+    });
+    const ambient = new AmbientPopulationSystem(scene);
+    tickUpdate(scene, ambient, 16);
+
+    const citizen = (ambient as any).citizens[0];
+    citizen.x = 400;
+    citizen.y = 400;
+    citizen.targetX = 400;
+    citizen.targetY = 500;
+    citizen.speed = 60;
+    citizen.walkPhase = 0;
+    citizen.facingLeft = false;
+    citizen.retargetAt = 999999;
+
+    // Moving frame applies stride + facing flip
+    tickUpdate(scene, ambient, 50);
+    expect(citizen.sprite.rotation).not.toBe(0);
+    expect(citizen.sprite.scaleY).toBeGreaterThan(1);
+    expect(citizen.facingLeft).toBe(true);
+
+    // Pause simulation (gameSpeed = 0): first stationary frame resets to neutral, second frame skips redundant writes
+    (scene as any).gameSpeed = 0;
+    tickUpdate(scene, ambient, 50);
+    expect(citizen.sprite.rotation).toBe(0);
+    expect(citizen.sprite.scaleY).toBe(1);
+
+    const rotCallsAfterNeutral = citizen.sprite.setRotation.mock.calls.length;
+    const scaleCallsAfterNeutral = citizen.sprite.setScale.mock.calls.length;
+    tickUpdate(scene, ambient, 50);
+    expect(citizen.sprite.setRotation.mock.calls.length).toBe(rotCallsAfterNeutral);
+    expect(citizen.sprite.setScale.mock.calls.length).toBe(scaleCallsAfterNeutral);
+
+    // Pool deactivation resets facingLeft cleanly
+    (scene as any).buildings = { getChildren: () => [] };
+    (scene as any).gameTime += 2000;
+    tickUpdate(scene, ambient, 50);
+    expect(citizen.facingLeft).toBe(false);
+    expect(citizen.sprite.flipX).toBe(false);
+
+    ambient.destroy();
+  });
 });
