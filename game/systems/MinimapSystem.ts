@@ -3,11 +3,16 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { MapMode, UnitType } from '../../types';
+import { MapMode, Season, UnitType } from '../../types';
 import { UNIT_VISION } from '../../constants';
 import { toCartesian, toIso } from '../utils/iso';
 import { ROAD_CELL_SIZE, RoadTier } from './EmergentRoadSystem';
 import type { SettlementStatus } from '../runtime/RealmSettlementModel';
+import {
+    resolveCaravanMinimapStyle,
+    resolveDistrictMinimapStyle,
+    resolveMinimapSeasonPalette,
+} from '../runtime/MinimapVisualModel';
 
 export class MinimapSystem {
     private readonly context: GameContext<MainScene>;
@@ -30,6 +35,7 @@ export class MinimapSystem {
     private dirtyStatic = true; // Flag to redraw static layer
     private updateInterval = 45; // Actual content-refresh cadence (docs previously claimed 15, R19)
     private lastChoppedCount = 0;
+    private lastSeason: Season | undefined = undefined;
     private lastScrollX = 0;
     private lastScrollY = 0;
     private scaleX = 0;
@@ -143,12 +149,16 @@ export class MinimapSystem {
     }
 
         private drawStaticLayer(scalar: number) {
+        const season = this.context.state.getSnapshot().currentSeason ?? Season.SPRING;
+        const palette = resolveMinimapSeasonPalette(season);
+        this.lastSeason = season;
+
         this.staticTexture.clear();
-        this.staticTexture.fill(0x064e3b); // Background
+        this.staticTexture.fill(palette.groundColor); // Seasonal ground background
 
         // Draw Fertile Zones
         this.buildingRect.clear();
-        this.buildingRect.fillStyle(0x451a03, 0.5);
+        this.buildingRect.fillStyle(palette.fertileColor, palette.fertileAlpha);
         for (const zone of this.context.scene.fertileZones) {
             const pos = this.worldToMini(zone.x, zone.y, scalar);
             if (this.isInBounds(pos)) {
@@ -162,7 +172,7 @@ export class MinimapSystem {
 
         // Draw Trees (The heavy part)
         this.unitDot.clear();
-        this.unitDot.fillStyle(0x022c22, 0.8);
+        this.unitDot.fillStyle(palette.treeColor, palette.treeAlpha);
 
         // Batch all tree drawings into the Graphics object first
         const trees = this.context.entities.getTrees().getChildren();
@@ -208,6 +218,11 @@ export class MinimapSystem {
             this.dirtyStatic = true;
         }
 
+        const currentSeason = this.context.state.getSnapshot().currentSeason ?? Season.SPRING;
+        if (this.lastSeason !== undefined && currentSeason !== this.lastSeason) {
+            this.dirtyStatic = true;
+        }
+
         if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
             const cam = this.context.scene.cameras.main;
             if (Math.abs(cam.scrollX - this.lastScrollX) > 60 || Math.abs(cam.scrollY - this.lastScrollY) > 60) {
@@ -231,8 +246,9 @@ export class MinimapSystem {
         this.renderTexture.clear();
         this.renderTexture.draw(this.staticTexture, 0, 0);
 
-        // 2b. Draw Territory Overlay (under buildings/units)
+        // 2b. Draw Territory & Emergent District Footprints (under roads/buildings/units)
         this.drawTerritory(scalar);
+        this.drawEmergentDistricts(scalar);
 
         // 2c. Draw Living City emergent roads & regional supply corridors (under buildings/units)
         this.drawEmergentRoads(scalar);
@@ -260,8 +276,9 @@ export class MinimapSystem {
             this.renderTexture.draw(this.buildingRect, 0, 0);
         }
 
-        // 3b. Draw Capital & Satellite Settlement hub rings (over buildings, under units)
+        // 3b. Draw Capital & Satellite Settlement hub rings & active logistics caravans (over buildings, under units)
         this.drawRealmSettlementHubs(scalar);
+        this.drawActiveCaravans(scalar);
 
         // 4. Draw Units (batched by owner for performance)
         const units = this.context.entities.getUnits().getChildren();
@@ -340,6 +357,32 @@ export class MinimapSystem {
         }
         if (drewAny) {
             this.renderTexture.draw(this.territoryGraphics, 0, 0);
+        }
+    }
+
+    private drawEmergentDistricts(scalar: number) {
+        const districts = this.context.systems.getEmergentDistrictSystem?.()?.getDistricts?.();
+        if (!districts || districts.length === 0) return;
+
+        this.livingCityGraphics.clear();
+        let drewAny = false;
+
+        for (let i = 0; i < districts.length; i++) {
+            const district = districts[i];
+            const pos = this.worldToMini(district.centroid.x, district.centroid.y, scalar);
+            if (!this.isInBounds(pos)) continue;
+
+            const style = resolveDistrictMinimapStyle(district.archetype, district.status);
+            const radius = Math.max(6, Math.min(28, district.radius * scalar));
+            this.livingCityGraphics.fillStyle(style.fillColor, style.fillAlpha);
+            this.livingCityGraphics.fillCircle(pos.x, pos.y, radius);
+            this.livingCityGraphics.lineStyle(style.strokeWidth, style.strokeColor, style.strokeAlpha);
+            this.livingCityGraphics.strokeCircle(pos.x, pos.y, radius);
+            drewAny = true;
+        }
+
+        if (drewAny) {
+            this.renderTexture.draw(this.livingCityGraphics, 0, 0);
         }
     }
 
@@ -442,6 +485,32 @@ export class MinimapSystem {
         return 0x38bdf8;
     }
 
+    private drawActiveCaravans(scalar: number) {
+        const logistics = this.context.systems.getLogisticsCartSystem?.();
+        const carts = logistics?.getActiveCartSnapshots?.();
+        if (!carts || carts.length === 0) return;
+
+        const disruptedRoutes = logistics?.getDisruptedRouteIds?.();
+        this.livingCityGraphics.clear();
+        let drewAny = false;
+
+        for (let i = 0; i < carts.length; i++) {
+            const cart = carts[i];
+            const pos = this.worldToMini(cart.x, cart.y, scalar);
+            if (!this.isInBounds(pos)) continue;
+
+            const disrupted = Boolean(disruptedRoutes?.has(cart.routeId));
+            const style = resolveCaravanMinimapStyle(cart.owner, disrupted);
+            this.livingCityGraphics.fillStyle(style.color, style.alpha);
+            this.livingCityGraphics.fillCircle(pos.x, pos.y, style.radius);
+            drewAny = true;
+        }
+
+        if (drewAny) {
+            this.renderTexture.draw(this.livingCityGraphics, 0, 0);
+        }
+    }
+
     private updateFog(scalar: number) {
         if (!this.context.state.getSnapshot().isFowEnabled) {
             this.fogRT.setVisible(false);
@@ -516,6 +585,28 @@ export class MinimapSystem {
         this.viewportGraphics.closePath();
         this.viewportGraphics.strokePath();
         this.drawAttackPings(scalar);
+        this.drawDistrictSiegePulses(scalar);
+    }
+
+    private drawDistrictSiegePulses(scalar: number) {
+        const districts = this.context.systems.getEmergentDistrictSystem?.()?.getDistricts?.();
+        if (!districts || districts.length === 0) return;
+
+        const now = this.context.scene.time?.now ?? 0;
+        const phase = (((now % 1400) + 1400) % 1400) / 1400;
+
+        for (let i = 0; i < districts.length; i++) {
+            const district = districts[i];
+            const style = resolveDistrictMinimapStyle(district.archetype, district.status);
+            if (!style.pulseAlert) continue;
+
+            const pos = this.worldToMini(district.centroid.x, district.centroid.y, scalar);
+            if (!this.isInBounds(pos)) continue;
+
+            const baseRadius = Math.max(6, Math.min(28, district.radius * scalar));
+            this.viewportGraphics.lineStyle(2, 0xef4444, (1 - phase) * 0.9);
+            this.viewportGraphics.strokeCircle(pos.x, pos.y, baseRadius + phase * 8);
+        }
     }
 
     /**
