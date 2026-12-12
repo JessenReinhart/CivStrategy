@@ -1,9 +1,18 @@
 import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext, GameSceneAccessor } from './GameContext';
+import { GameResult } from '../../types';
 
 /** Capabilities consumed by the simulation coordinator. */
 export interface SimulationServices {
+  /**
+   * Match session gate. A decided result makes the battle history, so the
+   * coordinator must stop advancing world actors behind the result banner.
+   */
+  readonly session: {
+    readonly isPlaying: boolean;
+  };
+
   readonly spatial: {
     readonly shouldUpdate: boolean;
     updateUnitSpatialHash(): void;
@@ -72,6 +81,15 @@ export function createSimulationServices(
   const legacyScene = scene as SimulationSceneView;
 
   return {
+    session: {
+      // Only an explicit decided result stops the world. Lightweight hosts and
+      // pre-bootstrap frames have no result yet and must keep simulating.
+      get isPlaying() {
+        const result = context.state?.getSnapshot?.().gameResult
+          ?? (context.scene as { gameResult?: GameResult } | undefined)?.gameResult;
+        return result === undefined || result === GameResult.PLAYING;
+      },
+    },
     spatial: {
       get shouldUpdate() {
         const unitsGroup = entities.units ?? legacyScene.units;
