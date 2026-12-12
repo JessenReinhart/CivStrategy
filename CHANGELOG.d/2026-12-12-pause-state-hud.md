@@ -1,0 +1,1 @@
+- **Pause is visible and mouse-reachable:** Pressing Space now shows a clear PAUSED card with a Resume button instead of leaving the frozen world to look crashed, and a small Pause button in the HUD lets players without a keyboard stop the match. The indicator appears only during a live match and leaves with the match.
