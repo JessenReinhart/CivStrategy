@@ -82,6 +82,7 @@ export class InputManager {
     private rightDragMoved = false;
     private rightDragScreenStart = new Phaser.Math.Vector2();
     private isDragging = false;
+    private isWallDragging = false;
     private dragMoved = false;
     private dragStart = new Phaser.Math.Vector2();
     private dragScreenStart = new Phaser.Math.Vector2();
@@ -186,6 +187,7 @@ export class InputManager {
             if (this.context.systems.getBuildingManager().isDemolishMode) {
                 this.context.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
             } else if (this.context.systems.getBuildingManager().previewBuildingType) {
+                this.isWallDragging = false;
                 this.context.systems.getBuildingManager().cancelBuildMode();
             }
             this.clearSelection();
@@ -519,6 +521,7 @@ export class InputManager {
                 return;
             }
             if (this.context.systems.getBuildingManager().previewBuildingType) {
+                this.isWallDragging = false;
                 this.context.systems.getBuildingManager().cancelBuildMode();
                 return;
             }
@@ -548,9 +551,17 @@ export class InputManager {
             return;
         }
 
-        if (this.context.systems.getBuildingManager().previewBuildingType) {
+        const buildingManager = this.context.systems.getBuildingManager();
+        if (buildingManager.previewBuildingType) {
             const pointerWorld = this.getMainPointerWorld(pointer);
-            this.context.systems.getBuildingManager().tryBuild(pointerWorld.x, pointerWorld.y);
+            if (
+                buildingManager.previewBuildingType === BuildingType.WALL
+                && typeof buildingManager.beginWallDrag === 'function'
+            ) {
+                this.isWallDragging = buildingManager.beginWallDrag(pointerWorld.x, pointerWorld.y);
+            } else {
+                buildingManager.tryBuild(pointerWorld.x, pointerWorld.y);
+            }
         } else {
             // DOUBLE CLICK DETECTION
             const now = this.context.scene.time.now;
@@ -676,9 +687,14 @@ export class InputManager {
             }
         }
 
-        if (this.context.systems.getBuildingManager().previewBuildingType) {
+        const buildingManager = this.context.systems.getBuildingManager();
+        if (buildingManager.previewBuildingType) {
             const pointerWorld = this.getMainPointerWorld(pointer);
-            this.context.systems.getBuildingManager().updatePreview(pointerWorld.x, pointerWorld.y);
+            if (this.isWallDragging && typeof buildingManager.updateWallDrag === 'function') {
+                buildingManager.updateWallDrag(pointerWorld.x, pointerWorld.y);
+            } else {
+                buildingManager.updatePreview(pointerWorld.x, pointerWorld.y);
+            }
         }
     }
 
@@ -702,6 +718,18 @@ export class InputManager {
     }
 
     private handlePointerUp(pointer: Phaser.Input.Pointer) {
+        if (this.isWallDragging) {
+            this.isWallDragging = false;
+            const buildingManager = this.context.systems.getBuildingManager();
+            const pointerWorld = this.getMainPointerWorld(pointer);
+            if (typeof buildingManager.commitWallDrag === 'function') {
+                buildingManager.commitWallDrag(pointerWorld.x, pointerWorld.y);
+            }
+            if (buildingManager.previewBuildingType) {
+                buildingManager.updatePreview(pointerWorld.x, pointerWorld.y);
+            }
+            return;
+        }
         if (this.isDragging) {
             this.isDragging = false;
             this.selectionGraphics.clear();
