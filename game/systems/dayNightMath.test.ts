@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { Season } from '../../types';
 import {
     calculateCloudTint,
     calculateDayNightState,
     DAY_LENGTH_GAME_MS,
     DAY_START_HOUR,
+    resolveSeasonalSolarProfile,
     SHADOW_REFRESH_INTERVAL_MS,
     shouldRefreshDayNightShadows,
 } from './dayNightMath';
@@ -120,6 +122,111 @@ describe('calculateDayNightState', () => {
         expect(dusk.tint).toBe(0xffbe7b);
         expect(midnight.tint).toBe(0x94a3b8);
         expect(midnight.alphaScale).toBe(0.55);
+    });
+});
+
+describe('seasonal solar profiles and atmospheric grading', () => {
+    it('returns frozen zero-allocation singletons with exact Spring/omitted parity', () => {
+        const omitted = resolveSeasonalSolarProfile();
+        const spring = resolveSeasonalSolarProfile(Season.SPRING);
+        const summer = resolveSeasonalSolarProfile(Season.SUMMER);
+        const autumn = resolveSeasonalSolarProfile(Season.AUTUMN);
+        const winter = resolveSeasonalSolarProfile(Season.WINTER);
+
+        expect(omitted).toBe(spring);
+        expect(Object.isFrozen(spring)).toBe(true);
+        expect(Object.isFrozen(summer)).toBe(true);
+        expect(Object.isFrozen(autumn)).toBe(true);
+        expect(Object.isFrozen(winter)).toBe(true);
+        expect(resolveSeasonalSolarProfile(Season.WINTER)).toBe(winter);
+
+        for (const hour of [0, 6.5, 8, 12, 17, 20]) {
+            const baseline = calculateDayNightState(gameTimeForHour(hour));
+            const springState = calculateDayNightState(gameTimeForHour(hour), undefined, undefined, Season.SPRING);
+            expect(springState).toEqual(baseline);
+            expect(calculateCloudTint(hour, springState.sunElevation, Season.SPRING))
+                .toEqual(calculateCloudTint(hour, baseline.sunElevation));
+        }
+    });
+
+    it('stretches daylight in Summer and shortens daylight in Winter', () => {
+        const summerEarly = calculateDayNightState(gameTimeForHour(5.5), undefined, undefined, Season.SUMMER);
+        const springEarly = calculateDayNightState(gameTimeForHour(5.5), undefined, undefined, Season.SPRING);
+        const summerLate = calculateDayNightState(gameTimeForHour(18.5), undefined, undefined, Season.SUMMER);
+        const winterEarly = calculateDayNightState(gameTimeForHour(6.75), undefined, undefined, Season.WINTER);
+        const winterLate = calculateDayNightState(gameTimeForHour(17.0), undefined, undefined, Season.WINTER);
+
+        expect(summerEarly.sunElevation).toBeGreaterThan(0);
+        expect(springEarly.sunElevation).toBe(0);
+        expect(summerLate.sunElevation).toBeGreaterThan(0);
+        expect(winterEarly.sunElevation).toBe(0);
+        expect(winterLate.sunElevation).toBe(0);
+    });
+
+    it('casts progressively longer low-angle noon shadows from Summer through Winter', () => {
+        const noonTime = gameTimeForHour(12);
+        const summer = calculateDayNightState(noonTime, undefined, undefined, Season.SUMMER);
+        const spring = calculateDayNightState(noonTime, undefined, undefined, Season.SPRING);
+        const autumn = calculateDayNightState(noonTime, undefined, undefined, Season.AUTUMN);
+        const winter = calculateDayNightState(noonTime, undefined, undefined, Season.WINTER);
+
+        expect(summer.shadowLength).toBeLessThan(spring.shadowLength);
+        expect(spring.shadowLength).toBeLessThan(autumn.shadowLength);
+        expect(autumn.shadowLength).toBeLessThan(winter.shadowLength);
+        expect(winter.shadowLength).toBeGreaterThan(summer.shadowLength * 2);
+        expect(winter.sunElevation).toBeLessThan(autumn.sunElevation);
+        expect(autumn.sunElevation).toBeLessThan(spring.sunElevation);
+    });
+
+    it('preserves canonical Summer day-night journey invariants', () => {
+        const morning = calculateDayNightState(gameTimeForHour(8), undefined, undefined, Season.SUMMER);
+        const noon = calculateDayNightState(gameTimeForHour(12), undefined, undefined, Season.SUMMER);
+        const sunset = calculateDayNightState(gameTimeForHour(17), undefined, undefined, Season.SUMMER);
+        const evening = calculateDayNightState(gameTimeForHour(20), undefined, undefined, Season.SUMMER);
+        const midnight = calculateDayNightState(gameTimeForHour(0), undefined, undefined, Season.SUMMER);
+
+        expect(noon.shadowLength).toBeLessThan(morning.shadowLength);
+        expect(sunset.shadowLength).toBeGreaterThan(noon.shadowLength * 2);
+        expect(Math.abs(sunset.shadowAngleRad - morning.shadowAngleRad)).toBeGreaterThan(1);
+        expect(evening.shadowAlpha).toBe(0);
+        expect(midnight.shadowAlpha).toBe(0);
+        expect(midnight.ambientAlpha).toBeGreaterThan(morning.ambientAlpha);
+    });
+
+    it('keeps ambient lighting continuous across midnight and readable in every season', () => {
+        for (const season of [Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER]) {
+            const beforeMidnight = calculateDayNightState(DAY_LENGTH_GAME_MS - 0.001, undefined, undefined, season);
+            const atWrap = calculateDayNightState(0, undefined, undefined, season);
+            const midnight = calculateDayNightState(gameTimeForHour(0), undefined, undefined, season);
+
+            expect(Math.abs(atWrap.ambientAlpha - beforeMidnight.ambientAlpha)).toBeLessThan(0.001);
+            expect(atWrap.ambientColor).toBe(beforeMidnight.ambientColor);
+            expect(midnight.ambientAlpha).toBeGreaterThan(0.5);
+            expect(midnight.ambientAlpha).toBeLessThanOrEqual(0.72);
+        }
+
+        const summerNoon = calculateDayNightState(gameTimeForHour(12), undefined, undefined, Season.SUMMER);
+        const autumnNoon = calculateDayNightState(gameTimeForHour(12), undefined, undefined, Season.AUTUMN);
+        const winterNoon = calculateDayNightState(gameTimeForHour(12), undefined, undefined, Season.WINTER);
+
+        expect(autumnNoon.ambientColor).not.toBe(winterNoon.ambientColor);
+        expect(summerNoon.ambientAlpha).toBeLessThan(winterNoon.ambientAlpha);
+    });
+
+    it('shifts cloud golden-hour windows and daylight tinting by season', () => {
+        const summerMidday = calculateCloudTint(12, 1.0, Season.SUMMER);
+        const autumnMidday = calculateCloudTint(12, 0.86, Season.AUTUMN);
+        const winterMidday = calculateCloudTint(12, 0.72, Season.WINTER);
+
+        expect(summerMidday.tint).not.toBe(winterMidday.tint);
+        expect(autumnMidday.tint).not.toBe(winterMidday.tint);
+
+        // At 05:00 Summer is already in dawn golden hour (sunrise 5.25 - 0.5 = 4.75),
+        // while Winter is still in nocturnal dimming (sunrise 7.25 - 1.5 = 5.75).
+        const summerEarlyDawn = calculateCloudTint(5.0, 0, Season.SUMMER);
+        const winterEarlyNight = calculateCloudTint(5.0, 0, Season.WINTER);
+        expect(summerEarlyDawn.alphaScale).toBeGreaterThan(0.85);
+        expect(winterEarlyNight.alphaScale).toBe(0.55);
     });
 });
 
