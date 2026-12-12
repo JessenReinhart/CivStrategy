@@ -9,6 +9,7 @@ vi.mock('../MainScene', () => ({
     MainScene: class {},
 }));
 
+import { Season } from '../../types';
 import { ProceduralSoundSystem } from './ProceduralSoundSystem';
 
 // ── Mock Web Audio API that records every `.connect()` call ──────────────────
@@ -403,5 +404,89 @@ describe('ProceduralSoundSystem — Living City spatial soundscape', () => {
         sound.setMuted(true);
         sound.setMuted(false);
         sound.destroy();
+    });
+
+    it('forwards season & happiness into Living City soundscape, hearth crackle, and workshop cadence (#587)', () => {
+        const makeHarness = (season: Season, happiness: number) => {
+            const buildings = [
+                {
+                    active: true,
+                    x: 40,
+                    y: 20,
+                    getData: (k: string) => {
+                        if (k === 'def') return { type: 'Market', maxHp: 200 };
+                        if (k === 'hp') return 200;
+                        if (k === 'maxHp') return 200;
+                        return undefined;
+                    },
+                },
+                {
+                    active: true,
+                    x: 20,
+                    y: -10,
+                    getData: (k: string) => {
+                        if (k === 'def') return { type: 'Barracks', maxHp: 300 };
+                        if (k === 'hp') return 300;
+                        if (k === 'maxHp') return 300;
+                        return undefined;
+                    },
+                },
+                {
+                    active: true,
+                    x: 60,
+                    y: 10,
+                    getData: (k: string) => {
+                        if (k === 'def') return { type: 'Bonfire', maxHp: 100 };
+                        if (k === 'hp') return 100;
+                        if (k === 'maxHp') return 100;
+                        return undefined;
+                    },
+                },
+            ];
+            const fakeScene: any = {
+                peacefulMode: false,
+                currentSeason: season,
+                happiness,
+                cameras: { main: { scrollX: -400, scrollY: -300, width: 800, height: 600, zoom: 1.05 } },
+                buildings: { getChildren: () => buildings },
+                ambientPopulationSystem: {
+                    getPanicStats: () => ({ activeCount: 35, panickingCount: 0, shelteredCount: 0 }),
+                    getCitizenCount: () => 35,
+                },
+                dayNightSystem: { getState: () => ({ hour: 12 }) },
+                isPaused: false,
+                gameSpeed: 1,
+            };
+            const fakeCtx: any = {
+                scene: fakeScene,
+                entities: { getBuildings: () => fakeScene.buildings },
+                systems: {
+                    getAmbientSystem: () => fakeScene.ambientPopulationSystem,
+                    getDayNightSystem: () => fakeScene.dayNightSystem,
+                },
+                state: {
+                    getSnapshot: () => ({ isPaused: false, gameSpeed: 1, happiness }),
+                },
+            };
+            const sound = new ProceduralSoundSystem(fakeCtx);
+            const anvilSpy = vi.spyOn(sound, 'playSmithyAnvil');
+            sound.startAmbientWind();
+            for (let i = 0; i < 40; i++) {
+                sound.update(200);
+            }
+            const state = sound.getLivingCitySoundscapeState()!;
+            const strikes = anvilSpy.mock.calls.length;
+            sound.destroy();
+            return { state, strikes };
+        };
+
+        const thrivingAutumn = makeHarness(Season.AUTUMN, 95);
+        const distressedWinter = makeHarness(Season.WINTER, 10);
+
+        expect(thrivingAutumn.state.marketMurmurGain).toBeGreaterThan(distressedWinter.state.marketMurmurGain);
+        expect(thrivingAutumn.state.workshopCadenceMultiplier).toBeGreaterThan(distressedWinter.state.workshopCadenceMultiplier);
+        expect(thrivingAutumn.strikes).toBeGreaterThan(distressedWinter.strikes);
+        expect(distressedWinter.state.burningBuildingCount).toBe(0);
+        expect(distressedWinter.state.hearthCrackleGain).toBeGreaterThan(0);
     });
 });
