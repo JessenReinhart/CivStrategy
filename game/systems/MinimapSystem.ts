@@ -700,10 +700,40 @@ export class MinimapSystem {
     }
 
     private onPointerDown(pointer: Phaser.Input.Pointer) {
-        if (pointer.leftButtonDown() && this.isPointerOnMinimap(pointer)) {
+        if (!this.isPointerOnMinimap(pointer)) return;
+        if (pointer.rightButtonDown()) {
+            this.commandSelectionToMinimapPos(pointer);
+            return;
+        }
+        if (pointer.leftButtonDown()) {
             this.isDragging = true;
             this.moveCameraToMinimapPos(pointer.x, pointer.y);
         }
+    }
+
+    /**
+     * RTS convention: right-clicking the minimap sends the current selection to
+     * that spot. Overrides the minimap's own right-button behavior only;
+     * `InputManager` ignores every pointer that lands on the minimap, so this is
+     * the only place such an order can be issued.
+     */
+    private commandSelectionToMinimapPos(pointer: Phaser.Input.Pointer) {
+        const buildingManager = this.context.systems.getBuildingManager?.();
+        if (buildingManager?.previewBuildingType || buildingManager?.isDemolishMode) return;
+
+        const selection = this.context.scene.inputManager?.selectedUnits ?? [];
+        const units = selection.filter((unit) => unit.active !== false);
+        if (units.length === 0) return;
+
+        const unitSystem = this.context.systems.getUnitSystem?.();
+        if (!unitSystem) return;
+
+        const mini = this.screenToMinimap(pointer.x, pointer.y);
+        const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
+        // `UnitSystem` reads only `x`/`y` from an order target; a plain point
+        // keeps the real Phaser runtime out of this otherwise headless system.
+        const target = { x: worldPos.x, y: worldPos.y } as Phaser.Math.Vector2;
+        unitSystem.commandMove(units, target, pointer.event?.shiftKey === true);
     }
 
     private onPointerMove(pointer: Phaser.Input.Pointer) {

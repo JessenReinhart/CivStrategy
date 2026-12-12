@@ -114,6 +114,9 @@ function makeMockMinimapContext(options?: {
   getSeason?: () => Season | undefined;
   trees?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
   omitOptionalSystems?: boolean;
+  selectedUnits?: Array<{ active?: boolean }>;
+  unitSystem?: { commandMove: ReturnType<typeof vi.fn> };
+  buildingManager?: { previewBuildingType?: string | null; isDemolishMode?: boolean };
 }) {
   const createdGraphics: ReturnType<typeof makeMockGraphics>[] = [];
   const createdRTs: ReturnType<typeof makeMockRenderTexture>[] = [];
@@ -137,6 +140,9 @@ function makeMockMinimapContext(options?: {
     input: {
       on: vi.fn(),
       off: vi.fn(),
+    },
+    inputManager: {
+      selectedUnits: options?.selectedUnits ?? [],
     },
     add: {
       renderTexture: vi.fn(() => {
@@ -214,6 +220,8 @@ function makeMockMinimapContext(options?: {
       getEmergentDistrictSystem: () => districtSystem,
       getLogisticsCartSystem: () => logisticsSystem,
       getFeedbackSystem: () => undefined,
+      getUnitSystem: () => options?.unitSystem,
+      getBuildingManager: () => options?.buildingManager ?? {},
     },
   };
 
@@ -488,6 +496,96 @@ describe('MinimapSystem Living City & Realm overlay', () => {
     const livingCityDraws = mainRT.drawCalls.filter((obj) => obj === livingCityGraphics);
     expect(livingCityDraws).toHaveLength(2);
 
+    minimap.destroy();
+  });
+});
+
+describe('MinimapSystem army command', () => {
+  const MAP_HEIGHT = 720;
+  const MAP_SIZE = 192;
+  const PADDING = 24;
+  const centre = {
+    x: PADDING + MAP_SIZE / 2,
+    y: MAP_HEIGHT - MAP_SIZE / 2 - PADDING,
+  };
+
+  function pointer(buttons: { left?: boolean; right?: boolean }, shiftKey = false) {
+    return {
+      x: centre.x,
+      y: centre.y,
+      isDown: true,
+      leftButtonDown: () => buttons.left === true,
+      rightButtonDown: () => buttons.right === true,
+      event: { shiftKey },
+    };
+  }
+
+  it('right-click on the minimap moves only the live selection to that world point', () => {
+    const commandMove = vi.fn();
+    const live = { active: true };
+    const dead = { active: false };
+    const { ctx } = makeMockMinimapContext({ selectedUnits: [live, dead], unitSystem: { commandMove } });
+    const minimap = new MinimapSystem(ctx as never);
+
+    (minimap as unknown as { onPointerDown(p: unknown): void }).onPointerDown(pointer({ right: true }));
+
+    expect(commandMove).toHaveBeenCalledTimes(1);
+    const [units, target, queue] = commandMove.mock.calls[0];
+    expect(units).toEqual([live]);
+    // Centre of a fixed 2048 x 2048 map is 1024,1024 in cartesian space.
+    expect(target.x).toBeCloseTo(1024, 3);
+    expect(target.y).toBeCloseTo(1024, 3);
+    expect(queue).toBe(false);
+
+    minimap.destroy();
+  });
+
+  it('shift right-click queues the order instead of replacing it', () => {
+    const commandMove = vi.fn();
+    const { ctx } = makeMockMinimapContext({ selectedUnits: [{ active: true }], unitSystem: { commandMove } });
+    const minimap = new MinimapSystem(ctx as never);
+
+    (minimap as unknown as { onPointerDown(p: unknown): void }).onPointerDown(pointer({ right: true }, true));
+
+    expect(commandMove.mock.calls[0][2]).toBe(true);
+    minimap.destroy();
+  });
+
+  it('left-click still pans the camera and issues no order', () => {
+    const commandMove = vi.fn();
+    const { ctx } = makeMockMinimapContext({ selectedUnits: [{ active: true }], unitSystem: { commandMove } });
+    const minimap = new MinimapSystem(ctx as never);
+
+    (minimap as unknown as { onPointerDown(p: unknown): void }).onPointerDown(pointer({ left: true }));
+
+    expect(commandMove).not.toHaveBeenCalled();
+    expect(ctx.scene.cameras.main.centerOn).toHaveBeenCalledTimes(1);
+    minimap.destroy();
+  });
+
+  it('right-click with nothing selected does nothing', () => {
+    const commandMove = vi.fn();
+    const { ctx } = makeMockMinimapContext({ selectedUnits: [], unitSystem: { commandMove } });
+    const minimap = new MinimapSystem(ctx as never);
+
+    (minimap as unknown as { onPointerDown(p: unknown): void }).onPointerDown(pointer({ right: true }));
+
+    expect(commandMove).not.toHaveBeenCalled();
+    minimap.destroy();
+  });
+
+  it('does not command units while a building preview or demolish mode is active', () => {
+    const commandMove = vi.fn();
+    const { ctx } = makeMockMinimapContext({
+      selectedUnits: [{ active: true }],
+      unitSystem: { commandMove },
+      buildingManager: { previewBuildingType: 'House' },
+    });
+    const minimap = new MinimapSystem(ctx as never);
+
+    (minimap as unknown as { onPointerDown(p: unknown): void }).onPointerDown(pointer({ right: true }));
+
+    expect(commandMove).not.toHaveBeenCalled();
     minimap.destroy();
   });
 });
