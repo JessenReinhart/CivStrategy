@@ -29,5 +29,14 @@ export class WorldRuntime {
         fogOfWar.update();
       });
     }
+
+    // Living City terrain (emergent roads + seasonal/diurnal ground tint).
+    // Null in stress mode.
+    const terrain = services.terrain;
+    if (terrain && typeof terrain.update === 'function') {
+      profile('terrainSystem', () => {
+        terrain.update!(context.now);
+      });
+    }
   }
 }
