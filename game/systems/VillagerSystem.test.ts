@@ -687,4 +687,44 @@ describe('VillagerSystem Living City integration', () => {
         expect(setY).toHaveBeenCalledWith(0);
         expect(setRotation).toHaveBeenCalledWith(0);
     });
+
+    it('deposits immediately from building center even when entrancePoint is offset and falls back if entrance is unreachable', () => {
+        const depositResource = vi.fn();
+        const camp = {
+            x: 100,
+            y: 100,
+            active: true,
+            getData: (k: string) => {
+                if (k === 'type') return 'Lumber Camp';
+                if (k === 'owner') return 0;
+                if (k === 'entrancePoint') return { x: 132, y: 100 };
+                return undefined;
+            },
+            setData: vi.fn(),
+        };
+        const findPath = vi.fn((_start: { x: number; y: number }, target: { x: number; y: number }) => {
+            // Simulate entrancePoint blocked, center reachable
+            if (target.x === 132 && target.y === 100) return [];
+            return [{ x: 10, y: 10 }, { x: target.x, y: target.y }];
+        });
+        const scene = makeScene(findPath, [], depositResource, [camp]);
+        const system = new VillagerSystem(scene);
+
+        // 1. Villager standing at building center (100, 100) with offset entrancePoint (132, 100) deposits immediately
+        const carrier = makeVillager(100, 100);
+        carrier.jobBuilding = camp as never;
+        carrier.carryType = 'wood';
+        carrier.carryAmount = 20;
+        carrier.state = CARRYING as VillagerData['state'];
+        (system as unknown as { resumeCarryToDropsite: (v: VillagerData) => void }).resumeCarryToDropsite(carrier);
+        expect(depositResource).toHaveBeenCalledWith(0, 'wood', 20, camp);
+        expect(carrier.carryAmount).toBe(0);
+
+        // 2. When entrancePoint is unreachable, pathToBuilding falls back to building center
+        const walker = makeVillager(0, 0);
+        system.assignJob(walker, camp as never);
+        expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 0, y: 0 }), expect.objectContaining({ x: 132, y: 100 }));
+        expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 0, y: 0 }), expect.objectContaining({ x: 100, y: 100 }));
+        expect(walker.jobBuilding).toBe(camp);
+    });
 });

@@ -627,9 +627,11 @@ export class VillagerSystem {
             return;
         }
 
+        const b = dropsite as Phaser.GameObjects.Image;
         const target = resolveBuildingApproachPoint(dropsite);
-        const dist = Phaser.Math.Distance.Between(villager.x, villager.y, target.x, target.y);
-        if (dist < 20) {
+        const distToEntrance = Phaser.Math.Distance.Between(villager.x, villager.y, target.x, target.y);
+        const distToCenter = Phaser.Math.Distance.Between(villager.x, villager.y, b.x, b.y);
+        if (distToEntrance < 20 || distToCenter < 20) {
             this.depositCarry(villager);
             return;
         }
@@ -766,8 +768,13 @@ export class VillagerSystem {
     }
 
     private pathToBuilding(villager: VillagerData, building: Phaser.GameObjects.GameObject): PathResult {
+        const b = building as Phaser.GameObjects.Image;
         const target = resolveBuildingApproachPoint(building);
-        return this.pathTo(villager, target.x, target.y);
+        const result = this.pathTo(villager, target.x, target.y);
+        if (result === 'unreachable' && (target.x !== b.x || target.y !== b.y)) {
+            return this.pathTo(villager, b.x, b.y);
+        }
+        return result;
     }
 
     // ──────────────────────────────────────────────────────────────────────
