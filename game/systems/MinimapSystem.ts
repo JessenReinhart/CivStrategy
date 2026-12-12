@@ -694,12 +694,32 @@ export class MinimapSystem {
     }
 
     private handleDocumentContextMenu(event: MouseEvent) {
-        const scale = this.context.scene.scale;
-        const gameX = scale.transformX(event.clientX);
-        const gameY = scale.transformY(event.clientY);
-        if (!this.isPointerOnMinimap({ x: gameX, y: gameY } as Phaser.Input.Pointer)) return;
+        const game = this.pageToGamePoint(event.clientX, event.clientY);
+        if (!game) return;
+        if (!this.isPointerOnMinimap({ x: game.x, y: game.y } as Phaser.Input.Pointer)) return;
         event.preventDefault();
-        this.commandSelectionAt(gameX, gameY, event.shiftKey === true);
+        this.commandSelectionAt(game.x, game.y, event.shiftKey === true);
+    }
+
+    /**
+     * Converts page coordinates into game coordinates.
+     * Reads the canvas bounds directly instead of `ScaleManager.transformX`
+     * because `ScaleManager.canvasBounds` is null while the game boots and
+     * directly after a scene restart, and reading `.left` from it throws
+     * inside a document-level event handler.
+     */
+    private pageToGamePoint(pageX: number, pageY: number): { x: number; y: number } | null {
+        const canvas = this.context.scene.game?.canvas;
+        const scale = this.context.scene.scale;
+        if (!canvas?.getBoundingClientRect || !scale) return null;
+        const rect = canvas.getBoundingClientRect();
+        if (!rect || !rect.width || !rect.height) return null;
+        const displayWidth = scale.width || rect.width;
+        const displayHeight = scale.height || rect.height;
+        return {
+            x: (pageX - rect.left) * (displayWidth / rect.width),
+            y: (pageY - rect.top) * (displayHeight / rect.height),
+        };
     }
 
     /** Public check: is this pointer on the minimap circle? */

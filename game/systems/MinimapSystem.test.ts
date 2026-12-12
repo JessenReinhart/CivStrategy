@@ -126,6 +126,9 @@ function makeMockMinimapContext(options?: {
     fertileZones: [],
     game: {
       canvas: {
+        width: 1280,
+        height: 720,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
         ownerDocument: {
           addEventListener: (type: string, fn: (event: unknown) => void) => documentListeners.set(type, fn),
           removeEventListener: (type: string) => documentListeners.delete(type),
@@ -138,8 +141,6 @@ function makeMockMinimapContext(options?: {
     scale: {
       width: 1280,
       height: 720,
-      transformX: (x: number) => x,
-      transformY: (y: number) => y,
     },
     time: { now: 1000 },
     cameras: {
@@ -581,6 +582,28 @@ describe('MinimapSystem army command', () => {
 
     const event = contextMenuEvent(false, 640, 200);
     documentListeners.get('contextmenu')!(event);
+
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(commandMove).not.toHaveBeenCalled();
+    minimap.destroy();
+  });
+
+  it('ignores right-clicks while the canvas has no measurable bounds', () => {
+    const commandMove = vi.fn();
+    const { ctx, documentListeners } = makeMockMinimapContext({
+      selectedUnits: [{ active: true }],
+      unitSystem: { commandMove },
+    });
+    (ctx.scene.game.canvas as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => ({
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+    });
+    const minimap = new MinimapSystem(ctx as never);
+
+    const event = contextMenuEvent();
+    expect(() => documentListeners.get('contextmenu')!(event)).not.toThrow();
 
     expect(event.preventDefault).not.toHaveBeenCalled();
     expect(commandMove).not.toHaveBeenCalled();
