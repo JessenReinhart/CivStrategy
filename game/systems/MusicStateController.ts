@@ -1,8 +1,39 @@
 export type MusicMode = 'idle' | 'battle';
 
+export interface UrbanMusicSignals {
+  readonly underAttackDistrictCount?: number;
+  readonly panickingCitizenCount?: number;
+  readonly disruptedSupplyRoutes?: number;
+  readonly thrivingDistrictCount?: number;
+  readonly sunIntensity?: number;
+}
+
 export function isPlayerEnemyEngagement(attackerOwner: unknown, targetOwner: unknown): boolean {
   return (attackerOwner === 0 && targetOwner === 1)
     || (attackerOwner === 1 && targetOwner === 0);
+}
+
+/**
+ * Returns true when Living City telemetry indicates an active raid or panic
+ * inside player settlements, even before friendly military units reach melee.
+ */
+export function hasUrbanSiegeAlert(signals: UrbanMusicSignals | undefined): boolean {
+  if (!signals) return false;
+  return (signals.underAttackDistrictCount ?? 0) > 0
+    || (signals.panickingCitizenCount ?? 0) >= 2;
+}
+
+/**
+ * Translates settlement raid pressure (attacked districts, fleeing civilians,
+ * disrupted supply lines) into equivalent engagement weight for battle track
+ * headroom and threat escalation.
+ */
+export function resolveUrbanBattleWeight(signals: UrbanMusicSignals | undefined): number {
+  if (!signals) return 0;
+  const districtWeight = Math.max(0, signals.underAttackDistrictCount ?? 0) * 4;
+  const panicWeight = Math.min(4, Math.floor(Math.max(0, signals.panickingCitizenCount ?? 0) / 2));
+  const supplyWeight = Math.min(2, Math.max(0, signals.disruptedSupplyRoutes ?? 0));
+  return districtWeight + panicWeight + supplyWeight;
 }
 
 /**
@@ -42,18 +73,47 @@ export function resolveBattleTrackVolume(baseVolume: number, engagedUnitCount: n
   return Math.min(1, Math.max(0, baseVolume * (0.92 + intensity * 0.16)));
 }
 
+/**
+ * Modulates peacetime soundtrack headroom for diurnal atmosphere and thriving
+ * settlement prosperity. Preserves exact `baseVolume` when Living City signals
+ * are absent so baseline tests and headless fixtures remain unchanged.
+ */
+export function resolveIdleTrackVolume(
+  baseVolume: number,
+  signals: UrbanMusicSignals | undefined,
+): number {
+  if (!signals) return Math.min(1, Math.max(0, baseVolume));
+
+  let diurnalFactor = 1.0;
+  if (typeof signals.sunIntensity === 'number' && Number.isFinite(signals.sunIntensity)) {
+    const sun = Math.max(0, Math.min(1, signals.sunIntensity));
+    if (sun < 0.5) {
+      const nightFactor = (0.5 - sun) / 0.5;
+      diurnalFactor = 1 - nightFactor * 0.16;
+    }
+  }
+
+  const thrivingCount = Math.max(0, signals.thrivingDistrictCount ?? 0);
+  const prosperityBoost = 1 + Math.min(0.08, thrivingCount * 0.04);
+
+  return Math.min(1, Math.max(0, baseVolume * diurnalFactor * prosperityBoost));
+}
+
 export type CombatThreatLevel = 'calm' | 'skirmish' | 'pitched-battle';
 
 /**
- * Classifies current battlefield intensity from active melee/ranged engagements
- * and nearby squad clashes so music transitions can scale urgency accordingly.
+ * Classifies current battlefield intensity from active melee/ranged engagements,
+ * nearby squad clashes, and optional Living City urban siege telemetry so music
+ * transitions can scale urgency accordingly.
  */
 export function resolveCombatThreatLevel(
   engagedUnitCount: number,
   nearbyClashCount = 0,
+  urbanSignals?: UrbanMusicSignals,
 ): CombatThreatLevel {
-  if (engagedUnitCount <= 0 && nearbyClashCount <= 0) return 'calm';
-  if (engagedUnitCount >= 6 || nearbyClashCount >= 3) return 'pitched-battle';
+  const effectiveEngagement = Math.max(0, engagedUnitCount) + resolveUrbanBattleWeight(urbanSignals);
+  if (effectiveEngagement <= 0 && nearbyClashCount <= 0) return 'calm';
+  if (effectiveEngagement >= 6 || nearbyClashCount >= 3) return 'pitched-battle';
   return 'skirmish';
 }
 
