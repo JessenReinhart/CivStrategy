@@ -3,7 +3,12 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UNIT_VISION } from '../../constants';
-import { UnitType, AnimalSpecies } from '../../types';
+import { UnitType, AnimalSpecies, Season } from '../../types';
+import {
+    CARAVAN_VISION_RADIUS,
+    resolveEffectiveVisionRadius,
+    resolveFogAtmosphere,
+} from '../runtime/FogAtmosphereModel';
 import { Noise } from '../utils/Noise';
 import {
     computeExploredMaskLayout,
@@ -52,6 +57,8 @@ export class FogOfWarSystem {
     private readonly VISION_BRUSH_RADIUS = 96;
     private readonly fogNoise = new Noise(2718);
     private fogMotionPhase = 0;
+    private _lastFogCloudTint = -1;
+    private _lastFogCloudAlpha = -1;
 
     // Cached camera/RT state for drawVision (set each update)
     private _topLeftX = 0;
@@ -220,13 +227,25 @@ export class FogOfWarSystem {
 
         const perfStart = performance.now();
 
+        const season = this.context.state?.getSnapshot?.().currentSeason ?? this.context.scene.currentSeason ?? Season.SPRING;
+        const timeOfDay = this.context.systems?.getDayNightSystem?.()?.getState?.()?.hour ?? 12;
+        const atmosphere = resolveFogAtmosphere(season, timeOfDay);
+
         // Clear and fill fog (measured separately)
         const clearStart = performance.now();
         this.screenRT.clear();
-        // Dense charcoal base underneath the supplied texture. This keeps the
-        // shroud opaque enough while the texture provides the visible material.
-        this.screenRT.fill(0x111411, 0.96);
+        // Dense seasonal/diurnal base underneath the supplied texture so the
+        // shroud stays opaque while matching the Living City atmosphere.
+        this.screenRT.fill(atmosphere.baseFillColor, atmosphere.baseFillAlpha);
         this.fogCloudLayer.setSize(this.screenRT.width, this.screenRT.height);
+        if (atmosphere.cloudTint !== this._lastFogCloudTint) {
+            this.fogCloudLayer.setTint(atmosphere.cloudTint);
+            this._lastFogCloudTint = atmosphere.cloudTint;
+        }
+        if (atmosphere.cloudAlpha !== this._lastFogCloudAlpha) {
+            this.fogCloudLayer.setAlpha(atmosphere.cloudAlpha);
+            this._lastFogCloudAlpha = atmosphere.cloudAlpha;
+        }
         const clearFillMs = performance.now() - clearStart;
 
         const cam = this.context.scene.cameras.main;
@@ -278,8 +297,8 @@ export class FogOfWarSystem {
         // Keep the seamless material aligned to world movement while it drifts
         // slowly enough to feel like a living fog layer.
         this.fogCloudLayer.setTilePosition(
-            this._topLeftX * 0.012 + this.fogMotionPhase * 8,
-            this._topLeftY * 0.012 + this.fogMotionPhase * 5,
+            this._topLeftX * 0.012 + this.fogMotionPhase * 8 * atmosphere.driftSpeedMultiplier,
+            this._topLeftY * 0.012 + this.fogMotionPhase * 5 * atmosphere.driftSpeedMultiplier,
         );
         this.screenRT.draw(this.fogCloudLayer, 0, 0);
 
@@ -300,7 +319,7 @@ export class FogOfWarSystem {
 
             const range = unitVision[(u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType as UnitType] || 150;
             const inForest = this.context.systems.getTerrainSystem()?.isForestAt(u.x, u.y) ?? false;
-            const effectiveRange = inForest ? Math.round(range * 0.7) : range;
+            const effectiveRange = resolveEffectiveVisionRadius(range, inForest, atmosphere.unitVisionMultiplier);
             // Explored memory is world state, not a view artifact: a unit that
             // scouts off-screen must still leave its trail behind.
             this.stampExplored(isoX, isoY, effectiveRange);
@@ -328,19 +347,21 @@ export class FogOfWarSystem {
 
             const vIsoX = v.visual.x;
             const vIsoY = v.visual.y;
-            this.stampExplored(vIsoX, vIsoY, villagerVision);
+            const effectiveVillagerRange = resolveEffectiveVisionRadius(villagerVision, false, atmosphere.unitVisionMultiplier);
+            this.stampExplored(vIsoX, vIsoY, effectiveVillagerRange);
 
             if (vIsoX < this._viewLeft || vIsoX > this._viewRight ||
                 vIsoY < this._viewTop || vIsoY > this._viewBottom) continue;
 
-            this.drawVision(vIsoX, vIsoY, villagerVision);
+            this.drawVision(vIsoX, vIsoY, effectiveVillagerRange);
             eraseCalls++;
         }
         const unitsMs = performance.now() - unitsStart;
 
         // 2b. Herbivore animals reveal fog (deer, rabbit move through world)
         const animalsStart = performance.now();
-        for (const animal of this.context.systems.getAnimalSystem().getAnimals()) {
+        const animals = this.context.systems.getAnimalSystem?.()?.getAnimals?.() ?? [];
+        for (const animal of animals) {
             if (animal.species !== AnimalSpecies.DEER && animal.species !== AnimalSpecies.RABBIT) continue;
             if (animal.hp <= 0) continue;
             if (!animal.visual || !animal.visual.visible) continue;
@@ -361,6 +382,25 @@ export class FogOfWarSystem {
         }
         const animalsMs = performance.now() - animalsStart;
 
+        // 2c. Player logistics caravans reveal a lantern-sized corridor along trade routes
+        const caravans = this.context.systems.getLogisticsCartSystem?.()?.getActiveCartSnapshots?.() ?? [];
+        for (let i = 0; i < caravans.length; i++) {
+            const cart = caravans[i];
+            if (cart.owner !== 0) continue;
+
+            const cIsoX = cart.x - cart.y;
+            const cIsoY = (cart.x + cart.y) * 0.5;
+            const cartInForest = this.context.systems.getTerrainSystem()?.isForestAt(cart.x, cart.y) ?? false;
+            const cartRange = resolveEffectiveVisionRadius(CARAVAN_VISION_RADIUS, cartInForest, atmosphere.unitVisionMultiplier);
+            this.stampExplored(cIsoX, cIsoY, cartRange);
+
+            if (cIsoX < this._viewLeft || cIsoX > this._viewRight ||
+                cIsoY < this._viewTop || cIsoY > this._viewBottom) continue;
+
+            this.drawVision(cIsoX, cIsoY, cartRange);
+            eraseCalls++;
+        }
+
         // 3. Process Buildings
         const buildingsStart = performance.now();
         const buildings = this.context.entities.getBuildings().getChildren();
@@ -376,7 +416,7 @@ export class FogOfWarSystem {
             const def = b.getData('def');
             const range = def.territoryRadius || def.visionRadius || 200;
             const buildingInForest = this.context.systems.getTerrainSystem()?.isForestAt(b.x, b.y) ?? false;
-            const effectiveRange = buildingInForest ? Math.round(range * 0.7) : range;
+            const effectiveRange = resolveEffectiveVisionRadius(range, buildingInForest, 1);
             this.stampExplored(bIsoX, bIsoY, effectiveRange);
 
             if (bIsoX < this._viewLeft || bIsoX > this._viewRight ||
