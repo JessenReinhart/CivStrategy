@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { UnitState, VillagerData, BuildingType } from '../../types';
+import { UnitState, VillagerData, BuildingType, Season } from '../../types';
 import { VILLAGER_SPEED, VILLAGER_CARRY_CAPACITY, VILLAGER_GATHER_RATE_MS, GOLD_MINE_SEARCH_RADIUS } from '../../constants';
 import { toIsoElev } from '../utils/iso';
 
@@ -39,10 +39,123 @@ export function facingFromMovement(dx: number, dy: number): VillagerFacing {
     return dy >= 0 ? 'south' : 'north';
 }
 
+export const VILLAGER_ROAD_STAMP_INTERVAL_MS = 650;
+export const VILLAGER_WALK_TRAFFIC_HEAT = 0.18;
+export const VILLAGER_CARRY_TRAFFIC_HEAT = 0.34;
+
+export interface VillagerWorkCadence {
+    readonly moveSpeedMultiplier: number;
+    readonly gatherRateMultiplier: number;
+}
+
+export interface WorkerMotionPose {
+    readonly offsetY: number;
+    readonly rotation: number;
+}
+
+/**
+ * Resolves the street-facing doorway/loading apron for a building when present,
+ * falling back to its world center so workers, carts, and townsfolk converge
+ * cleanly on the same building frontage.
+ */
+export function resolveBuildingApproachPoint(
+    building: Phaser.GameObjects.GameObject,
+): { x: number; y: number } {
+    const b = building as Phaser.GameObjects.Image;
+    const entrance = b.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
+    if (
+        entrance &&
+        typeof entrance.x === 'number' &&
+        Number.isFinite(entrance.x) &&
+        typeof entrance.y === 'number' &&
+        Number.isFinite(entrance.y)
+    ) {
+        return { x: entrance.x, y: entrance.y };
+    }
+    return { x: b.x, y: b.y };
+}
+
+/**
+ * Computes seasonal and diurnal work-cadence multipliers for settlement workers.
+ * Preserves a 1.0x baseline in daylight Summer (or when season/lighting data is
+ * absent), boosts Autumn farm harvests, and gently slows Winter/nocturnal pace.
+ */
+export function resolveVillagerWorkCadence(options: {
+    carryType?: 'wood' | 'food' | 'gold' | null;
+    season?: Season;
+    sunIntensity?: number;
+}): VillagerWorkCadence {
+    let diurnalMove = 1.0;
+    let diurnalGather = 1.0;
+    if (typeof options.sunIntensity === 'number' && Number.isFinite(options.sunIntensity)) {
+        const sun = Math.max(0, Math.min(1, options.sunIntensity));
+        if (sun < 0.6) {
+            const nightFactor = (0.6 - sun) / 0.6;
+            diurnalMove = 1 - nightFactor * 0.10;
+            diurnalGather = 1 - nightFactor * 0.12;
+        }
+    }
+
+    const seasonMove = options.season === Season.WINTER ? 0.94 : 1.0;
+
+    let seasonGather = 1.0;
+    if (options.carryType === 'food') {
+        switch (options.season) {
+            case Season.AUTUMN:
+                seasonGather = 1.15;
+                break;
+            case Season.SPRING:
+                seasonGather = 1.05;
+                break;
+            case Season.WINTER:
+                seasonGather = 0.85;
+                break;
+            case Season.SUMMER:
+            default:
+                seasonGather = 1.0;
+                break;
+        }
+    }
+
+    return {
+        moveSpeedMultiplier: diurnalMove * seasonMove,
+        gatherRateMultiplier: diurnalGather * seasonGather,
+    };
+}
+
+/**
+ * Deterministic child-sprite pose for worker walk bobbing and rhythmic
+ * chopping/harvesting sway without allocating extra GameObjects.
+ */
+export function computeWorkerMotionPose(
+    mode: 'walk' | 'gather' | 'idle',
+    phaseMs: number,
+    isCarrying: boolean,
+): WorkerMotionPose {
+    if (mode === 'walk') {
+        const freq = isCarrying ? 0.0085 : 0.0115;
+        const wave = Math.sin(phaseMs * freq);
+        return {
+            offsetY: -Math.abs(wave) * (isCarrying ? 1.5 : 2.2),
+            rotation: wave * (isCarrying ? 0.035 : 0.05),
+        };
+    }
+    if (mode === 'gather') {
+        const swing = Math.sin(phaseMs * 0.009);
+        return {
+            offsetY: -Math.max(0, swing) * 1.4,
+            rotation: swing * 0.14,
+        };
+    }
+    return { offsetY: 0, rotation: 0 };
+}
+
 export class VillagerSystem {
     private readonly context: GameContext<MainScene>;
     private villagers: VillagerData[] = [];
     private nextId: number = 0;
+    private roadStampAccumulatorMs = 0;
+    private motionClockMs = 0;
 
     /** Carry-bar rectangles keyed by villager id */
     private carryVisuals: Map<string, Phaser.GameObjects.Rectangle> = new Map();
@@ -112,12 +225,33 @@ export class VillagerSystem {
     // ──────────────────────────────────────────────────────────────────────
 
     public update(_time: number, delta: number): void {
+        const clampedDelta = Math.max(0, delta);
+        this.motionClockMs += clampedDelta;
+        this.roadStampAccumulatorMs += clampedDelta;
+        const shouldStampRoad = this.roadStampAccumulatorMs >= VILLAGER_ROAD_STAMP_INTERVAL_MS;
+        if (shouldStampRoad) {
+            this.roadStampAccumulatorMs %= VILLAGER_ROAD_STAMP_INTERVAL_MS;
+        }
+
+        const season = this.context.state?.getSnapshot?.()?.currentSeason;
+        const sunIntensity = (
+            this.context.scene as MainScene & {
+                dayNightSystem?: { getState?: () => { sunIntensity: number } };
+            }
+        )?.dayNightSystem?.getState?.()?.sunIntensity;
+
         for (let i = 0; i < this.villagers.length; i++) {
-            this.updateVillagerLogic(this.villagers[i], delta);
+            this.updateVillagerLogic(this.villagers[i], delta, season, sunIntensity, shouldStampRoad);
         }
     }
 
-    private updateVillagerLogic(villager: VillagerData, delta: number): void {
+    private updateVillagerLogic(
+        villager: VillagerData,
+        delta: number,
+        season: Season | undefined,
+        sunIntensity: number | undefined,
+        shouldStampRoad: boolean,
+    ): void {
         if (villager.state === UnitState.CARRYING && villager.jobBuilding) {
             if (this.isGoldMineObject(villager.jobBuilding)) {
                 const dropsite = this.resolveDropsite(villager);
@@ -165,11 +299,24 @@ export class VillagerSystem {
                 const dt = delta / 1000;
                 const angle = Phaser.Math.Angle.Between(villager.x, villager.y, next.x, next.y);
                 this.updateFacing(villager, next.x - villager.x, next.y - villager.y);
-                const roadSpeedMult = this.context.systems.getTerrainSystem()?.getRoadSpeedMultiplierAt?.(villager.x, villager.y) ?? 1.0;
-                const moveSpeed = VILLAGER_SPEED * roadSpeedMult;
+                const terrain = this.context.systems.getTerrainSystem?.();
+                const roadSpeedMult = terrain?.getRoadSpeedMultiplierAt?.(villager.x, villager.y) ?? 1.0;
+                const cadence = resolveVillagerWorkCadence({
+                    carryType: villager.carryType,
+                    season,
+                    sunIntensity,
+                });
+                const moveSpeed = VILLAGER_SPEED * roadSpeedMult * cadence.moveSpeedMultiplier;
                 villager.x += Math.cos(angle) * moveSpeed * dt;
                 villager.y += Math.sin(angle) * moveSpeed * dt;
+                if (shouldStampRoad && dt > 0 && terrain?.emergentRoads?.recordTrafficAt) {
+                    const heat = villager.state === UnitState.CARRYING
+                        ? VILLAGER_CARRY_TRAFFIC_HEAT
+                        : VILLAGER_WALK_TRAFFIC_HEAT;
+                    terrain.emergentRoads.recordTrafficAt(villager.x, villager.y, heat);
+                }
                 this.syncVisual(villager);
+                this.applyWorkerMotionVisual(villager, 'walk');
             }
             return; // Don't run state logic while following a path
         }
@@ -180,16 +327,20 @@ export class VillagerSystem {
                 this.startWorking(villager);
                 break;
             case UnitState.GATHERING:
-                this.processGathering(villager, delta);
+                this.processGathering(villager, delta, season, sunIntensity);
                 break;
             case UnitState.CARRYING:
                 // A blocked return route must not turn the worker into reusable idle labor
                 // or teleport the load. Retry the same dropsite at a bounded cadence.
+                this.applyWorkerMotionVisual(villager, 'idle');
                 villager.gatherTimer += delta;
                 if (villager.gatherTimer >= CARRY_PATH_RETRY_MS) {
                     villager.gatherTimer = 0;
                     this.resumeCarryToDropsite(villager);
                 }
+                break;
+            default:
+                this.applyWorkerMotionVisual(villager, 'idle');
                 break;
             // IDLE and MOVING_TO_RALLY wait for external assignment.
             // MOVING_TO_WORK should always own a path; assignJob resolves the
@@ -298,7 +449,12 @@ export class VillagerSystem {
     //  STATE: GATHERING
     // ──────────────────────────────────────────────────────────────────────
 
-    private processGathering(villager: VillagerData, delta: number): void {
+    private processGathering(
+        villager: VillagerData,
+        delta: number,
+        season?: Season,
+        sunIntensity?: number,
+    ): void {
         // Validate resource
         if (villager.carryType === 'wood') {
             const tree = villager.targetResource;
@@ -344,8 +500,14 @@ export class VillagerSystem {
             }
         }
 
-        // Accumulate gather time
-        villager.gatherTimer += delta;
+        // Accumulate gather time scaled by seasonal & diurnal work cadence
+        const cadence = resolveVillagerWorkCadence({
+            carryType: villager.carryType,
+            season,
+            sunIntensity,
+        });
+        villager.gatherTimer += delta * cadence.gatherRateMultiplier;
+        this.applyWorkerMotionVisual(villager, 'gather');
 
         if (villager.gatherTimer >= VILLAGER_GATHER_RATE_MS) {
             villager.gatherTimer -= VILLAGER_GATHER_RATE_MS;
@@ -465,9 +627,8 @@ export class VillagerSystem {
             return;
         }
 
-        const bx = (dropsite as Phaser.GameObjects.Image).x;
-        const by = (dropsite as Phaser.GameObjects.Image).y;
-        const dist = Phaser.Math.Distance.Between(villager.x, villager.y, bx, by);
+        const target = resolveBuildingApproachPoint(dropsite);
+        const dist = Phaser.Math.Distance.Between(villager.x, villager.y, target.x, target.y);
         if (dist < 20) {
             this.depositCarry(villager);
             return;
@@ -605,8 +766,8 @@ export class VillagerSystem {
     }
 
     private pathToBuilding(villager: VillagerData, building: Phaser.GameObjects.GameObject): PathResult {
-        const b = building as Phaser.GameObjects.Image;
-        return this.pathTo(villager, b.x, b.y);
+        const target = resolveBuildingApproachPoint(building);
+        return this.pathTo(villager, target.x, target.y);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -619,6 +780,32 @@ export class VillagerSystem {
             villager.visual.setPosition(iso.x, iso.y);
             villager.visual.setDepth(iso.y);
         }
+    }
+
+    private applyWorkerMotionVisual(villager: VillagerData, mode: 'walk' | 'gather' | 'idle'): void {
+        const visual = villager.visual;
+        if (!visual || typeof visual.getData !== 'function') return;
+        const sprite = visual.getData('villagerSprite') as
+            | (Phaser.GameObjects.Image & { setY?: (y: number) => void; setRotation?: (r: number) => void })
+            | undefined;
+        if (!sprite) return;
+
+        // Stable per-villager phase offset avoids robotic synchronized bobbing across crowds.
+        let phaseOffset = visual.getData('motionPhaseOffset') as number | undefined;
+        if (typeof phaseOffset !== 'number') {
+            phaseOffset = 0;
+            for (let i = 0; i < villager.id.length; i++) {
+                phaseOffset = (phaseOffset * 31 + villager.id.charCodeAt(i)) % 4096;
+            }
+            visual.setData?.('motionPhaseOffset', phaseOffset);
+        }
+
+        const phaseMs = mode === 'gather'
+            ? villager.gatherTimer + phaseOffset
+            : this.motionClockMs + phaseOffset;
+        const pose = computeWorkerMotionPose(mode, phaseMs, villager.state === UnitState.CARRYING);
+        sprite.setY?.(pose.offsetY);
+        sprite.setRotation?.(pose.rotation);
     }
 
     private showCarryVisual(villager: VillagerData): void {
