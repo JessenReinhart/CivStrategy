@@ -3,10 +3,11 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('phaser', () => ({ default: {} }));
 
-import { Age } from '../../types';
+import { Age, Season } from '../../types';
 import {
   buildSmoothRoadSegments,
   EmergentRoadSystem,
+  ROAD_CELL_SIZE,
   ROAD_DECAY_INTERVAL_MS,
   ROAD_HEAT_THRESHOLDS,
   ROAD_LAYER_TEXTURE_KEY,
@@ -29,9 +30,11 @@ function makeFlatTerrain(overrides: Partial<RoadTerrainProbe> = {}): RoadTerrain
 
 function makeMockContext(opts: {
   age?: Age;
+  season?: Season;
   villagers?: any[];
   units?: any[];
   buildings?: any[];
+  districts?: any[];
   stressTestConfig?: unknown;
   withCanvasLayer?: boolean;
 } = {}): any {
@@ -40,6 +43,7 @@ function makeMockContext(opts: {
 
   const scene: any = {
     currentAge: opts.age ?? Age.VILLAGE,
+    currentSeason: opts.season,
     stressTestConfig: opts.stressTestConfig,
     worldLayer: { add: vi.fn() },
   };
@@ -101,7 +105,10 @@ function makeMockContext(opts: {
 
   return {
     state: {
-      getSnapshot: () => ({ currentAge: scene.currentAge }),
+      getSnapshot: () => ({
+        currentAge: scene.currentAge,
+        ...(scene.currentSeason !== undefined ? { currentSeason: scene.currentSeason } : {}),
+      }),
     },
     entities: {
       getUnits: () => ({ getChildren: () => opts.units ?? [] }),
@@ -109,6 +116,9 @@ function makeMockContext(opts: {
     },
     systems: {
       getVillagerSystem: () => ({ getAllVillagers: () => opts.villagers ?? [] }),
+      ...(opts.districts
+        ? { getEmergentDistrictSystem: () => ({ getDistricts: () => opts.districts }) }
+        : {}),
     },
     scene,
     _sprites: sprites,
@@ -425,5 +435,141 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     // After 4s throttle window with changed tier signature -> refreshes again
     fakeTerrain.updateEmergentRoads(9500);
     expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(2);
+  });
+
+  it('repaints the cached road canvas once on season transitions with winter frost glaze (#554)', () => {
+    const ctx = makeMockContext({
+      age: Age.TOWN,
+      season: Season.SUMMER,
+      withCanvasLayer: true,
+    });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 1024, 1024);
+
+    // Build a small paved road segment and paint initial Summer pass
+    roads.recordTrafficAt(120, 120, ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN, Age.TOWN);
+    roads.recordTrafficAt(120 + ROAD_CELL_SIZE, 120, ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN, Age.TOWN);
+    roads.update(ROAD_SAMPLE_INTERVAL_MS);
+
+    const summerRebuilds = roads.getStats().rebuildCount;
+    expect(summerRebuilds).toBe(1);
+
+    // Steady-state update in Summer does NOT repaint
+    roads.update(ROAD_SAMPLE_INTERVAL_MS * 2);
+    expect(roads.getStats().rebuildCount).toBe(summerRebuilds);
+
+    // Track strokeStyle values drawn during Winter transition
+    const texRecord = ctx._textures.get(ROAD_LAYER_TEXTURE_KEY);
+    const strokeStyles: string[] = [];
+    texRecord.context.stroke.mockImplementation(() => {
+      if (typeof texRecord.context.strokeStyle === 'string') {
+        strokeStyles.push(texRecord.context.strokeStyle);
+      }
+    });
+
+    ctx.scene.currentSeason = Season.WINTER;
+    roads.update(ROAD_SAMPLE_INTERVAL_MS * 3);
+    expect(roads.getStats().rebuildCount).toBe(summerRebuilds + 1);
+    // Winter palette paints cool frosted verge and frost glaze over paved stone
+    expect(strokeStyles.some((s) => s.includes('224, 234, 244'))).toBe(true);
+    expect(strokeStyles.some((s) => s.includes('226, 238, 248'))).toBe(true);
+
+    // Subsequent tick in Winter does NOT repaint again
+    roads.update(ROAD_SAMPLE_INTERVAL_MS * 4);
+    expect(roads.getStats().rebuildCount).toBe(summerRebuilds + 1);
+
+    roads.destroy();
+  });
+
+  it('decays unused worn trails faster in Spring than in frozen Winter (#554)', () => {
+    const springRoads = new EmergentRoadSystem(
+      makeMockContext({ age: Age.VILLAGE, season: Season.SPRING }),
+      makeFlatTerrain(),
+      512,
+      512,
+    );
+    const winterRoads = new EmergentRoadSystem(
+      makeMockContext({ age: Age.VILLAGE, season: Season.WINTER }),
+      makeFlatTerrain(),
+      512,
+      512,
+    );
+
+    const startHeat = ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 0.12;
+    springRoads.recordTrafficAt(120, 120, startHeat, Age.VILLAGE);
+    winterRoads.recordTrafficAt(120, 120, startHeat, Age.VILLAGE);
+
+    springRoads.runDecayAndAgeRefresh(Age.VILLAGE, Season.SPRING);
+    winterRoads.runDecayAndAgeRefresh(Age.VILLAGE, Season.WINTER);
+
+    // Spring overgrowth (0.2025) drops trail below 3.0; frozen Winter (0.075) keeps it visible
+    expect(springRoads.getRoadTierAt(120, 120)).toBe(RoadTier.NONE);
+    expect(winterRoads.getRoadTierAt(120, 120)).toBe(RoadTier.WORN_TRAIL);
+    expect(winterRoads.getRoadHeatAt(120, 120)).toBeGreaterThan(springRoads.getRoadHeatAt(120, 120));
+
+    springRoads.destroy();
+    winterRoads.destroy();
+  });
+
+  it('organically paves thriving Town Age urban district plazas while skipping rural farmlands, damaged districts, and water (#554)', () => {
+    const districts = [
+      {
+        id: 'market-1',
+        archetype: 'market',
+        status: 'thriving',
+        centroid: { x: 240, y: 240 },
+      },
+      {
+        id: 'farm-1',
+        archetype: 'farmlands',
+        status: 'thriving',
+        centroid: { x: 480, y: 240 },
+      },
+      {
+        id: 'civic-damaged',
+        archetype: 'civic',
+        status: 'damaged',
+        centroid: { x: 240, y: 480 },
+      },
+    ];
+
+    // Place water directly east of the market centroid so we verify water cells are never paved
+    const waterX = 240 + ROAD_CELL_SIZE;
+    const terrain = makeFlatTerrain({
+      getHeightAt: (wx, wy) => (Math.abs(wx - (waterX + ROAD_CELL_SIZE * 0.5)) < 24 && Math.abs(wy - (240 + ROAD_CELL_SIZE * 0.5)) < 24 ? 0.1 : 0.45),
+    });
+
+    const ctx = makeMockContext({ age: Age.TOWN, districts });
+    const roads = new EmergentRoadSystem(ctx, terrain, 1024, 1024);
+
+    // Village Age does not auto-pave plazas
+    roads.runDecayAndAgeRefresh(Age.VILLAGE);
+    expect(roads.getRoadHeatAt(240, 240)).toBe(0);
+
+    // Run 10 Town Age refresh cycles (10 * 2.5 = 25.0 >= PAVED_ROAD_TOWN 24.0)
+    for (let i = 0; i < 10; i++) {
+      roads.runDecayAndAgeRefresh(Age.TOWN);
+    }
+
+    // Thriving Market plaza center and walkable cardinal neighbors reach PAVED_ROAD
+    expect(roads.getRoadTierAt(240, 240)).toBe(RoadTier.PAVED_ROAD);
+    expect(roads.getRoadTierAt(240 - ROAD_CELL_SIZE, 240)).toBe(RoadTier.PAVED_ROAD);
+    expect(roads.getRoadTierAt(240, 240 + ROAD_CELL_SIZE)).toBe(RoadTier.PAVED_ROAD);
+    expect(roads.getRoadTierAt(240, 240 - ROAD_CELL_SIZE)).toBe(RoadTier.PAVED_ROAD);
+    // Water neighbor was never paved
+    expect(roads.getRoadHeatAt(waterX, 240)).toBe(0);
+
+    // Rural farmlands and damaged civic districts were not auto-paved
+    expect(roads.getRoadHeatAt(480, 240)).toBe(0);
+    expect(roads.getRoadHeatAt(240, 480)).toBe(0);
+
+    // Serialized plaza survives save/restore round-trip
+    const saved = roads.serializeState();
+    const restored = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN }), terrain, 1024, 1024);
+    expect(restored.restoreState(saved, Age.TOWN)).toBe(true);
+    expect(restored.getRoadTierAt(240, 240)).toBe(RoadTier.PAVED_ROAD);
+    expect(restored.getRoadTierAt(240 - ROAD_CELL_SIZE, 240)).toBe(RoadTier.PAVED_ROAD);
+
+    roads.destroy();
+    restored.destroy();
   });
 });

@@ -5,6 +5,13 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { AnimalData, AnimalSpecies, UnitState, GameUnit } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { MAP_WIDTH, MAP_HEIGHT, ANIMAL_SPECIES_STATS, SEASON_CONFIG } from '../../constants';
+import {
+  computeUrbanAvoidanceVector,
+  isInsideUrbanDistrict,
+  resolveWildlifeEcology,
+  type DistrictZoneFootprint,
+  type WildlifeEcologyModifiers,
+} from '../runtime/WildlifeEcologyModel';
 
 // ─── Constants ───────────────────────────────────────────────────────────
 const MAX_PER_FRAME = 40;
@@ -21,6 +28,7 @@ const BREED_OFFSET = 50;
 const HUNT_RADIUS = 200;
 const RESPAWN_CHECK_MS = 30_000;          // check every 30 seconds
 const RESPAWN_THRESHOLD = 3;              // respawn when species drops below this
+const RESPAWN_URBAN_AVOID_ATTEMPTS = 8;   // bounded retries to keep respawns in wildlands
 const DEAD = 'dead' as UnitState;
 
 const IS_WOLF_PREY: Record<AnimalSpecies, boolean> = {
@@ -108,23 +116,26 @@ export class AnimalSystem {
     const len = this.animals.length;
 
     if (len > 0) {
+      const season = this.context.state.getSnapshot().currentSeason;
+      const hour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
       const count = Math.min(len, MAX_PER_FRAME);
       for (let i = 0; i < count; i++) {
         const idx = (this.updateOffset + i) % len;
         const animal = this.animals[idx];
         if (animal.state === DEAD) continue;
 
+        const ecology = resolveWildlifeEcology(animal.species, season, hour);
         if (animal.state === UnitState.WANDERING) {
-          this.updateWandering(animal, delta);
+          this.updateWandering(animal, delta, ecology);
         } else {
           this.tickBreeding(animal, delta);
           const species = animal.species;
           if (species === AnimalSpecies.WOLF) {
-            this.updateWolf(animal, delta);
+            this.updateWolf(animal, delta, ecology);
           } else if (species === AnimalSpecies.BOAR) {
-            this.updateBoar(animal, delta);
+            this.updateBoar(animal, delta, ecology);
           } else {
-            this.updatePrey(animal, delta);
+            this.updatePrey(animal, delta, ecology);
           }
         }
 
@@ -164,10 +175,18 @@ export class AnimalSystem {
     if (animal.hp <= 0) this.killAnimal(animal);
   }
 
+  public destroy(): void {
+    for (let i = 0; i < this.animals.length; i++) {
+      this.animals[i].visual?.destroy?.();
+      this.animals[i].visual = undefined;
+    }
+    this.animals = [];
+  }
+
   // ─── Prey (Deer / Rabbit) ────────────────────────────────────────────
 
-  private updatePrey(animal: AnimalData, delta: number): void {
-    const threat = this.findNearestUnit(animal, animal.fearRange, 'player');
+  private updatePrey(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
+    const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player');
     if (threat) {
       this.startFleeing(animal, (threat as Phaser.GameObjects.Image).x, (threat as Phaser.GameObjects.Image).y);
       return;
@@ -175,7 +194,7 @@ export class AnimalSystem {
 
     if (animal.state === UnitState.CHASING) {
       if (animal.wanderDest) {
-        this.moveToward(animal, animal.wanderDest, delta, FLEE_SPEED_MULT);
+        this.moveToward(animal, animal.wanderDest, delta, FLEE_SPEED_MULT * ecology.speedMult);
         const dx = animal.x - animal.wanderDest.x;
         const dy = animal.y - animal.wanderDest.y;
         if (dx * dx + dy * dy < WANDER_ARRIVE_DIST_SQ) {
@@ -188,7 +207,7 @@ export class AnimalSystem {
       return;
     }
 
-    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE) {
+    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
     }
   }
@@ -220,13 +239,13 @@ export class AnimalSystem {
 
   // ─── Wolf ────────────────────────────────────────────────────────────
 
-  private updateWolf(animal: AnimalData, delta: number): void {
+  private updateWolf(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
     // Attack player units in range
     const playerTarget = this.findNearestUnit(animal, animal.attackRange, 'player');
     if (playerTarget) { this.attackUnitTarget(animal, playerTarget, delta); return; }
 
-    // Hunt prey
-    const prey = this.findNearestPrey(animal, HUNT_RADIUS);
+    // Hunt prey (widened at dusk/night and during Winter scarcity)
+    const prey = this.findNearestPrey(animal, HUNT_RADIUS * ecology.huntRangeMult);
     if (prey) {
       const dx = prey.x - animal.x;
       const dy = prey.y - animal.y;
@@ -235,7 +254,7 @@ export class AnimalSystem {
         this.attackAnimalTarget(animal, prey, delta);
       } else {
         animal.state = UnitState.CHASING;
-        this.moveToward(animal, prey, delta, 1.0);
+        this.moveToward(animal, prey, delta, ecology.speedMult);
       }
       return;
     }
@@ -245,20 +264,20 @@ export class AnimalSystem {
       animal.state = UnitState.IDLE;
       animal.wanderDest = undefined;
     }
-    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE) {
+    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
     }
   }
 
   // ─── Boar ────────────────────────────────────────────────────────────
 
-  private updateBoar(animal: AnimalData, delta: number): void {
+  private updateBoar(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
     // Territorial: attack ANY non-neutral unit in range
-    const target = this.findNearestUnit(animal, animal.attackRange, 'nonNeutral');
+    const target = this.findNearestUnit(animal, animal.attackRange * ecology.huntRangeMult, 'nonNeutral');
     if (target) { this.attackUnitTarget(animal, target, delta); return; }
 
     if (animal.state === UnitState.ATTACKING) animal.state = UnitState.IDLE;
-    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE) {
+    if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
     }
   }
@@ -312,26 +331,48 @@ export class AnimalSystem {
 
   // ─── Wandering ───────────────────────────────────────────────────────
 
+  private getUrbanDistricts(): readonly DistrictZoneFootprint[] | undefined {
+    return this.context.systems?.getEmergentDistrictSystem?.()?.getDistricts?.();
+  }
+
   private startWandering(animal: AnimalData): void {
-    const angle = Math.random() * Math.PI * 2;
     const dist = WANDER_RADIUS * (0.5 + Math.random() * 0.5);
+    let dx: number;
+    let dy: number;
+
+    // Wild prey herds gently steer outward when urban districts expand around them
+    const avoidance = animal.fearRange > 0
+      ? computeUrbanAvoidanceVector(animal.x, animal.y, this.getUrbanDistricts())
+      : null;
+
+    if (avoidance) {
+      const jitter = (Math.random() - 0.5) * 0.7;
+      const baseAngle = Math.atan2(avoidance.dy, avoidance.dx) + jitter;
+      dx = Math.cos(baseAngle) * dist;
+      dy = Math.sin(baseAngle) * dist;
+    } else {
+      const angle = Math.random() * Math.PI * 2;
+      dx = Math.cos(angle) * dist;
+      dy = Math.sin(angle) * dist;
+    }
+
     animal.wanderDest = new Phaser.Math.Vector2(
-      Phaser.Math.Clamp(animal.x + Math.cos(angle) * dist, 0, MAP_WIDTH),
-      Phaser.Math.Clamp(animal.y + Math.sin(angle) * dist, 0, MAP_HEIGHT),
+      Phaser.Math.Clamp(animal.x + dx, 0, MAP_WIDTH),
+      Phaser.Math.Clamp(animal.y + dy, 0, MAP_HEIGHT),
     );
     animal.state = UnitState.WANDERING;
   }
 
-  private updateWandering(animal: AnimalData, delta: number): void {
+  private updateWandering(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
     if (!animal.wanderDest) { animal.state = UnitState.IDLE; return; }
 
     // Prey check for threats mid-walk
     if (animal.fearRange > 0) {
-      const threat = this.findNearestUnit(animal, animal.fearRange, 'player');
+      const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player');
       if (threat) { this.startFleeing(animal, (threat as Phaser.GameObjects.Image).x, (threat as Phaser.GameObjects.Image).y); return; }
     }
 
-    this.moveToward(animal, animal.wanderDest, delta, 1.0);
+    this.moveToward(animal, animal.wanderDest, delta, ecology.speedMult);
     const dx = animal.x - animal.wanderDest.x;
     const dy = animal.y - animal.wanderDest.y;
     if (dx * dx + dy * dy < WANDER_ARRIVE_DIST_SQ) {
@@ -443,20 +484,26 @@ export class AnimalSystem {
 
   // ─── Respawn ──────────────────────────────────────────────────────
 
-  /** Periodic safety net: if a species is below RESPAWN_THRESHOLD, spawn one at a random map position. */
+  /** Periodic safety net: if a species is below RESPAWN_THRESHOLD, spawn one in the wildlands outside urban districts. */
   private tickRespawn(): void {
     const breedRate = SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].breedRate;
     if (breedRate <= 0) return; // Winter: no respawn
 
+    const districts = this.getUrbanDistricts();
+
     for (const species of Object.values(AnimalSpecies)) {
-      if (typeof species !== 'number') continue; // skip reverse enum keys
       const count = this.animals.filter(a => a.species === species && a.hp > 0).length;
       if (count >= RESPAWN_THRESHOLD) continue;
       if (count >= MAX_POPULATION[species]) continue;
 
-      // Spawn at a random position within map bounds
-      const x = Math.random() * MAP_WIDTH;
-      const y = Math.random() * MAP_HEIGHT;
+      // Pick a deterministic wildland position outside urban district footprints
+      let x = this.rng.frac() * MAP_WIDTH;
+      let y = this.rng.frac() * MAP_HEIGHT;
+      for (let attempt = 0; attempt < RESPAWN_URBAN_AVOID_ATTEMPTS; attempt++) {
+        if (!isInsideUrbanDistrict(x, y, districts)) break;
+        x = this.rng.frac() * MAP_WIDTH;
+        y = this.rng.frac() * MAP_HEIGHT;
+      }
       this.spawnAnimal(x, y, species);
     }
   }

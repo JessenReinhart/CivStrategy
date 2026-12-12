@@ -7,6 +7,13 @@ import { BuildingType, BuildingDef, UnitState, UnitType } from '../../types';
 import { BUILDINGS, EVENTS, TILE_SIZE, TERRAIN_CONFIG, SEASON_CONFIG, FARM_TERRAIN_YIELD } from '../../constants';
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 import { formatBuildingPlacementFeedback } from './buildingPlacementSnap';
+import {
+    computeWallLinePoints,
+    evaluateWallLinePlan,
+    formatWallDragFeedback,
+    type WallLinePlan,
+    type WallLinePoint,
+} from '../runtime/WallLineDragModel';
 import { getResourceShortfall } from './resourceShortfall';
 import { drainTrainQueueRefund, type TrainJob } from './TrainingQueue';
 import { computeRepairTick, getRepairShortfall, REPAIR_DURATION_MS, REPAIR_STALL_FEEDBACK_INTERVAL_MS } from '../buildingRepair';
@@ -39,6 +46,10 @@ export class BuildingManager {
     private isTerritoryDirty: boolean = true;
     private activeSelectionBeam: Phaser.GameObjects.Graphics | null = null;
     private previewText: Phaser.GameObjects.Text | null = null;
+    private wallDragGraphics: Phaser.GameObjects.Graphics | null = null;
+    private wallDragActive: boolean = false;
+    private wallDragStart: WallLinePoint | null = null;
+    private wallDragPlan: WallLinePlan | null = null;
     private demolitionsInProgress = new WeakSet<Phaser.GameObjects.GameObject>();
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -146,7 +157,22 @@ export class BuildingManager {
     public markTerritoryDirty() {
         this.isTerritoryDirty = true;
     }
+    public isWallDragActive(): boolean {
+        return this.wallDragActive;
+    }
+
+    public cancelWallDrag(): void {
+        this.wallDragActive = false;
+        this.wallDragStart = null;
+        this.wallDragPlan = null;
+        if (this.wallDragGraphics) {
+            this.wallDragGraphics.clear();
+            this.wallDragGraphics.setVisible(false);
+        }
+    }
+
     public cancelBuildMode() {
+        this.cancelWallDrag();
         this.previewBuildingType = null;
         if (this.previewBuilding) {
             this.previewBuilding.destroy();
@@ -390,6 +416,206 @@ export class BuildingManager {
         } else {
             this.context.systems.getFeedbackSystem().showFloatingText(cx, cy, validity.reason || "Unable to build", "#ff0000");
         }
+    }
+
+    protected resolveWallDragCenter(worldX: number, worldY: number): WallLinePoint {
+        const def = BUILDINGS[BuildingType.WALL];
+        const cart = toCartesian(worldX, worldY);
+        const gx = Math.floor(cart.x / BUILD_PLACEMENT_GRID_SIZE) * BUILD_PLACEMENT_GRID_SIZE;
+        const gy = Math.floor(cart.y / BUILD_PLACEMENT_GRID_SIZE) * BUILD_PLACEMENT_GRID_SIZE;
+        return { x: gx + def.width / 2, y: gy + def.height / 2 };
+    }
+
+    private ensureWallDragGraphics(): Phaser.GameObjects.Graphics | null {
+        if (!this.wallDragGraphics) {
+            if (typeof this.context.scene?.add?.graphics !== 'function') return null;
+            this.wallDragGraphics = this.context.scene.add.graphics().setDepth(Number.MAX_VALUE - 120);
+            this.context.scene.worldLayer?.add?.(this.wallDragGraphics);
+        }
+        this.wallDragGraphics.setVisible(true);
+        return this.wallDragGraphics;
+    }
+
+    private renderWallDragPreview(plan: WallLinePlan): void {
+        const def = BUILDINGS[BuildingType.WALL];
+        const gfx = this.ensureWallDragGraphics();
+        if (gfx) {
+            gfx.clear();
+            const hw = def.width / 2;
+            const hh = def.height / 2;
+            const terrain = this.context.systems.getTerrainSystem?.();
+
+            for (let i = 0; i < plan.segments.length; i++) {
+                const seg = plan.segments[i];
+                const h = terrain?.getHeightAt ? terrain.getHeightAt(seg.x, seg.y) : 0;
+                const fillColor =
+                    seg.status === 'buildable'
+                        ? 0x39d353
+                        : seg.status === 'unaffordable'
+                            ? 0xf59e0b
+                            : 0xff3b30;
+                const strokeColor =
+                    seg.status === 'buildable'
+                        ? 0xd1fae5
+                        : seg.status === 'unaffordable'
+                            ? 0xfef3c7
+                            : 0xfecaca;
+
+                const top = toIsoElev(seg.x - hw, seg.y - hh, h);
+                const right = toIsoElev(seg.x + hw, seg.y - hh, h);
+                const bottom = toIsoElev(seg.x + hw, seg.y + hh, h);
+                const left = toIsoElev(seg.x - hw, seg.y + hh, h);
+
+                gfx.fillStyle(fillColor, seg.status === 'buildable' ? 0.55 : 0.42);
+                gfx.lineStyle(1.5, strokeColor, 0.9);
+                gfx.beginPath();
+                gfx.moveTo(top.x, top.y);
+                gfx.lineTo(right.x, right.y);
+                gfx.lineTo(bottom.x, bottom.y);
+                gfx.lineTo(left.x, left.y);
+                gfx.closePath();
+                gfx.fillPath();
+                gfx.strokePath();
+            }
+        }
+
+        const last = plan.segments[plan.segments.length - 1];
+        if (!last || !this.previewBuilding) return;
+        const terrain = this.context.systems.getTerrainSystem?.();
+        const endIso = toIsoElev(last.x, last.y, terrain?.getHeightAt ? terrain.getHeightAt(last.x, last.y) : 0);
+        this.previewBuilding.setPosition(endIso.x, endIso.y);
+        this.previewBuilding.setVisible(true);
+
+        if (this.previewText) {
+            this.previewText.setText(formatWallDragFeedback(plan));
+            this.previewText.setColor(plan.buildableCount > 0 ? '#d1fae5' : '#fecaca');
+            this.previewText.setPosition(0, -42);
+            this.previewText.setVisible(true);
+        }
+    }
+
+    public beginWallDrag(worldX: number, worldY: number): boolean {
+        if (this.previewBuildingType !== BuildingType.WALL) return false;
+        this.wallDragStart = this.resolveWallDragCenter(worldX, worldY);
+        this.wallDragActive = true;
+        this.updateWallDrag(worldX, worldY);
+        return true;
+    }
+
+    public updateWallDrag(worldX: number, worldY: number): WallLinePlan | null {
+        if (!this.wallDragActive || !this.wallDragStart || this.previewBuildingType !== BuildingType.WALL) {
+            return null;
+        }
+
+        const def = BUILDINGS[BuildingType.WALL];
+        const end = this.resolveWallDragCenter(worldX, worldY);
+        const points = computeWallLinePoints(
+            this.wallDragStart.x,
+            this.wallDragStart.y,
+            end.x,
+            end.y,
+            def.width,
+        );
+        const resources = this.context.state.getSnapshot().resources;
+        const plan = evaluateWallLinePlan(
+            points,
+            def.cost,
+            resources,
+            (x, y) => this.canPlace(BuildingType.WALL, x, y, 0, { checkResources: false, requireTerritory: true }),
+        );
+        this.wallDragPlan = plan;
+        this.renderWallDragPreview(plan);
+        return plan;
+    }
+
+    public commitWallDrag(worldX: number, worldY: number): number {
+        if (!this.wallDragActive || !this.wallDragStart || this.previewBuildingType !== BuildingType.WALL) {
+            return 0;
+        }
+
+        const plan = this.updateWallDrag(worldX, worldY) ?? this.wallDragPlan;
+        this.cancelWallDrag();
+        if (!plan || plan.segments.length === 0) return 0;
+
+        // Single-click fallback preserves exact single-wall placement behavior
+        if (plan.totalSegments <= 1) {
+            this.tryBuild(worldX, worldY);
+            return plan.buildableCount;
+        }
+
+        if (plan.buildableCount <= 0) {
+            const first = plan.segments[0];
+            this.context.systems.getFeedbackSystem().showFloatingText(
+                first.x,
+                first.y,
+                plan.firstErrorReason || 'Unable to build',
+                '#ff0000',
+            );
+            return 0;
+        }
+
+        const def = BUILDINGS[BuildingType.WALL];
+        const placed: WallLinePoint[] = [];
+        for (let i = 0; i < plan.segments.length; i++) {
+            const seg = plan.segments[i];
+            if (seg.status !== 'buildable') continue;
+            // Re-verify live validity before spending so mid-drag movement cannot overlap
+            const liveCheck = this.canPlace(BuildingType.WALL, seg.x, seg.y, 0, {
+                checkResources: true,
+                requireTerritory: true,
+            });
+            if (!liveCheck.valid) continue;
+
+            this.context.state.spendResources({
+                wood: def.cost.wood,
+                food: def.cost.food,
+                gold: def.cost.gold,
+            });
+            this.context.systems.getEntityFactory().spawnBuilding(BuildingType.WALL, seg.x, seg.y, 0);
+            placed.push({ x: seg.x, y: seg.y });
+        }
+
+        if (placed.length === 0) {
+            const first = plan.segments[0];
+            this.context.systems.getFeedbackSystem().showFloatingText(
+                first.x,
+                first.y,
+                plan.firstErrorReason || 'Unable to build',
+                '#ff0000',
+            );
+            return 0;
+        }
+
+        const mid = placed[Math.floor(placed.length / 2)];
+        const midIso = toIso(mid.x, mid.y);
+        const cam = this.context.scene.cameras?.main;
+        if (cam) {
+            const dx = midIso.x - cam.scrollX - cam.width / 2;
+            const dy = midIso.y - cam.scrollY - cam.height / 2;
+            if (Math.sqrt(dx * dx + dy * dy) < 500) {
+                cam.shake(80, 0.003);
+            }
+        }
+
+        // Bounded dust puffs along the built wall perimeter (at most 6 bursts)
+        const puffStride = Math.max(1, Math.ceil(placed.length / 6));
+        for (let i = 0; i < placed.length; i += puffStride) {
+            const iso = toIso(placed[i].x, placed[i].y);
+            this.emitDustParticles(iso.x, iso.y, def.width);
+        }
+
+        this.context.systems.getProceduralSound().playConstruction(mid.x, mid.y);
+        this.context.systems.getProceduralSound().playPlacement(mid.x, mid.y);
+        this.markTerritoryDirty();
+        const label = placed.length === 1 ? `${def.name} ready` : `${placed.length} Walls built`;
+        this.context.systems.getFeedbackSystem().notifyBuildingComplete(
+            placed.length === 1 ? def.name : `${placed.length} Walls`,
+            mid.x,
+            mid.y,
+        );
+        this.context.systems.getFeedbackSystem().showFloatingText(mid.x, mid.y, label, '#86efac');
+        this.context.systems.getEconomySystem().updateStats();
+        return placed.length;
     }
 
 

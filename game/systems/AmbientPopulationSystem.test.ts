@@ -5,11 +5,13 @@ import {
   AMBIENT_FOOT_TRAFFIC_HEAT,
   AMBIENT_FOOT_TRAFFIC_INTERVAL_MS,
   AmbientPopulationSystem,
+  computeContextualAnchorWeight,
   computeRoadAwareStepDirection,
+  getSeasonalActivityTempo,
 } from './AmbientPopulationSystem';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
-import { AmbientRole, BuildingType, MapMode, UnitType } from '../../types';
+import { AmbientRole, BuildingType, MapMode, Season, UnitType } from '../../types';
 import type { MainScene } from '../MainScene';
 
 vi.mock('phaser', () => ({
@@ -725,6 +727,115 @@ describe('AmbientPopulationSystem', () => {
         expect(sprite.originX).toBe(0.5);
         expect(sprite.originY).toBeCloseTo(0.91, 2);
       }
+    });
+  });
+
+  describe('diurnal & seasonal ambient citizen gathering rhythms', () => {
+    it('shifts anchor weights from outdoor work/markets at noon toward taverns, bonfires, and homes at night', () => {
+      const farmNoon = computeContextualAnchorWeight(BuildingType.FARM, 10, 1.0, Season.SUMMER);
+      const farmNight = computeContextualAnchorWeight(BuildingType.FARM, 10, 0.0, Season.SUMMER);
+      const marketNoon = computeContextualAnchorWeight(BuildingType.MARKET, 18, 1.0, Season.SUMMER);
+      const marketNight = computeContextualAnchorWeight(BuildingType.MARKET, 18, 0.0, Season.SUMMER);
+      const tavernNoon = computeContextualAnchorWeight(BuildingType.TAVERN, 12, 1.0, Season.SUMMER);
+      const tavernNight = computeContextualAnchorWeight(BuildingType.TAVERN, 12, 0.0, Season.SUMMER);
+      const bonfireNoon = computeContextualAnchorWeight(BuildingType.BONFIRE, 8, 1.0, Season.SUMMER);
+      const bonfireNight = computeContextualAnchorWeight(BuildingType.BONFIRE, 8, 0.0, Season.SUMMER);
+      const houseNoon = computeContextualAnchorWeight(BuildingType.HOUSE, 8, 1.0, Season.SUMMER);
+      const houseNight = computeContextualAnchorWeight(BuildingType.HOUSE, 8, 0.0, Season.SUMMER);
+
+      expect(farmNight).toBeLessThan(farmNoon * 0.3);
+      expect(marketNight).toBeLessThan(marketNoon * 0.5);
+      expect(tavernNight).toBeGreaterThan(tavernNoon * 1.7);
+      expect(bonfireNight).toBeGreaterThan(bonfireNoon * 2.0);
+      expect(houseNight).toBeGreaterThan(houseNoon * 1.4);
+      expect(computeContextualAnchorWeight(BuildingType.HOUSE, 0, 0.0, Season.WINTER)).toBe(0);
+    });
+
+    it('adapts anchor weights and strolling tempo across seasons (autumn harvest vs. winter hearths)', () => {
+      const farmAutumn = computeContextualAnchorWeight(BuildingType.FARM, 10, 1.0, Season.AUTUMN);
+      const farmWinter = computeContextualAnchorWeight(BuildingType.FARM, 10, 1.0, Season.WINTER);
+      const parkSummer = computeContextualAnchorWeight(BuildingType.SMALL_PARK, 10, 1.0, Season.SUMMER);
+      const parkWinter = computeContextualAnchorWeight(BuildingType.SMALL_PARK, 10, 1.0, Season.WINTER);
+      const bonfireSummer = computeContextualAnchorWeight(BuildingType.BONFIRE, 8, 1.0, Season.SUMMER);
+      const bonfireWinter = computeContextualAnchorWeight(BuildingType.BONFIRE, 8, 1.0, Season.WINTER);
+
+      expect(farmAutumn).toBeGreaterThan(13);
+      expect(farmWinter).toBeLessThan(5);
+      expect(parkWinter).toBeLessThan(parkSummer * 0.45);
+      expect(bonfireWinter).toBeGreaterThan(bonfireSummer * 1.5);
+
+      const winterTempo = getSeasonalActivityTempo(Season.WINTER);
+      const autumnTempo = getSeasonalActivityTempo(Season.AUTUMN);
+      const summerTempo = getSeasonalActivityTempo(Season.SUMMER);
+      expect(winterTempo.speedMultiplier).toBeLessThan(1.0);
+      expect(winterTempo.pauseBonus).toBeGreaterThan(0);
+      expect(autumnTempo.speedMultiplier).toBeGreaterThan(summerTempo.speedMultiplier);
+      expect(summerTempo).toEqual({ speedMultiplier: 1.0, pauseBonus: 0 });
+    });
+
+    it('organically concentrates spawned citizens around hearths/taverns on winter nights vs. summer noon', () => {
+      let seed = 42;
+      const randSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      });
+
+      const makeTownBuildings = () => [
+        makeBuilding(BuildingType.MARKET, 420, 480, 0, 100),
+        makeBuilding(BuildingType.SMALL_PARK, 460, 480, 0, 100),
+        makeBuilding(BuildingType.SMALL_PARK, 500, 480, 0, 100),
+        makeBuilding(BuildingType.FARM, 540, 480, 0, 100),
+        makeBuilding(BuildingType.FARM, 580, 480, 0, 100),
+        makeBuilding(BuildingType.TAVERN, 440, 520, 0, 100),
+        makeBuilding(BuildingType.BONFIRE, 480, 520, 0, 100),
+        makeBuilding(BuildingType.HOUSE, 520, 520, 0, 100),
+      ];
+
+      const isHearthHub = (t: BuildingType | null) =>
+        t === BuildingType.TAVERN || t === BuildingType.BONFIRE || t === BuildingType.HOUSE;
+
+      // Summer noon
+      seed = 1337;
+      const summerScene = makeMockScene({
+        population: 60,
+        maxPopulation: 60,
+        buildings: makeTownBuildings(),
+      });
+      (summerScene as any).currentSeason = Season.SUMMER;
+      (summerScene as any).dayNightSystem = { getState: () => ({ sunIntensity: 1.0 }) };
+      const summerAmbient = new AmbientPopulationSystem(summerScene);
+      tickUpdate(summerScene, summerAmbient, 16);
+
+      let summerHearthCount = 0;
+      const summerTotal = summerAmbient.getCitizenCount();
+      for (let i = 0; i < summerTotal; i++) {
+        if (isHearthHub(summerAmbient.getCitizenAnchorType(i))) summerHearthCount++;
+      }
+      summerAmbient.destroy();
+
+      // Winter night
+      seed = 1337;
+      const winterScene = makeMockScene({
+        population: 60,
+        maxPopulation: 60,
+        buildings: makeTownBuildings(),
+      });
+      (winterScene as any).currentSeason = Season.WINTER;
+      (winterScene as any).dayNightSystem = { getState: () => ({ sunIntensity: 0.0 }) };
+      const winterAmbient = new AmbientPopulationSystem(winterScene);
+      tickUpdate(winterScene, winterAmbient, 16);
+
+      let winterHearthCount = 0;
+      const winterTotal = winterAmbient.getCitizenCount();
+      for (let i = 0; i < winterTotal; i++) {
+        if (isHearthHub(winterAmbient.getCitizenAnchorType(i))) winterHearthCount++;
+      }
+      winterAmbient.destroy();
+      randSpy.mockRestore();
+
+      expect(summerTotal).toBeGreaterThan(20);
+      expect(winterTotal).toBe(summerTotal);
+      expect(winterHearthCount / winterTotal).toBeGreaterThan(summerHearthCount / summerTotal + 0.25);
     });
   });
 });

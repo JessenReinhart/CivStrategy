@@ -571,4 +571,94 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
             expect(s.destroy).toHaveBeenCalled();
         }
     });
+
+    it('emits bounded seasonal weather motes across seasons/dusk, respects zoom/PostFX/stress guards, and destroys cleanly (#556)', () => {
+        let currentHour = 12;
+        mockScene.dayNightSystem = { getState: () => ({ hour: currentHour }) };
+        const system = new AtmosphericSystem(mockScene);
+
+        // Default Spring -> blossoms
+        system.update(200, 200);
+        expect(system.getCurrentSeasonalMoteMode()).toBe('blossom');
+        expect(system.getActiveSeasonalMoteCount()).toBeGreaterThan(0);
+
+        // Summer midday -> pollen; Summer evening -> glowing fireflies
+        system.applySeasonalTint(Season.SUMMER);
+        system.update(450, 250);
+        expect(system.getCurrentSeasonalMoteMode()).toBe('pollen');
+
+        currentHour = 21;
+        system.update(700, 250);
+        expect(system.getCurrentSeasonalMoteMode()).toBe('firefly');
+
+        // Autumn -> leaves; Winter -> snow (bounded pool <= 36 under sustained updates)
+        system.applySeasonalTint(Season.AUTUMN);
+        system.update(900, 200);
+        expect(system.getCurrentSeasonalMoteMode()).toBe('leaf');
+
+        system.applySeasonalTint(Season.WINTER);
+        for (let i = 1; i <= 50; i++) {
+            system.update(1000 + i * 150, 150);
+        }
+        expect(system.getCurrentSeasonalMoteMode()).toBe('snow');
+        expect(system.getSeasonalMotePoolSize()).toBeLessThanOrEqual(36);
+        expect(system.getActiveSeasonalMoteCount()).toBeGreaterThan(0);
+
+        // Zoom out below LOD threshold hides motes
+        mockCamera.zoom = 0.35;
+        system.update(9000, 150);
+        expect(system.getActiveSeasonalMoteCount()).toBe(0);
+
+        // Zoom back in & stressTestConfig suppresses motes
+        mockCamera.zoom = 1.0;
+        mockScene.stressTestConfig = { enabled: true };
+        system.update(9200, 200);
+        expect(system.getActiveSeasonalMoteCount()).toBe(0);
+        mockScene.stressTestConfig = undefined;
+
+        // Resume and then disable PostFX -> hides motes
+        system.update(9400, 200);
+        expect(system.getActiveSeasonalMoteCount()).toBeGreaterThan(0);
+        system.setPostFXEnabled(false);
+        expect(system.getActiveSeasonalMoteCount()).toBe(0);
+
+        // Destroy cleans up all pooled sprites
+        const allSprites = [...spawnedSprites];
+        system.destroy();
+        expect(system.getSeasonalMotePoolSize()).toBe(0);
+        for (const s of allSprites) {
+            expect(s.destroy).toHaveBeenCalled();
+        }
+    });
+
+    it('modulates hearth chimney smoke cadence faster at evening/night than Summer midday (#556)', () => {
+        buildings.push(createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260 }));
+
+        const middayScene = {
+            ...mockScene,
+            dayNightSystem: { getState: () => ({ hour: 13 }) },
+        };
+        const nightScene = {
+            ...mockScene,
+            dayNightSystem: { getState: () => ({ hour: 21 }) },
+        };
+
+        const middaySys = new AtmosphericSystem(middayScene as any);
+        const nightSys = new AtmosphericSystem(nightScene as any);
+        middaySys.applySeasonalTint(Season.SUMMER);
+        nightSys.applySeasonalTint(Season.SUMMER);
+
+        // Summer midday interval ~403ms vs Summer night interval ~295ms:
+        // At 320ms elapsed, night hearth has emitted a puff while midday hearth has not yet
+        middaySys.update(160, 160);
+        middaySys.update(320, 160);
+        nightSys.update(160, 160);
+        nightSys.update(320, 160);
+
+        expect(nightSys.getActiveHearthSmokeCount()).toBe(1);
+        expect(middaySys.getActiveHearthSmokeCount()).toBe(0);
+
+        middaySys.destroy();
+        nightSys.destroy();
+    });
 });

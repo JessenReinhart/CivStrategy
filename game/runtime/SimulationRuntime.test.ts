@@ -2,15 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import { SimulationRuntime } from './SimulationRuntime';
 import { SimulationRuntimeHost } from './SimulationRuntimeHost';
 import { createMainSceneSimulationBridge } from './MainSceneSimulationBridge';
+import { createSimulationServices } from './SimulationServices';
+import type { GameContext } from './GameContext';
 import type { SimulationContext } from './SimulationContext';
 import type { SimulationServices } from './SimulationServices';
 import type { MainScene } from '../MainScene';
+import { GameResult } from '../../types';
 
 function createServices(shouldUpdate = true): SimulationServices {
   const events: string[] = [];
   const mark = (name: string) => vi.fn(() => events.push(name));
 
   const services: SimulationServices = {
+    session: { isPlaying: true },
     spatial: {
       get shouldUpdate() {
         return shouldUpdate;
@@ -95,6 +99,30 @@ describe('SimulationRuntime', () => {
       'squadSyncPositions',
       'squadSystem',
     ]);
+  });
+
+  it('stops every simulation stage once the match result is decided', () => {
+    const services = createServices(true);
+    const events = (services as SimulationServices & { events: string[] }).events;
+    (services.session as { isPlaying: boolean }).isPlaying = false;
+
+    new SimulationRuntime().update(createContext(services));
+
+    expect(events).toEqual([]);
+  });
+
+  it('derives the session gate from the authoritative game result', () => {
+    const servicesFor = (gameResult: GameResult) => createSimulationServices({
+      state: { getSnapshot: () => ({ gameResult }) },
+      entities: {},
+      systems: {},
+      events: {},
+      scene: {},
+    } as unknown as GameContext);
+
+    expect(servicesFor(GameResult.PLAYING).session.isPlaying).toBe(true);
+    expect(servicesFor(GameResult.WON).session.isPlaying).toBe(false);
+    expect(servicesFor(GameResult.LOST).session.isPlaying).toBe(false);
   });
 });
 
@@ -228,6 +256,7 @@ describe('SimulationServices capability boundary', () => {
   it('shouldUpdate is a getter evaluated per call', () => {
     let shouldUpdate = true;
     const services: SimulationServices = {
+      session: { isPlaying: true },
       spatial: {
         get shouldUpdate() {
           return shouldUpdate;
@@ -273,6 +302,7 @@ describe('SimulationRuntimeHost — per-frame shouldUpdate flip', () => {
   it('reflects shouldUpdate change between frames without new host', () => {
     let frame = 0;
     const services: SimulationServices = {
+      session: { isPlaying: true },
       spatial: {
         get shouldUpdate() {
           return frame === 0; // true on frame 0, false on frame 1

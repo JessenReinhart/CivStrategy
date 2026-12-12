@@ -426,6 +426,7 @@ export const EVENTS = {
   GAME_OVER: 'game-over',
   DOMINANCE_PROGRESS: 'dominance-progress',
   REQUEST_REPAIR: 'request-repair',
+  CANCEL_REPAIR: 'cancel-repair',
   SET_TILT_SHIFT_ENABLED: 'set-tilt-shift-enabled',
   SET_TILT_SHIFT_BLUR: 'set-tilt-shift-blur',
   REQUEST_UNIT_SPAWN: 'request-unit-spawn',

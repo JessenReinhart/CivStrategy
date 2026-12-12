@@ -1,0 +1,1 @@
+- **Training and construction now stop when the match ends (#564):** Once the victory/defeat banner appears, the player's Barracks no longer finishes queued units, Houses under construction no longer pop into existence and active repairs no longer heal or spend wood and gold behind the result screen. The final Match Summary now describes the world the player is looking at.
