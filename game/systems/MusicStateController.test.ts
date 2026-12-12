@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  hasUrbanSiegeAlert,
   isPlayerEnemyEngagement,
   MusicStateController,
   resolveAdaptiveCrossfadeMs,
   resolveBattleTrackVolume,
   resolveCombatThreatLevel,
+  resolveIdleTrackVolume,
+  resolveUrbanBattleWeight,
   type CombatThreatLevel,
 } from './MusicStateController';
 
@@ -85,5 +88,32 @@ describe('resolveCombatThreatLevel & resolveAdaptiveCrossfadeMs', () => {
     expect(resolveAdaptiveCrossfadeMs('battle', 'pitched-battle')).toBe(850);
     expect(resolveAdaptiveCrossfadeMs('battle', 'skirmish')).toBe(1_400);
     expect(resolveAdaptiveCrossfadeMs('idle', 'calm')).toBe(2_400);
+  });
+});
+
+describe('Living City urban soundtrack dynamics', () => {
+  it('triggers urban siege alert on attacked districts or panicking crowds', () => {
+    expect(hasUrbanSiegeAlert(undefined)).toBe(false);
+    expect(hasUrbanSiegeAlert({ underAttackDistrictCount: 0, panickingCitizenCount: 1 })).toBe(false);
+    expect(hasUrbanSiegeAlert({ underAttackDistrictCount: 1, panickingCitizenCount: 0 })).toBe(true);
+    expect(hasUrbanSiegeAlert({ underAttackDistrictCount: 0, panickingCitizenCount: 2 })).toBe(true);
+  });
+
+  it('escalates threat level to pitched-battle during active urban district raids', () => {
+    expect(resolveUrbanBattleWeight({ underAttackDistrictCount: 1, panickingCitizenCount: 4, disruptedSupplyRoutes: 1 })).toBe(7);
+    expect(resolveCombatThreatLevel(0, 0, { underAttackDistrictCount: 1, panickingCitizenCount: 4 })).toBe('pitched-battle');
+    expect(resolveCombatThreatLevel(0, 0, { panickingCitizenCount: 2 })).toBe('skirmish');
+  });
+
+  it('hushes peacetime idle volume at night and lifts slightly for thriving settlements', () => {
+    expect(resolveIdleTrackVolume(0.34, undefined)).toBeCloseTo(0.34);
+    expect(resolveIdleTrackVolume(0.34, { sunIntensity: 0.9, thrivingDistrictCount: 0 })).toBeCloseTo(0.34);
+
+    const nightVol = resolveIdleTrackVolume(0.34, { sunIntensity: 0.0, thrivingDistrictCount: 0 });
+    const thrivingDayVol = resolveIdleTrackVolume(0.34, { sunIntensity: 0.9, thrivingDistrictCount: 2 });
+
+    expect(nightVol).toBeLessThan(0.30);
+    expect(thrivingDayVol).toBeGreaterThan(0.34);
+    expect(thrivingDayVol).toBeLessThanOrEqual(0.34 * 1.08 + 1e-6);
   });
 });

@@ -234,3 +234,79 @@ export function calculateRaidFireFlicker(
     : lerpColor(0xff6b26, 0xffa64d, heatT);
   return { scale, alpha, tint };
 }
+
+export interface RoadBrazierCandidate {
+  readonly wx: number;
+  readonly wy: number;
+  readonly isoX: number;
+  readonly isoY: number;
+  readonly underAttack?: boolean;
+}
+
+/**
+ * Paved-road street brazier glow stays completely off during bright daytime
+ * (O(1) daytime skip) and warms stone avenues at dusk/night. When a district is
+ * under attack, street braziers dim sharply so crimson raid firelight dominates.
+ */
+export function calculateRoadBrazierAlpha(
+  sunIntensity: number,
+  ambientAlpha: number,
+  underAttack = false,
+): number {
+  const darkness = clamp01((ambientAlpha - 0.16) / 0.38);
+  if (darkness <= 0.001) return 0;
+  const solarSuppression = 1 - clamp01(sunIntensity) * 0.45;
+  const base = clamp01(darkness * 0.30 * solarSuppression);
+  return underAttack ? base * 0.25 : base;
+}
+
+/**
+ * Moving logistics caravan lantern glow stays off in bright daylight and casts
+ * a warm amber pool along supply routes at dusk and night.
+ */
+export function calculateCaravanLanternAlpha(
+  sunIntensity: number,
+  ambientAlpha: number,
+): number {
+  const darkness = clamp01((ambientAlpha - 0.16) / 0.38);
+  if (darkness <= 0.001) return 0;
+  const solarSuppression = 1 - clamp01(sunIntensity) * 0.45;
+  return clamp01(darkness * 0.34 * solarSuppression);
+}
+
+/**
+ * Deterministically picks evenly spaced paved-road brazier positions from raw
+ * road-cell candidates so dense paved plazas glow cohesively without stacking
+ * overlapping additive halos on every 48px cell.
+ */
+export function selectSpacedRoadBrazierCells<T extends RoadBrazierCandidate>(
+  candidates: ReadonlyArray<T>,
+  minSpacingPx = 136,
+  maxCount = 24,
+): T[] {
+  if (candidates.length === 0 || maxCount <= 0) return [];
+
+  const sorted = [...candidates].sort((a, b) => a.wx - b.wx || a.wy - b.wy);
+  const minDistSq = Math.max(0, minSpacingPx) ** 2;
+  const selected: T[] = [];
+
+  for (let i = 0; i < sorted.length && selected.length < maxCount; i++) {
+    const candidate = sorted[i];
+    let tooClose = false;
+
+    for (let j = 0; j < selected.length; j++) {
+      const dx = candidate.wx - selected[j].wx;
+      const dy = candidate.wy - selected[j].wy;
+      if (dx * dx + dy * dy < minDistSq) {
+        tooClose = true;
+        break;
+      }
+    }
+
+    if (!tooClose) {
+      selected.push(candidate);
+    }
+  }
+
+  return selected;
+}

@@ -317,6 +317,11 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         marker.setVisible(true);
     }
 
+    protected override resolveWallDragCenter(worldX: number, worldY: number): { x: number; y: number } {
+        const placement = this.resolvePlacement(worldX, worldY, BuildingType.WALL);
+        return { x: placement.centerX, y: placement.centerY };
+    }
+
     public override tryBuild(worldX: number, worldY: number): void {
         if (!this.previewBuildingType) {
             super.tryBuild(worldX, worldY);

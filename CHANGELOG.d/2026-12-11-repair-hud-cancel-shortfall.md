@@ -1,0 +1,1 @@
+- **An active repair is now honest and stoppable in the building panel (#548):** While a repair runs, the panel shows the missing resources for the rest of the damage instead of a dead "Repairing…" label, and the player can stop the repair from the same panel. Stopping costs nothing extra and returns the button to "Repair".

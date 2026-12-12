@@ -5,6 +5,11 @@ export class SimulationRuntime {
   update(context: SimulationContext): void {
     const { services, now, dt, profile } = context;
 
+    // The result and the final report are published on the progression window
+    // that decides the match. Nothing after that may keep rewriting the world
+    // the player is reading, so combat, movement and civilian work stop here.
+    if (!services.session.isPlaying) return;
+
     if (services.spatial.shouldUpdate) {
       profile('updateUnitSpatialHash', () => {
         services.spatial.updateUnitSpatialHash();

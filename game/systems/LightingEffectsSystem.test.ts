@@ -27,7 +27,12 @@ vi.mock('../MainScene', () => ({
   MainScene: class {},
 }));
 
+vi.mock('../utils/iso', () => ({
+  toIsoElev: (wx: number, wy: number) => ({ x: wx, y: wy }),
+}));
+
 import { BuildingType } from '../../types';
+import { RoadTier } from './EmergentRoadSystem';
 import { LightingEffectsSystem } from './LightingEffectsSystem';
 
 function createMockImage() {
@@ -93,6 +98,17 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
   let mockScene: any;
   let updateCallback: ((timeMs: number) => void) | null;
   let buildings: any[];
+  let roadCells: Array<{ wx: number; wy: number; tier: RoadTier }>;
+  let cartSnapshots: Array<{
+    routeId: string;
+    owner: number;
+    cargo: 'food' | 'wood' | 'goods' | 'military';
+    x: number;
+    y: number;
+    progress: number;
+    returning: boolean;
+  }>;
+  let districtStatusAt: (wx: number, wy: number) => { status: string } | null;
   let dayNightState: {
     hour: number;
     sunIntensity: number;
@@ -105,6 +121,9 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
   beforeEach(() => {
     updateCallback = null;
     buildings = [];
+    roadCells = [];
+    cartSnapshots = [];
+    districtStatusAt = () => null;
     createdImages = [];
     dayNightState = {
       hour: 22,
@@ -149,6 +168,31 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
       buildings: {
         getChildren: () => buildings,
       },
+      terrainSystem: {
+        getHeightAt: () => 0,
+        emergentRoads: {
+          forEachActiveRoadCell: (
+            visitor: (wx: number, wy: number, tier: RoadTier) => void,
+            minTier: RoadTier = RoadTier.WORN_TRAIL,
+          ) => {
+            for (const cell of roadCells) {
+              if (cell.tier >= minTier) {
+                visitor(cell.wx, cell.wy, cell.tier);
+              }
+            }
+          },
+        },
+      },
+      getGameContext: () => ({
+        systems: {
+          getLogisticsCartSystem: () => ({
+            getActiveCartSnapshots: () => cartSnapshots,
+          }),
+          getEmergentDistrictSystem: () => ({
+            getDistrictAt: (wx: number, wy: number) => districtStatusAt(wx, wy),
+          }),
+        },
+      }),
       events: {
         on: vi.fn((event: string, cb: (timeMs: number) => void, ctx?: unknown) => {
           if (event === 'update') {
@@ -283,5 +327,92 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
 
     system.destroy();
     expect(system.getRaidFirelightPoolSize()).toBe(0);
+  });
+
+  it('lights paved-road braziers at night with spacing, skips dirt roads, and dims raided districts', () => {
+    roadCells.push(
+      { wx: 100, wy: 100, tier: RoadTier.PAVED_ROAD },
+      { wx: 148, wy: 100, tier: RoadTier.PAVED_ROAD }, // too close to (100, 100)
+      { wx: 300, wy: 100, tier: RoadTier.PAVED_ROAD }, // spaced > 136px -> raided district
+      { wx: 500, wy: 100, tier: RoadTier.DIRT_ROAD }, // not paved -> skipped
+      { wx: 2200, wy: 2200, tier: RoadTier.PAVED_ROAD }, // off-screen -> skipped
+    );
+    districtStatusAt = (wx) => (wx >= 250 ? { status: 'under_attack' } : { status: 'thriving' });
+
+    const system = new LightingEffectsSystem(mockScene);
+
+    // Bright daytime -> O(1) skip, zero pool allocations
+    dayNightState = { hour: 12, sunIntensity: 1, sunElevation: 1, sunAzimuthRad: 0, ambientAlpha: 0.05 };
+    updateCallback?.(1000);
+    expect(system.getActiveRoadBrazierCount()).toBe(0);
+    expect(system.getRoadBrazierPoolSize()).toBe(0);
+
+    // Night -> 2 spaced paved-road braziers lit, raided one dimmed & shifted toward ember tint
+    dayNightState = { hour: 22, sunIntensity: 0, sunElevation: 0, sunAzimuthRad: 0, ambientAlpha: 0.56 };
+    updateCallback?.(1300);
+    expect(system.getActiveRoadBrazierCount()).toBe(2);
+    expect(system.getRoadBrazierPoolSize()).toBe(2);
+
+    const peacefulBrazier = createdImages[5];
+    const raidedBrazier = createdImages[6];
+    expect(peacefulBrazier.x).toBe(100);
+    expect(raidedBrazier.x).toBe(300);
+    expect(raidedBrazier.alpha).toBeLessThan(peacefulBrazier.alpha * 0.4);
+    expect(raidedBrazier.tint).not.toBe(peacefulBrazier.tint);
+
+    // Stress test mode hides road braziers; destroy cleans up pool
+    mockScene.stressTestConfig = { enabled: true };
+    updateCallback?.(1600);
+    expect(system.getActiveRoadBrazierCount()).toBe(0);
+
+    system.destroy();
+    expect(peacefulBrazier.destroy).toHaveBeenCalledTimes(1);
+    expect(system.getRoadBrazierPoolSize()).toBe(0);
+  });
+
+  it('tracks moving logistics caravan lanterns at dusk/night, caps at 12, and skips bright daytime', () => {
+    for (let i = 0; i < 15; i++) {
+      cartSnapshots.push({
+        routeId: `route-${i}`,
+        owner: 0,
+        cargo: i === 0 ? 'military' : 'goods',
+        x: 80 + i * 35,
+        y: 220,
+        progress: 0.4,
+        returning: false,
+      });
+    }
+    const system = new LightingEffectsSystem(mockScene);
+
+    // Bright noon -> no caravan lanterns allocated
+    dayNightState = { hour: 12, sunIntensity: 1, sunElevation: 1, sunAzimuthRad: 0, ambientAlpha: 0.05 };
+    updateCallback?.(1000);
+    expect(system.getActiveCaravanLanternCount()).toBe(0);
+    expect(system.getCaravanLanternPoolSize()).toBe(0);
+
+    // Night -> capped at 12 and follows cart movement on subsequent frames
+    dayNightState = { hour: 22, sunIntensity: 0, sunElevation: 0, sunAzimuthRad: 0, ambientAlpha: 0.56 };
+    updateCallback?.(1300);
+    expect(system.getActiveCaravanLanternCount()).toBe(12);
+    expect(system.getCaravanLanternPoolSize()).toBe(12);
+
+    const firstLantern = createdImages[5];
+    const secondLantern = createdImages[6];
+    expect(firstLantern.x).toBe(80);
+    expect(firstLantern.tint).not.toBe(secondLantern.tint); // military vs goods tint
+
+    // Cart moves between sync intervals -> lantern moves immediately on next frame
+    cartSnapshots[0].x = 145;
+    updateCallback?.(1350);
+    expect(firstLantern.x).toBe(145);
+
+    // Stress test mode hides lanterns; destroy cleans up pool
+    mockScene.stressTestConfig = { enabled: true };
+    updateCallback?.(1400);
+    expect(system.getActiveCaravanLanternCount()).toBe(0);
+
+    system.destroy();
+    expect(firstLantern.destroy).toHaveBeenCalledTimes(1);
+    expect(system.getCaravanLanternPoolSize()).toBe(0);
   });
 });

@@ -15,6 +15,7 @@ vi.mock('phaser', () => ({
 
 const mockCtx = {
   fillStyle: '',
+  imageSmoothingEnabled: true,
   fillRect: vi.fn(),
   drawImage: vi.fn(),
 };
@@ -108,6 +109,7 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
           key,
           source: canvas,
           frames,
+          setFilter: vi.fn(),
           add: (name: string, _sourceIndex: number, x: number, y: number, w: number, h: number) => {
             frames[name] = { name, x, y, width: w, height: h };
           },
@@ -306,6 +308,9 @@ describe('ContextualPropSystem (Living City Phase 3 #440)', () => {
     const canvas = addCanvasCall[1] as { width: number; height: number };
     expect(canvas.width).toBe(Math.round(PROPS_ATLAS_META.legacyWidth * WORLD_CHARACTER_SCALE));
     expect(canvas.height).toBe(Math.round(PROPS_ATLAS_META.legacyHeight * WORLD_CHARACTER_SCALE));
+    expect(mockCtx.imageSmoothingEnabled).toBe(false);
+    const createdTex = texturesApi.addCanvas.mock.results.find((r: { value?: { key?: string } }) => r.value?.key === 'props-atlas-world-scale')?.value;
+    expect(createdTex?.setFilter).toHaveBeenCalledWith(1);
   });
 
   it('computes health tiers, prosperity tiers, and desired prop counts deterministically', () => {

@@ -1,0 +1,237 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Math: {
+      Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
+      RandomDataGenerator: class {
+        private state: number;
+        constructor(seeds: string[]) {
+          let h = 2166136261;
+          for (const s of seeds) {
+            for (let i = 0; i < s.length; i++) {
+              h ^= s.charCodeAt(i);
+              h = Math.imul(h, 16777619);
+            }
+          }
+          this.state = (h >>> 0) || 1;
+        }
+        frac(): number {
+          this.state = (Math.imul(this.state, 1664525) + 1013904223) >>> 0;
+          return this.state / 0x100000000;
+        }
+      },
+      Vector2: class {
+        constructor(public x: number, public y: number) {}
+      },
+      Distance: {
+        BetweenPointsSquared: (a: { x: number; y: number }, b: { x: number; y: number }) => {
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          return dx * dx + dy * dy;
+        },
+      },
+    },
+    Geom: {
+      Circle: Object.assign(
+        class {
+          constructor(public x: number, public y: number, public radius: number) {}
+        },
+        { Contains: () => true },
+      ),
+    },
+  },
+}));
+
+import { AnimalSpecies, Season, UnitState } from '../../types';
+import { AnimalSystem } from './AnimalSystem';
+import { isInsideUrbanDistrict } from '../runtime/WildlifeEcologyModel';
+
+function createMockAnimalEnv(options?: {
+  season?: Season;
+  hour?: number;
+  districts?: Array<{ centroid: { x: number; y: number }; radius: number }>;
+  nearbyUnits?: any[];
+  stressTestConfig?: unknown;
+}) {
+  let currentSeason = options?.season ?? Season.SPRING;
+  let currentHour = options?.hour ?? 12;
+  const visuals: any[] = [];
+
+  const scene: any = {
+    stressTestConfig: options?.stressTestConfig,
+    worldLayer: { add: vi.fn() },
+    uiCamera: { ignore: vi.fn() },
+    time: {
+      delayedCall: vi.fn((_ms: number, cb: () => void) => cb()),
+    },
+    add: {
+      container: vi.fn(() => {
+        const c: any = {
+          x: 0,
+          y: 0,
+          depth: 0,
+          alpha: 1,
+          add: vi.fn(),
+          setScale: vi.fn(() => c),
+          setPosition: vi.fn((x: number, y: number) => {
+            c.x = x;
+            c.y = y;
+            return c;
+          }),
+          setDepth: vi.fn((d: number) => {
+            c.depth = d;
+            return c;
+          }),
+          setAlpha: vi.fn((a: number) => {
+            c.alpha = a;
+            return c;
+          }),
+          setInteractive: vi.fn(() => c),
+          setData: vi.fn(() => c),
+          destroy: vi.fn(),
+        };
+        visuals.push(c);
+        return c;
+      }),
+      graphics: vi.fn(() => {
+        const g: any = {
+          fillStyle: vi.fn(() => g),
+          fillEllipse: vi.fn(() => g),
+        };
+        return g;
+      }),
+      existing: vi.fn(),
+    },
+  };
+
+  const ctx: any = {
+    scene,
+    state: {
+      getSnapshot: () => ({
+        mapSeed: 42,
+        currentSeason,
+      }),
+      addResources: vi.fn(),
+    },
+    entities: {
+      getWorldVisuals: () => ({ add: vi.fn() }),
+      getUnitSpatialHash: () => ({
+        query: () => options?.nearbyUnits ?? [],
+      }),
+    },
+    systems: {
+      getTerrainSystem: () => ({ getHeightAt: () => 0 }),
+      getDayNightSystem: () => ({ getState: () => ({ hour: currentHour }) }),
+      getEmergentDistrictSystem: () => ({ getDistricts: () => options?.districts ?? [] }),
+      getFeedbackSystem: () => ({
+        showDamageNumber: vi.fn(),
+        showHitSpark: vi.fn(),
+        showFloatingText: vi.fn(),
+        notifyAnimalDepleted: vi.fn(),
+      }),
+      getProceduralSound: () => ({ playDeath: vi.fn() }),
+    },
+  };
+
+  return {
+    ctx,
+    scene,
+    visuals,
+    setSeason: (s: Season) => {
+      currentSeason = s;
+    },
+    setHour: (h: number) => {
+      currentHour = h;
+    },
+  };
+}
+
+describe('AnimalSystem Living City wildlife ecology (#562)', () => {
+  it('expands wolf hunt radius at night and in Winter compared to Spring midday', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const system = new AnimalSystem(env.ctx);
+
+    // Place wolf and deer 235px apart (> base 200px HUNT_RADIUS, < nocturnal 260px hunt range)
+    const wolf = system.spawnAnimal(400, 400, AnimalSpecies.WOLF);
+    const deer = system.spawnAnimal(635, 400, AnimalSpecies.DEER);
+
+    // Spring midday: 235px is outside 200px hunt radius -> wolf stays idle
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    system.update(1000, 100);
+    expect(wolf.state).toBe(UnitState.IDLE);
+
+    // Switch to night (22:00): hunt range expands 1.30x (260px) -> wolf locks onto deer and chases
+    env.setHour(22);
+    system.update(1100, 100);
+    expect(wolf.state).toBe(UnitState.CHASING);
+    expect(wolf.x).toBeGreaterThan(400);
+
+    // Keep deer alive & clean up
+    expect(deer.hp).toBeGreaterThan(0);
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('avoids respawning wildlife inside urban districts and steers wandering prey outward', () => {
+    const districts = [
+      { centroid: { x: 1024, y: 1024 }, radius: 420 },
+    ];
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12, districts });
+    const system = new AnimalSystem(env.ctx);
+
+    // Trigger periodic respawn (30s) when all species are depleted (0 < RESPAWN_THRESHOLD)
+    system.update(30_000, 30_000);
+    const respawned = system.getAnimals();
+    expect(respawned.length).toBeGreaterThanOrEqual(4);
+    for (const animal of respawned) {
+      expect(isInsideUrbanDistrict(animal.x, animal.y, districts)).toBe(false);
+    }
+
+    // Spawn a deer inside the urban district buffer and trigger wandering -> destination steers outward (+X)
+    const urbanDeer = system.spawnAnimal(1200, 1024, AnimalSpecies.DEER);
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.0001);
+    for (let i = 0; i < 6; i++) {
+      system.update(31_000 + i * 100, 100);
+    }
+    expect(urbanDeer.state).toBe(UnitState.WANDERING);
+    expect(urbanDeer.wanderDest).toBeDefined();
+    expect(urbanDeer.wanderDest!.x).toBeGreaterThan(1200);
+
+    randSpy.mockRestore();
+    system.destroy();
+    expect(system.getAnimals()).toHaveLength(0);
+  });
+
+  it('alerts nearby herd members to flee from player units, skips updates under stressTestConfig, and destroys cleanly', () => {
+    const playerUnit = {
+      x: 420,
+      y: 400,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'hp' ? 100 : undefined),
+    };
+    const env = createMockAnimalEnv({ season: Season.SUMMER, hour: 13, nearbyUnits: [playerUnit] });
+    const system = new AnimalSystem(env.ctx);
+
+    const deer1 = system.spawnAnimal(450, 400, AnimalSpecies.DEER);
+    const deer2 = system.spawnAnimal(530, 400, AnimalSpecies.DEER);
+    expect(deer1.herdId).toBe(deer2.herdId);
+
+    system.update(1000, 100);
+    expect(deer1.state).toBe(UnitState.CHASING);
+    expect(deer2.state).toBe(UnitState.CHASING);
+
+    // Stress test config freezes updates completely
+    env.scene.stressTestConfig = { enabled: true };
+    const prevX = deer1.x;
+    system.update(1100, 100);
+    expect(deer1.x).toBe(prevX);
+
+    // Destroy cleans up all visuals and empties animal list
+    system.destroy();
+    expect(system.getAnimals()).toHaveLength(0);
+    for (const v of env.visuals) {
+      expect(v.destroy).toHaveBeenCalled();
+    }
+  });
+});

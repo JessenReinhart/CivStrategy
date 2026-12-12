@@ -9,6 +9,7 @@ import { toIso, toIsoElev } from '../utils/iso';
 import { releaseToBoundedPool } from '../utils/boundedPool';
 import { SoldierState } from './SquadSystem';
 import { FormationSystem } from './FormationSystem';
+import { evaluateAbilityReadiness } from './abilityActivation';
 import {
   findResumePathStep,
   shouldRepathChase,
@@ -2152,18 +2153,52 @@ if (spatialHash) {
     }
 
     // ─── Unit Abilities ─────────────────────────────────────────────────────
+    /** One blocked-ability line per window, so a multi-unit Q press explains itself once. */
+    private lastAbilityBlockedFeedbackAt = Number.NEGATIVE_INFINITY;
+    private static readonly ABILITY_BLOCKED_FEEDBACK_MS = 1500;
+
+    /** Enemies inside the volley area centred on the unit's current target (or itself). */
+    private collectVolleyTargets(unit: GameUnit): GameUnit[] {
+        const targetX = unit.target ? unit.target.x : unit.x;
+        const targetY = unit.target ? unit.target.y : unit.y;
+        const owner = unit.getData('owner') as number;
+        const areaRadius = 100;
+        return this.context.entities.getUnits().getChildren().filter((e) => {
+            if (e.getData('owner') === owner) return false;
+            const img = e as Phaser.GameObjects.Image;
+            const dx = img.x - targetX;
+            const dy = img.y - targetY;
+            return Math.sqrt(dx * dx + dy * dy) <= areaRadius;
+        }) as unknown as GameUnit[];
+    }
+
+    private warnAbilityBlocked(unit: GameUnit, message: string): void {
+        const now = this.context.scene.time?.now ?? 0;
+        if (now - this.lastAbilityBlockedFeedbackAt < UnitSystem.ABILITY_BLOCKED_FEEDBACK_MS) return;
+        this.lastAbilityBlockedFeedbackAt = now;
+        this.context.systems.getFeedbackSystem?.()?.showFloatingText?.(unit.x, unit.y - 40, message, '#fca5a5');
+    }
+
     public activateAbility(unit: GameUnit): boolean {
         const ability = UNIT_ABILITIES[unit.unitType];
         if (!ability) return false;
 
         const now = this.context.state.getSnapshot().gameTime;
-        const lastUsed = (unit.getData('abilityCooldown') as number) || 0;
+        const lastUsed = unit.getData('abilityCooldown') as number | undefined;
         const config = ABILITY_CONFIG[ability];
+        const volleyTargets = ability === UnitAbility.RAIN_FIRE ? this.collectVolleyTargets(unit) : null;
+        const readiness = evaluateAbilityReadiness(ability, {
+            now,
+            // No stamp means the ability was never used, so it is ready at once.
+            lastUsedAt: typeof lastUsed === 'number' ? lastUsed : null,
+            hasTargets: volleyTargets === null || volleyTargets.length > 0,
+        });
+        // A refused press must not spend the cooldown the player is waiting on.
+        if (!readiness.ok) {
+            this.warnAbilityBlocked(unit, readiness.message ?? 'Ability not ready');
+            return false;
+        }
 
-        // Check cooldown
-        if (now - lastUsed < config.cooldown) return false;
-
-        // Set cooldown
         unit.setData('abilityCooldown', now);
 
         switch (ability) {
@@ -2197,22 +2232,9 @@ if (spatialHash) {
                 return true;
             }
             case UnitAbility.RAIN_FIRE: {
-                // Area volley: hit all enemies within 100px of unit's target or position
-                const targetX = unit.target ? unit.target.x : unit.x;
-                const targetY = unit.target ? unit.target.y : unit.y;
-                const owner = unit.getData('owner') as number;
-                const areaRadius = 100;
-
-                // Find enemies in area
-                const enemies = this.context.entities.getUnits().getChildren().filter((e) => {
-                    if (e.getData('owner') === owner) return false;
-                    const img = e as Phaser.GameObjects.Image;
-                    const dx = img.x - targetX;
-                    const dy = img.y - targetY;
-                    return Math.sqrt(dx * dx + dy * dy) <= areaRadius;
-                }) as unknown as GameUnit[];
-
-                if (enemies.length === 0) return false;
+                // Area volley: hit all enemies within 100px of unit's target or position.
+                // The readiness check above already proved the area is not empty.
+                const enemies = volleyTargets ?? [];
 
                 // Deal 50% damage to each
                 const profile: DamageProfile = (unit.getData('damage') as DamageProfile) || { [DamageType.PIERCE]: 10 };
