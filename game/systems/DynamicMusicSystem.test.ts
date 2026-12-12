@@ -26,7 +26,7 @@ class FakeTrack {
   constructor(readonly src: string) {}
 }
 
-function createScene() {
+function createScene(overrides: Record<string, unknown> = {}) {
   return {
     stressTestConfig: undefined,
     units: { getChildren: () => [] },
@@ -34,16 +34,19 @@ function createScene() {
     tweens: { addCounter: vi.fn(() => ({ stop: vi.fn() })) },
     game: { canvas: { addEventListener: vi.fn(), removeEventListener: vi.fn() } },
     events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+    ...overrides,
   };
 }
 
 type Internals = {
   idleTrack: FakeTrack;
   battleTrack: FakeTrack;
+  currentMode: 'idle' | 'battle' | null;
+  updateMusicState: () => void;
   destroy: () => void;
 };
 
-function createSystem(tracks: FakeTrack[] = []) {
+function createSystem(tracks: FakeTrack[] = [], sceneOverrides: Record<string, unknown> = {}) {
   vi.stubGlobal('Audio', class {
     constructor(src: string) {
       const track = new FakeTrack(src);
@@ -51,7 +54,7 @@ function createSystem(tracks: FakeTrack[] = []) {
       return track;
     }
   });
-  const scene = createScene();
+  const scene = createScene(sceneOverrides);
   const system = new DynamicMusicSystem(scene as unknown as ConstructorParameters<typeof DynamicMusicSystem>[0]);
   return { system, internals: system as unknown as Internals, scene };
 }
@@ -107,5 +110,57 @@ describe('DynamicMusicSystem master audio', () => {
 
     publishAudioSettings({ volume: 0.2, muted: true });
     expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME);
+  });
+});
+
+describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
+  beforeEach(() => {
+    publishAudioSettings({ volume: 1, muted: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('escalates to battle music with pitched-battle urgency when a player district is under attack', () => {
+    const { internals, scene } = createSystem([], {
+      emergentDistrictSystem: {
+        getDistricts: () => [{ owner: 0, status: 'under_attack' }],
+      },
+      ambientPopulationSystem: {
+        getPanicStats: () => ({ panickingCount: 4 }),
+      },
+    });
+
+    expect(internals.currentMode).toBe('idle');
+    internals.updateMusicState();
+
+    expect(internals.currentMode).toBe('battle');
+    expect(scene.tweens.addCounter).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: 850 }),
+    );
+  });
+
+  it('smoothly hushes idle volume during deep night and respects master volume', () => {
+    let sunIntensity = 0.9;
+    const { internals } = createSystem([], {
+      dayNightSystem: {
+        getState: () => ({ sunIntensity }),
+      },
+    });
+
+    const dayVolume = internals.idleTrack.volume;
+    expect(dayVolume).toBeCloseTo(IDLE_VOLUME);
+
+    sunIntensity = 0.0;
+    for (let i = 0; i < 6; i++) {
+      internals.updateMusicState();
+    }
+
+    const nightVolume = internals.idleTrack.volume;
+    expect(nightVolume).toBeLessThan(dayVolume);
+
+    publishAudioSettings({ volume: 0.5, muted: false });
+    expect(internals.idleTrack.volume).toBeCloseTo(nightVolume * 0.5);
   });
 });

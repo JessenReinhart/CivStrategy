@@ -8,12 +8,16 @@ import {
   subscribeAudioSettings,
 } from './audioSettings';
 import {
+  hasUrbanSiegeAlert,
   isPlayerEnemyEngagement,
   MusicStateController,
   resolveAdaptiveCrossfadeMs,
   resolveBattleTrackVolume,
   resolveCombatThreatLevel,
+  resolveIdleTrackVolume,
+  resolveUrbanBattleWeight,
   type MusicMode,
+  type UrbanMusicSignals,
 } from './MusicStateController';
 
 const IDLE_MUSIC_PATH = '/assets/audio/music/hearth-of-ashen-oak.mp3';
@@ -21,9 +25,25 @@ const BATTLE_MUSIC_PATH = '/assets/audio/music/ravenbanner-march.mp3';
 const MUSIC_POLL_INTERVAL_MS = 250;
 const IDLE_VOLUME = 0.34;
 const BATTLE_VOLUME = 0.4;
+const LIVE_VOLUME_SLEW_STEP = 0.015;
 
 type MusicTarget = Phaser.GameObjects.GameObject & {
   active: boolean;
+};
+
+type LivingCityMusicScene = MainScene & {
+  emergentDistrictSystem?: {
+    getDistricts?: () => ReadonlyArray<{ owner?: number; status?: string }>;
+  };
+  ambientPopulationSystem?: {
+    getPanicStats?: (owner?: number) => { panickingCount?: number };
+  };
+  logisticsCartSystem?: {
+    getStats?: () => { disruptedRoutes?: number };
+  };
+  dayNightSystem?: {
+    getState?: () => { sunIntensity?: number };
+  };
 };
 
 /**
@@ -48,7 +68,7 @@ export function hasActiveBattle(units: readonly GameUnit[]): boolean {
 
 /**
  * Streams the two long-form music tracks through HTMLAudioElement and applies
- * a short crossfade when real unit combat starts or settles.
+ * a short crossfade when real unit combat or an urban settlement raid starts or settles.
  */
 export class DynamicMusicSystem {
   private readonly controller = new MusicStateController();
@@ -60,6 +80,8 @@ export class DynamicMusicSystem {
   private destroyed = false;
   /** Master audio level (0-1) shared with the other sound engines. */
   private masterVolume = effectiveMasterVolume(currentAudioSettings());
+  /** Idle track level for current diurnal/prosperity atmosphere, before master scale. */
+  private idleBaseVolume = IDLE_VOLUME;
   /** Battle track level for the current engagement, before the master scale. */
   private battleBaseVolume = BATTLE_VOLUME;
   private unsubscribeAudioSettings: (() => void) | null = null;
@@ -115,35 +137,100 @@ export class DynamicMusicSystem {
     return track;
   }
 
+  private sampleUrbanSignals(): UrbanMusicSignals {
+    const livingScene = this.scene as LivingCityMusicScene;
+    let underAttackDistrictCount = 0;
+    let thrivingDistrictCount = 0;
+
+    const districts = livingScene.emergentDistrictSystem?.getDistricts?.();
+    if (districts) {
+      for (let i = 0; i < districts.length; i++) {
+        const d = districts[i];
+        if (d.owner !== 0) continue;
+        if (d.status === 'under_attack') underAttackDistrictCount++;
+        else if (d.status === 'thriving') thrivingDistrictCount++;
+      }
+    }
+
+    const panickingCitizenCount = livingScene.ambientPopulationSystem?.getPanicStats?.(0)?.panickingCount ?? 0;
+    const disruptedSupplyRoutes = livingScene.logisticsCartSystem?.getStats?.()?.disruptedRoutes ?? 0;
+    const sunIntensity = livingScene.dayNightSystem?.getState?.()?.sunIntensity;
+
+    return {
+      underAttackDistrictCount,
+      thrivingDistrictCount,
+      panickingCitizenCount,
+      disruptedSupplyRoutes,
+      sunIntensity,
+    };
+  }
+
+  private countEngagedUnits(units: readonly GameUnit[]): number {
+    let engagedCount = 0;
+    for (let i = 0; i < units.length; i++) {
+      const unit = units[i];
+      if (unit.active && unit.state === UnitState.ATTACKING) engagedCount++;
+    }
+    return engagedCount;
+  }
+
   private readonly updateMusicState = (): void => {
     if (this.destroyed) return;
 
-    const units = this.scene.units.getChildren() as unknown as GameUnit[];
+    const units = (this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[];
+    const urbanSignals = this.sampleUrbanSignals();
+    const combatOrRaidActive = hasActiveBattle(units) || hasUrbanSiegeAlert(urbanSignals);
     const desiredMode = this.controller.resolve(
       this.scene.time.now,
-      hasActiveBattle(units),
+      combatOrRaidActive,
     );
-    this.switchMode(desiredMode);
+
+    if (desiredMode !== this.currentMode) {
+      this.switchMode(desiredMode, false, urbanSignals, units);
+      return;
+    }
+
+    // Gently adapt active track headroom to diurnal atmosphere, thriving cities,
+    // or escalating battles without colliding with an in-flight crossfade tween.
+    if (!this.fadeTween && this.idleTrack && this.battleTrack) {
+      if (this.currentMode === 'idle') {
+        const targetIdle = resolveIdleTrackVolume(IDLE_VOLUME, urbanSignals);
+        const delta = targetIdle - this.idleBaseVolume;
+        if (Math.abs(delta) > 0.0005) {
+          this.idleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
+          this.idleTrack.volume = this.idleBaseVolume * this.masterVolume;
+        }
+      } else if (this.currentMode === 'battle') {
+        const engaged = this.countEngagedUnits(units) + resolveUrbanBattleWeight(urbanSignals);
+        const targetBattle = resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, engaged));
+        const delta = targetBattle - this.battleBaseVolume;
+        if (Math.abs(delta) > 0.0005) {
+          this.battleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
+          this.battleTrack.volume = this.battleBaseVolume * this.masterVolume;
+        }
+      }
+    }
   };
 
-  private switchMode(mode: MusicMode, immediate = false): void {
+  private switchMode(
+    mode: MusicMode,
+    immediate = false,
+    urbanSignals = this.sampleUrbanSignals(),
+    units = (this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[],
+  ): void {
     if (!this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
 
     const previous = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     const next = mode === 'battle' ? this.battleTrack : this.idleTrack;
-    const units = (this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[];
-    let engagedCount = 0;
-    if (mode === 'battle') {
-      for (const unit of units) {
-        if (unit.active && unit.state === UnitState.ATTACKING) engagedCount++;
-      }
-    }
-    const threatLevel = resolveCombatThreatLevel(engagedCount);
+    const engagedCount = mode === 'battle' ? this.countEngagedUnits(units) : 0;
+    const threatLevel = resolveCombatThreatLevel(engagedCount, 0, mode === 'battle' ? urbanSignals : undefined);
     const crossfadeDurationMs = resolveAdaptiveCrossfadeMs(mode, threatLevel);
+    const effectiveBattleWeight = engagedCount + resolveUrbanBattleWeight(urbanSignals);
     const baseVolume = mode === 'battle'
-      ? resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, engagedCount))
-      : IDLE_VOLUME;
+      ? resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, effectiveBattleWeight))
+      : resolveIdleTrackVolume(IDLE_VOLUME, urbanSignals);
     if (mode === 'battle') this.battleBaseVolume = baseVolume;
+    else this.idleBaseVolume = baseVolume;
     const nextVolume = baseVolume * this.masterVolume;
 
     if (mode === 'battle') {
@@ -195,7 +282,7 @@ export class DynamicMusicSystem {
     if (!this.idleTrack || !this.battleTrack || this.currentMode === null) return;
     this.fadeTween?.stop();
     this.fadeTween = null;
-    this.idleTrack.volume = this.currentMode === 'idle' ? IDLE_VOLUME * this.masterVolume : 0;
+    this.idleTrack.volume = this.currentMode === 'idle' ? this.idleBaseVolume * this.masterVolume : 0;
     this.battleTrack.volume = this.currentMode === 'battle'
       ? this.battleBaseVolume * this.masterVolume
       : 0;
