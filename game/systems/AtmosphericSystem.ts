@@ -4,6 +4,12 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingDef, BuildingType, Season } from '../../types';
 import { toIsoElev } from '../utils/iso';
+import {
+    MAX_SEASONAL_MOTES,
+    resolveDiurnalHearthCadence,
+    resolveSeasonalMoteProfile,
+    type SeasonalMoteMode,
+} from '../runtime/SeasonalAtmosphereModel';
 
 const TILT_SHIFT_CONTRAST = 1.0;
 const TILT_SHIFT_MAX_BLUR = 2.0;
@@ -66,6 +72,24 @@ interface EmberSpark {
     driftX: number;
     baseAlpha: number;
     scaleStart: number;
+}
+
+interface SeasonalMote {
+    sprite: Phaser.GameObjects.Sprite;
+    active: boolean;
+    age: number;
+    lifespan: number;
+    fallSpeed: number;
+    driftSpeed: number;
+    swayAmplitude: number;
+    swayFrequency: number;
+    phase: number;
+    baseAlpha: number;
+    scaleX: number;
+    scaleY: number;
+    rotation: number;
+    spinSpeed: number;
+    pulseSpeed: number;
 }
 
 const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> = {
@@ -204,6 +228,11 @@ export class AtmosphericSystem {
     private damageSmokeEmitIndex: number = 0;
     private emberEmitIndex: number = 0;
     private currentSeason: Season = Season.SPRING;
+    // Pooled Living City seasonal ambient weather motes (blossoms, pollen, fireflies, leaves, snow)
+    private readonly seasonalMoteTextureKey = 'seasonal-weather-mote';
+    private seasonalMotePool: SeasonalMote[] = [];
+    private seasonalMoteEmitAccumulator: number = 0;
+    private currentSeasonalMoteMode: SeasonalMoteMode = 'blossom';
 
     // Store user's desired bloom multiplier so adaptive logic doesn't overwrite it
     private userBloomMultiplier: number = 1.0;
@@ -223,6 +252,7 @@ export class AtmosphericSystem {
         this.createCloudTexture();
         this.createHearthSmokeTexture();
         this.createEmberSparkTexture();
+        this.createSeasonalMoteTexture();
         this.createClouds();
         this.setupBloom();
         this.createSeasonalTint();
@@ -242,6 +272,7 @@ export class AtmosphericSystem {
             this.seasonalTint?.destroy();
             this.destroyHearthSmokePool();
             this.destroyDamageAtmospherePools();
+            this.destroySeasonalMotePool();
         });
     }
     private createCloudTexture() {
@@ -294,6 +325,24 @@ export class AtmosphericSystem {
         grd.addColorStop(0, 'rgba(255, 245, 200, 1)');
         grd.addColorStop(0.45, 'rgba(255, 148, 42, 0.85)');
         grd.addColorStop(1, 'rgba(255, 72, 16, 0)');
+
+        ctx.fillStyle = grd;
+        ctx.fillRect(0, 0, size, size);
+
+        canvas.refresh();
+    }
+
+    private createSeasonalMoteTexture() {
+        if (this.context.scene.textures?.exists?.(this.seasonalMoteTextureKey)) return;
+        const size = 12;
+        const canvas = this.context.scene.textures.createCanvas(this.seasonalMoteTextureKey, size, size);
+        if (!canvas) return;
+
+        const ctx = canvas.context;
+        const grd = ctx.createRadialGradient(size / 2, size / 2, 0.5, size / 2, size / 2, size / 2);
+        grd.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+        grd.addColorStop(0.55, 'rgba(255, 255, 255, 0.58)');
+        grd.addColorStop(1, 'rgba(255, 255, 255, 0)');
 
         ctx.fillStyle = grd;
         ctx.fillRect(0, 0, size, size);
@@ -461,6 +510,22 @@ export class AtmosphericSystem {
         return this.emberSparkPool.length;
     }
 
+    public getActiveSeasonalMoteCount(): number {
+        let count = 0;
+        for (let i = 0; i < this.seasonalMotePool.length; i++) {
+            if (this.seasonalMotePool[i].active) count++;
+        }
+        return count;
+    }
+
+    public getSeasonalMotePoolSize(): number {
+        return this.seasonalMotePool.length;
+    }
+
+    public getCurrentSeasonalMoteMode(): SeasonalMoteMode {
+        return this.currentSeasonalMoteMode;
+    }
+
     /** Toggle PostFX (bloom/vignette) — full-screen GPU passes that dominate frame cost on iGPU. */
     public setPostFXEnabled(enabled: boolean): void {
         this.postFXEnabled = enabled;
@@ -498,6 +563,7 @@ export class AtmosphericSystem {
             this.clouds.forEach(c => c.setVisible(false));
             this.hideAllHearthSmoke();
             this.hideAllDamageAtmosphere();
+            this.hideAllSeasonalMotes();
         } else {
             if (!this.bloomEffect || !this.vignetteEffect || !this.colorGradeEffect) {
                 this.setupBloom();
@@ -653,21 +719,16 @@ export class AtmosphericSystem {
 
             this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH);
             this.updateDamageAtmosphere(time, delta, cam, viewX, viewY, viewW, viewH);
+            this.updateSeasonalMotes(time, delta, cam, viewX, viewY, viewW, viewH);
         }
     }
 
+    private getCurrentHour(): number | undefined {
+        return this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
+    }
+
     private getSeasonalHearthCadence(): { intervalMs: number; alphaMult: number } {
-        switch (this.currentSeason) {
-            case Season.WINTER:
-                return { intervalMs: 170, alphaMult: 1.25 };
-            case Season.AUTUMN:
-                return { intervalMs: 220, alphaMult: 1.10 };
-            case Season.SUMMER:
-                return { intervalMs: 360, alphaMult: 0.78 };
-            case Season.SPRING:
-            default:
-                return { intervalMs: 270, alphaMult: 1.00 };
-        }
+        return resolveDiurnalHearthCadence(this.currentSeason, this.getCurrentHour());
     }
 
     private updateHearthSmoke(
@@ -1150,6 +1211,175 @@ export class AtmosphericSystem {
         this.damageCandidateScratch.length = 0;
     }
 
+    private updateSeasonalMotes(
+        time: number,
+        delta: number,
+        cam: Phaser.Cameras.Scene2D.Camera,
+        viewX: number,
+        viewY: number,
+        viewW: number,
+        viewH: number,
+    ): void {
+        if (
+            cam.zoom < HEARTH_MIN_ZOOM
+            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
+        ) {
+            this.hideAllSeasonalMotes();
+            return;
+        }
+
+        const profile = resolveSeasonalMoteProfile(this.currentSeason, this.getCurrentHour());
+        this.currentSeasonalMoteMode = profile.mode;
+
+        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
+        const dtSec = clampedDelta / 1000;
+        const margin = 80;
+        const minX = viewX - margin;
+        const maxX = viewX + viewW + margin;
+        const minY = viewY - margin;
+        const maxY = viewY + viewH + margin;
+
+        let activeCount = 0;
+        for (let i = 0; i < this.seasonalMotePool.length; i++) {
+            const mote = this.seasonalMotePool[i];
+            if (!mote.active) continue;
+
+            mote.age += clampedDelta;
+            if (mote.age >= mote.lifespan) {
+                mote.active = false;
+                mote.sprite.setVisible(false);
+                continue;
+            }
+
+            const sway = Math.sin(time * mote.swayFrequency + mote.phase) * mote.swayAmplitude;
+            mote.sprite.x += (mote.driftSpeed * this.cloudSpeedMult + sway) * dtSec;
+            mote.sprite.y += mote.fallSpeed * dtSec;
+
+            if (
+                mote.sprite.x < minX
+                || mote.sprite.x > maxX
+                || mote.sprite.y < minY
+                || mote.sprite.y > maxY
+            ) {
+                mote.active = false;
+                mote.sprite.setVisible(false);
+                continue;
+            }
+
+            const progress = mote.age / mote.lifespan;
+            const fadeIn = Math.min(1, progress / 0.16);
+            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.72) / 0.28);
+            const pulse = mote.pulseSpeed > 0
+                ? 0.55 + 0.45 * Math.sin(time * mote.pulseSpeed + mote.phase)
+                : 1;
+            mote.sprite.setAlpha(mote.baseAlpha * fadeIn * fadeOut * pulse);
+            if (mote.spinSpeed !== 0) {
+                mote.rotation += mote.spinSpeed * dtSec;
+                mote.sprite.setRotation(mote.rotation);
+            }
+            activeCount++;
+        }
+
+        this.seasonalMoteEmitAccumulator += clampedDelta;
+        if (this.seasonalMoteEmitAccumulator < profile.emitIntervalMs) return;
+
+        this.seasonalMoteEmitAccumulator = Math.min(
+            this.seasonalMoteEmitAccumulator - profile.emitIntervalMs,
+            profile.emitIntervalMs,
+        );
+        if (activeCount >= profile.maxActive || viewW <= 0 || viewH <= 0) return;
+
+        const mote = this.acquireSeasonalMote();
+        if (!mote) return;
+
+        const isFalling = profile.fallSpeedMax > 10;
+        const spawnX = viewX + Phaser.Math.FloatBetween(-24, viewW + 24);
+        const spawnY = isFalling
+            ? viewY + Phaser.Math.FloatBetween(-24, viewH * 0.45)
+            : viewY + Phaser.Math.FloatBetween(0, viewH);
+        const scaleX = Phaser.Math.FloatBetween(profile.scaleXMin, profile.scaleXMax);
+        const scaleY = scaleX * profile.scaleYRatio;
+        const tint = profile.tints[Math.floor(Math.random() * profile.tints.length)] ?? 0xffffff;
+
+        mote.active = true;
+        mote.age = 0;
+        mote.lifespan = Phaser.Math.FloatBetween(profile.lifespanMinMs, profile.lifespanMaxMs);
+        mote.fallSpeed = Phaser.Math.FloatBetween(profile.fallSpeedMin, profile.fallSpeedMax);
+        mote.driftSpeed = Phaser.Math.FloatBetween(profile.driftSpeedMin, profile.driftSpeedMax);
+        mote.swayAmplitude = profile.swayAmplitude;
+        mote.swayFrequency = profile.swayFrequency;
+        mote.phase = Phaser.Math.FloatBetween(0, Math.PI * 2);
+        mote.baseAlpha = Phaser.Math.FloatBetween(profile.baseAlphaMin, profile.baseAlphaMax);
+        mote.scaleX = scaleX;
+        mote.scaleY = scaleY;
+        mote.rotation = Phaser.Math.FloatBetween(-Math.PI, Math.PI);
+        mote.spinSpeed = profile.scaleYRatio < 1 ? Phaser.Math.FloatBetween(-1.6, 1.6) : 0;
+        mote.pulseSpeed = profile.pulseSpeed;
+
+        mote.sprite.x = spawnX;
+        mote.sprite.y = spawnY;
+        mote.sprite.setDepth(8925);
+        mote.sprite.setAlpha(0.01);
+        mote.sprite.setScale(scaleX, scaleY);
+        mote.sprite.setRotation(mote.rotation);
+        mote.sprite.setTint?.(tint);
+        const blendMode = profile.additive
+            ? (Phaser.BlendModes?.ADD ?? 1)
+            : (Phaser.BlendModes?.NORMAL ?? 0);
+        mote.sprite.setBlendMode?.(blendMode);
+        mote.sprite.setVisible(true);
+    }
+
+    private acquireSeasonalMote(): SeasonalMote | null {
+        for (let i = 0; i < this.seasonalMotePool.length; i++) {
+            if (!this.seasonalMotePool[i].active) {
+                return this.seasonalMotePool[i];
+            }
+        }
+        if (this.seasonalMotePool.length >= MAX_SEASONAL_MOTES) {
+            return null;
+        }
+        const sprite = this.context.scene.add.sprite(0, 0, this.seasonalMoteTextureKey);
+        this.context.scene.worldLayer?.add(sprite);
+        sprite.setVisible(false);
+        const mote: SeasonalMote = {
+            sprite,
+            active: false,
+            age: 0,
+            lifespan: 4500,
+            fallSpeed: 16,
+            driftSpeed: 12,
+            swayAmplitude: 14,
+            swayFrequency: 0.002,
+            phase: 0,
+            baseAlpha: 0.5,
+            scaleX: 0.6,
+            scaleY: 0.6,
+            rotation: 0,
+            spinSpeed: 0,
+            pulseSpeed: 0,
+        };
+        this.seasonalMotePool.push(mote);
+        return mote;
+    }
+
+    private hideAllSeasonalMotes(): void {
+        for (let i = 0; i < this.seasonalMotePool.length; i++) {
+            const mote = this.seasonalMotePool[i];
+            if (mote.active) {
+                mote.active = false;
+                mote.sprite.setVisible(false);
+            }
+        }
+    }
+
+    private destroySeasonalMotePool(): void {
+        for (let i = 0; i < this.seasonalMotePool.length; i++) {
+            this.seasonalMotePool[i].sprite?.destroy?.();
+        }
+        this.seasonalMotePool = [];
+    }
+
     public applySeasonalTint(season: Season): void {
         this.currentSeason = season;
         switch (season) {
@@ -1209,5 +1439,6 @@ export class AtmosphericSystem {
         this.colorGradeEffect = null;
         this.destroyHearthSmokePool();
         this.destroyDamageAtmospherePools();
+        this.destroySeasonalMotePool();
     }
 }

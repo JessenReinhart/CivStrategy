@@ -2,7 +2,12 @@ import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { TERRAIN_CONFIG } from '../../constants';
-import { Age, type SerializedEmergentRoads } from '../../types';
+import { Age, type Season, type SerializedEmergentRoads } from '../../types';
+import {
+  resolveDistrictPlazaPromotion,
+  resolveRoadSeasonPalette,
+  resolveSeasonalTrailDecay,
+} from '../runtime/RoadAppearanceModel';
 import { toIso, toIsoElev } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
 import { EMERGENT_ROAD_ATLAS_DATA_URI } from '../../assets/textures/generated/emergentRoadAtlasData';
@@ -262,6 +267,7 @@ export class EmergentRoadSystem {
 
   private lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
   private lastDecayTimeMs = 0;
+  private lastRenderedSeason: Season | undefined = undefined;
   private seededFromBuildings = false;
   private dirtyVisuals = false;
   private rebuildCount = 0;
@@ -327,6 +333,10 @@ export class EmergentRoadSystem {
   private getCurrentAge(): Age {
     const snap = this.context.state?.getSnapshot?.();
     return snap?.currentAge ?? (this.context.scene as { currentAge?: Age } | undefined)?.currentAge ?? Age.VILLAGE;
+  }
+
+  private getCurrentSeason(): Season | undefined {
+    return this.context.state?.getSnapshot?.().currentSeason;
   }
 
   public getRoadTierAt(wx: number, wy: number): RoadTier {
@@ -439,6 +449,11 @@ export class EmergentRoadSystem {
     this.lastSampleTimeMs = gameTimeMs;
 
     const age = this.getCurrentAge();
+    const season = this.getCurrentSeason();
+
+    if (season !== undefined && this.lastRenderedSeason !== undefined && season !== this.lastRenderedSeason) {
+      this.dirtyVisuals = true;
+    }
 
     // One-time deterministic desire-path seeding for loaded mature settlements
     if (!this.seededFromBuildings) {
@@ -475,15 +490,15 @@ export class EmergentRoadSystem {
       this.sampleActor(u, u.x, u.y, UNIT_TRAFFIC_HEAT, age);
     }
 
-    // 3. Periodic decay for lightly trodden trails + age-tier promotion check
+    // 3. Periodic decay for lightly trodden trails + age-tier & thriving-district plaza promotion
     if (gameTimeMs - this.lastDecayTimeMs >= ROAD_DECAY_INTERVAL_MS) {
       this.lastDecayTimeMs = gameTimeMs;
-      this.runDecayAndAgeRefresh(age);
+      this.runDecayAndAgeRefresh(age, season);
     }
 
-    // 4. Repaint terrain-aligned road canvas only when at least one cell changed tier
+    // 4. Repaint terrain-aligned road canvas only when at least one cell changed tier or season shifted
     if (this.dirtyVisuals) {
-      this.rebuildVisualLayers();
+      this.rebuildVisualLayers(season);
       this.dirtyVisuals = false;
     }
   }
@@ -509,8 +524,10 @@ export class EmergentRoadSystem {
    * while established dirt and paved roads persist permanently.
    * Also upgrades qualifying high-heat dirt roads to paved cobblestones once Town Age is reached.
    */
-  public runDecayAndAgeRefresh(ageOverride?: Age): void {
+  public runDecayAndAgeRefresh(ageOverride?: Age, seasonOverride?: Season): void {
     const age = ageOverride ?? this.getCurrentAge();
+    const season = seasonOverride ?? this.getCurrentSeason();
+    const trailDecay = resolveSeasonalTrailDecay(season, WORN_TRAIL_DECAY);
     const len = this.heatGrid.length;
     for (let i = 0; i < len; i++) {
       const heat = this.heatGrid[i];
@@ -519,7 +536,7 @@ export class EmergentRoadSystem {
       const prevTier = this.tierGrid[i] as RoadTier;
       let nextHeat = heat;
       if (prevTier <= RoadTier.WORN_TRAIL) {
-        nextHeat = Math.max(0, heat - WORN_TRAIL_DECAY);
+        nextHeat = Math.max(0, heat - trailDecay);
         this.heatGrid[i] = nextHeat;
       }
 
@@ -527,6 +544,42 @@ export class EmergentRoadSystem {
       if (nextTier !== prevTier) {
         this.tierGrid[i] = nextTier;
         this.dirtyVisuals = true;
+      }
+    }
+
+    this.applyThrivingDistrictPlazaPaving(age);
+  }
+
+  private applyThrivingDistrictPlazaPaving(age: Age): void {
+    const districts = this.context.systems?.getEmergentDistrictSystem?.()?.getDistricts?.();
+    if (!districts || districts.length === 0) return;
+
+    const plazaHeatCap = ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN + 1;
+    const promoteCell = (wx: number, wy: number, heatGain: number): void => {
+      const idx = this.getCellIndex(wx, wy);
+      if (idx < 0) return;
+      const currentHeat = this.heatGrid[idx];
+      if (currentHeat >= plazaHeatCap) return;
+      const delta = Math.min(heatGain, plazaHeatCap - currentHeat);
+      if (delta > 0) {
+        this.recordTrafficAt(wx, wy, delta, age);
+      }
+    };
+
+    for (let i = 0; i < districts.length; i++) {
+      const district = districts[i];
+      const promo = resolveDistrictPlazaPromotion(district.archetype, district.status, age);
+      if (promo.heatPerCycle <= 0) continue;
+
+      const cx = district.centroid.x;
+      const cy = district.centroid.y;
+      promoteCell(cx, cy, promo.heatPerCycle);
+
+      if (promo.includeCardinalNeighbors) {
+        promoteCell(cx + ROAD_CELL_SIZE, cy, promo.heatPerCycle);
+        promoteCell(cx - ROAD_CELL_SIZE, cy, promo.heatPerCycle);
+        promoteCell(cx, cy + ROAD_CELL_SIZE, promo.heatPerCycle);
+        promoteCell(cx, cy - ROAD_CELL_SIZE, promo.heatPerCycle);
       }
     }
   }
@@ -935,13 +988,16 @@ export class EmergentRoadSystem {
     }
   }
 
-  public rebuildVisualLayers(): void {
+  public rebuildVisualLayers(seasonOverride?: Season): void {
+    const season = seasonOverride ?? this.getCurrentSeason();
+    this.lastRenderedSeason = season;
     this.rebuildCount++;
     if (!this.ensureRoadCanvas() || !this.roadCanvasTex) return;
 
     const ctx = this.roadCanvasTex.context ?? this.roadCanvasTex.getContext?.();
     if (!ctx) return;
 
+    const palette = resolveRoadSeasonPalette(season);
     const canvasW = Math.max(1, Math.ceil(this.fullWidth * this.rasterScale));
     const canvasH = Math.max(1, Math.ceil(this.fullHeight * this.rasterScale));
     ctx.clearRect(0, 0, canvasW, canvasH);
@@ -960,28 +1016,32 @@ export class EmergentRoadSystem {
     // 1. Worn footpath trails (slender grass-blended desire paths)
     const worn = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.WORN_TRAIL, projectCell);
     if (worn.strokes.length > 0) {
-      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL] + 6, 'rgba(128, 114, 76, 0.22)');
-      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL], 'rgba(142, 122, 82, 0.44)');
+      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL] + 6, palette.wornVerge);
+      this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL], palette.wornCore);
     }
 
-    // 2. Dirt roads (sleek compacted earth with soft dusty shoulder & cart-track highlight)
+    // 2. Dirt roads (sleek compacted earth with seasonal verge & cart-track highlight)
     const dirt = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.DIRT_ROAD, projectCell);
     if (dirt.strokes.length > 0 || dirt.plazas.length > 0) {
-      const dirtFill: string | CanvasPattern = this.dirtPattern ?? 'rgba(154, 122, 80, 0.80)';
-      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, 'rgba(132, 104, 66, 0.28)');
+      const dirtFill: string | CanvasPattern = this.dirtPattern ?? palette.dirtFallback;
+      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, palette.dirtVerge);
       this.fillPlazas(ctx, dirt.plazas, dirtFill);
       this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD], dirtFill);
-      this.strokePrimitives(ctx, dirt.strokes, 5, 'rgba(178, 146, 102, 0.34)');
+      this.strokePrimitives(ctx, dirt.strokes, 5, palette.dirtTrackHighlight);
     }
 
-    // 3. Paved Roman cobblestone roads (crisp dark curb + fine-scaled repeating flagstones)
+    // 3. Paved Roman cobblestone roads (crisp curb + flagstones + optional seasonal frost/rain glaze)
     const paved = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.PAVED_ROAD, projectCell);
     if (paved.strokes.length > 0 || paved.plazas.length > 0) {
-      const pavedFill: string | CanvasPattern = this.pavedPattern ?? 'rgba(164, 158, 146, 0.92)';
-      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, 'rgba(124, 114, 96, 0.32)');
-      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 4, 'rgba(88, 82, 72, 0.72)');
+      const pavedFill: string | CanvasPattern = this.pavedPattern ?? palette.pavedFallback;
+      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, palette.pavedVerge);
+      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 4, palette.pavedCurb);
       this.fillPlazas(ctx, paved.plazas, pavedFill);
       this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], pavedFill);
+      if (palette.pavedWeatherGlaze) {
+        this.fillPlazas(ctx, paved.plazas, palette.pavedWeatherGlaze);
+        this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], palette.pavedWeatherGlaze);
+      }
     }
 
     ctx.restore();

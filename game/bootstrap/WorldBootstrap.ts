@@ -37,6 +37,7 @@ import { createSeededRandom } from '../utils/seededRandom';
 import { applyAdaptiveTerrainTextureDetailPass } from './AdaptiveTerrainTextureDetailPass';
 import { applyAdaptiveTerrainVisuals } from './AdaptiveTerrainVisualBootstrap';
 import { installLegacyVillagerSpawnBridge } from './VillagerSpawnBridge';
+import { installRepairCommandBridge } from './RepairCommandBridge';
 
 export interface WorldBootstrapProgress extends LoadingWorkProgress {
   progress: number;
@@ -137,6 +138,7 @@ export class WorldBootstrap {
     scene.buildingManager = new SpriteGhostBuildingManager(ctx);
     scene.economySystem = new EconomySystem(ctx);
     scene.inputManager = new InputManager(ctx);
+    installRepairCommandBridge(scene);
     scene.enemyAI = new ProactiveEnemyAISystem(ctx);
 
     const mapRng = createSeededRandom(scene.mapSeed);

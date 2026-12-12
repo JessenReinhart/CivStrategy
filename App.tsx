@@ -447,6 +447,7 @@ const App: React.FC = () => {
                 onFilterSelection={handleFilterSelection}
                 onDemolishSelected={() => gameInstance?.events.emit(EVENTS.DEMOLISH_SELECTED)}
                 onRequestRepair={() => gameInstance?.events.emit(EVENTS.REQUEST_REPAIR)}
+                onCancelRepair={() => gameInstance?.events.emit(EVENTS.CANCEL_REPAIR)}
                 onAdvanceAge={handleAdvanceAge}
                 onReleaseGarrison={handleReleaseGarrison}
                 onMarketTrade={handleMarketTrade}

@@ -8,6 +8,7 @@ import { ArmyButton } from './ArmyButton';
 import { useControlGroupSummaries } from './useControlGroupSummaries';
 import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId, type MarketTradeRequest } from '../types';
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../constants';
+import { getRepairShortfall } from '../game/buildingRepair';
 import {
     Pickaxe, Wheat, Coins, User, Smile,
     Home, Hammer, Tent, Sword, Trash2,
@@ -48,6 +49,7 @@ interface GameUIProps {
     selectedBuildingType: BuildingType | null;
     onDemolishSelected: () => void;
     onRequestRepair?: () => void;
+    onCancelRepair?: () => void;
     onFilterSelection?: (type: UnitType) => void;
     currentAge: Age;
     ageProgress: number;
@@ -116,7 +118,7 @@ const formatNotificationAge = (timestamp: number): string => {
 
 
 export const GameUI: React.FC<GameUIProps> = ({
-    stats, onBuild, onSpawnUnit, onCancelTraining, onToggleDemolish, onRegrowForest, onQuit, selectedCount, selectedCounts, selectedBuildingType, onDemolishSelected, onRequestRepair, onFilterSelection,
+    stats, onBuild, onSpawnUnit, onCancelTraining, onToggleDemolish, onRegrowForest, onQuit, selectedCount, selectedCounts, selectedBuildingType, onDemolishSelected, onRequestRepair, onCancelRepair, onFilterSelection,
     onAdvanceAge, onReleaseGarrison, onMarketTrade, onDismissNotification
 }) => {
     const [activeCategory, setActiveCategory] = useState<'economy' | 'military' | 'civic' | null>(null);
@@ -130,6 +132,16 @@ export const GameUI: React.FC<GameUIProps> = ({
     const controlGroups = useControlGroupSummaries();
     // Bloom and tilt-shift are PostFX passes; Low graphics removes them entirely.
     const effectsDisabled = graphicsQuality?.level === 'low';
+    // Repair is paid per tick, so the panel prices the rest of the active job
+    // from the authoritative stockpile without owning any repair state.
+    const repairShortfall = stats.selectedBuildingInfo?.isRepairing && selectedBuildingType
+        ? getRepairShortfall({
+            hp: stats.selectedBuildingInfo.hp,
+            maxHp: stats.selectedBuildingInfo.maxHp,
+            cost: BUILDINGS[selectedBuildingType].cost,
+            resources: stats.resources,
+        })
+        : null;
 
     useEffect(() => {
         setTiltShiftEnabled(stats.tiltShiftEnabled);
@@ -804,14 +816,30 @@ export const GameUI: React.FC<GameUIProps> = ({
                                 )}
 
                                 {/* Repair Action (Only for player buildings below full HP) */}
-                                {isPlayerBuildingSelected && selectedBuildingType && onRequestRepair
-                                    && stats.selectedBuildingInfo && stats.selectedBuildingInfo.hp < stats.selectedBuildingInfo.maxHp && (
-                                    <ActionButton
-                                        onClick={onRequestRepair}
-                                        icon={<Wrench size={18} />}
-                                        label={stats.selectedBuildingInfo.isRepairing ? 'Repairing…' : 'Repair'}
-                                        color={stats.selectedBuildingInfo.isRepairing ? 'text-emerald-400' : 'text-sky-400'}
-                                    />
+                                {isPlayerBuildingSelected && selectedBuildingType && stats.selectedBuildingInfo
+                                    && stats.selectedBuildingInfo.hp < stats.selectedBuildingInfo.maxHp && (
+                                    stats.selectedBuildingInfo.isRepairing ? (
+                                        <div className="flex flex-col items-end gap-1">
+                                            <ActionButton
+                                                onClick={onCancelRepair ?? onRequestRepair ?? (() => {})}
+                                                icon={<Wrench size={18} />}
+                                                label="Stop repair"
+                                                color="text-amber-400"
+                                            />
+                                            {repairShortfall && (
+                                                <span className="text-[10px] leading-tight text-amber-300/90 text-right max-w-[168px]">
+                                                    {repairShortfall.message}
+                                                </span>
+                                            )}
+                                        </div>
+                                    ) : onRequestRepair && (
+                                        <ActionButton
+                                            onClick={onRequestRepair}
+                                            icon={<Wrench size={18} />}
+                                            label="Repair"
+                                            color="text-sky-400"
+                                        />
+                                    )
                                 )}
 
                                 {/* Demolish Action (Only for player buildings) */}

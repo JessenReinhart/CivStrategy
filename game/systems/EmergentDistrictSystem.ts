@@ -27,6 +27,16 @@ import {
   type SettlementRole,
   type SettlementStatus,
 } from '../runtime/RealmSettlementModel';
+import {
+  needsOverlayPulse,
+  OVERLAY_PULSE_INTERVAL_MS,
+  resolveDistrictRingStyle,
+  resolveOverlayZoomOpacity,
+  resolveRegionalRouteStyle,
+  resolveSettlementControlRingStyle,
+  sampleDashedIsoPolyline,
+  TERRITORY_OVERLAY_DEPTH,
+} from '../runtime/DistrictOverlayModel';
 import { MAP_PRESETS } from '../../constants';
 import { MapPreset } from '../../types';
 
@@ -118,6 +128,11 @@ export class EmergentDistrictSystem {
   private readonly settlementAlertCooldownUntil = new Map<string, number>();
   private labelPool: Phaser.GameObjects.Text[] = [];
   private settlementLabelPool: Phaser.GameObjects.Text[] = [];
+  private territoryOverlay: Phaser.GameObjects.Graphics | null = null;
+  private overlayPulsePhase = 0;
+  private overlayPulseAccumulator = 0;
+  private lastOverlayOpacity = -1;
+  private overlayDirty = true;
   private labelsVisible = true;
   private updateAccumulator = DISTRICT_UPDATE_INTERVAL_MS;
   private initializedBaseline = false;
@@ -170,9 +185,11 @@ export class EmergentDistrictSystem {
 
   public update(delta: number): void {
     if (this.destroyed) return;
-    this.updateAccumulator += Math.max(0, delta);
+    const safeDelta = Math.max(0, delta);
+    this.updateAccumulator += safeDelta;
     if (this.updateAccumulator < DISTRICT_UPDATE_INTERVAL_MS) {
       this.updateLabelZoomFade();
+      this.tickTerritoryOverlay(safeDelta);
       return;
     }
     this.updateAccumulator = 0;
@@ -181,6 +198,7 @@ export class EmergentDistrictSystem {
 
   public recompute(): readonly EmergentDistrict[] {
     if (this.destroyed) return this.districts;
+    this.updateAccumulator = 0;
 
     const buildingInputs = this.collectPlayerBuildings();
     const enemyInputs = this.collectEnemyUnits();
@@ -227,6 +245,8 @@ export class EmergentDistrictSystem {
     this.realmBonuses = evaluateRealmSatelliteBonuses(this.realm);
     this.processSettlementAlerts(wasInitialized, gameTime);
     this.syncWorldLabels();
+    this.overlayDirty = true;
+    this.syncTerritoryOverlay();
     this.emitSnapshot();
     return this.districts;
   }
@@ -310,6 +330,8 @@ export class EmergentDistrictSystem {
   public setLabelsVisible(visible: boolean): void {
     this.labelsVisible = visible;
     this.syncWorldLabels();
+    this.overlayDirty = true;
+    this.syncTerritoryOverlay();
     this.emitSnapshot();
   }
 
@@ -364,6 +386,9 @@ export class EmergentDistrictSystem {
       this.settlementLabelPool[i]?.destroy?.();
     }
     this.settlementLabelPool = [];
+
+    this.territoryOverlay?.destroy?.();
+    this.territoryOverlay = null;
   }
 
   private emitSnapshot(): void {
@@ -622,6 +647,143 @@ export class EmergentDistrictSystem {
 
     for (let i = satCount; i < this.settlementLabelPool.length; i++) {
       this.settlementLabelPool[i]?.setVisible?.(false);
+    }
+  }
+
+  private tickTerritoryOverlay(delta: number): void {
+    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
+
+    if (!this.labelsVisible || opacity <= 0) {
+      if (this.territoryOverlay && this.lastOverlayOpacity !== 0) {
+        this.territoryOverlay.clear?.();
+        this.territoryOverlay.setVisible?.(false);
+        this.lastOverlayOpacity = 0;
+      }
+      return;
+    }
+
+    const zoomChanged = Math.abs(opacity - this.lastOverlayOpacity) > 0.015;
+    let pulseTicked = false;
+
+    if (needsOverlayPulse(this.districts, this.realm)) {
+      this.overlayPulseAccumulator += delta;
+      if (this.overlayPulseAccumulator >= OVERLAY_PULSE_INTERVAL_MS) {
+        this.overlayPulsePhase =
+          (this.overlayPulsePhase + (this.overlayPulseAccumulator / 1000) * 4.2) % (Math.PI * 2);
+        this.overlayPulseAccumulator = 0;
+        pulseTicked = true;
+      }
+    } else {
+      this.overlayPulseAccumulator = 0;
+    }
+
+    if (this.overlayDirty || zoomChanged || pulseTicked) {
+      this.syncTerritoryOverlay();
+    }
+  }
+
+  private syncTerritoryOverlay(): void {
+    const add = this.context.scene?.add;
+    if (!add?.graphics) return;
+
+    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
+
+    if (!this.labelsVisible || opacity <= 0) {
+      if (this.territoryOverlay) {
+        this.territoryOverlay.clear?.();
+        this.territoryOverlay.setVisible?.(false);
+      }
+      this.lastOverlayOpacity = 0;
+      this.overlayDirty = false;
+      return;
+    }
+
+    if (!this.territoryOverlay) {
+      const g = add.graphics();
+      g.setDepth?.(TERRITORY_OVERLAY_DEPTH);
+      this.context.scene?.worldLayer?.add?.(g);
+      this.context.scene?.uiCamera?.ignore?.(g);
+      this.territoryOverlay = g;
+    }
+
+    const g = this.territoryOverlay;
+    g.clear?.();
+    g.setVisible?.(true);
+    this.lastOverlayOpacity = opacity;
+    this.overlayDirty = false;
+
+    const terrain = this.context.systems?.getTerrainSystem?.();
+
+    // 1. Inter-settlement regional supply corridors (dashed lines)
+    for (let i = 0; i < this.realm.regionalRoutes.length; i++) {
+      const route = this.realm.regionalRoutes[i];
+      const hFrom = terrain?.getHeightAt?.(route.fromX, route.fromY) ?? 0;
+      const hTo = terrain?.getHeightAt?.(route.toX, route.toY) ?? 0;
+      const fromIso = toIsoElev(route.fromX, route.fromY, hFrom);
+      const toIso = toIsoElev(route.toX, route.toY, hTo);
+      const style = resolveRegionalRouteStyle(route, this.overlayPulsePhase);
+      const segments = sampleDashedIsoPolyline(
+        fromIso.x,
+        fromIso.y,
+        toIso.x,
+        toIso.y,
+        style.dashLength,
+        style.gapLength,
+        style.phaseOffset,
+      );
+      if (segments.length === 0) continue;
+
+      g.lineStyle?.(style.lineWidth, style.strokeColor, style.strokeAlpha * opacity);
+      for (let s = 0; s < segments.length; s++) {
+        const seg = segments[s];
+        g.lineBetween?.(seg.x1, seg.y1, seg.x2, seg.y2);
+      }
+    }
+
+    // 2. Emergent district ground auras & territory ellipses
+    const districtCount = Math.min(this.districts.length, MAX_WORLD_LABELS);
+    for (let i = 0; i < districtCount; i++) {
+      const d = this.districts[i];
+      const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
+      const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
+      const style = resolveDistrictRingStyle(d, this.overlayPulsePhase);
+      const width = style.isoRadiusX * 2;
+      const height = style.isoRadiusY * 2;
+
+      g.fillStyle?.(style.fillColor, style.fillAlpha * opacity);
+      g.fillEllipse?.(iso.x, iso.y, width, height);
+
+      g.lineStyle?.(style.lineWidth, style.strokeColor, style.strokeAlpha * opacity);
+      g.strokeEllipse?.(iso.x, iso.y, width, height);
+
+      if (style.accentInnerRing) {
+        g.lineStyle?.(
+          style.lineWidth * 0.7,
+          style.strokeColor,
+          style.strokeAlpha * 0.55 * opacity,
+        );
+        g.strokeEllipse?.(iso.x, iso.y, width * 0.86, height * 0.86);
+      }
+    }
+
+    // 3. Satellite settlement strategic control rings
+    const satellites = this.realm.settlements.filter((s) => s.role !== 'capital');
+    const satCount = Math.min(satellites.length, MAX_SETTLEMENT_LABELS);
+    for (let i = 0; i < satCount; i++) {
+      const s = satellites[i];
+      const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
+      const iso = toIsoElev(s.centroid.x, s.centroid.y, h);
+      const style = resolveSettlementControlRingStyle(s, this.overlayPulsePhase);
+      const width = style.isoRadiusX * 2;
+      const height = style.isoRadiusY * 2;
+
+      g.fillStyle?.(style.fillColor, style.fillAlpha * opacity);
+      g.fillEllipse?.(iso.x, iso.y, width, height);
+
+      g.lineStyle?.(style.lineWidth, style.strokeColor, style.strokeAlpha * opacity);
+      g.strokeEllipse?.(iso.x, iso.y, width, height);
     }
   }
 }
