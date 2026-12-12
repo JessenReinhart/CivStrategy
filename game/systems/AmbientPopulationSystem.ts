@@ -6,6 +6,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso, toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
+import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
 
 const MAX_CITIZENS = 220;
@@ -368,6 +369,7 @@ export class AmbientPopulationSystem {
     canvas.height = 7;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    disableCanvasAntialiasing(ctx);
 
     ctx.fillStyle = 'rgba(255,255,255,0.92)';
 
@@ -387,6 +389,7 @@ export class AmbientPopulationSystem {
 
     const texture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
     if (!texture) return;
+    applyNearestTextureFilter(texture);
     for (const role of Object.values(AmbientRole)) {
       texture.add(`${role}.near`, 0, 0, 0, 5, 7);
       texture.add(`${role}.mid`, 0, 7, 0, 3, 3);
@@ -407,14 +410,14 @@ export class AmbientPopulationSystem {
     canvas.height = Math.max(1, Math.round((source.height / resolutionRatio) * WORLD_CHARACTER_SCALE));
     const ctx = canvas.getContext('2d');
     if (!ctx) return false;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    disableCanvasAntialiasing(ctx);
     ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
     if (this.scene.textures.exists(TEXTURE_KEY)) {
       this.scene.textures.remove(TEXTURE_KEY);
     }
     const scaledTexture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
     if (!scaledTexture) return false;
+    applyNearestTextureFilter(scaledTexture);
     this.addCivilianFrames(scaledTexture, WORLD_CHARACTER_SCALE);
     return true;
   }

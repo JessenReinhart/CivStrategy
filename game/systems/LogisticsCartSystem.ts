@@ -5,6 +5,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIsoElev } from '../utils/iso';
+import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
 import { getCartStackSpec, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
@@ -743,7 +744,9 @@ export class LogisticsCartSystem {
       drawProceduralCart(ox, 0, cargo, false);
       drawProceduralCart(ox, WORLD_CART_H, cargo, true);
     }
+    disableCanvasAntialiasing(ctx);
     this.drawFarLodBadges(ctx);
+    applyNearestTextureFilter(canvasTex);
     this.registerCartFrames(canvasTex);
     canvasTex.refresh();
 
@@ -762,8 +765,7 @@ export class LogisticsCartSystem {
     const ctx = canvas.getContext('2d');
     if (!ctx) return false;
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    disableCanvasAntialiasing(ctx);
 
     const srcFrameW = source.width / CARGO_ORDER.length;
     const srcFrameH = source.height;
@@ -789,6 +791,7 @@ export class LogisticsCartSystem {
     if (typeof textures.addCanvas !== 'function') return false;
     const paintedTex = textures.addCanvas(TEXTURE_KEY, canvas);
     if (!paintedTex) return false;
+    applyNearestTextureFilter(paintedTex);
     this.registerCartFrames(paintedTex);
     return true;
   }

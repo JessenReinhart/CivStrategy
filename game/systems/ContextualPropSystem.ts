@@ -24,6 +24,7 @@ import {
 } from '../runtime/ContextualPropModel';
 import { toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
+import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 
 export {
   computeDesiredPropCount,
@@ -347,11 +348,13 @@ export class ContextualPropSystem {
     canvas.height = 8;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    disableCanvasAntialiasing(ctx);
     ctx.fillStyle = 'rgba(180,140,95,0.9)';
     ctx.fillRect(1, 2, 6, 5);
 
     const texture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
     if (texture) {
+      applyNearestTextureFilter(texture);
       for (const spec of PROP_FRAMES) {
         texture.add(spec.key, 0, 0, 0, 8, 8);
       }
@@ -371,14 +374,14 @@ export class ContextualPropSystem {
     canvas.height = Math.max(1, Math.round((source.height / resolutionRatio) * WORLD_CHARACTER_SCALE));
     const ctx = canvas.getContext('2d');
     if (!ctx) return false;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    disableCanvasAntialiasing(ctx);
     ctx.drawImage(source, 0, 0, source.width, source.height, 0, 0, canvas.width, canvas.height);
     if (this.scene.textures.exists(TEXTURE_KEY)) {
       this.scene.textures.remove(TEXTURE_KEY);
     }
     const scaledTexture = this.scene.textures.addCanvas(TEXTURE_KEY, canvas);
     if (!scaledTexture) return false;
+    applyNearestTextureFilter(scaledTexture);
     for (const spec of PROP_FRAMES) {
       const fx = Math.round(spec.x * WORLD_CHARACTER_SCALE);
       const fy = Math.round(spec.y * WORLD_CHARACTER_SCALE);
