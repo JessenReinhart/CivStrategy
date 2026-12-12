@@ -1,7 +1,33 @@
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 
 export type WorkshopAudioKind = 'smithy' | 'timber';
 export type CivicBellMode = 'dawn' | 'dusk' | 'alarm';
+
+export interface SeasonalAmbienceProfile {
+  readonly outdoorMurmurMult: number;
+  readonly eveningVenueMult: number;
+  readonly workshopMult: number;
+  readonly hearthWarmthMult: number;
+}
+
+export interface ProsperityAmbienceProfile {
+  readonly murmurMult: number;
+  readonly workshopMult: number;
+  readonly cadenceSpeedMult: number;
+}
+
+export const NEUTRAL_SEASONAL_AMBIENCE_PROFILE: SeasonalAmbienceProfile = {
+  outdoorMurmurMult: 1.0,
+  eveningVenueMult: 1.0,
+  workshopMult: 1.0,
+  hearthWarmthMult: 1.0,
+};
+
+export const NEUTRAL_PROSPERITY_AMBIENCE_PROFILE: ProsperityAmbienceProfile = {
+  murmurMult: 1.0,
+  workshopMult: 1.0,
+  cadenceSpeedMult: 1.0,
+};
 
 export interface AmbienceBuildingSample {
   readonly type: BuildingType;
@@ -24,14 +50,18 @@ export interface LivingCityAmbienceInput {
   readonly ambientCitizenCount: number;
   readonly panicRatio: number;
   readonly hour: number;
+  readonly season?: Season;
+  readonly happiness?: number;
 }
 
 export interface LivingCitySoundscapeState {
   readonly marketMurmurGain: number;
   readonly marketPan: number;
   readonly fireCrackleGain: number;
+  readonly hearthCrackleGain: number;
   readonly firePan: number;
   readonly workshopActivityGain: number;
+  readonly workshopCadenceMultiplier: number;
   readonly workshopSource: {
     readonly worldX: number;
     readonly worldY: number;
@@ -48,6 +78,7 @@ export interface LivingCitySoundscapeState {
 export const AMBIENCE_MIN_ZOOM = 0.35;
 export const AMBIENCE_FULL_ZOOM = 0.95;
 export const BURNING_HP_RATIO_THRESHOLD = 0.75;
+export const HEARTH_MAX_CRACKLE_GAIN = 0.34;
 export const RAID_ALARM_PANIC_THRESHOLD = 0.35;
 export const RAID_ALARM_COOLDOWN_MS = 25_000;
 export const DAWN_BELL_HOUR = 6;
@@ -86,6 +117,53 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * Seasonal acoustic modulation for outdoor plazas, evening venues, workshops,
+ * and street-level hearth warmth. Returns exact `1.0` neutral when omitted.
+ */
+export function resolveSeasonalAmbienceProfile(season?: Season): SeasonalAmbienceProfile {
+  switch (season) {
+    case Season.SPRING:
+      return { outdoorMurmurMult: 1.04, eveningVenueMult: 1.0, workshopMult: 1.02, hearthWarmthMult: 0.85 };
+    case Season.SUMMER:
+      return { outdoorMurmurMult: 1.0, eveningVenueMult: 0.95, workshopMult: 1.0, hearthWarmthMult: 0.75 };
+    case Season.AUTUMN:
+      return { outdoorMurmurMult: 1.12, eveningVenueMult: 1.05, workshopMult: 1.1, hearthWarmthMult: 1.15 };
+    case Season.WINTER:
+      return { outdoorMurmurMult: 0.72, eveningVenueMult: 1.15, workshopMult: 0.85, hearthWarmthMult: 1.45 };
+    default:
+      return NEUTRAL_SEASONAL_AMBIENCE_PROFILE;
+  }
+}
+
+/**
+ * Translates settlement happiness (0-100) into street murmur vibrancy and
+ * workshop cadence speed. Returns exact `1.0` neutral when omitted or in `45..74`.
+ */
+export function resolveProsperityAmbienceProfile(happiness?: number): ProsperityAmbienceProfile {
+  if (typeof happiness !== 'number' || !Number.isFinite(happiness)) {
+    return NEUTRAL_PROSPERITY_AMBIENCE_PROFILE;
+  }
+  const h = clamp(happiness, 0, 100);
+  if (h >= 45 && h < 75) {
+    return NEUTRAL_PROSPERITY_AMBIENCE_PROFILE;
+  }
+  if (h >= 75) {
+    const t = (h - 75) / 25;
+    return {
+      murmurMult: 1 + t * 0.2,
+      workshopMult: 1 + t * 0.14,
+      cadenceSpeedMult: 1 + t * 0.22,
+    };
+  }
+  const t = (45 - h) / 45;
+  return {
+    murmurMult: 1 - t * 0.35,
+    workshopMult: 1 - t * 0.22,
+    cadenceSpeedMult: 1 - t * 0.24,
+  };
+}
+
+/**
  * Smooth zoom attenuation factor [0..1] for street-level settlement ambience.
  * Quiet at strategic overview zoom (<= 0.35), rising smoothly as the player
  * zooms into the city (>= 0.95).
@@ -117,7 +195,8 @@ export function computeDiurnalActivityFactor(hour: number, eveningFriendly = fal
 
 /**
  * Compute pure camera-centered Living City acoustic targets from nearby
- * settlement buildings, ambient civilian density/panic, and time of day.
+ * settlement buildings, ambient civilian density/panic, time of day, season,
+ * and settlement prosperity.
  */
 export function computeLivingCitySoundscape(
   input: LivingCityAmbienceInput,
@@ -127,6 +206,9 @@ export function computeLivingCitySoundscape(
   const safeZoom = Number.isFinite(input.cameraZoom) && input.cameraZoom > 0 ? input.cameraZoom : 1.0;
   const zoomFactor = computeZoomAmbienceFactor(safeZoom);
   const panic = clamp(input.panicRatio, 0, 1);
+
+  const seasonal = resolveSeasonalAmbienceProfile(input.season);
+  const prosperity = resolveProsperityAmbienceProfile(input.happiness);
 
   // Hearing radius in isometric screen-world space scales inversely with zoom
   // so zooming out doesn't suddenly cut off visible city blocks, while zoomFactor
@@ -144,6 +226,9 @@ export function computeLivingCitySoundscape(
   let fireSeveritySum = 0;
   let firePanWeighted = 0;
   let burningBuildingCount = 0;
+
+  let hearthWarmthSum = 0;
+  let hearthPanWeighted = 0;
 
   let bestWorkshopScore = 0;
   let workshopSource: { worldX: number; worldY: number; kind: WorkshopAudioKind } | null = null;
@@ -175,13 +260,30 @@ export function computeLivingCitySoundscape(
 
     if (b.underConstruction) continue;
 
+    // 1b. Peaceful street-level hearth crackle for intact Bonfires & evening/winter Taverns
+    if (hpRatio >= BURNING_HP_RATIO_THRESHOLD) {
+      if (b.type === BuildingType.BONFIRE) {
+        const hearthContribution = (0.4 + (1 - daylightGeneral) * 0.6) * proximity * seasonal.hearthWarmthMult;
+        hearthWarmthSum += hearthContribution;
+        hearthPanWeighted += clampedPan * hearthContribution;
+      } else if (
+        b.type === BuildingType.TAVERN
+        && (daylightGeneral < 0.7 || input.season === Season.WINTER)
+      ) {
+        const hearthContribution = 0.42 * proximity * seasonal.hearthWarmthMult;
+        hearthWarmthSum += hearthContribution;
+        hearthPanWeighted += clampedPan * hearthContribution;
+      }
+    }
+
     // 2. Market / civic crowd murmur weight
     const baseMurmur = URBAN_MURMUR_WEIGHT[b.type];
     if (baseMurmur) {
       const eveningVenue = b.type === BuildingType.TAVERN || b.type === BuildingType.BONFIRE;
       const timeFactor = eveningVenue ? daylightEvening : daylightGeneral;
+      const seasonMurmurMult = eveningVenue ? seasonal.eveningVenueMult : seasonal.outdoorMurmurMult;
       const healthFactor = hpRatio < 0.5 ? 0.35 : 1.0;
-      const weight = baseMurmur * proximity * timeFactor * healthFactor;
+      const weight = baseMurmur * proximity * timeFactor * healthFactor * seasonMurmurMult;
       urbanWeightSum += weight;
       urbanPanWeighted += clampedPan * weight;
     }
@@ -204,34 +306,46 @@ export function computeLivingCitySoundscape(
   }
 
   // Scale murmur smoothly by local civilian presence (capped so massive cities
-  // stay rich without clipping) and suppress during raid panic.
+  // stay rich without clipping), prosperity, and raid panic suppression.
   const citizenDensityBoost = 0.55 + 0.45 * clamp(input.ambientCitizenCount / 40, 0, 1);
   const panicDamping = panic >= RAID_ALARM_PANIC_THRESHOLD
     ? clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1)
     : 1 - panic * 0.5;
 
-  const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1) * citizenDensityBoost * panicDamping;
+  const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1) * citizenDensityBoost * panicDamping * prosperity.murmurMult;
   const marketMurmurGain = clamp(rawMurmur * zoomFactor, 0, 1);
   const marketPan = urbanWeightSum > 0.001 ? clamp(urbanPanWeighted / urbanWeightSum, -1, 1) : 0;
 
   // Fire crackle retains a 0.35 altitude floor so burning districts remain audible
-  // even when commanding from strategic zoom.
+  // even when commanding from strategic zoom; peaceful hearth crackle stays
+  // strictly street-level (zoomFactor-gated) and capped well below raid conflagrations.
   const fireZoomFactor = 0.35 + 0.65 * zoomFactor;
-  const fireCrackleGain = clamp(clamp(fireSeveritySum / 2.2, 0, 1) * fireZoomFactor, 0, 1);
-  const firePan = fireSeveritySum > 0.001 ? clamp(firePanWeighted / fireSeveritySum, -1, 1) : 0;
+  const burningFireGain = clamp(clamp(fireSeveritySum / 2.2, 0, 1) * fireZoomFactor, 0, 1);
+  const hearthCrackleGain = hearthWarmthSum > 0
+    ? clamp(clamp(hearthWarmthSum / 2.4, 0, 1) * HEARTH_MAX_CRACKLE_GAIN * zoomFactor * (1 - panic * 0.6), 0, HEARTH_MAX_CRACKLE_GAIN)
+    : 0;
+  const fireCrackleGain = Math.max(burningFireGain, hearthCrackleGain);
+  const firePan = fireSeveritySum > 0.001
+    ? clamp(firePanWeighted / fireSeveritySum, -1, 1)
+    : hearthWarmthSum > 0.001
+      ? clamp(hearthPanWeighted / hearthWarmthSum, -1, 1)
+      : 0;
 
   // Workshop activity suppresses strongly under raid panic and strategic zoom.
   const workshopPanicFactor = panic >= RAID_ALARM_PANIC_THRESHOLD ? 0 : 1 - panic * 1.4;
   const workshopActivityGain = workshopSource
-    ? clamp(bestWorkshopScore * zoomFactor * clamp(workshopPanicFactor, 0, 1), 0, 1)
+    ? clamp(bestWorkshopScore * seasonal.workshopMult * prosperity.workshopMult * zoomFactor * clamp(workshopPanicFactor, 0, 1), 0, 1)
     : 0;
+  const workshopCadenceMultiplier = clamp(seasonal.workshopMult * prosperity.cadenceSpeedMult, 0.55, 1.45);
 
   return {
     marketMurmurGain,
     marketPan,
     fireCrackleGain,
+    hearthCrackleGain,
     firePan,
     workshopActivityGain,
+    workshopCadenceMultiplier,
     workshopSource: workshopActivityGain > 0.05 ? workshopSource : null,
     civicAnchor,
     burningBuildingCount,
