@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 import { MainScene } from '../MainScene';
 import { toIsoElev } from '../utils/iso';
 import { RoadTier } from './EmergentRoadSystem';
@@ -16,6 +16,7 @@ import {
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
   selectSpacedRoadBrazierCells,
+  tintSettlementLightColor,
   type RoadBrazierCandidate,
   type TorchFlickerState,
 } from './lightingMath';
@@ -338,7 +339,9 @@ export class LightingEffectsSystem {
     const state = this.scene.dayNightSystem.getState();
     this.updateSunlight(state, timeMs);
 
-    const settlementAlpha = calculateSettlementLightAlpha(state.sunIntensity, state.ambientAlpha);
+    const season = (this.scene as { currentSeason?: Season }).currentSeason;
+    const happiness = (this.scene as { happiness?: number }).happiness;
+    const settlementAlpha = calculateSettlementLightAlpha(state.sunIntensity, state.ambientAlpha, season, happiness);
     const shouldSync =
       this.lastBonfireSync === Number.NEGATIVE_INFINITY
       || timeMs - this.lastBonfireSync >= BONFIRE_SYNC_INTERVAL_MS;
@@ -361,9 +364,9 @@ export class LightingEffectsSystem {
     }
 
     this.updateBonfireLights(timeMs, state.sunIntensity, state.ambientAlpha);
-    this.updateSettlementLights(timeMs, settlementAlpha);
+    this.updateSettlementLights(timeMs, settlementAlpha, season, happiness);
     this.updateRaidFirelights(timeMs, state.sunIntensity, state.ambientAlpha);
-    this.updateRoadBraziers(timeMs, state.sunIntensity, state.ambientAlpha);
+    this.updateRoadBraziers(timeMs, state.sunIntensity, state.ambientAlpha, season, happiness);
     this.updateCaravanLanterns(timeMs, state.sunIntensity, state.ambientAlpha);
   }
 
@@ -580,7 +583,12 @@ export class LightingEffectsSystem {
     return image;
   }
 
-  private updateSettlementLights(timeMs: number, baseAlpha: number): void {
+  private updateSettlementLights(
+    timeMs: number,
+    baseAlpha: number,
+    season?: Season,
+    happiness?: number,
+  ): void {
     if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleSettlementTargets.length === 0) {
       this.hideAllSettlementLights();
       return;
@@ -601,7 +609,7 @@ export class LightingEffectsSystem {
         .setVisible(true)
         .setPosition(target.visual.x, target.visual.y + target.profile.offsetY)
         .setDisplaySize(target.profile.width * glow.scale, target.profile.height * glow.scale)
-        .setTint(target.profile.tint)
+        .setTint(tintSettlementLightColor(target.profile.tint, season, happiness))
         .setAlpha(baseAlpha * target.profile.alphaScale * glow.alpha * target.visual.alpha);
       activeCount++;
     }
@@ -789,14 +797,21 @@ export class LightingEffectsSystem {
     return image;
   }
 
-  private updateRoadBraziers(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
-    const peacefulAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, false);
+  private updateRoadBraziers(
+    timeMs: number,
+    sunIntensity: number,
+    ambientAlpha: number,
+    season?: Season,
+    happiness?: number,
+  ): void {
+    const peacefulAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, false, season, happiness);
     if (peacefulAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleRoadBraziers.length === 0) {
       this.hideAllRoadBraziers();
       return;
     }
 
-    const raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true);
+    const raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true, season, happiness);
+    const peacefulTint = tintSettlementLightColor(ROAD_BRAZIER_PEACEFUL_TINT, season, happiness);
     let activeCount = 0;
     const count = Math.min(this.visibleRoadBraziers.length, MAX_ROAD_BRAZIERS);
 
@@ -811,7 +826,7 @@ export class LightingEffectsSystem {
         .setVisible(true)
         .setPosition(target.isoX, target.isoY + ROAD_BRAZIER_OFFSET_Y)
         .setDisplaySize(ROAD_BRAZIER_WIDTH * glow.scale, ROAD_BRAZIER_HEIGHT * glow.scale)
-        .setTint(target.underAttack ? ROAD_BRAZIER_RAID_TINT : ROAD_BRAZIER_PEACEFUL_TINT)
+        .setTint(target.underAttack ? ROAD_BRAZIER_RAID_TINT : peacefulTint)
         .setAlpha(baseAlpha * glow.alpha);
       activeCount++;
     }
