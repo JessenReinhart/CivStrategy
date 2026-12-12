@@ -1,0 +1,29 @@
+name: apply-post-match-clock
+
+on:
+  push:
+    branches:
+      - fix/post-match-progression-clock
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/post-match-progression-clock
+          fetch-depth: 0
+      - name: Apply patch
+        run: python3 scripts/apply-post-match-clock.py
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q scripts/apply-post-match-clock.py .github/workflows/apply-post-match-clock.yml
+          git add -A
+          git commit -m "fix(world): freeze the progression clock after the match ends (#593)"
+          git push origin HEAD:fix/post-match-progression-clock
