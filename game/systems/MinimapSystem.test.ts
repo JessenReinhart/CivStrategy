@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MinimapSystem } from './MinimapSystem';
 import { RoadTier } from './EmergentRoadSystem';
-import { MapMode } from '../../types';
+import { MapMode, Season } from '../../types';
+import type { EmergentDistrict } from '../runtime/EmergentDistrictModel';
 import type { RealmOverview } from '../runtime/RealmSettlementModel';
 
 interface GraphicsCallLog {
@@ -99,6 +100,19 @@ function makeMockRenderTexture() {
 function makeMockMinimapContext(options?: {
   roadCells?: Array<{ wx: number; wy: number; tier: RoadTier }>;
   realm?: RealmOverview;
+  districts?: EmergentDistrict[];
+  carts?: Array<{
+    routeId: string;
+    owner: number;
+    cargo: 'grain' | 'timber' | 'iron' | 'stone' | 'goods' | 'food';
+    x: number;
+    y: number;
+    progress: number;
+    returning: boolean;
+  }>;
+  disruptedRouteIds?: ReadonlySet<string>;
+  getSeason?: () => Season | undefined;
+  trees?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
   omitOptionalSystems?: boolean;
 }) {
   const createdGraphics: ReturnType<typeof makeMockGraphics>[] = [];
@@ -169,6 +183,14 @@ function makeMockMinimapContext(options?: {
     ? undefined
     : {
         getRealmOverview: () => options?.realm,
+        getDistricts: () => options?.districts ?? [],
+      };
+
+  const logisticsSystem = options?.omitOptionalSystems
+    ? undefined
+    : {
+        getActiveCartSnapshots: () => options?.carts ?? [],
+        getDisruptedRouteIds: () => options?.disruptedRouteIds ?? new Set<string>(),
       };
 
   const ctx = {
@@ -179,16 +201,18 @@ function makeMockMinimapContext(options?: {
         mapWidth: 2048,
         mapHeight: 2048,
         isFowEnabled: false,
+        currentSeason: options?.getSeason?.(),
       }),
     },
     entities: {
-      getTrees: () => ({ getChildren: () => [] }),
+      getTrees: () => ({ getChildren: () => options?.trees ?? [] }),
       getBuildings: () => ({ getChildren: () => [] }),
       getUnits: () => ({ getChildren: () => [] }),
     },
     systems: {
       getTerrainSystem: () => terrainSystem,
       getEmergentDistrictSystem: () => districtSystem,
+      getLogisticsCartSystem: () => logisticsSystem,
       getFeedbackSystem: () => undefined,
     },
   };
@@ -356,5 +380,114 @@ describe('MinimapSystem Living City & Realm overlay', () => {
 
     minimap.destroy();
     expect(livingCityGraphics._log.destroyed).toBe(true);
+  });
+
+  it('updates static minimap terrain & tree palette automatically on season changes without redundant redraws (#559)', () => {
+    let season: Season = Season.SPRING;
+    const { ctx, createdGraphics, createdRTs } = makeMockMinimapContext({
+      getSeason: () => season,
+      trees: [{ x: 400, y: 400, getData: () => false }],
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const unitDotGraphics = createdGraphics[0];
+    const staticRT = createdRTs[1];
+
+    // Initial refresh draws Spring baseline
+    advanceToContentRefresh(minimap);
+    expect(staticRT.fill).toHaveBeenCalledTimes(1);
+    expect(staticRT.fill).toHaveBeenLastCalledWith(0x064e3b);
+    expect(unitDotGraphics._log.fillStyles.some((s) => s.color === 0x022c22)).toBe(true);
+
+    // Next refresh in the same season must NOT redraw staticTexture
+    advanceToContentRefresh(minimap);
+    expect(staticRT.fill).toHaveBeenCalledTimes(1);
+
+    // Transition to WINTER triggers static repaint with frosted palette
+    season = Season.WINTER;
+    advanceToContentRefresh(minimap);
+    expect(staticRT.fill).toHaveBeenCalledTimes(2);
+    expect(staticRT.fill).toHaveBeenLastCalledWith(0x94a3b8);
+    expect(unitDotGraphics._log.fillStyles.some((s) => s.color === 0x334155)).toBe(true);
+
+    // Transition to AUTUMN triggers static repaint with russet/ochre palette
+    season = Season.AUTUMN;
+    advanceToContentRefresh(minimap);
+    expect(staticRT.fill).toHaveBeenCalledTimes(3);
+    expect(staticRT.fill).toHaveBeenLastCalledWith(0x3f3a1e);
+    expect(unitDotGraphics._log.fillStyles.some((s) => s.color === 0xb45309)).toBe(true);
+
+    minimap.destroy();
+  });
+
+  it('renders emergent district footprints, pulses under_attack districts live, and draws active/disrupted caravans (#559)', () => {
+    const districts: EmergentDistrict[] = [
+      {
+        id: 'd-market',
+        archetype: 'market',
+        defaultName: 'Market District',
+        name: 'Market District',
+        isCustomNamed: false,
+        centroid: { x: 500, y: 500 },
+        radius: 180,
+        buildingCount: 4,
+        avgHpRatio: 1,
+        prosperity: 0.9,
+        status: 'thriving',
+      },
+      {
+        id: 'd-military',
+        archetype: 'military',
+        defaultName: 'Military Quarter',
+        name: 'Military Quarter',
+        isCustomNamed: false,
+        centroid: { x: 1100, y: 900 },
+        radius: 160,
+        buildingCount: 3,
+        avgHpRatio: 0.65,
+        prosperity: 0.4,
+        status: 'under_attack',
+      },
+    ];
+
+    const { ctx, createdGraphics, createdRTs } = makeMockMinimapContext({
+      districts,
+      carts: [
+        { routeId: 'r-ok', owner: 0, cargo: 'grain', x: 600, y: 600, progress: 0.4, returning: false },
+        { routeId: 'r-raid', owner: 0, cargo: 'iron', x: 1050, y: 880, progress: 0.7, returning: false },
+      ],
+      disruptedRouteIds: new Set(['r-raid']),
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const viewportGraphics = createdGraphics[2];
+    const livingCityGraphics = createdGraphics[5];
+    const mainRT = createdRTs[0];
+
+    // Live overlay pulses ONLY the under_attack district on frame 1 (no wait for 45-frame throttle)
+    minimap.update();
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(1);
+    expect(viewportGraphics._log.lineStyles.some((s) => s.color === 0xef4444)).toBe(true);
+
+    // Complete 45-frame content refresh -> draws district footprints + active/disrupted caravans
+    for (let i = 1; i < 45; i++) {
+      minimap.update();
+    }
+
+    const fillColors = livingCityGraphics._log.fillStyles.map((s) => s.color);
+    const lineColors = livingCityGraphics._log.lineStyles.map((s) => s.color);
+    // District fills & rings
+    expect(fillColors).toContain(0xf59e0b); // market district fill
+    expect(lineColors).toContain(0xef4444); // under_attack military district ring
+    // Caravan dots (gold player + crimson disrupted)
+    expect(fillColors).toContain(0xfde047);
+    expect(fillColors).toContain(0xef4444);
+    // 2 district footprint circles + 2 caravan dots = 4 fillCircles on livingCityGraphics
+    expect(livingCityGraphics._log.fillCircles).toHaveLength(4);
+    // 2 batched passes drawn to mainRT (districts + caravans)
+    const livingCityDraws = mainRT.drawCalls.filter((obj) => obj === livingCityGraphics);
+    expect(livingCityDraws).toHaveLength(2);
+
+    minimap.destroy();
   });
 });

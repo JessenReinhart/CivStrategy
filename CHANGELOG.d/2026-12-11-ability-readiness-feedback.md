@@ -1,0 +1,1 @@
+- Unit abilities (the Q key and the HUD ability button) no longer spend their cooldown when the press cannot do anything: an archer volley with no enemy in its area now says "No enemies in range", and a press during recharge says "Ability ready in Ns" instead of failing silently (#552).

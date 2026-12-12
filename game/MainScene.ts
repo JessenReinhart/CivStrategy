@@ -72,6 +72,7 @@ import { ResearchManager } from './systems/ResearchManager';
 import { AmbientPopulationSystem } from './systems/AmbientPopulationSystem';
 import { LiquidCombatSystem } from './systems/LiquidCombatSystem';
 import { serializeGame, saveToLocalStorage, loadFromLocalStorage, deserializeGame, isPendingLoad, clearPendingLoad } from './systems/SaveSystem';
+import { shouldAdvancePostMatchWorld } from './runtime/postMatchWorldGate';
 import { createMainSceneSimulationBridge } from './runtime/MainSceneSimulationBridge';
 import type { SimulationRuntimeHost } from './runtime/SimulationRuntimeHost';
 import { createMainSceneWorldBridge } from './runtime/MainSceneWorldBridge';
@@ -1892,10 +1893,16 @@ export class MainScene extends Phaser.Scene {
 
       // Skip non-critical systems in stress test mode
       if (!this.stressTestConfig) {
-        t0 = this.profileStart('buildingManager');
-        this.buildingManager.update();
-        this.profileEnd('buildingManager', t0);
-        this.updateTrainingQueues(dt);
+        // The result screen is the record of the finished match: Barracks
+        // queues, House construction and repairs must not change the world
+        // behind the banner. Simulation actors stop in the simulation
+        // coordinator; these two are the scene-owned world mutators.
+        if (shouldAdvancePostMatchWorld(this.gameResult)) {
+          t0 = this.profileStart('buildingManager');
+          this.buildingManager.update();
+          this.profileEnd('buildingManager', t0);
+          this.updateTrainingQueues(dt);
+        }
 
         if (!this.aiDisabled && this.gameResult === GameResult.PLAYING) {
           t0 = this.profileStart('enemyAI');

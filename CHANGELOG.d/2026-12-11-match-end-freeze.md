@@ -1,0 +1,1 @@
+- _Fix:_ The simulation now stops the moment a match result is decided, so the battle no longer keeps fighting, killing and gathering behind the victory/defeat banner after the final report was published (#558).

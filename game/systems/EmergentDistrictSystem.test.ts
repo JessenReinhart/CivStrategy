@@ -55,6 +55,7 @@ function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
   const notifications: Array<{ text: string; severity: string }> = [];
   const centerOn = vi.fn();
   const createdLabels: any[] = [];
+  const createdGraphics: any[] = [];
 
   const scene: any = {
     gameTime,
@@ -105,11 +106,28 @@ function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
         createdLabels.push(label);
         return label;
       }),
+      graphics: vi.fn(() => {
+        const g: any = {
+          depth: 0,
+          visible: true,
+          clear: vi.fn(() => g),
+          setDepth: vi.fn((d: number) => { g.depth = d; return g; }),
+          setVisible: vi.fn((v: boolean) => { g.visible = v; return g; }),
+          fillStyle: vi.fn(() => g),
+          fillEllipse: vi.fn(() => g),
+          lineStyle: vi.fn(() => g),
+          strokeEllipse: vi.fn(() => g),
+          lineBetween: vi.fn(() => g),
+          destroy: vi.fn(),
+        };
+        createdGraphics.push(g);
+        return g;
+      }),
     },
   };
 
   const system = new EmergentDistrictSystem(scene);
-  return { scene, system, emitted, notifications, centerOn, createdLabels };
+  return { scene, system, emitted, notifications, centerOn, createdLabels, createdGraphics };
 }
 
 describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
@@ -424,6 +442,67 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     hpState.b2 = 380;
     system.recompute();
     expect(system.getCombatModifiersAt(535, 510, 0).defenseBonus).toBe(0.2);
+
+    system.destroy();
+  });
+
+  it('renders a single pooled ground overlay for district rings, satellite control borders, and dashed supply routes', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, createdGraphics } = makeHarness(buildings, 1000);
+
+    system.recompute();
+    expect(createdGraphics).toHaveLength(1);
+    const overlay = createdGraphics[0];
+    expect(overlay.depth).toBeCloseTo(-9998.35, 2);
+    expect(overlay.visible).toBe(true);
+    // 1 district ring + 1 satellite control ring = 2 filled ellipses, >= 2 stroked ellipses, and dashed supply segments
+    expect(overlay.fillEllipse).toHaveBeenCalledTimes(2);
+    expect(overlay.strokeEllipse.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(overlay.lineBetween.mock.calls.length).toBeGreaterThan(0);
+
+    // Peaceful steady state: sub-second updates perform ZERO redundant redraws
+    const clearCallsAfterRecompute = overlay.clear.mock.calls.length;
+    system.update(16);
+    system.update(16);
+    system.update(16);
+    expect(overlay.clear.mock.calls.length).toBe(clearCallsAfterRecompute);
+
+    // Camera zoom change triggers a single clean opacity redraw
+    scene.cameras.main.zoom = 0.65;
+    system.update(16);
+    expect(overlay.clear.mock.calls.length).toBe(clearCallsAfterRecompute + 1);
+
+    // Toggling labels hides & clears the ground overlay; destroy cleans it up
+    system.setLabelsVisible(false);
+    expect(overlay.visible).toBe(false);
+
+    system.destroy();
+    expect(overlay.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('throttles warning pulse redraws when a district is under attack', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+    ];
+    const enemies = [makeUnit(1, 430, 410)];
+    const { system, createdGraphics } = makeHarness(buildings, 1000, enemies);
+
+    system.recompute();
+    const overlay = createdGraphics[0];
+    const baseClears = overlay.clear.mock.calls.length;
+
+    // 50ms < 100ms pulse cadence -> no redraw yet
+    system.update(50);
+    expect(overlay.clear.mock.calls.length).toBe(baseClears);
+
+    // Another 60ms crosses 100ms cadence -> exactly one pulse redraw
+    system.update(60);
+    expect(overlay.clear.mock.calls.length).toBe(baseClears + 1);
 
     system.destroy();
   });
