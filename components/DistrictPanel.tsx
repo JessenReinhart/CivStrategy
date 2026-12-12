@@ -61,9 +61,21 @@ const SETTLEMENT_STATUS_BADGE: Record<SettlementStatus, { label: string; classNa
 
 export function RealmSettlementList({
   realm,
+  editingSettlementId,
+  settlementDraftName,
+  onStartEditSettlement,
+  onSettlementDraftChange,
+  onCommitEditSettlement,
+  onCancelEditSettlement,
   onFocusSettlement,
 }: {
   realm?: RealmOverview;
+  editingSettlementId?: string | null;
+  settlementDraftName?: string;
+  onStartEditSettlement?: (settlement: RealmSettlement) => void;
+  onSettlementDraftChange?: (value: string) => void;
+  onCommitEditSettlement?: (id: string) => void;
+  onCancelEditSettlement?: () => void;
   onFocusSettlement?: (id: string) => void;
 }) {
   if (!realm || realm.settlements.length === 0) return null;
@@ -84,20 +96,71 @@ export function RealmSettlementList({
       <div className="space-y-1">
         {realm.settlements.map((settlement: RealmSettlement) => {
           const badge = SETTLEMENT_STATUS_BADGE[settlement.status];
+          const isEditing = editingSettlementId === settlement.id;
           return (
             <div
               key={settlement.id}
               className="flex items-center justify-between gap-2 rounded border border-stone-800/80 bg-stone-900/55 px-2.5 py-1.5"
             >
               <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => onFocusSettlement?.(settlement.id)}
-                  title="Focus camera on settlement"
-                  className="truncate text-left text-[11px] font-semibold text-stone-100 transition hover:text-amber-300"
-                >
-                  {settlement.name}
-                </button>
+                {isEditing ? (
+                  <form
+                    className="flex items-center gap-1"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onCommitEditSettlement?.(settlement.id);
+                    }}
+                  >
+                    <input
+                      type="text"
+                      value={settlementDraftName ?? ''}
+                      maxLength={32}
+                      autoFocus
+                      onChange={(e) => onSettlementDraftChange?.(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') onCancelEditSettlement?.();
+                      }}
+                      className="w-full rounded border border-amber-400/50 bg-stone-950 px-1.5 py-0.5 text-[11px] text-stone-100 outline-none"
+                      aria-label="Rename settlement"
+                    />
+                    <button
+                      type="submit"
+                      title="Save settlement name"
+                      className="rounded p-1 text-emerald-300 hover:bg-emerald-950/60"
+                    >
+                      <Check size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Cancel"
+                      onClick={() => onCancelEditSettlement?.()}
+                      className="rounded p-1 text-stone-400 hover:bg-stone-800"
+                    >
+                      <X size={12} />
+                    </button>
+                  </form>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onFocusSettlement?.(settlement.id)}
+                      title="Focus camera on settlement"
+                      className="truncate text-left text-[11px] font-semibold text-stone-100 transition hover:text-amber-300"
+                    >
+                      {settlement.name}
+                    </button>
+                    {onStartEditSettlement && (
+                      <button
+                        type="button"
+                        title="Rename settlement"
+                        onClick={() => onStartEditSettlement(settlement)}
+                        className="rounded p-0.5 text-stone-500 transition hover:bg-stone-800 hover:text-amber-200"
+                      >
+                        <Pencil size={10} />
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="text-[10px] tabular-nums text-stone-400">
                   {settlement.buildingCount} {settlement.buildingCount === 1 ? 'structure' : 'structures'}
                   {settlement.militaryGarrison > 0 ? ` · ${settlement.militaryGarrison} garrison` : ''}
@@ -149,6 +212,12 @@ export function DistrictListContent({
   onDraftChange,
   onCommitEdit,
   onCancelEdit,
+  editingSettlementId,
+  settlementDraftName,
+  onStartEditSettlement,
+  onSettlementDraftChange,
+  onCommitEditSettlement,
+  onCancelEditSettlement,
   onFocus,
   onFocusSettlement,
 }: {
@@ -160,12 +229,27 @@ export function DistrictListContent({
   onDraftChange?: (value: string) => void;
   onCommitEdit?: (id: string) => void;
   onCancelEdit?: () => void;
+  editingSettlementId?: string | null;
+  settlementDraftName?: string;
+  onStartEditSettlement?: (settlement: RealmSettlement) => void;
+  onSettlementDraftChange?: (value: string) => void;
+  onCommitEditSettlement?: (id: string) => void;
+  onCancelEditSettlement?: () => void;
   onFocus?: (id: string) => void;
   onFocusSettlement?: (id: string) => void;
 }) {
   return (
     <div className="max-h-[min(420px,calc(100vh-14rem))] overflow-y-auto">
-      <RealmSettlementList realm={realm} onFocusSettlement={onFocusSettlement} />
+      <RealmSettlementList
+        realm={realm}
+        editingSettlementId={editingSettlementId}
+        settlementDraftName={settlementDraftName}
+        onStartEditSettlement={onStartEditSettlement}
+        onSettlementDraftChange={onSettlementDraftChange}
+        onCommitEditSettlement={onCommitEditSettlement}
+        onCancelEditSettlement={onCancelEditSettlement}
+        onFocusSettlement={onFocusSettlement}
+      />
       {districts.length === 0 ? (
         <div className="px-4 py-7 text-center text-xs text-stone-500">
           Build clusters of 2+ structures to form named city districts.
@@ -294,6 +378,8 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [editingSettlementId, setEditingSettlementId] = useState<string | null>(null);
+  const [settlementDraftName, setSettlementDraftName] = useState('');
 
   useEffect(() => {
     const handleSnapshot = (next: DistrictSnapshot) => {
@@ -324,6 +410,8 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
   const satelliteCount = snapshot.realm?.satelliteCount ?? 0;
 
   const handleStartEdit = (district: EmergentDistrict) => {
+    setEditingSettlementId(null);
+    setSettlementDraftName('');
     setEditingId(district.id);
     setDraftName(district.name);
   };
@@ -332,6 +420,19 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     gameInstance.events.emit(DISTRICT_EVENTS.RENAME, { id, name: draftName });
     setEditingId(null);
     setDraftName('');
+  };
+
+  const handleStartEditSettlement = (settlement: RealmSettlement) => {
+    setEditingId(null);
+    setDraftName('');
+    setEditingSettlementId(settlement.id);
+    setSettlementDraftName(settlement.name);
+  };
+
+  const handleCommitEditSettlement = (id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.RENAME_SETTLEMENT, { id, name: settlementDraftName });
+    setEditingSettlementId(null);
+    setSettlementDraftName('');
   };
 
   const handleFocus = (id: string) => {
@@ -412,6 +513,15 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
             onCancelEdit={() => {
               setEditingId(null);
               setDraftName('');
+            }}
+            editingSettlementId={editingSettlementId}
+            settlementDraftName={settlementDraftName}
+            onStartEditSettlement={handleStartEditSettlement}
+            onSettlementDraftChange={setSettlementDraftName}
+            onCommitEditSettlement={handleCommitEditSettlement}
+            onCancelEditSettlement={() => {
+              setEditingSettlementId(null);
+              setSettlementDraftName('');
             }}
             onFocus={handleFocus}
             onFocusSettlement={handleFocusSettlement}

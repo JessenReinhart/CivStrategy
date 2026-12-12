@@ -36,6 +36,8 @@ export interface RealmSettlement {
   readonly owner: number;
   readonly role: SettlementRole;
   readonly name: string;
+  readonly defaultName?: string;
+  readonly isCustomNamed?: boolean;
   readonly centroid: { readonly x: number; readonly y: number };
   readonly anchor: { readonly x: number; readonly y: number };
   readonly radius: number;
@@ -76,6 +78,8 @@ export interface RealmDetectionOptions {
   readonly coastalProbeRadius?: number;
   readonly isWaterAt?: (x: number, y: number) => boolean;
   readonly disruptedRouteIds?: ReadonlySet<string>;
+  readonly previousSettlements?: readonly RealmSettlement[];
+  readonly customSettlementNames?: ReadonlyMap<string, string>;
 }
 
 export const SETTLEMENT_CLUSTER_RADIUS = 560;
@@ -399,23 +403,51 @@ export function detectRealmOverview(
     };
   });
 
+  // Preserve stable settlement IDs across recomputes so custom names stick as settlements grow.
+  const previousSettlements = options.previousSettlements ?? [];
+  const claimedPrevIds = new Set<string>();
+  const stabilizedSummaries = rawSummaries.map((item) => {
+    let bestPrev: RealmSettlement | null = null;
+    let bestDist = clusterRadius;
+    for (let i = 0; i < previousSettlements.length; i++) {
+      const prev = previousSettlements[i];
+      if (prev.owner !== owner || claimedPrevIds.has(prev.id)) continue;
+      const prevIsCapital = prev.role === 'capital';
+      if (item.isCapital !== prevIsCapital) continue;
+      if (!item.isCapital && prev.role !== item.role) continue;
+      const d = Math.hypot(prev.centroid.x - item.cx, prev.centroid.y - item.cy);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestPrev = prev;
+      }
+    }
+    if (bestPrev) {
+      claimedPrevIds.add(bestPrev.id);
+      return { ...item, id: bestPrev.id };
+    }
+    return item;
+  });
+
   // Sort Capital first, then largest satellites deterministically.
-  rawSummaries.sort((a, b) => (
+  stabilizedSummaries.sort((a, b) => (
     (a.isCapital === b.isCapital ? 0 : a.isCapital ? -1 : 1)
     || b.buildingCount - a.buildingCount
     || a.cx - b.cx
     || a.cy - b.cy
   ));
 
-  const capital = rawSummaries[0];
+  const capital = stabilizedSummaries[0];
   const usedNames = new Map<string, number>();
-  const namedSummaries = rawSummaries.map((item) => {
+  const customNames = options.customSettlementNames;
+  const namedSummaries = stabilizedSummaries.map((item) => {
     const prefix = item.isCapital ? '' : compassDirection(item.cx - capital.cx, item.cy - capital.cy);
     const baseName = `${prefix}${ROLE_DISPLAY_NAME[item.role]}`;
     const count = usedNames.get(baseName) ?? 0;
     usedNames.set(baseName, count + 1);
-    const name = count === 0 ? baseName : `${baseName} ${count + 1}`;
-    return { ...item, name };
+    const defaultName = count === 0 ? baseName : `${baseName} ${count + 1}`;
+    const rawCustom = customNames?.get(item.id)?.trim().slice(0, 32);
+    const name = rawCustom && rawCustom.length > 0 ? rawCustom : defaultName;
+    return { ...item, name, defaultName, isCustomNamed: Boolean(rawCustom && rawCustom.length > 0) };
   });
 
   const namedCapital = namedSummaries[0];
@@ -483,6 +515,8 @@ export function detectRealmOverview(
       owner,
       role: item.role,
       name: item.name,
+      defaultName: item.defaultName,
+      isCustomNamed: item.isCustomNamed,
       centroid: { x: item.cx, y: item.cy },
       anchor: item.anchor,
       radius: item.radius,
