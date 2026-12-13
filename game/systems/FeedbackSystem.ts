@@ -6,6 +6,7 @@ import { toIso, toIsoElev } from '../utils/iso';
 import { EVENTS } from '../../constants';
 import { AttackAlertLog, attackAlertMessage, type AttackAlert, type AttackAlertKind } from './attackAlerts';
 import { formatSeasonTransitionMessage, resolveUrbanEventLocation } from '../runtime/RealmFeedbackLocationModel';
+import { normalizeNotificationLocation, type NotificationLocation } from '../runtime/NotificationFeedModel';
 
 export interface Notification {
     id: number;
@@ -15,6 +16,8 @@ export interface Notification {
     duration: number;
     personality?: string;
     senderName?: string;
+    x?: number;
+    y?: number;
 }
 
 export class FeedbackSystem {
@@ -22,7 +25,7 @@ export class FeedbackSystem {
     private notifications: Notification[] = [];
     private nextId = 1;
     private static readonly MAX_NOTIFICATIONS = 50;
-    private readonly notificationHandler: (data: { text: string; severity?: Notification['severity']; duration?: number }) => void;
+    private readonly notificationHandler: (data: { text: string; severity?: Notification['severity']; duration?: number; x?: number; y?: number }) => void;
     private destroyed = false;
     private readonly attackAlerts = new AttackAlertLog();
     private static readonly NO_ATTACK_PINGS: Array<AttackAlert & { age: number }> = [];
@@ -55,7 +58,7 @@ export class FeedbackSystem {
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
         this.notificationHandler = (data) => {
-            this.addNotification(data.text, data.severity ?? 'info', data.duration);
+            this.addNotification(data.text, data.severity ?? 'info', data.duration, undefined, undefined, normalizeNotificationLocation(data.x, data.y));
         };
         this.context.events.on(EVENTS.NOTIFICATION, this.notificationHandler);
     }
@@ -79,9 +82,26 @@ export class FeedbackSystem {
         }
     }
 
-    addNotification(text: string, severity: Notification['severity'] = 'info', duration = 4000, personality?: string, senderName?: string): number {
+    addNotification(
+        text: string,
+        severity: Notification['severity'] = 'info',
+        duration = 4000,
+        personality?: string,
+        senderName?: string,
+        location?: NotificationLocation,
+    ): number {
         const id = this.nextId++;
-        this.notifications.push({ id, text, severity, timestamp: Date.now(), duration, personality, senderName });
+        const normalizedLocation = normalizeNotificationLocation(location?.x, location?.y);
+        this.notifications.push({
+            id,
+            text,
+            severity,
+            timestamp: Date.now(),
+            duration,
+            personality,
+            senderName,
+            ...(normalizedLocation ? { x: normalizedLocation.x, y: normalizedLocation.y } : {}),
+        });
         if (this.notifications.length > FeedbackSystem.MAX_NOTIFICATIONS) {
             this.notifications.shift();
         }
@@ -127,25 +147,39 @@ export class FeedbackSystem {
     notifyBuildingDestroyed(buildingName: string, x?: number, y?: number): void {
         const isCritical = buildingName === 'Town Center';
         const loc = this.resolveDistrictSuffix(x, y);
-        this.addNotification(isCritical ? `⚠️ Town Center destroyed${loc}!` : `⚠️ ${buildingName} destroyed${loc}!`, 'danger', isCritical ? 10000 : 6000);
+        this.addNotification(
+            isCritical ? `⚠️ Town Center destroyed${loc}!` : `⚠️ ${buildingName} destroyed${loc}!`,
+            'danger',
+            isCritical ? 10000 : 6000,
+            undefined,
+            undefined,
+            normalizeNotificationLocation(x, y),
+        );
     }
     notifyBuildingComplete(buildingName: string, x?: number, y?: number): void {
         const loc = this.resolveDistrictSuffix(x, y);
-        this.addNotification(`${buildingName} built${loc}`, 'success', 3000);
+        this.addNotification(`${buildingName} built${loc}`, 'success', 3000, undefined, undefined, normalizeNotificationLocation(x, y));
     }
     notifyBuildingRepaired(buildingName: string, x?: number, y?: number): void {
         const loc = this.resolveDistrictSuffix(x, y);
-        this.addNotification(`${buildingName} repaired${loc}`, 'success', 3000);
+        this.addNotification(`${buildingName} repaired${loc}`, 'success', 3000, undefined, undefined, normalizeNotificationLocation(x, y));
     }
     notifyUnitKilled(unitName: string, isPlayer: boolean, x?: number, y?: number): void {
         if (isPlayer) {
             const loc = this.resolveDistrictSuffix(x, y);
-            this.addNotification(`💀 ${unitName} lost${loc}!`, 'danger', 4000);
+            this.addNotification(`💀 ${unitName} lost${loc}!`, 'danger', 4000, undefined, undefined, normalizeNotificationLocation(x, y));
         }
     }
     notifyBuildingDamaged(buildingName: string, hpPercent: number, x?: number, y?: number): void {
         const loc = this.resolveDistrictSuffix(x, y);
-        this.addNotification(`⚠️ ${buildingName}${loc} badly damaged (${Math.round(hpPercent * 100)}% HP)`, 'warning', 5000);
+        this.addNotification(
+            `⚠️ ${buildingName}${loc} badly damaged (${Math.round(hpPercent * 100)}% HP)`,
+            'warning',
+            5000,
+            undefined,
+            undefined,
+            normalizeNotificationLocation(x, y),
+        );
     }
 
     // ── Located attack alerts ─────────────────────────────────────────────
@@ -161,7 +195,7 @@ export class FeedbackSystem {
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
         if (!alert) return null;
         const locationName = this.resolveUrbanLocation(x, y);
-        this.addNotification(attackAlertMessage(alert, locationName), 'danger', 6000);
+        this.addNotification(attackAlertMessage(alert, locationName), 'danger', 6000, undefined, undefined, normalizeNotificationLocation(x, y));
         try {
             this.context.systems.getProceduralSound?.()?.playAttackAlert?.();
         } catch { /* audio is optional feedback */ }
@@ -188,6 +222,26 @@ export class FeedbackSystem {
         const active = this.attackAlerts.activePings(now);
         if (active.length === 0) return FeedbackSystem.NO_ATTACK_PINGS;
         return active.map((alert) => ({ ...alert, age: (now - alert.raisedAt) / duration }));
+    }
+
+    /** Center the main camera on cartesian (x, y), accounting for terrain elevation. */
+    focusLocation(x: number, y: number): boolean {
+        const loc = normalizeNotificationLocation(x, y);
+        const cam = this.context.scene.cameras?.main;
+        if (!loc || !cam) return false;
+        const h = this.context.systems.getTerrainSystem?.()?.getHeightInterpolated?.(loc.x, loc.y) ?? 0;
+        const iso = toIsoElev(loc.x, loc.y, h);
+        cam.centerOn(iso.x, iso.y);
+        return true;
+    }
+
+    /** Center the main camera on a located notification by ID. Returns false if missing or unlocated. */
+    focusNotification(id: number): boolean {
+        const notification = this.notifications.find((item) => item.id === id);
+        if (!notification || notification.x === undefined || notification.y === undefined) {
+            return false;
+        }
+        return this.focusLocation(notification.x, notification.y);
     }
 
     /** Center the main camera on the most recent attack alert. Returns false when there is none. */

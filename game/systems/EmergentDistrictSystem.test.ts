@@ -53,7 +53,7 @@ function makeUnit(owner: number, x: number, y: number, unitType = 'Cavalry') {
 function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
   const gameListeners = new Map<string, Set<(...args: any[]) => void>>();
   const emitted: Array<{ event: string; payload: any }> = [];
-  const notifications: Array<{ text: string; severity: string }> = [];
+  const notifications: Array<{ text: string; severity: string; location?: { x: number; y: number } }> = [];
   const centerOn = vi.fn();
   const createdLabels: any[] = [];
   const createdGraphics: any[] = [];
@@ -81,8 +81,15 @@ function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
     cameras: { main: { zoom: 1, centerOn } },
     terrainSystem: { getHeightAt: () => 0 },
     feedbackSystem: {
-      addNotification: (text: string, severity: string) => {
-        notifications.push({ text, severity });
+      addNotification: (
+        text: string,
+        severity: string,
+        _duration?: number,
+        _personality?: string,
+        _senderName?: string,
+        location?: { x: number; y: number },
+      ) => {
+        notifications.push({ text, severity, location });
       },
     },
     add: {
@@ -284,7 +291,9 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     buildings.push(makeBuilding(BuildingType.CASTLE, 1500, 400));
     system.recompute();
 
-    expect(notifications.some((n) => n.text.includes('New settlement founded: East Border Fort'))).toBe(true);
+    const founded = notifications.find((n) => n.text.includes('New settlement founded: East Border Fort'));
+    expect(founded).toBeDefined();
+    expect(founded?.location).toEqual({ x: 1500, y: 400 });
 
     // Enemy raider arrives at the satellite fort -> triggers warning alert
     scene.gameTime = 20_000;
@@ -294,6 +303,7 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     const attackAlerts = notifications.filter((n) => n.text === 'East Border Fort is under attack!');
     expect(attackAlerts).toHaveLength(1);
     expect(attackAlerts[0].severity).toBe('warning');
+    expect(attackAlerts[0].location).toEqual({ x: 1500, y: 400 });
 
     // Repeated recompute within cooldown does not spam duplicate attack alerts
     scene.gameTime = 22_000;

@@ -245,6 +245,9 @@ export class EmergentDistrictSystem {
             `New district formed: ${d.name}`,
             'info',
             4500,
+            undefined,
+            undefined,
+            d.centroid,
           );
         }
       }
@@ -591,7 +594,7 @@ export class EmergentDistrictSystem {
         if (gameTime >= cooldownUntil) {
           this.districtAlertCooldownUntil.set(district.id, gameTime + SETTLEMENT_ALERT_COOLDOWN_MS);
           const effect = getDistrictArchetypeEffectLabel(district.archetype);
-          feedback?.addNotification?.(`${district.name} is thriving — ${effect} active!`, 'info', 4500);
+          feedback?.addNotification?.(`${district.name} is thriving — ${effect} active!`, 'info', 4500, undefined, undefined, district.centroid);
         }
       }
     }
@@ -623,7 +626,7 @@ export class EmergentDistrictSystem {
       if (!this.announcedSettlementIds.has(settlement.id)) {
         this.announcedSettlementIds.add(settlement.id);
         if (gameTime >= FORMATION_NOTIFY_GRACE_MS) {
-          feedback?.addNotification?.(`New settlement founded: ${settlement.name}`, 'info', 4500);
+          feedback?.addNotification?.(`New settlement founded: ${settlement.name}`, 'info', 4500, undefined, undefined, settlement.centroid);
         }
         continue;
       }
@@ -636,7 +639,7 @@ export class EmergentDistrictSystem {
             settlement.status === 'under_attack'
               ? `${settlement.name} is under attack!`
               : `Supply route to ${settlement.name} raided!`;
-          feedback?.addNotification?.(msg, 'warning', 4500);
+          feedback?.addNotification?.(msg, 'warning', 4500, undefined, undefined, settlement.centroid);
         }
       }
     }

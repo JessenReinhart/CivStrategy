@@ -3,6 +3,7 @@ import { MainMenu } from './components/MainMenu';
 import { PhaserGame } from './components/PhaserGame';
 import { GameUI } from './components/GameUI';
 import { ControlsHelp } from './components/ControlsHelp';
+import { NotificationFeed } from './components/NotificationFeed';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
 import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
@@ -409,6 +410,13 @@ const App: React.FC = () => {
     }));
   };
 
+  const handleFocusNotification = (id: number) => {
+    const mainScene = gameInstance?.scene.getScene('MainScene') as (Phaser.Scene & {
+      feedbackSystem?: { focusNotification?: (notificationId: number) => boolean };
+    }) | undefined;
+    mainScene?.feedbackSystem?.focusNotification?.(id);
+  };
+
   return (
     <div className="w-full h-screen overflow-hidden bg-black text-white relative">
       {gameState === 'menu' && <MainMenu onStart={handleStart} />}
@@ -434,7 +442,7 @@ const App: React.FC = () => {
             <>
               <GameUI
                 key={gameUiSession}
-                stats={stats}
+                stats={{ ...stats, notifications: [] }}
                 onBuild={handleBuild}
                 onSpawnUnit={handleSpawnUnit}
                 onCancelTraining={handleCancelTraining}
@@ -455,6 +463,11 @@ const App: React.FC = () => {
                 currentAge={stats.currentAge}
                 ageProgress={stats.ageProgress}
                 nextAge={stats.nextAge}
+              />
+              <NotificationFeed
+                notifications={stats.notifications}
+                onDismiss={handleDismissNotification}
+                onFocus={handleFocusNotification}
               />
               {gameInstance && <DistrictPanel gameInstance={gameInstance} />}
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
