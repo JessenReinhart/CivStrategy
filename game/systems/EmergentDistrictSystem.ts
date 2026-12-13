@@ -38,6 +38,7 @@ import {
   sampleDashedIsoPolyline,
   TERRITORY_OVERLAY_DEPTH,
 } from '../runtime/DistrictOverlayModel';
+import { resolveRouteMidpoint } from '../runtime/RealmPanelSummaryModel';
 import { MAP_PRESETS } from '../../constants';
 import { MapPreset } from '../../types';
 
@@ -48,6 +49,7 @@ export const DISTRICT_EVENTS = {
   RENAME_SETTLEMENT: 'districts:rename-settlement',
   FOCUS_DISTRICT: 'districts:focus',
   FOCUS_SETTLEMENT: 'districts:focus-settlement',
+  FOCUS_ROUTE: 'districts:focus-route',
   TOGGLE_LABELS: 'districts:toggle-labels',
 } as const;
 
@@ -150,6 +152,7 @@ export class EmergentDistrictSystem {
   private readonly onRenameSettlement: (payload: { id?: string; name?: string }) => void;
   private readonly onFocusDistrict: (districtId: string) => void;
   private readonly onFocusSettlement: (settlementId: string) => void;
+  private readonly onFocusRoute: (routeId: string) => void;
   private readonly onToggleLabels: (visible?: boolean) => void;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -178,6 +181,11 @@ export class EmergentDistrictSystem {
         this.focusSettlement(settlementId);
       }
     };
+    this.onFocusRoute = (routeId) => {
+      if (routeId) {
+        this.focusRoute(routeId);
+      }
+    };
     this.onToggleLabels = (visible) => {
       this.setLabelsVisible(typeof visible === 'boolean' ? visible : !this.labelsVisible);
     };
@@ -192,6 +200,7 @@ export class EmergentDistrictSystem {
     gameEvents?.on?.(DISTRICT_EVENTS.RENAME_SETTLEMENT, this.onRenameSettlement);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
+    gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_ROUTE, this.onFocusRoute);
     gameEvents?.on?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
   }
 
@@ -386,6 +395,18 @@ export class EmergentDistrictSystem {
     return true;
   }
 
+  public focusRoute(id: string): boolean {
+    const route = this.realm.regionalRoutes.find((r) => r.id === id);
+    const cam = this.context.scene?.cameras?.main;
+    if (!route || !cam?.centerOn) return false;
+
+    const midpoint = resolveRouteMidpoint(route);
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(midpoint.x, midpoint.y) ?? 0;
+    const iso = toIsoElev(midpoint.x, midpoint.y, h);
+    cam.centerOn(iso.x, iso.y);
+    return true;
+  }
+
   public setLabelsVisible(visible: boolean): void {
     this.labelsVisible = visible;
     this.syncWorldLabels();
@@ -457,6 +478,7 @@ export class EmergentDistrictSystem {
     gameEvents?.off?.(DISTRICT_EVENTS.RENAME_SETTLEMENT, this.onRenameSettlement);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
+    gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_ROUTE, this.onFocusRoute);
     gameEvents?.off?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
 
     for (let i = 0; i < this.labelPool.length; i++) {

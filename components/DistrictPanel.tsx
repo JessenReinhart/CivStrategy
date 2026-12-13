@@ -1,15 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import Phaser from 'phaser';
-import { Check, Crown, Eye, EyeOff, MapPin, Pencil, X } from 'lucide-react';
+import { Check, Crown, Eye, EyeOff, MapPin, Pencil, Route, X } from 'lucide-react';
 
 import {
   DISTRICT_TACTICAL_MIN_HP_RATIO,
   getDistrictArchetypeEffectLabel,
   getDistrictTacticalLabel,
+  type DistrictBonusSummary,
   type DistrictStatus,
   type EmergentDistrict,
 } from '../game/runtime/EmergentDistrictModel';
-import { getSettlementRoleEffectLabel, type RealmOverview, type RealmSettlement, type SettlementStatus } from '../game/runtime/RealmSettlementModel';
+import {
+  getSettlementRoleEffectLabel,
+  type InterSettlementRoute,
+  type RealmOverview,
+  type RealmSatelliteBonuses,
+  type RealmSettlement,
+  type SettlementStatus,
+} from '../game/runtime/RealmSettlementModel';
+import {
+  buildCombinedRealmYieldSummary,
+  getRegionalCargoLabel,
+  resolveRealmAlertBadge,
+  sortDistrictsByUrgency,
+  sortRegionalRoutesByUrgency,
+  sortSettlementsByUrgency,
+  type RealmYieldTone,
+} from '../game/runtime/RealmPanelSummaryModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 
 interface DistrictPanelProps {
@@ -59,6 +76,124 @@ const SETTLEMENT_STATUS_BADGE: Record<SettlementStatus, { label: string; classNa
   },
 };
 
+const YIELD_CHIP_STYLE: Record<RealmYieldTone, string> = {
+  food: 'bg-emerald-950/75 text-emerald-300 ring-1 ring-emerald-500/30',
+  wood: 'bg-lime-950/75 text-lime-300 ring-1 ring-lime-500/30',
+  gold: 'bg-amber-950/75 text-amber-300 ring-1 ring-amber-500/35',
+  happiness: 'bg-sky-950/75 text-sky-300 ring-1 ring-sky-500/30',
+  military: 'bg-indigo-950/75 text-indigo-200 ring-1 ring-indigo-500/35',
+  fort: 'bg-stone-800/90 text-stone-200 ring-1 ring-stone-500/40',
+};
+
+export function RealmYieldSummaryStrip({
+  bonuses,
+  realmBonuses,
+}: {
+  bonuses?: DistrictBonusSummary;
+  realmBonuses?: RealmSatelliteBonuses;
+}) {
+  const summary = buildCombinedRealmYieldSummary(bonuses, realmBonuses);
+  if (!summary.hasAnySignal) return null;
+
+  return (
+    <div className="border-b border-stone-700/60 bg-stone-950/60 px-2.5 py-2">
+      <div className="mb-1 flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-stone-400">
+        <span>Active Realm Bonuses</span>
+        {summary.disruptedCount > 0 && (
+          <span className="font-semibold text-amber-300">
+            {summary.disruptedCount} paused
+          </span>
+        )}
+      </div>
+      {summary.chips.length > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          {summary.chips.map((chip) => (
+            <span
+              key={chip.id}
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${YIELD_CHIP_STYLE[chip.tone]}`}
+            >
+              {chip.label}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <div className="px-0.5 text-[10px] text-amber-300/85">
+          All realm bonuses are currently paused by raids or damage.
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RegionalRouteList({
+  routes,
+  onFocusRoute,
+}: {
+  routes?: readonly InterSettlementRoute[];
+  onFocusRoute?: (id: string) => void;
+}) {
+  if (!routes || routes.length === 0) return null;
+
+  const orderedRoutes = sortRegionalRoutesByUrgency(routes);
+  const raidedCount = orderedRoutes.filter((r) => r.disrupted).length;
+
+  return (
+    <div className="border-b border-stone-700/60 bg-stone-950/35 px-2.5 py-2">
+      <div className="mb-1.5 flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-stone-400">
+        <span className="flex items-center gap-1">
+          <Route size={11} className="text-amber-300/85" />
+          Supply Routes ({orderedRoutes.length})
+        </span>
+        {raidedCount > 0 ? (
+          <span className="font-semibold text-amber-300">
+            {raidedCount} raided
+          </span>
+        ) : (
+          <span className="text-emerald-300/85">All clear</span>
+        )}
+      </div>
+      <div className="space-y-1">
+        {orderedRoutes.map((route) => {
+          const cargoLabel = getRegionalCargoLabel(route.cargo);
+          return (
+            <div
+              key={route.id}
+              className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                route.disrupted
+                  ? 'border-amber-500/40 bg-amber-950/25'
+                  : 'border-stone-800/80 bg-stone-900/50'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => onFocusRoute?.(route.id)}
+                  title={`Focus camera on ${route.fromName} to ${route.toName} route`}
+                  className="block w-full truncate text-left text-[11px] font-semibold text-stone-100 transition hover:text-amber-300"
+                >
+                  {route.fromName} → {route.toName}
+                </button>
+                <div className="mt-0.5 text-[10px] text-stone-400">
+                  {cargoLabel} convoy
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                  route.disrupted
+                    ? 'bg-amber-950/85 text-amber-300 ring-1 ring-amber-500/45'
+                    : 'bg-emerald-950/75 text-emerald-300 ring-1 ring-emerald-500/30'
+                }`}
+              >
+                {route.disrupted ? 'Raided' : 'Active'}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function RealmSettlementList({
   realm,
   editingSettlementId,
@@ -94,7 +229,7 @@ export function RealmSettlementList({
         </span>
       </div>
       <div className="space-y-1">
-        {realm.settlements.map((settlement: RealmSettlement) => {
+        {sortSettlementsByUrgency(realm.settlements).map((settlement: RealmSettlement) => {
           const badge = SETTLEMENT_STATUS_BADGE[settlement.status];
           const isEditing = editingSettlementId === settlement.id;
           return (
@@ -205,7 +340,9 @@ export function RealmSettlementList({
 
 export function DistrictListContent({
   districts,
+  bonuses,
   realm,
+  realmBonuses,
   editingId,
   draftName,
   onStartEdit,
@@ -220,9 +357,12 @@ export function DistrictListContent({
   onCancelEditSettlement,
   onFocus,
   onFocusSettlement,
+  onFocusRoute,
 }: {
   districts: readonly EmergentDistrict[];
+  bonuses?: DistrictBonusSummary;
   realm?: RealmOverview;
+  realmBonuses?: RealmSatelliteBonuses;
   editingId?: string | null;
   draftName?: string;
   onStartEdit?: (district: EmergentDistrict) => void;
@@ -237,9 +377,12 @@ export function DistrictListContent({
   onCancelEditSettlement?: () => void;
   onFocus?: (id: string) => void;
   onFocusSettlement?: (id: string) => void;
+  onFocusRoute?: (id: string) => void;
 }) {
+  const orderedDistricts = sortDistrictsByUrgency(districts);
   return (
     <div className="max-h-[min(420px,calc(100vh-14rem))] overflow-y-auto">
+      <RealmYieldSummaryStrip bonuses={bonuses} realmBonuses={realmBonuses} />
       <RealmSettlementList
         realm={realm}
         editingSettlementId={editingSettlementId}
@@ -250,13 +393,17 @@ export function DistrictListContent({
         onCancelEditSettlement={onCancelEditSettlement}
         onFocusSettlement={onFocusSettlement}
       />
-      {districts.length === 0 ? (
+      <RegionalRouteList
+        routes={realm?.regionalRoutes}
+        onFocusRoute={onFocusRoute}
+      />
+      {orderedDistricts.length === 0 ? (
         <div className="px-4 py-7 text-center text-xs text-stone-500">
           Build clusters of 2+ structures to form named city districts.
         </div>
       ) : (
         <div className="p-2">
-          {districts.map((district) => {
+          {orderedDistricts.map((district) => {
             const badge = STATUS_BADGE[district.status];
             const isEditing = editingId === district.id;
 
@@ -405,8 +552,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     };
   }, [gameInstance]);
 
-  const underAttackCount = snapshot.districts.filter((d) => d.status === 'under_attack').length
-    + (snapshot.realm?.raidedRoutes ?? 0);
+  const alertBadge = resolveRealmAlertBadge(snapshot.districts, snapshot.realm);
   const satelliteCount = snapshot.realm?.satelliteCount ?? 0;
 
   const handleStartEdit = (district: EmergentDistrict) => {
@@ -443,6 +589,10 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_SETTLEMENT, id);
   };
 
+  const handleFocusRoute = (id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, id);
+  };
+
   const handleToggleLabels = () => {
     gameInstance.events.emit(DISTRICT_EVENTS.TOGGLE_LABELS, !snapshot.labelsVisible);
   };
@@ -469,9 +619,16 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
             </span>
           </div>
         </div>
-        {underAttackCount > 0 && (
-          <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-300 ring-1 ring-red-400/35">
-            {underAttackCount} RAID
+        {alertBadge.kind !== 'none' && (
+          <span
+            title={alertBadge.title}
+            className={
+              alertBadge.kind === 'raid'
+                ? 'rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-300 ring-1 ring-red-400/35'
+                : 'rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 ring-1 ring-amber-400/40'
+            }
+          >
+            {alertBadge.label}
           </span>
         )}
       </button>
@@ -504,7 +661,9 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
 
           <DistrictListContent
             districts={snapshot.districts}
+            bonuses={snapshot.bonuses}
             realm={snapshot.realm}
+            realmBonuses={snapshot.realmBonuses}
             editingId={editingId}
             draftName={draftName}
             onStartEdit={handleStartEdit}
@@ -525,6 +684,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
             }}
             onFocus={handleFocus}
             onFocusSettlement={handleFocusSettlement}
+            onFocusRoute={handleFocusRoute}
           />
         </section>
       )}

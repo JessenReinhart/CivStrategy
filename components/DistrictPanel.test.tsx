@@ -286,4 +286,106 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('value="Castra Orientis"');
     expect(markup).toContain('title="Save settlement name"');
   });
+
+  it('renders aggregated realm & district yield summary, raided-first regional routes, and route focus cues (#629)', () => {
+    const markup = renderToStaticMarkup(
+      <DistrictListContent
+        districts={sampleDistricts}
+        bonuses={{
+          thrivingCount: 1,
+          disruptedCount: 1,
+          foodBonusPerTick: 2,
+          woodBonusPerTick: 0,
+          goldBonusPerTick: 2,
+          happinessBonus: 1,
+          trainingSpeedMultiplier: 1.1,
+        }}
+        realmBonuses={{
+          activeSatelliteCount: 1,
+          disruptedSatelliteCount: 1,
+          foodBonusPerTick: 2,
+          woodBonusPerTick: 1,
+          goldBonusPerTick: 0,
+          happinessBonus: 0,
+          trainingSpeedMultiplier: 1.0,
+          suppliedFortCount: 1,
+        }}
+        realm={{
+          settlements: [
+            {
+              id: 'settlement_0_capital_1_1',
+              owner: 0,
+              role: 'capital',
+              name: 'Capital',
+              centroid: { x: 400, y: 400 },
+              anchor: { x: 400, y: 400 },
+              radius: 160,
+              buildingCount: 4,
+              militaryGarrison: 2,
+              status: 'connected',
+            },
+          ],
+          regionalRoutes: [
+            {
+              id: 'route-active',
+              owner: 0,
+              fromSettlementId: 'sat-mine',
+              toSettlementId: 'settlement_0_capital_1_1',
+              fromName: 'East Mining Outpost',
+              toName: 'Capital',
+              cargo: 'wood',
+              fromX: 1200,
+              fromY: 400,
+              toX: 400,
+              toY: 400,
+              distance: 800,
+              disrupted: false,
+            },
+            {
+              id: 'route-raided',
+              owner: 0,
+              fromSettlementId: 'sat-farm',
+              toSettlementId: 'settlement_0_capital_1_1',
+              fromName: 'North Farming Settlement',
+              toName: 'Capital',
+              cargo: 'food',
+              fromX: 400,
+              fromY: 100,
+              toX: 400,
+              toY: 400,
+              distance: 300,
+              disrupted: true,
+            },
+          ],
+          satelliteCount: 2,
+          connectedSatellites: 1,
+          raidedRoutes: 1,
+        }}
+        onFocusRoute={() => undefined}
+      />,
+    );
+
+    // Yield summary chips + paused count
+    expect(markup).toContain('Active Realm Bonuses');
+    expect(markup).toContain('+4 Food/s');
+    expect(markup).toContain('+1 Wood/s');
+    expect(markup).toContain('+2 Gold/s');
+    expect(markup).toContain('+1 Happiness');
+    expect(markup).toContain('+10% Training');
+    expect(markup).toContain('1 Fort');
+    expect(markup).toContain('2 paused');
+
+    // Regional Supply Routes section with raided-first ordering & focus button title
+    expect(markup).toContain('Supply Routes (2)');
+    expect(markup).toContain('1 raided');
+    expect(markup).toContain('Food convoy');
+    expect(markup).toContain('Wood convoy');
+    expect(markup).toContain('Focus camera on North Farming Settlement to Capital route');
+    expect(markup.indexOf('North Farming Settlement → Capital')).toBeLessThan(
+      markup.indexOf('East Mining Outpost → Capital'),
+    );
+
+    // Under-attack district surfaces before thriving district
+    expect(markup.indexOf('Grand Bazaar')).toBeLessThan(markup.indexOf('Civic Quarter'));
+  });
 });
