@@ -9,6 +9,11 @@ import {
 } from './playerTrainingRequest';
 import { treatyMinutesToMilliseconds } from './treatyDuration';
 import { installPauseControl } from './runtime/pauseState';
+import {
+  collectCityStressTelemetry,
+  runCityStressScenario,
+} from './runtime/CityStressRuntime';
+import type { CityStressTelemetrySnapshot } from './runtime/CityStressScenarioModel';
 
 export class PlayerMainScene extends MainScene {
   override init(data: Parameters<MainScene['init']>[0]): void {
@@ -16,6 +21,14 @@ export class PlayerMainScene extends MainScene {
     // Match setup's public contract: treatyLength is supplied in minutes,
     // while combat systems consume the live scene value in milliseconds.
     this.treatyLength = treatyMinutesToMilliseconds(data.treatyLength);
+  }
+
+  override setupCityStress(): void {
+    runCityStressScenario(this);
+  }
+
+  public getCityStressTelemetry(): CityStressTelemetrySnapshot {
+    return collectCityStressTelemetry(this);
   }
 
   override create(): void {

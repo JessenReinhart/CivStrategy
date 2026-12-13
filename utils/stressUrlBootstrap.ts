@@ -5,7 +5,7 @@ export interface StressUrlConfig {
   density?: 'high' | 'medium' | 'low';
 }
 
-const STRESS_QUERY_KEYS = ['stress', 'enableEnemies', 'enemies', 'density'] as const;
+const STRESS_QUERY_KEYS = ['stress', 'enableEnemies', 'enemies', 'density', 'units'] as const;
 
 export const stripStressUrlParams = (search: string): string => {
   const params = new URLSearchParams(search);
@@ -44,7 +44,15 @@ export const scheduleStressUrlBootstrap = (
     const density: 'high' | 'medium' | 'low' = requestedDensity === 'low' || requestedDensity === 'medium' || requestedDensity === 'high'
       ? requestedDensity
       : 'high';
-    const timeoutId = setTimeout(() => onStart({ city: true, density }), 0);
+    const enableEnemies = params.get('enableEnemies') === 'true' || params.get('enemies') === 'true';
+    const parsedUnits = parseInt(params.get('units') ?? '', 10);
+    const config: StressUrlConfig = {
+      city: true,
+      density,
+      ...(enableEnemies ? { enableEnemies: true } : {}),
+      ...(Number.isFinite(parsedUnits) && parsedUnits > 0 ? { unitCount: parsedUnits } : {}),
+    };
+    const timeoutId = setTimeout(() => onStart(config), 0);
     return () => clearTimeout(timeoutId);
   }
 
