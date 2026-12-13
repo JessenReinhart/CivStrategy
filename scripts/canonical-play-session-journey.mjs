@@ -988,15 +988,16 @@ try {
   }
 
   evidence.phase = 'continue-playing';
-  await page.evaluate((gameSpeed) => {
+  await page.evaluate(() => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
-    scene.gameSpeed = gameSpeed || 1;
+    scene.gameSpeed = 0;
+    scene.inputManager?.cancelCameraMotion?.();
     scene.inputManager.clearSelection();
     scene.inputManager.deselectBuilding?.();
     const player = window.__canonicalPlaySessionProbe.player;
     scene.cameras.main.setZoom(1.5);
     scene.cameras.main.centerOn(player.visual.x, player.visual.y);
-  }, evidence.beforeSave.gameSpeed);
+  });
   evidence.postLoadTarget = await page.evaluate(() => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
     const player = window.__canonicalPlaySessionProbe.player;
@@ -1019,6 +1020,10 @@ try {
   await page.waitForFunction(() => (
     window.__civStrategyGame.scene.getScene('MainScene').inputManager.selectedUnits.includes(window.__canonicalPlaySessionProbe.player)
   ), undefined, { timeout: 5_000 });
+  await page.evaluate((gameSpeed) => {
+    const scene = window.__civStrategyGame.scene.getScene('MainScene');
+    scene.gameSpeed = gameSpeed || 1;
+  }, evidence.beforeSave.gameSpeed);
   point = await cartesianScreenPoint(page, evidence.postLoadTarget);
   await page.mouse.click(box.x + point.x, box.y + point.y, { button: 'right' });
   await page.waitForFunction(() => {
