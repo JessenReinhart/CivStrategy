@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "family": "barracks",
+  "seed": 1111577170,
+  "assets": [
+    {
+      "key": "barracks_roman_village_01",
+      "source": "variants/barracks_roman_village_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/BarracksFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1111577170,
+      "tags": [
+        "building",
+        "barracks",
+        "military",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "barracks_roman_village_02",
+      "source": "variants/barracks_roman_village_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/BarracksFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1111577171,
+      "tags": [
+        "building",
+        "barracks",
+        "military",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "barracks_roman_town_01",
+      "source": "variants/barracks_roman_town_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/BarracksFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1111577186,
+      "tags": [
+        "building",
+        "barracks",
+        "military",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "barracks_roman_town_02",
+      "source": "variants/barracks_roman_town_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/BarracksFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1111577187,
+      "tags": [
+        "building",
+        "barracks",
+        "military",
+        "roman",
+        "town"
+      ]
+    }
+  ]
+}
