@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { BuildingDef, type GameUnit } from '../../types';
+import { BuildingDef, type GameUnit, Season } from '../../types';
 import {
   BUILDING_SPRITE_VISUALS,
   type BuildingSpriteVisualConfig,
@@ -126,6 +126,7 @@ export class DayNightSystem {
   private lastShadowRefresh = Number.NEGATIVE_INFINITY;
   private lastStatePublish = Number.NEGATIVE_INFINITY;
   private currentState: Readonly<DayNightState>;
+  private lastAppliedSeason: Season | undefined;
   private shadowRefreshCount = 0;
   private totalShadowRenderMs = 0;
   private lastShadowRenderMs = 0;
@@ -148,7 +149,11 @@ export class DayNightSystem {
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
-    this.currentState = this.createStateSnapshot(this.context.state.getSnapshot().gameTime);
+    this.lastAppliedSeason = this.getActiveSeason();
+    this.currentState = this.createStateSnapshot(
+      this.context.state.getSnapshot().gameTime,
+      this.lastAppliedSeason,
+    );
     this.createContactShadowTexture();
     this.primeShadowEmitterProfiles();
 
@@ -237,18 +242,24 @@ export class DayNightSystem {
     }
 
     this.setVisualsVisible(true);
-    this.currentState = this.createStateSnapshot(gameTimeMs);
+    const activeSeason = this.getActiveSeason();
+    const seasonChanged = activeSeason !== this.lastAppliedSeason;
+    this.lastAppliedSeason = activeSeason;
+    this.currentState = this.createStateSnapshot(gameTimeMs, activeSeason);
     this.updateAmbientOverlay(this.currentState);
     this.updateShadowCrossfade(sceneTimeMs);
 
-    if (shouldRefreshDayNightShadows(sceneTimeMs, this.lastShadowRefresh)) {
-      this.recordRefreshGap(sceneTimeMs);
+    if (seasonChanged || shouldRefreshDayNightShadows(sceneTimeMs, this.lastShadowRefresh)) {
+      if (!seasonChanged) {
+        this.recordRefreshGap(sceneTimeMs);
+      }
       this.lastShadowRefresh = sceneTimeMs;
       this.redrawShadows(this.currentState, sceneTimeMs);
     }
 
     if (
-      this.lastStatePublish === Number.NEGATIVE_INFINITY
+      seasonChanged
+      || this.lastStatePublish === Number.NEGATIVE_INFINITY
       || sceneTimeMs - this.lastStatePublish >= STATE_PUBLISH_INTERVAL_MS
     ) {
       this.lastStatePublish = sceneTimeMs;
@@ -256,8 +267,18 @@ export class DayNightSystem {
     }
   }
 
-  private createStateSnapshot(gameTimeMs: number): Readonly<DayNightState> {
-    return Object.freeze({ ...calculateDayNightState(gameTimeMs) });
+  private getActiveSeason(): Season | undefined {
+    const snapshotSeason = this.context.state.getSnapshot().currentSeason;
+    return snapshotSeason ?? this.scene.currentSeason;
+  }
+
+  private createStateSnapshot(
+    gameTimeMs: number,
+    season: Season | undefined = this.getActiveSeason(),
+  ): Readonly<DayNightState> {
+    return Object.freeze({
+      ...calculateDayNightState(gameTimeMs, undefined, undefined, season),
+    });
   }
 
   private emitterCacheKey(config: BuildingSpriteVisualConfig, textureKey: string = config.key): string {

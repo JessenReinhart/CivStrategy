@@ -4,11 +4,16 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { Noise } from '../utils/Noise';
 import { TERRAIN_CONFIG, MAP_PRESETS } from '../../constants';
-import { TerrainModifiers, SlopeInfo, MapPreset } from '../../types';
+import { TerrainModifiers, SlopeInfo, MapPreset, UnitType } from '../../types';
 import { toIso, toIsoElev } from '../utils/iso';
 import { LoadingWorkProgress, runBudgetedWork } from '../../utils/gameLoading';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 import { EmergentRoadSystem, RoadTier } from './EmergentRoadSystem';
+import {
+  MILITARY_ROAD_STAMP_INTERVAL_MS,
+  resolveMilitaryRoadTrafficHeat,
+  resolveMilitaryWeatherSpeedMultiplier,
+} from '../runtime/MilitaryMarchModel';
 
 export class TerrainSystem {
   private readonly context: GameContext<MainScene>;
@@ -26,6 +31,7 @@ export class TerrainSystem {
   public readonly emergentRoads: EmergentRoadSystem;
   private lastRoadCostSyncSignature = -1;
   private lastRoadCostSyncTime = -4000;
+  private lastMilitaryRoadStampMs = -MILITARY_ROAD_STAMP_INTERVAL_MS;
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
     this.context = normalizeGameContext(ctx);
@@ -198,6 +204,7 @@ export class TerrainSystem {
   }
 
   updateEmergentRoads(gameTimeMs: number): void {
+    this.stampMilitaryRoadTraffic(gameTimeMs);
     this.emergentRoads.update(gameTimeMs);
     if (gameTimeMs - this.lastRoadCostSyncTime < 4000) return;
     const stats = this.emergentRoads.getStats();
@@ -209,11 +216,41 @@ export class TerrainSystem {
     this.scene?.entityFactory?.refreshRoadFacingBuildings?.();
   }
 
-  getMovementModifier(wx: number, wy: number): number {
+  private stampMilitaryRoadTraffic(gameTimeMs: number): void {
+    if (this.scene?.stressTestConfig) return;
+    if (gameTimeMs - this.lastMilitaryRoadStampMs < MILITARY_ROAD_STAMP_INTERVAL_MS) return;
+    this.lastMilitaryRoadStampMs = gameTimeMs;
+
+    const units = this.scene?.units?.getChildren?.() as unknown as Array<{
+      active?: boolean;
+      x: number;
+      y: number;
+      unitType?: UnitType;
+      body?: { velocity?: { x?: number; y?: number } };
+    }> | undefined;
+    if (!units || units.length === 0) return;
+
+    for (let i = 0; i < units.length; i++) {
+      const unit = units[i];
+      if (!unit?.active) continue;
+      const vx = unit.body?.velocity?.x ?? 0;
+      const vy = unit.body?.velocity?.y ?? 0;
+      if (vx * vx + vy * vy < 100) continue; // Ignore stationary/idle units (<10 px/s)
+      const heat = resolveMilitaryRoadTrafficHeat(unit.unitType);
+      if (heat > 0) {
+        this.emergentRoads.recordTrafficAt(unit.x, unit.y, heat);
+      }
+    }
+  }
+
+  getMovementModifier(wx: number, wy: number, unitType?: UnitType): number {
     const roadMult = this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
+    const currentSeason = this.context.state?.getSnapshot?.()?.currentSeason;
+    const seasonalRoadMult =
+      roadMult * resolveMilitaryWeatherSpeedMultiplier(currentSeason, roadMult, unitType);
     const slopeInfo = this.getSlopeAt(wx, wy);
     if (slopeInfo.slope < TERRAIN_CONFIG.SLOPE_THRESHOLD) {
-      return roadMult; // Flat terrain — apply emergent road speed bonus if present
+      return seasonalRoadMult; // Flat terrain — apply emergent road & seasonal mobility
     }
 
     // Directional check: sample height ahead vs behind
@@ -225,13 +262,13 @@ export class TerrainSystem {
 
     if (diffForward > TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Uphill — slower
-      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY * roadMult;
+      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY * seasonalRoadMult;
     } else if (diffForward < -TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Downhill — faster
-      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS * roadMult;
+      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS * seasonalRoadMult;
     }
 
-    return roadMult;
+    return seasonalRoadMult;
   }
 
   getCombatModifiers(attackerX: number, attackerY: number, defenderX: number, defenderY: number): TerrainModifiers {

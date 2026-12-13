@@ -197,6 +197,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     ...(camera ? { camera } : {}),
     ...(() => { const explored = scene.fogOfWar?.serializeExplored?.(); return explored ? { fogExplored: explored } : {}; })(),
     ...(() => { const names = ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.getCustomNames?.(); return names && Object.keys(names).length > 0 ? { districtCustomNames: names } : {}; })(),
+    ...(() => { const sNames = ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.getCustomSettlementNames?.(); return sNames && Object.keys(sNames).length > 0 ? { settlementCustomNames: sNames } : {}; })(),
     ...(() => { const roads = scene.terrainSystem?.emergentRoads?.serializeState?.(); return roads && roads.cells.length > 0 ? { emergentRoads: roads } : {}; })(),
     ...(() => { const logistics = ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.serializeState?.(scene.gameTime); return logistics && (logistics.totalDeliveries > 0 || logistics.totalRaids > 0 || logistics.disruptedRoutes.length > 0) ? { logisticsState: logistics } : {}; })(),
     ...(() => { const casualties = scene.economySystem?.getRecentMilitaryCasualties?.() ?? 0; return Number.isFinite(casualties) && casualties > 0 ? { recentMilitaryCasualties: casualties } : {}; })(),
@@ -499,6 +500,7 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // Restore logistics disruptions before recomputing districts/realm so raided satellite routes appear immediately.
   ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.restoreState?.(save.logisticsState, save.gameTime ?? 0);
   ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.restoreCustomNames?.(save.districtCustomNames);
+  ((scene as any).systems?.emergentDistrictSystem ?? (scene as any).emergentDistrictSystem)?.restoreCustomSettlementNames?.(save.settlementCustomNames);
   // 7. Respawn units (after buildings and AI state)
   const { restoredVillagers, restoredUnitsByIndex } = respawnUnits(scene, save);
 

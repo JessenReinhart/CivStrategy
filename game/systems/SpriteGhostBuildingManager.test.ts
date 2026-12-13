@@ -192,4 +192,142 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         manager.updatePreview(cursorIso.x, cursorIso.y);
         expect(mockGraphics.setVisible).toHaveBeenLastCalledWith(false);
     });
+
+    it('displays district synergy cue and reuses the diegetic isometric ring when hovering inside a matching district', () => {
+        const ringData = new Map<string, unknown>();
+        const mockRing = {
+            clear: vi.fn(),
+            lineStyle: vi.fn(),
+            beginPath: vi.fn(),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            closePath: vi.fn(),
+            strokePath: vi.fn(),
+            setVisible: vi.fn(),
+            getData: vi.fn((k: string) => ringData.get(k)),
+            setData: vi.fn((k: string, v: unknown) => { ringData.set(k, v); return mockRing; }),
+        };
+        const previewText = {
+            text: 'Click to place',
+            setText: vi.fn((next: string) => { previewText.text = next; return previewText; }),
+        };
+        const addGraphics = vi.fn(() => mockRing);
+
+        const { manager, checkBuildValidity } = makePreviewManager(true);
+        const mAny = manager as unknown as {
+            ghostScene: {
+                add?: { graphics: ReturnType<typeof vi.fn> };
+                emergentDistrictSystem?: { getDistricts: () => unknown; getRealmOverview: () => unknown };
+            };
+            previewBuilding: { add?: ReturnType<typeof vi.fn>; list: unknown[] };
+            previewBuildingType: BuildingType;
+            previewText: typeof previewText;
+        };
+        mAny.previewBuildingType = BuildingType.MARKET;
+        mAny.ghostScene.add = { graphics: addGraphics };
+        mAny.ghostScene.emergentDistrictSystem = {
+            getDistricts: () => [{
+                id: 'd_market',
+                archetype: 'market',
+                defaultName: 'Market District',
+                name: 'Grand Market',
+                isCustomNamed: true,
+                centroid: { x: 200, y: 200 },
+                radius: 180,
+                buildingCount: 3,
+                avgHpRatio: 1,
+                prosperity: 0.9,
+                status: 'thriving',
+            }],
+            getRealmOverview: () => ({
+                settlements: [],
+                regionalRoutes: [],
+                satelliteCount: 0,
+                connectedSatellites: 0,
+                raidedRoutes: 0,
+            }),
+        };
+        mAny.previewBuilding.add = vi.fn((obj: unknown) => mAny.previewBuilding.list.push(obj));
+        mAny.previewText = previewText;
+
+        const cursorIso = toIso(200, 200);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        // Hover again to verify the pooled ring graphics object is reused (not recreated).
+        previewText.text = 'Click to place';
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+
+        expect(addGraphics).toHaveBeenCalledTimes(1);
+        expect(mockRing.lineStyle).toHaveBeenCalledWith(2, 0xfbbf24, 0.78);
+        expect(mockRing.strokePath).toHaveBeenCalledTimes(2);
+        expect(mockRing.setVisible).toHaveBeenLastCalledWith(true);
+        expect(previewText.setText).toHaveBeenLastCalledWith('In Grand Market · District synergy · Click to place');
+
+        // Invalid placement hides the district context ring.
+        checkBuildValidity.mockReturnValue(false);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        expect(mockRing.setVisible).toHaveBeenLastCalledWith(false);
+    });
+
+    it('displays satellite outpost founding cue and frontier ring when hovering far from existing settlements', () => {
+        const ringData = new Map<string, unknown>();
+        const mockRing = {
+            clear: vi.fn(),
+            lineStyle: vi.fn(),
+            beginPath: vi.fn(),
+            moveTo: vi.fn(),
+            lineTo: vi.fn(),
+            closePath: vi.fn(),
+            strokePath: vi.fn(),
+            setVisible: vi.fn(),
+            getData: vi.fn((k: string) => ringData.get(k)),
+            setData: vi.fn((k: string, v: unknown) => { ringData.set(k, v); return mockRing; }),
+        };
+        const previewText = {
+            text: 'Click to place',
+            setText: vi.fn((next: string) => { previewText.text = next; return previewText; }),
+        };
+
+        const { manager } = makePreviewManager(true);
+        const mAny = manager as unknown as {
+            ghostScene: {
+                add?: { graphics: ReturnType<typeof vi.fn> };
+                emergentDistrictSystem?: { getDistricts: () => unknown; getRealmOverview: () => unknown };
+            };
+            previewBuilding: { add?: ReturnType<typeof vi.fn>; list: unknown[] };
+            previewBuildingType: BuildingType;
+            previewText: typeof previewText;
+        };
+        mAny.previewBuildingType = BuildingType.CASTLE;
+        mAny.ghostScene.add = { graphics: vi.fn(() => mockRing) };
+        mAny.ghostScene.emergentDistrictSystem = {
+            getDistricts: () => [],
+            getRealmOverview: () => ({
+                settlements: [{
+                    id: 's_cap',
+                    owner: 0,
+                    role: 'capital',
+                    name: 'Capital',
+                    centroid: { x: 200, y: 200 },
+                    anchor: { x: 200, y: 200 },
+                    radius: 220,
+                    buildingCount: 6,
+                    militaryGarrison: 3,
+                    status: 'connected',
+                }],
+                regionalRoutes: [],
+                satelliteCount: 0,
+                connectedSatellites: 0,
+                raidedRoutes: 0,
+            }),
+        };
+        mAny.previewBuilding.add = vi.fn((obj: unknown) => mAny.previewBuilding.list.push(obj));
+        mAny.previewText = previewText;
+
+        const distantIso = toIso(1200, 200);
+        manager.updatePreview(distantIso.x, distantIso.y);
+
+        expect(mockRing.lineStyle).toHaveBeenCalledWith(2, 0x38bdf8, 0.78);
+        expect(mockRing.setVisible).toHaveBeenLastCalledWith(true);
+        expect(previewText.setText).toHaveBeenLastCalledWith('Founds Border Fort · Click to place');
+    });
 });

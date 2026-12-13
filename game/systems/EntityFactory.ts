@@ -27,6 +27,11 @@ import {
     type NeighborPoint,
 } from './HouseVariantResolver';
 import {
+    ensureMarketVariantTexture,
+    preloadMarketVariantTextures,
+    resolveMarketVariantKey,
+} from './MarketVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     resolveBuildingRoadOrientation,
 } from './buildingPlacementSnap';
@@ -43,6 +48,7 @@ export class EntityFactory {
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
         preloadHouseVariantTextures(this.context.scene?.textures);
+        preloadMarketVariantTextures(this.context.scene?.textures);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
         this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -85,6 +91,9 @@ export class EntityFactory {
         const houseVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
         const houseDef = BUILDINGS[BuildingType.HOUSE];
         const targetWidth = houseDef.width * houseVisualConfig.scaleMultiplier;
+        const marketVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.MARKET];
+        const marketDef = BUILDINGS[BuildingType.MARKET];
+        const marketTargetWidth = marketDef.width * marketVisualConfig.scaleMultiplier;
         const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
 
         for (let i = 0; i < children.length; i++) {
@@ -93,21 +102,33 @@ export class EntityFactory {
             const hp = b.getData?.('hp') as number | undefined;
             if (typeof hp === 'number' && hp <= 0) continue;
             const bDef = b.getData?.('def') as BuildingDef | undefined;
-            if (bDef?.type !== BuildingType.HOUSE) continue;
+            if (bDef?.type !== BuildingType.HOUSE && bDef?.type !== BuildingType.MARKET) continue;
             if (b.getData?.('owner') !== owner) continue;
 
             const sprite = b.visual?.getData?.('buildingSprite') as Phaser.GameObjects.Image | undefined;
             if (!sprite || !sprite.active) continue;
 
-            const isCorner = isCornerHousePlacement(b.x, b.y, neighbors);
-            const variantKey = resolveHouseVariantKey({ mapSeed, x: b.x, y: b.y, owner, age, isCorner });
-            b.setData('houseVariantKey', variantKey);
+            if (bDef.type === BuildingType.HOUSE) {
+                const isCorner = isCornerHousePlacement(b.x, b.y, neighbors);
+                const variantKey = resolveHouseVariantKey({ mapSeed, x: b.x, y: b.y, owner, age, isCorner });
+                b.setData('houseVariantKey', variantKey);
 
-            if (ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
-                if (!b.active || !sprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
-                applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
-            })) {
-                applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
+                if (ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
+                    if (!b.active || !sprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
+                    applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
+                })) {
+                    applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
+                }
+            } else {
+                const variantKey = resolveMarketVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
+                b.setData('marketVariantKey', variantKey);
+
+                if (ensureMarketVariantTexture(this.context.scene.textures, variantKey, () => {
+                    if (!b.active || !sprite.active || b.getData?.('marketVariantKey') !== variantKey) return;
+                    applyBuildingSpriteTexture(sprite, variantKey, marketTargetWidth);
+                })) {
+                    applyBuildingSpriteTexture(sprite, variantKey, marketTargetWidth);
+                }
             }
         }
     }
@@ -309,6 +330,7 @@ export class EntityFactory {
         const spriteConfig = BUILDING_SPRITE_VISUALS[type];
         let initialSpriteKey = spriteConfig.key;
         let pendingHouseVariant: ReturnType<typeof resolveHouseVariantKey> | null = null;
+        let pendingMarketVariant: ReturnType<typeof resolveMarketVariantKey> | null = null;
         if (type === BuildingType.HOUSE) {
             const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
             const age = this.resolveFactionAge(owner);
@@ -319,6 +341,16 @@ export class EntityFactory {
                 initialSpriteKey = variantKey;
             } else {
                 pendingHouseVariant = variantKey;
+            }
+        } else if (type === BuildingType.MARKET) {
+            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
+            const age = this.resolveFactionAge(owner);
+            const variantKey = resolveMarketVariantKey({ mapSeed, x, y, owner, age });
+            b.setData('marketVariantKey', variantKey);
+            if (this.context.scene.textures.exists(variantKey)) {
+                initialSpriteKey = variantKey;
+            } else {
+                pendingMarketVariant = variantKey;
             }
         }
 
@@ -356,6 +388,13 @@ export class EntityFactory {
                     const targetWidth = def.width * spriteConfig.scaleMultiplier;
                     ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
                         if (!b.active || !buildingSprite?.active || b.getData?.('houseVariantKey') !== variantKey) return;
+                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
+                    });
+                } else if (pendingMarketVariant) {
+                    const variantKey = pendingMarketVariant;
+                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
+                    ensureMarketVariantTexture(this.context.scene.textures, variantKey, () => {
+                        if (!b.active || !buildingSprite?.active || b.getData?.('marketVariantKey') !== variantKey) return;
                         applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
                     });
                 }

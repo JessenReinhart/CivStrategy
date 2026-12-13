@@ -1,0 +1,233 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+      },
+    },
+    Math: {
+      Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
+      Distance: {
+        Squared: (x1: number, y1: number, x2: number, y2: number) => {
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          return dx * dx + dy * dy;
+        },
+      },
+    },
+  },
+}));
+
+import { BuildingType, Season, UnitState, type VillagerData } from '../../types';
+import {
+  StrongholdWorkforceSystem,
+  WORKFORCE_EVENTS,
+  type WorkforceSnapshot,
+} from './StrongholdWorkforceSystem';
+
+function createBuilding(
+  x: number,
+  y: number,
+  type: BuildingType,
+  opts: { workerNeeds?: number; hp?: number; maxHp?: number; owner?: number; underAttack?: boolean } = {},
+) {
+  const data = new Map<string, unknown>([
+    ['owner', opts.owner ?? 0],
+    ['hp', opts.hp ?? 200],
+    ['maxHp', opts.maxHp ?? 200],
+    ['underAttack', opts.underAttack ?? false],
+    [
+      'def',
+      {
+        type,
+        name: type,
+        workerNeeds: opts.workerNeeds ?? 2,
+        maxHp: opts.maxHp ?? 200,
+      },
+    ],
+  ]);
+
+  return {
+    x,
+    y,
+    getData: (key: string) => data.get(key),
+    setData: (key: string, val: unknown) => data.set(key, val),
+  };
+}
+
+function createVillager(id: string, x: number, y: number): VillagerData {
+  return {
+    id,
+    owner: 0,
+    x,
+    y,
+    state: UnitState.IDLE,
+    jobBuilding: undefined,
+  } as unknown as VillagerData;
+}
+
+function createMockScene(opts: {
+  buildings: ReturnType<typeof createBuilding>[];
+  villagers: VillagerData[];
+  season?: Season;
+  food?: number;
+  districts?: Array<{ id: string; name: string; centroid: { x: number; y: number }; radius: number; status: string }>;
+}) {
+  let lastSnapshot: WorkforceSnapshot | null = null;
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+
+  const emit = vi.fn((event: string, payload?: unknown) => {
+    if (event === WORKFORCE_EVENTS.SNAPSHOT) {
+      lastSnapshot = payload as WorkforceSnapshot;
+    }
+    for (const fn of listeners.get(event) ?? []) {
+      fn(payload);
+    }
+  });
+
+  const scene = {
+    currentSeason: opts.season ?? Season.SUMMER,
+    resources: { food: opts.food ?? 250 },
+    buildings: {
+      getChildren: () => opts.buildings,
+    },
+    villagerSystem: {
+      getAllVillagers: () => opts.villagers,
+      getIdleVillagers: (owner: number) =>
+        opts.villagers.filter((v) => v.owner === owner && !v.jobBuilding),
+      assignJob: vi.fn((villager: VillagerData, building: unknown) => {
+        villager.jobBuilding = building as never;
+        villager.state = UnitState.GATHERING;
+      }),
+      sendToRallyPoint: vi.fn((villager: VillagerData) => {
+        villager.jobBuilding = undefined;
+        villager.state = UnitState.IDLE;
+      }),
+    },
+    economySystem: {
+      assignJobs: vi.fn(),
+      updateStats: vi.fn(),
+    },
+    emergentDistrictSystem: {
+      getDistricts: () => opts.districts ?? [],
+    },
+    gameState: {
+      getSnapshot: () => ({
+        currentSeason: scene.currentSeason,
+        resources: { food: scene.resources.food },
+        population: opts.villagers.length,
+      }),
+    },
+    game: {
+      events: {
+        on: vi.fn((event: string, fn: (...args: unknown[]) => void, ctx?: unknown) => {
+          const bound = ctx ? fn.bind(ctx) : fn;
+          const list = listeners.get(event) ?? [];
+          list.push(bound);
+          listeners.set(event, list);
+        }),
+        off: vi.fn(),
+        emit,
+      },
+    },
+    events: {
+      once: vi.fn(),
+      off: vi.fn(),
+    },
+  };
+
+  return {
+    scene,
+    getLastSnapshot: () => lastSnapshot,
+  };
+}
+
+describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
+  it('staffs Farms ahead of Markets during a food crisis even when Market is listed first', () => {
+    const market = createBuilding(100, 100, BuildingType.MARKET, { workerNeeds: 2 });
+    const farm = createBuilding(300, 300, BuildingType.FARM, { workerNeeds: 2 });
+    const v1 = createVillager('v1', 110, 110);
+    const v2 = createVillager('v2', 120, 120);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [market, farm],
+      villagers: [v1, v2],
+      season: Season.SUMMER,
+      food: 30,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    expect(v1.jobBuilding).toBe(farm);
+    expect(v2.jobBuilding).toBe(farm);
+
+    const snap = getLastSnapshot();
+    const farmRow = snap?.buildings.find((b) => b.type === BuildingType.FARM);
+    expect(farmRow?.filled).toBe(2);
+    expect(farmRow?.priorityTier).toBe('critical');
+    expect(farmRow?.staffingReason).toBe('food_crisis');
+  });
+
+  it('defers hiring idle villagers into workplaces located in an under_attack district', () => {
+    const raidedFarm = createBuilding(500, 500, BuildingType.FARM, { workerNeeds: 2 });
+    const safeLumber = createBuilding(100, 100, BuildingType.LUMBER_CAMP, { workerNeeds: 2 });
+    const v1 = createVillager('v1', 490, 490);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [raidedFarm, safeLumber],
+      villagers: [v1],
+      season: Season.WINTER,
+      food: 40,
+      districts: [
+        {
+          id: 'd-raided',
+          name: 'South Farmlands',
+          centroid: { x: 500, y: 500 },
+          radius: 150,
+          status: 'under_attack',
+        },
+      ],
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    // Even during a Winter food crisis, do not march unarmed idle villagers into a raided district
+    expect(v1.jobBuilding).toBe(safeLumber);
+
+    const snap = getLastSnapshot();
+    const raidedRow = snap?.buildings.find((b) => b.type === BuildingType.FARM);
+    expect(raidedRow?.districtName).toBe('South Farmlands');
+    expect(raidedRow?.priorityTier).toBe('deferred');
+    expect(raidedRow?.staffingReason).toBe('under_attack');
+    expect(raidedRow?.filled).toBe(0);
+  });
+
+  it('releases workers cleanly when the player lowers a workplace target', () => {
+    const lumber = createBuilding(100, 100, BuildingType.LUMBER_CAMP, { workerNeeds: 2 });
+    const bonfire = createBuilding(150, 150, BuildingType.BONFIRE, { workerNeeds: 0 });
+    const v1 = createVillager('v1', 105, 105);
+    const v2 = createVillager('v2', 110, 110);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [lumber, bonfire],
+      villagers: [v1, v2],
+      season: Season.SPRING,
+      food: 300,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+    expect(getLastSnapshot()?.filledSlots).toBe(2);
+
+    const buildingId = getLastSnapshot()!.buildings[0].id;
+    scene.game.events.emit(WORKFORCE_EVENTS.SET_TARGET, { buildingId, target: 1 });
+
+    expect(getLastSnapshot()?.filledSlots).toBe(1);
+    expect(getLastSnapshot()?.idleVillagers).toBe(1);
+    expect(scene.villagerSystem.sendToRallyPoint).toHaveBeenCalledTimes(1);
+  });
+});

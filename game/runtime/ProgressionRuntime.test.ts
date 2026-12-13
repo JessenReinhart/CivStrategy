@@ -171,11 +171,31 @@ describe('ProgressionRuntime', () => {
     runtime.update(createContext(services, 1000, 1000));
 
     expect(services.events).toContain('victoryCheck');
-    expect(services.events).toContain('respawnGoldMines');
+    expect(services.events).not.toContain('respawnGoldMines');
+    expect(services.events).not.toContain('seasonSetElapsed');
     expect(services.events).not.toContain('economyTick');
     expect(services.events).not.toContain('researchTick');
     expect(services.events).not.toContain('assignJobs');
     expect(services.events).not.toContain('fireGarrison');
+  });
+
+  it('stops the progression clock after the result snapshot is published', () => {
+    const services = createServices({ isPlaying: false });
+    const runtime = new ProgressionRuntime();
+
+    // The first window after the match ends still publishes the final snapshot
+    // that opens the result screen, but it must not roll the season or respawn mines.
+    runtime.update(createContext(services, 1000, 1000));
+    expect(services.events).toContain('victoryCheck');
+    expect(services.events).not.toContain('seasonSetElapsed');
+    expect(services.events).not.toContain('respawnGoldMines');
+
+    services.events.length = 0;
+    runtime.update(createContext(services, 2000, 1000));
+    runtime.update(createContext(services, 70000, 68000));
+
+    expect(services.events).toEqual([]);
+    expect(services.season.elapsed).toBe(0);
   });
 
   it('skips population tick and age progress when game is not playing', () => {
