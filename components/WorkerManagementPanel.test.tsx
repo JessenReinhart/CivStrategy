@@ -7,6 +7,7 @@ vi.mock('phaser', () => ({ default: {} }));
 import { Occupation, type WorkforceStats } from '../types';
 import {
   SocietySummarySection,
+  WorkforceFocusBar,
   WorkplaceRow,
 } from './WorkerManagementPanel';
 
@@ -238,5 +239,41 @@ describe('WorkerManagementPanel workplace rows', () => {
     expect(normalMarkup).not.toContain('Raid paused');
     expect(normalMarkup).not.toContain('Food crisis');
     expect(normalMarkup).not.toContain('Winter priority');
+  });
+
+  it('renders Policy focus badge for workplaces elevated by a Workforce Focus decree', () => {
+    const markup = renderToStaticMarkup(
+      <WorkplaceRow
+        workplace={{
+          id: 'b-5',
+          type: 'Market',
+          name: 'Market',
+          capacity: 2,
+          target: 2,
+          filled: 1,
+          efficiencyPct: 50,
+          priorityTier: 'high',
+          staffingReason: 'policy_focus',
+        }}
+        onSetTarget={() => undefined}
+      />,
+    );
+    expect(markup).toContain('Policy focus');
+  });
+});
+
+describe('WorkerManagementPanel Workforce Focus bar', () => {
+  it('renders all four policy decrees and marks the active policy with aria-pressed', () => {
+    const markup = renderToStaticMarkup(
+      <WorkforceFocusBar activeFocus="timber" onSelectFocus={() => undefined} />,
+    );
+
+    expect(markup).toContain('Workforce Focus');
+    expect(markup).toContain('Balanced');
+    expect(markup).toContain('Harvest');
+    expect(markup).toContain('Timber');
+    expect(markup).toContain('Commerce');
+    expect(markup).toMatch(/aria-pressed="true"[^>]*>Timber<\/button>/);
+    expect(markup).toMatch(/aria-pressed="false"[^>]*>Balanced<\/button>/);
   });
 });

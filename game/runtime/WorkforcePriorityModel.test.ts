@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { BuildingType, Season } from '../../types';
 import {
   evaluateWorkplacePriority,
+  isWorkforceFocusPolicy,
   matchWorkplaceDistrict,
 } from './WorkforcePriorityModel';
 
@@ -113,6 +114,101 @@ describe('evaluateWorkplacePriority', () => {
     });
 
     expect(emptyFarm.priorityScore).toBeGreaterThan(partialFarm.priorityScore);
+  });
+  it('boosts matching sector workplaces under Harvest, Timber, and Commerce focus decrees while keeping Balanced unchanged', () => {
+    const farm = {
+      buildingType: BuildingType.FARM,
+      hpRatio: 1,
+      existingWorkers: 0,
+      targetWorkers: 2,
+    };
+    const lumber = {
+      buildingType: BuildingType.LUMBER_CAMP,
+      hpRatio: 1,
+      existingWorkers: 0,
+      targetWorkers: 2,
+    };
+    const market = {
+      buildingType: BuildingType.MARKET,
+      hpRatio: 1,
+      existingWorkers: 0,
+      targetWorkers: 2,
+    };
+    const baseCtx = { season: Season.SUMMER, foodStockpile: 500, populationCount: 10 };
+
+    // Balanced matches omitted focusPolicy
+    expect(evaluateWorkplacePriority(market, { ...baseCtx, focusPolicy: 'balanced' })).toEqual(
+      evaluateWorkplacePriority(market, baseCtx),
+    );
+
+    // Timber focus lifts Lumber Camp ahead of Farm and Market
+    const timberLumber = evaluateWorkplacePriority(lumber, { ...baseCtx, focusPolicy: 'timber' });
+    const timberFarm = evaluateWorkplacePriority(farm, { ...baseCtx, focusPolicy: 'timber' });
+    expect(timberLumber.tier).toBe('high');
+    expect(timberLumber.reason).toBe('policy_focus');
+    expect(timberLumber.priorityScore).toBeGreaterThan(timberFarm.priorityScore);
+
+    // Commerce focus lifts Market ahead of Farm and Lumber Camp
+    const commerceMarket = evaluateWorkplacePriority(market, { ...baseCtx, focusPolicy: 'commerce' });
+    const commerceFarm = evaluateWorkplacePriority(farm, { ...baseCtx, focusPolicy: 'commerce' });
+    expect(commerceMarket.tier).toBe('high');
+    expect(commerceMarket.reason).toBe('policy_focus');
+    expect(commerceMarket.priorityScore).toBeGreaterThan(commerceFarm.priorityScore);
+
+    // Harvest focus lifts Farm ahead of Lumber Camp
+    const harvestFarm = evaluateWorkplacePriority(farm, { ...baseCtx, focusPolicy: 'harvest' });
+    const harvestLumber = evaluateWorkplacePriority(lumber, { ...baseCtx, focusPolicy: 'harvest' });
+    expect(harvestFarm.tier).toBe('high');
+    expect(harvestFarm.reason).toBe('policy_focus');
+    expect(harvestFarm.priorityScore).toBeGreaterThan(harvestLumber.priorityScore);
+  });
+
+  it('preserves raid deferral and food crisis precedence over policy focus', () => {
+    const raidedMarket = evaluateWorkplacePriority(
+      {
+        buildingType: BuildingType.MARKET,
+        hpRatio: 1,
+        existingWorkers: 0,
+        targetWorkers: 2,
+        districtStatus: 'under_attack',
+      },
+      { season: Season.SUMMER, foodStockpile: 500, populationCount: 10, focusPolicy: 'commerce' },
+    );
+    expect(raidedMarket.deferHiring).toBe(true);
+    expect(raidedMarket.tier).toBe('deferred');
+    expect(raidedMarket.reason).toBe('under_attack');
+
+    const crisisFarm = evaluateWorkplacePriority(
+      {
+        buildingType: BuildingType.FARM,
+        hpRatio: 1,
+        existingWorkers: 0,
+        targetWorkers: 2,
+      },
+      { season: Season.SUMMER, foodStockpile: 30, populationCount: 15, focusPolicy: 'commerce' },
+    );
+    const focusedMarket = evaluateWorkplacePriority(
+      {
+        buildingType: BuildingType.MARKET,
+        hpRatio: 1,
+        existingWorkers: 0,
+        targetWorkers: 2,
+      },
+      { season: Season.SUMMER, foodStockpile: 30, populationCount: 15, focusPolicy: 'commerce' },
+    );
+    expect(crisisFarm.tier).toBe('critical');
+    expect(crisisFarm.reason).toBe('food_crisis');
+    expect(crisisFarm.priorityScore).toBeGreaterThan(focusedMarket.priorityScore);
+  });
+
+  it('validates WorkforceFocusPolicy values via isWorkforceFocusPolicy', () => {
+    expect(isWorkforceFocusPolicy('balanced')).toBe(true);
+    expect(isWorkforceFocusPolicy('harvest')).toBe(true);
+    expect(isWorkforceFocusPolicy('timber')).toBe(true);
+    expect(isWorkforceFocusPolicy('commerce')).toBe(true);
+    expect(isWorkforceFocusPolicy('military')).toBe(false);
+    expect(isWorkforceFocusPolicy(null)).toBe(false);
+    expect(isWorkforceFocusPolicy(42)).toBe(false);
   });
 });
 

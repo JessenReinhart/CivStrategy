@@ -2,10 +2,26 @@ import { BuildingType, Season } from '../../types';
 
 export type WorkforcePriorityTier = 'critical' | 'high' | 'normal' | 'deferred';
 
+export type WorkforceFocusPolicy = 'balanced' | 'harvest' | 'timber' | 'commerce';
+
+export const WORKFORCE_FOCUS_POLICIES: readonly WorkforceFocusPolicy[] = [
+  'balanced',
+  'harvest',
+  'timber',
+  'commerce',
+];
+
+const WORKFORCE_FOCUS_SET = new Set<string>(WORKFORCE_FOCUS_POLICIES);
+
+export function isWorkforceFocusPolicy(value: unknown): value is WorkforceFocusPolicy {
+  return typeof value === 'string' && WORKFORCE_FOCUS_SET.has(value);
+}
+
 export type WorkforceStaffingReason =
   | 'under_attack'
   | 'food_crisis'
   | 'winter_food'
+  | 'policy_focus'
   | 'essential_chain';
 
 export interface WorkforceDistrictRef {
@@ -20,6 +36,7 @@ export interface WorkforcePriorityContext {
   readonly season?: Season;
   readonly foodStockpile?: number;
   readonly populationCount?: number;
+  readonly focusPolicy?: WorkforceFocusPolicy;
 }
 
 export interface WorkforceBuildingCandidate {
@@ -137,10 +154,17 @@ export function evaluateWorkplacePriority(
     };
   }
 
+  const focusPolicy = context.focusPolicy ?? 'balanced';
+  const matchesPolicyFocus =
+    (focusPolicy === 'harvest' && isFood)
+    || (focusPolicy === 'timber' && isFuel)
+    || (focusPolicy === 'commerce' && isCoreCivic);
+  const policyBonus = matchesPolicyFocus ? 35 : 0;
+
   if (context.season === Season.WINTER) {
     if (isFood) {
       return {
-        priorityScore: score + 45,
+        priorityScore: score + 45 + policyBonus,
         deferHiring: false,
         tier: 'high',
         reason: 'winter_food',
@@ -148,12 +172,21 @@ export function evaluateWorkplacePriority(
     }
     if (isFuel) {
       return {
-        priorityScore: score + 25,
+        priorityScore: score + 25 + policyBonus,
         deferHiring: false,
         tier: 'high',
         reason: 'winter_food',
       };
     }
+  }
+
+  if (matchesPolicyFocus) {
+    return {
+      priorityScore: score + policyBonus,
+      deferHiring: false,
+      tier: 'high',
+      reason: 'policy_focus',
+    };
   }
 
   if (isFood || isFuel) {

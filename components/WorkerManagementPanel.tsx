@@ -10,7 +10,11 @@ import {
   type WorkforceBuildingSnapshot,
   type WorkforceSnapshot,
 } from '../game/systems/StrongholdWorkforceSystem';
-import type { WorkforcePriorityTier, WorkforceStaffingReason } from '../game/runtime/WorkforcePriorityModel';
+import type {
+  WorkforceFocusPolicy,
+  WorkforcePriorityTier,
+  WorkforceStaffingReason,
+} from '../game/runtime/WorkforcePriorityModel';
 
 interface WorkerManagementPanelProps {
   gameInstance: Phaser.Game;
@@ -24,8 +28,20 @@ const EMPTY_SNAPSHOT: WorkforceSnapshot = {
   openSlots: 0,
   enabledSlots: 0,
   totalSlots: 0,
+  workforceFocus: 'balanced',
   buildings: [],
 };
+
+const WORKFORCE_FOCUS_OPTIONS: ReadonlyArray<{
+  policy: WorkforceFocusPolicy;
+  label: string;
+  title: string;
+}> = [
+  { policy: 'balanced', label: 'Balanced', title: 'Standard balanced labor allocation' },
+  { policy: 'harvest', label: 'Harvest', title: 'Prioritize Farms and Hunter’s Lodges for food reserves' },
+  { policy: 'timber', label: 'Timber', title: 'Prioritize Lumber Camps for construction wood' },
+  { policy: 'commerce', label: 'Commerce', title: 'Prioritize Town Center and Markets for gold flow' },
+];
 
 const OCCUPATION_LABELS: ReadonlyArray<{ key: Occupation; label: string }> = [
   { key: Occupation.FARMER, label: 'Farmers' },
@@ -85,6 +101,46 @@ function formatChainBadge(
       };
     }
   }
+}
+
+export function WorkforceFocusBar({
+  activeFocus,
+  onSelectFocus,
+}: {
+  activeFocus: WorkforceFocusPolicy;
+  onSelectFocus: (policy: WorkforceFocusPolicy) => void;
+}) {
+  return (
+    <div className="border-b border-stone-700/60 bg-stone-950/40 px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[9px] font-bold uppercase tracking-[0.16em] text-stone-400">
+          Workforce Focus
+        </span>
+        <div className="flex items-center gap-1" role="group" aria-label="Workforce Focus policy">
+          {WORKFORCE_FOCUS_OPTIONS.map((option) => {
+            const active = activeFocus === option.policy;
+            return (
+              <button
+                key={option.policy}
+                type="button"
+                aria-pressed={active}
+                title={option.title}
+                onClick={() => onSelectFocus(option.policy)}
+                className={[
+                  'rounded px-2 py-0.5 text-[10px] font-semibold transition',
+                  active
+                    ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50'
+                    : 'bg-stone-900/80 text-stone-400 hover:bg-stone-800 hover:text-stone-200',
+                ].join(' ')}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function SocietySummarySection({ workforce, storage, logistics }: { workforce: WorkforceStats; storage?: StorageStats | null; logistics?: LogisticsSummary | null }) {
@@ -258,12 +314,20 @@ function describeWorkplacePriority(
       rowClass: 'border-amber-500/35 bg-amber-950/15',
     };
   }
-  if (tier === 'high' || reason === 'winter_food') {
+  if (reason === 'winter_food') {
     return {
       label: 'Winter priority',
       title: 'Elevated Winter staffing priority for food and fuel',
       badgeClass: 'bg-sky-950/80 text-sky-200 ring-1 ring-sky-500/35',
       rowClass: 'border-stone-700/55 bg-stone-900/45',
+    };
+  }
+  if (reason === 'policy_focus' || tier === 'high') {
+    return {
+      label: 'Policy focus',
+      title: 'Elevated staffing priority from active Workforce Focus decree',
+      badgeClass: 'bg-emerald-950/80 text-emerald-200 ring-1 ring-emerald-500/35',
+      rowClass: 'border-emerald-500/25 bg-emerald-950/10',
     };
   }
   return null;
@@ -422,6 +486,12 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
     gameInstance.events.emit(WORKFORCE_EVENTS.FOCUS_BUILDING, { buildingId });
   };
 
+  const setWorkforceFocus = (policy: WorkforceFocusPolicy) => {
+    gameInstance.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy });
+  };
+
+  const activeFocus: WorkforceFocusPolicy = snapshot.workforceFocus ?? 'balanced';
+
   const raidPausedCount = useMemo(
     () =>
       snapshot.buildings.filter(
@@ -514,6 +584,8 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
               </div>
 
               {society && <SocietySummarySection workforce={society} storage={storage} logistics={logistics} />}
+
+              <WorkforceFocusBar activeFocus={activeFocus} onSelectFocus={setWorkforceFocus} />
 
               <div className="max-h-[min(420px,calc(100vh-16rem))] overflow-y-auto p-2">
                 {snapshot.buildings.length === 0 ? (

@@ -298,4 +298,53 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
       system,
     );
   });
+
+  it('applies settlement-wide Workforce Focus decrees via SET_FOCUS and updates snapshot & staffing order', () => {
+    const farm = createBuilding(100, 100, BuildingType.FARM, { workerNeeds: 2 });
+    const market = createBuilding(300, 300, BuildingType.MARKET, { workerNeeds: 2 });
+    const v1 = createVillager('v1', 110, 110);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [farm, market],
+      villagers: [v1],
+      season: Season.SUMMER,
+      food: 500,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    expect(system.getWorkforceFocus()).toBe('balanced');
+    expect((scene as unknown as { workforceSystem?: StrongholdWorkforceSystem }).workforceSystem).toBe(system);
+
+    scene.game.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy: 'commerce' });
+
+    expect(system.getWorkforceFocus()).toBe('commerce');
+    expect(v1.jobBuilding).toBe(market);
+
+    const snap = getLastSnapshot();
+    expect(snap?.workforceFocus).toBe('commerce');
+    const marketRow = snap?.buildings.find((b) => b.type === BuildingType.MARKET);
+    expect(marketRow?.priorityTier).toBe('high');
+    expect(marketRow?.staffingReason).toBe('policy_focus');
+
+    // Restoring focus with reconcile: false updates state without triggering premature updateStats
+    const updateStatsCallsBefore = scene.economySystem.updateStats.mock.calls.length;
+    expect(system.setWorkforceFocus('harvest', { reconcile: false })).toBe(true);
+    expect(system.getWorkforceFocus()).toBe('harvest');
+    expect(scene.economySystem.updateStats.mock.calls.length).toBe(updateStatsCallsBefore);
+
+    // Invalid policy payloads are ignored safely
+    scene.game.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy: 'invalid_policy' });
+    expect(system.getWorkforceFocus()).toBe('harvest');
+
+    // Trigger SHUTDOWN and verify SET_FOCUS listener and scene reference are cleaned up
+    const shutdownCall = scene.events.once.mock.calls.find(([evt]) => evt === 'shutdown');
+    expect(shutdownCall).toBeDefined();
+    (shutdownCall![1] as () => void)();
+    expect(scene.game.events.off).toHaveBeenCalledWith(
+      WORKFORCE_EVENTS.SET_FOCUS,
+      expect.any(Function),
+      system,
+    );
+    expect((scene as unknown as { workforceSystem?: StrongholdWorkforceSystem }).workforceSystem).toBeUndefined();
+  });
 });
