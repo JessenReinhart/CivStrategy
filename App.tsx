@@ -466,6 +466,8 @@ const App: React.FC = () => {
           {!isGameLoading && gameState === 'stress-test' && (
             <StressTestOverlay
               unitCount={stressTestConfig?.unitCount || 0}
+              cityMode={stressTestConfig?.city === true}
+              enableEnemies={stressTestConfig?.enableEnemies === true}
               onQuit={handleQuit}
               gameInstance={gameInstance}
             />
