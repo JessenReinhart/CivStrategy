@@ -6,6 +6,7 @@ import {
     MATCH_SUMMARY_EVENT,
     buildMatchSummary,
     clearMatchSummary,
+    collectLivingCityMatchSummary,
     describeMatchOutcome,
     publishMatchSummary,
     subscribeMatchSummary,
@@ -35,6 +36,7 @@ function summaryContext(options: {
     victoryType?: VictoryType;
     playerTerritoryPercent?: number;
     result?: GameResult;
+    systems?: Record<string, unknown>;
 }): GameContext {
     return {
         state: {
@@ -52,7 +54,7 @@ function summaryContext(options: {
             getUnits: () => asGroup(options.units ?? []),
             getBuildings: () => asGroup(options.buildings ?? []),
         },
-        systems: {},
+        systems: options.systems ?? {},
         events: {},
         scene: {},
     } as unknown as GameContext;
@@ -97,6 +99,81 @@ describe('match summary', () => {
             result: null,
             victoryType: VictoryType.CONQUEST,
         });
+        expect(summary.livingCity).toBeUndefined();
+    });
+
+    it('collects Living City districts, realm satellites, road network, and convoy logistics stats (#632)', () => {
+        const ctx = summaryContext({
+            result: GameResult.WON,
+            victoryType: VictoryType.DOMINANCE,
+            playerTerritoryPercent: 0.68,
+            systems: {
+                getEmergentDistrictSystem: () => ({
+                    getDistricts: () => [
+                        { name: 'Civic Quarter', status: 'stable', prosperity: 62, buildingCount: 4 },
+                        { name: 'Grand Bazaar', status: 'thriving', prosperity: 94, buildingCount: 5 },
+                        { name: 'North Farmlands', status: 'thriving', prosperity: 82, buildingCount: 3 },
+                    ],
+                    getRealmOverview: () => ({
+                        satelliteCount: 3,
+                        connectedSatellites: 2,
+                    }),
+                }),
+                getTerrainSystem: () => ({
+                    emergentRoads: {
+                        getStats: () => ({
+                            wornCells: 18,
+                            dirtCells: 24,
+                            pavedCells: 14,
+                            totalActiveCells: 56,
+                            rebuildCount: 4,
+                        }),
+                    },
+                }),
+                getLogisticsCartSystem: () => ({
+                    getStats: () => ({
+                        totalDeliveries: 42,
+                        totalRaids: 3,
+                        totalEscortSaves: 2,
+                    }),
+                }),
+            },
+        });
+
+        const summary = buildMatchSummary(ctx);
+        expect(summary.livingCity).toEqual({
+            districts: 3,
+            thrivingDistricts: 2,
+            topDistrictName: 'Grand Bazaar',
+            satellites: 3,
+            connectedSatellites: 2,
+            roadTiles: 56,
+            pavedRoadTiles: 14,
+            convoyDeliveries: 42,
+            convoyRaids: 3,
+            escortSaves: 2,
+        });
+    });
+
+    it('omits livingCity cleanly when all Living City metrics are zero (#632)', () => {
+        const ctx = summaryContext({
+            systems: {
+                getEmergentDistrictSystem: () => ({
+                    getDistricts: () => [],
+                    getRealmOverview: () => ({ satelliteCount: 0, connectedSatellites: 0 }),
+                }),
+                getTerrainSystem: () => ({
+                    emergentRoads: {
+                        getStats: () => ({ totalActiveCells: 0, pavedCells: 0 }),
+                    },
+                }),
+                getLogisticsCartSystem: () => ({
+                    getStats: () => ({ totalDeliveries: 0, totalRaids: 0, totalEscortSaves: 0 }),
+                }),
+            },
+        });
+
+        expect(collectLivingCityMatchSummary(ctx)).toBeUndefined();
     });
 
     it('includes the held territory for a dominance win', () => {

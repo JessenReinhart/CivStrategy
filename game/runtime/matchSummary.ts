@@ -2,6 +2,24 @@ import { Age, GameResult, VictoryType } from '../../types';
 import type { GameContext } from './GameContext';
 
 /**
+ * End-of-match Living City & Realm highlights captured once when the match
+ * concludes. Omitted when no Living City activity occurred (e.g. minimal
+ * test harnesses or immediate early surrender).
+ */
+export interface LivingCityMatchSummary {
+  districts: number;
+  thrivingDistricts: number;
+  topDistrictName: string | null;
+  satellites: number;
+  connectedSatellites: number;
+  roadTiles: number;
+  pavedRoadTiles: number;
+  convoyDeliveries: number;
+  convoyRaids: number;
+  escortSaves: number;
+}
+
+/**
  * Result-screen snapshot: what the player built and held when the match ended.
  * `territoryPercent` is only meaningful for a dominance win, so it stays null
  * for conquest and defeat.
@@ -18,6 +36,8 @@ export interface MatchSummary {
   /** How the match ended; null while it is still running. */
   result: GameResult | null;
   victoryType: VictoryType | null;
+  /** Optional Living City & Realm snapshot when settlement activity occurred. */
+  livingCity?: LivingCityMatchSummary;
 }
 
 /** Window event that carries the summary from the simulation to the React overlay. */
@@ -72,6 +92,77 @@ function ownerOf(entity: EntityView): unknown {
   return entity.getData?.('owner');
 }
 
+function safeNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+/**
+ * Collects Living City & Realm accomplishments from optional runtime systems.
+ * Returns undefined when no Living City activity was recorded so minimal
+ * matches and legacy harnesses stay uncluttered.
+ */
+export function collectLivingCityMatchSummary(
+  context: GameContext,
+): LivingCityMatchSummary | undefined {
+  const systems = context.systems;
+  if (!systems) return undefined;
+
+  const districtSystem = systems.getEmergentDistrictSystem?.();
+  const rawDistricts = districtSystem?.getDistricts?.() ?? [];
+  const districts = rawDistricts.length;
+  let thrivingDistricts = 0;
+  let topDistrictName: string | null = null;
+  let topScore = -1;
+
+  for (let i = 0; i < rawDistricts.length; i++) {
+    const d = rawDistricts[i];
+    if (d.status === 'thriving') thrivingDistricts++;
+    const score = (d.prosperity ?? 0) * 100 + (d.buildingCount ?? 0);
+    if (d.name && score > topScore) {
+      topScore = score;
+      topDistrictName = d.name;
+    }
+  }
+
+  const realm = districtSystem?.getRealmOverview?.();
+  const satellites = safeNonNegativeInt(realm?.satelliteCount);
+  const connectedSatellites = Math.min(satellites, safeNonNegativeInt(realm?.connectedSatellites));
+
+  const roadStats = systems.getTerrainSystem?.()?.emergentRoads?.getStats?.();
+  const roadTiles = safeNonNegativeInt(roadStats?.totalActiveCells);
+  const pavedRoadTiles = Math.min(roadTiles, safeNonNegativeInt(roadStats?.pavedCells));
+
+  const logisticsStats = systems.getLogisticsCartSystem?.()?.getStats?.();
+  const convoyDeliveries = safeNonNegativeInt(logisticsStats?.totalDeliveries);
+  const convoyRaids = safeNonNegativeInt(logisticsStats?.totalRaids);
+  const escortSaves = safeNonNegativeInt(logisticsStats?.totalEscortSaves);
+
+  const hasAnySignal =
+    districts > 0 ||
+    satellites > 0 ||
+    roadTiles > 0 ||
+    convoyDeliveries > 0 ||
+    convoyRaids > 0 ||
+    escortSaves > 0;
+
+  if (!hasAnySignal) return undefined;
+
+  return {
+    districts,
+    thrivingDistricts,
+    topDistrictName,
+    satellites,
+    connectedSatellites,
+    roadTiles,
+    pavedRoadTiles,
+    convoyDeliveries,
+    convoyRaids,
+    escortSaves,
+  };
+}
+
 /**
  * Counts the player's surviving forces from the authoritative entity groups.
  * Villagers are civilians; every other living owned unit type is army.
@@ -92,6 +183,8 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
     (entity) => entity.active !== false && ownerOf(entity) === 0,
   ).length;
 
+  const livingCity = collectLivingCityMatchSummary(context);
+
   return {
     matchTimeSeconds: Math.round(snapshot.gameTime ?? 0),
     age: snapshot.currentAge ?? Age.VILLAGE,
@@ -104,6 +197,7 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
       snapshot.victoryType === VictoryType.DOMINANCE ? snapshot.playerTerritoryPercent : null,
     result: snapshot.gameResult ?? null,
     victoryType: snapshot.victoryType ?? null,
+    ...(livingCity ? { livingCity } : {}),
   };
 }
 
