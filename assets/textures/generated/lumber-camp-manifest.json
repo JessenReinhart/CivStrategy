@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "family": "lumber_camp",
+  "seed": 1280658754,
+  "assets": [
+    {
+      "key": "lumber_camp_roman_village_01",
+      "source": "variants/lumber_camp_roman_village_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1280658754,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "lumber_camp_roman_village_02",
+      "source": "variants/lumber_camp_roman_village_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1280658755,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "lumber_camp_roman_village_03",
+      "source": "variants/lumber_camp_roman_village_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1280658756,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "lumber_camp_roman_town_01",
+      "source": "variants/lumber_camp_roman_town_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1280658770,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "lumber_camp_roman_town_02",
+      "source": "variants/lumber_camp_roman_town_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1280658771,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "lumber_camp_roman_town_03",
+      "source": "variants/lumber_camp_roman_town_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/LumberCampFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1280658772,
+      "tags": [
+        "building",
+        "lumber_camp",
+        "economy",
+        "wood",
+        "roman",
+        "town"
+      ]
+    }
+  ]
+}
