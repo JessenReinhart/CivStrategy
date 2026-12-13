@@ -395,7 +395,7 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
       }
-      if (event.key === 'w' || event.key === 'W') {
+      if (event.key === 'v' || event.key === 'V') {
         setOpen((prev) => !prev);
       }
     };
@@ -441,7 +441,7 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-stone-400">
             <span>Workforce</span>
-            <span className="rounded border border-stone-700/80 bg-stone-900/90 px-1 py-0.2 text-[9px] font-mono text-stone-300">[W]</span>
+            <span className="rounded border border-stone-700/80 bg-stone-900/90 px-1 py-0.2 text-[9px] font-mono text-stone-300">[V]</span>
           </div>
           <div className="mt-0.5 flex items-baseline gap-2">
             <span className="text-sm font-bold text-stone-100">{snapshot.assignedVillagers} working</span>
