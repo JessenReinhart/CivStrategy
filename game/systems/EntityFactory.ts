@@ -47,6 +47,11 @@ import {
     resolveLumberCampVariantKey,
 } from './LumberCampVariantResolver';
 import {
+    ensureHuntersLodgeVariantTexture,
+    preloadHuntersLodgeVariantTextures,
+    resolveHuntersLodgeVariantKey,
+} from './HuntersLodgeVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     resolveBuildingRoadOrientation,
 } from './buildingPlacementSnap';
@@ -67,6 +72,7 @@ export class EntityFactory {
         preloadBarracksVariantTextures(this.context.scene?.textures);
         preloadFarmVariantTextures(this.context.scene?.textures);
         preloadLumberCampVariantTextures(this.context.scene?.textures);
+        preloadHuntersLodgeVariantTextures(this.context.scene?.textures);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
         this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -121,6 +127,9 @@ export class EntityFactory {
         const lumberCampVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.LUMBER_CAMP];
         const lumberCampDef = BUILDINGS[BuildingType.LUMBER_CAMP];
         const lumberCampTargetWidth = lumberCampDef.width * lumberCampVisualConfig.scaleMultiplier;
+        const huntersLodgeVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.HUNTERS_LODGE];
+        const huntersLodgeDef = BUILDINGS[BuildingType.HUNTERS_LODGE];
+        const huntersLodgeTargetWidth = huntersLodgeDef.width * huntersLodgeVisualConfig.scaleMultiplier;
         const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
 
         for (let i = 0; i < children.length; i++) {
@@ -134,7 +143,8 @@ export class EntityFactory {
                 bDef?.type !== BuildingType.MARKET &&
                 bDef?.type !== BuildingType.BARRACKS &&
                 bDef?.type !== BuildingType.FARM &&
-                bDef?.type !== BuildingType.LUMBER_CAMP
+                bDef?.type !== BuildingType.LUMBER_CAMP &&
+                bDef?.type !== BuildingType.HUNTERS_LODGE
             ) continue;
             if (b.getData?.('owner') !== owner) continue;
 
@@ -182,7 +192,7 @@ export class EntityFactory {
                 })) {
                     applyBuildingSpriteTexture(sprite, variantKey, farmTargetWidth);
                 }
-            } else {
+            } else if (bDef.type === BuildingType.LUMBER_CAMP) {
                 const variantKey = resolveLumberCampVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
                 b.setData('lumberCampVariantKey', variantKey);
 
@@ -191,6 +201,16 @@ export class EntityFactory {
                     applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
                 })) {
                     applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
+                }
+            } else {
+                const variantKey = resolveHuntersLodgeVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
+                b.setData('huntersLodgeVariantKey', variantKey);
+
+                if (ensureHuntersLodgeVariantTexture(this.context.scene.textures, variantKey, () => {
+                    if (!b.active || !sprite.active || b.getData?.('huntersLodgeVariantKey') !== variantKey) return;
+                    applyBuildingSpriteTexture(sprite, variantKey, huntersLodgeTargetWidth);
+                })) {
+                    applyBuildingSpriteTexture(sprite, variantKey, huntersLodgeTargetWidth);
                 }
             }
         }
@@ -397,6 +417,7 @@ export class EntityFactory {
         let pendingBarracksVariant: ReturnType<typeof resolveBarracksVariantKey> | null = null;
         let pendingFarmVariant: ReturnType<typeof resolveFarmVariantKey> | null = null;
         let pendingLumberCampVariant: ReturnType<typeof resolveLumberCampVariantKey> | null = null;
+        let pendingHuntersLodgeVariant: ReturnType<typeof resolveHuntersLodgeVariantKey> | null = null;
         if (type === BuildingType.HOUSE) {
             const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
             const age = this.resolveFactionAge(owner);
@@ -447,6 +468,16 @@ export class EntityFactory {
                 initialSpriteKey = variantKey;
             } else {
                 pendingLumberCampVariant = variantKey;
+            }
+        } else if (type === BuildingType.HUNTERS_LODGE) {
+            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
+            const age = this.resolveFactionAge(owner);
+            const variantKey = resolveHuntersLodgeVariantKey({ mapSeed, x, y, owner, age });
+            b.setData('huntersLodgeVariantKey', variantKey);
+            if (this.context.scene.textures.exists(variantKey)) {
+                initialSpriteKey = variantKey;
+            } else {
+                pendingHuntersLodgeVariant = variantKey;
             }
         }
 
@@ -512,6 +543,13 @@ export class EntityFactory {
                     const targetWidth = def.width * spriteConfig.scaleMultiplier;
                     ensureLumberCampVariantTexture(this.context.scene.textures, variantKey, () => {
                         if (!b.active || !buildingSprite?.active || b.getData?.('lumberCampVariantKey') !== variantKey) return;
+                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
+                    });
+                } else if (pendingHuntersLodgeVariant) {
+                    const variantKey = pendingHuntersLodgeVariant;
+                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
+                    ensureHuntersLodgeVariantTexture(this.context.scene.textures, variantKey, () => {
+                        if (!b.active || !buildingSprite?.active || b.getData?.('huntersLodgeVariantKey') !== variantKey) return;
                         applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
                     });
                 }
