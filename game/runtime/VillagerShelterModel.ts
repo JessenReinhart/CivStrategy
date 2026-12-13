@@ -217,3 +217,82 @@ export function computeEmergencyFleePoint(
     y: Math.min(safeHeight - margin, Math.max(margin, rawY)),
   };
 }
+
+/**
+ * Selects the best intact friendly shelter building during a player-triggered
+ * Town Bell recall. When a hostile military threat is nearby, delegates to
+ * `selectBestVillagerShelter` so fleeing villagers still avoid running directly
+ * into raiders; when called proactively before raiders arrive, favors closer
+ * fortified strongholds (Town Center / Castle) over Houses without threat bias.
+ */
+export function selectTownBellShelter<T>(
+  vx: number,
+  vy: number,
+  candidates: readonly ShelterBuildingCandidate<T>[],
+  threat?: HostileThreatMatch | null,
+  maxSearchRadius: number = VILLAGER_MAX_SHELTER_SEARCH_RADIUS,
+): ShelterBuildingCandidate<T> | null {
+  if (threat) {
+    return selectBestVillagerShelter(vx, vy, threat.x, threat.y, candidates, maxSearchRadius);
+  }
+  if (candidates.length === 0 || !Number.isFinite(vx) || !Number.isFinite(vy)) {
+    return null;
+  }
+
+  const maxRadiusSq = maxSearchRadius * maxSearchRadius;
+  let best: ShelterBuildingCandidate<T> | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (!isVillagerShelterBuilding(candidate.type)) continue;
+
+    const dx = candidate.x - vx;
+    const dy = candidate.y - vy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq > maxRadiusSq) continue;
+
+    let score = Math.sqrt(distSq);
+    if (isStrongholdShelter(candidate.type)) {
+      score -= STRONGHOLD_PREFERENCE_BONUS;
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Evaluates whether a sheltered villager may automatically return to work.
+ * When the Town Bell civic alarm is active for the villager's faction, workers
+ * stay safely indoors until the player sounds All Clear.
+ */
+export function shouldAutoResumeFromShelter(
+  townBellActive: boolean,
+  vx: number,
+  vy: number,
+  owner: number,
+  hostiles: readonly HostileMilitaryPoint[],
+  calmElapsedMs: number,
+): boolean {
+  if (townBellActive) {
+    return false;
+  }
+  return isShelterSafeToResume(vx, vy, owner, hostiles, calmElapsedMs);
+}
+
+export const TOWN_BELL_EVENTS = {
+  TOGGLE: 'villagers:toggle-town-bell',
+  SNAPSHOT: 'villagers:town-bell-snapshot',
+  REQUEST_SNAPSHOT: 'villagers:request-town-bell-snapshot',
+} as const;
+
+export interface TownBellSnapshot {
+  readonly active: boolean;
+  readonly shelteredCount: number;
+  readonly hasStronghold: boolean;
+}
