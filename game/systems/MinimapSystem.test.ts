@@ -109,6 +109,15 @@ function makeMockMinimapContext(options?: {
     y: number;
     progress: number;
     returning: boolean;
+    escorted?: boolean;
+  }>;
+  ambushSites?: Array<{
+    routeId: string;
+    owner: number;
+    x: number;
+    y: number;
+    isRegional: boolean;
+    remainingMs: number;
   }>;
   disruptedRouteIds?: ReadonlySet<string>;
   getSeason?: () => Season | undefined;
@@ -212,6 +221,7 @@ function makeMockMinimapContext(options?: {
     : {
         getActiveCartSnapshots: () => options?.carts ?? [],
         getDisruptedRouteIds: () => options?.disruptedRouteIds ?? new Set<string>(),
+        getActiveAmbushSites: () => options?.ambushSites ?? [],
       };
 
   const ctx = {
@@ -661,5 +671,89 @@ describe('MinimapSystem army command', () => {
     expect(documentListeners.has('contextmenu')).toBe(true);
     minimap.destroy();
     expect(documentListeners.has('contextmenu')).toBe(false);
+  });
+
+  it('strokes cyan escort shield rings around escorted player caravans on the minimap (#659)', () => {
+    const { ctx, createdGraphics } = makeMockMinimapContext({
+      carts: [
+        { routeId: 'r-escorted', owner: 0, cargo: 'goods', x: 500, y: 500, progress: 0.4, returning: false, escorted: true },
+        { routeId: 'r-unescorted', owner: 0, cargo: 'food', x: 900, y: 900, progress: 0.5, returning: false, escorted: false },
+      ],
+    });
+    const minimap = new MinimapSystem(ctx as never);
+
+    for (let i = 0; i < 45; i++) minimap.update();
+
+    // livingCityGraphics is created via scene.make.graphics (index 5 in createdGraphics)
+    const escortRings = createdGraphics.flatMap((g) =>
+      g._log.lineStyles.filter((s) => s.color === 0x38bdf8),
+    );
+    expect(escortRings.length).toBeGreaterThanOrEqual(1);
+
+    minimap.destroy();
+  });
+
+  it('pulses under-attack/raided satellite settlements and active player convoy ambush sites on the live overlay (#659)', () => {
+    const { ctx, createdGraphics } = makeMockMinimapContext({
+      realm: {
+        settlements: [
+          {
+            id: 'sat_fort',
+            owner: 0,
+            name: 'North Watch',
+            defaultName: 'North Watch',
+            isCustomNamed: false,
+            role: 'fort',
+            status: 'under_attack',
+            anchor: { x: 800, y: 800 },
+            centroid: { x: 800, y: 800 },
+            radius: 120,
+            buildingCount: 3,
+            militaryGarrison: 1,
+          },
+          {
+            id: 'sat_village',
+            owner: 0,
+            name: 'West Hamlet',
+            defaultName: 'West Hamlet',
+            isCustomNamed: false,
+            role: 'satellite_village',
+            status: 'raided',
+            anchor: { x: 1200, y: 600 },
+            centroid: { x: 1200, y: 600 },
+            radius: 120,
+            buildingCount: 3,
+            militaryGarrison: 0,
+          },
+        ],
+        regionalRoutes: [],
+        satelliteCount: 2,
+        connectedSatellites: 0,
+        raidedRoutes: 0,
+      },
+      ambushSites: [
+        { routeId: 'reg-1', owner: 0, x: 1000, y: 1000, isRegional: true, remainingMs: 12000 },
+        { routeId: 'loc-1', owner: 0, x: 600, y: 1000, isRegional: false, remainingMs: 8000 },
+        { routeId: 'enemy-1', owner: 1, x: 1400, y: 1400, isRegional: true, remainingMs: 9000 },
+      ],
+    });
+    const minimap = new MinimapSystem(ctx as never);
+
+    // Live viewport overlay pulses on the very first frame (no 45-frame throttle wait)
+    minimap.update();
+
+    const viewportGraphics = createdGraphics[2]; // viewportGraphics is created via scene.add.graphics after unitDot/buildingRect
+    const redPulses = viewportGraphics._log.lineStyles.filter((s) => s.color === 0xef4444);
+    const amberPulses = viewportGraphics._log.lineStyles.filter((s) => s.color === 0xf59e0b);
+    const orangePulses = viewportGraphics._log.lineStyles.filter((s) => s.color === 0xf97316);
+
+    // 1 under_attack satellite + 1 regional player ambush = 2 red pulses (enemy ambush ignored)
+    expect(redPulses).toHaveLength(2);
+    // 1 raided satellite = 1 amber pulse
+    expect(amberPulses).toHaveLength(1);
+    // 1 local player ambush = 1 orange pulse
+    expect(orangePulses).toHaveLength(1);
+
+    minimap.destroy();
   });
 });

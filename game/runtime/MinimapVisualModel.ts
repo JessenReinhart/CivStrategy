@@ -1,5 +1,6 @@
 import { Season } from '../../types';
 import type { DistrictArchetype, DistrictStatus } from './EmergentDistrictModel';
+import type { SettlementStatus } from './RealmSettlementModel';
 
 export interface MinimapSeasonPalette {
   readonly groundColor: number;
@@ -22,6 +23,19 @@ export interface MinimapCaravanStyle {
   readonly color: number;
   readonly radius: number;
   readonly alpha: number;
+  readonly escortRingColor?: number;
+  readonly escortRingRadius?: number;
+  readonly escortRingAlpha?: number;
+}
+
+export interface MinimapAlertPulseStyle {
+  readonly pulseAlert: boolean;
+  readonly color: number;
+  readonly baseRadius: number;
+  readonly expandRadius: number;
+  readonly lineWidth: number;
+  readonly maxAlpha: number;
+  readonly periodMs: number;
 }
 
 const SPRING_PALETTE: MinimapSeasonPalette = Object.freeze({
@@ -122,10 +136,69 @@ const CARAVAN_PLAYER: MinimapCaravanStyle = Object.freeze({
   alpha: 0.95,
 });
 
+const CARAVAN_PLAYER_ESCORTED: MinimapCaravanStyle = Object.freeze({
+  color: 0xfde047,
+  radius: 1.8,
+  alpha: 0.98,
+  escortRingColor: 0x38bdf8,
+  escortRingRadius: 3.6,
+  escortRingAlpha: 0.92,
+});
+
 const CARAVAN_OTHER: MinimapCaravanStyle = Object.freeze({
   color: 0xfdba74,
   radius: 1.6,
   alpha: 0.85,
+});
+
+const NO_ALERT_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: false,
+  color: 0x000000,
+  baseRadius: 0,
+  expandRadius: 0,
+  lineWidth: 0,
+  maxAlpha: 0,
+  periodMs: 1400,
+});
+
+const SETTLEMENT_UNDER_ATTACK_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: true,
+  color: 0xef4444,
+  baseRadius: 5.5,
+  expandRadius: 8.5,
+  lineWidth: 2,
+  maxAlpha: 0.95,
+  periodMs: 1100,
+});
+
+const SETTLEMENT_RAIDED_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: true,
+  color: 0xf59e0b,
+  baseRadius: 5.0,
+  expandRadius: 6.5,
+  lineWidth: 1.75,
+  maxAlpha: 0.88,
+  periodMs: 1500,
+});
+
+const AMBUSH_REGIONAL_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: true,
+  color: 0xef4444,
+  baseRadius: 3.5,
+  expandRadius: 7.5,
+  lineWidth: 1.8,
+  maxAlpha: 0.94,
+  periodMs: 1150,
+});
+
+const AMBUSH_LOCAL_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: true,
+  color: 0xf97316,
+  baseRadius: 3.0,
+  expandRadius: 5.5,
+  lineWidth: 1.5,
+  maxAlpha: 0.86,
+  periodMs: 1350,
 });
 
 /**
@@ -159,8 +232,33 @@ export function resolveDistrictMinimapStyle(
 
 /**
  * Returns a pre-allocated, frozen minimap dot style for an active logistics caravan.
+ * Escorted player convoys receive a cyan shield ring so escort coverage is legible at realm scale.
  */
-export function resolveCaravanMinimapStyle(owner: number, disrupted: boolean): MinimapCaravanStyle {
+export function resolveCaravanMinimapStyle(
+  owner: number,
+  disrupted: boolean,
+  escorted = false,
+): MinimapCaravanStyle {
   if (disrupted) return CARAVAN_DISRUPTED;
-  return owner === 0 ? CARAVAN_PLAYER : CARAVAN_OTHER;
+  if (owner === 0) {
+    return escorted ? CARAVAN_PLAYER_ESCORTED : CARAVAN_PLAYER;
+  }
+  return CARAVAN_OTHER;
+}
+
+/**
+ * Returns a pre-allocated, frozen live-overlay pulse style for a realm settlement.
+ * Only `under_attack` and `raided` settlements emit alert pulses.
+ */
+export function resolveSettlementPulseStyle(status: SettlementStatus): MinimapAlertPulseStyle {
+  if (status === 'under_attack') return SETTLEMENT_UNDER_ATTACK_PULSE;
+  if (status === 'raided') return SETTLEMENT_RAIDED_PULSE;
+  return NO_ALERT_PULSE;
+}
+
+/**
+ * Returns a pre-allocated, frozen live-overlay pulse style for an active convoy ambush site.
+ */
+export function resolveAmbushPulseStyle(isRegional: boolean): MinimapAlertPulseStyle {
+  return isRegional ? AMBUSH_REGIONAL_PULSE : AMBUSH_LOCAL_PULSE;
 }

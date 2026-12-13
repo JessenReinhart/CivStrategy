@@ -916,4 +916,147 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     summerSys.destroy();
     springSys.destroy();
   });
+
+  it('tracks live escort state on cart snapshots, clears it when escorts depart, and renders near-LOD escort auras (#659)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const escort = {
+      active: true,
+      x: 100,
+      y: 200,
+      unitType: 'Legion',
+      getData: (key: string) => (key === 'owner' ? 0 : key === 'hp' ? 100 : key === 'unitType' ? 'Legion' : undefined),
+    };
+    const units = [escort];
+    const overlayLog = {
+      clears: 0,
+      fillEllipses: 0,
+      strokeEllipses: 0,
+      lineColors: [] as number[],
+      destroyed: false,
+    };
+    const mockOverlay = {
+      setDepth: vi.fn(() => mockOverlay),
+      clear: vi.fn(() => {
+        overlayLog.clears++;
+        return mockOverlay;
+      }),
+      fillStyle: vi.fn(() => mockOverlay),
+      fillEllipse: vi.fn(() => {
+        overlayLog.fillEllipses++;
+        return mockOverlay;
+      }),
+      lineStyle: vi.fn((_w: number, color: number) => {
+        overlayLog.lineColors.push(color);
+        return mockOverlay;
+      }),
+      strokeEllipse: vi.fn(() => {
+        overlayLog.strokeEllipses++;
+        return mockOverlay;
+      }),
+      destroy: vi.fn(() => {
+        overlayLog.destroyed = true;
+      }),
+    };
+
+    const env = makeMockContext({ buildings: [farm, tc], units });
+    (env.ctx.scene.add as unknown as { graphics: ReturnType<typeof vi.fn> }).graphics = vi.fn(() => mockOverlay);
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+    const initialSnap = sys.getActiveCartSnapshots()[0];
+    expect(initialSnap.escorted).toBe(false);
+
+    // Move escort right next to the active cart and run raid scan step
+    escort.x = initialSnap.x;
+    escort.y = initialSnap.y;
+    sys.step(100, 500);
+    // Next frame renders the escort aura discovered during the scan
+    sys.step(100, 600);
+
+    const escortedSnap = sys.getActiveCartSnapshots()[0];
+    expect(escortedSnap.escorted).toBe(true);
+    expect(escortedSnap.escortCount).toBe(1);
+    expect(overlayLog.fillEllipses).toBeGreaterThan(0);
+    expect(overlayLog.strokeEllipses).toBeGreaterThan(0);
+    expect(overlayLog.lineColors).toContain(0x38bdf8);
+
+    // Remove escort and advance past next 400ms raid scan -> escorted clears
+    units.length = 0;
+    sys.step(100, 1100);
+    const unescortedSnap = sys.getActiveCartSnapshots()[0];
+    expect(unescortedSnap.escorted).toBe(false);
+    expect(unescortedSnap.escortCount).toBe(0);
+
+    sys.destroy();
+    expect(overlayLog.destroyed).toBe(true);
+  });
+
+  it('records ambush sites when a convoy is raided, renders fading markers, and clears on recovery or restoreState (#659)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const raider = {
+      active: true,
+      x: 100,
+      y: 200,
+      unitType: 'Cavalry',
+      getData: (key: string) => (key === 'owner' ? 1 : key === 'hp' ? 100 : key === 'unitType' ? 'Cavalry' : undefined),
+    };
+    const overlayLog = {
+      strokeEllipses: 0,
+      lineColors: [] as number[],
+    };
+    const mockOverlay = {
+      setDepth: vi.fn(() => mockOverlay),
+      clear: vi.fn(() => mockOverlay),
+      fillStyle: vi.fn(() => mockOverlay),
+      fillEllipse: vi.fn(() => mockOverlay),
+      lineStyle: vi.fn((_w: number, color: number) => {
+        overlayLog.lineColors.push(color);
+        return mockOverlay;
+      }),
+      strokeEllipse: vi.fn(() => {
+        overlayLog.strokeEllipses++;
+        return mockOverlay;
+      }),
+      destroy: vi.fn(),
+    };
+
+    const env = makeMockContext({ buildings: [farm, tc], units: [raider] });
+    (env.ctx.scene.add as unknown as { graphics: ReturnType<typeof vi.fn> }).graphics = vi.fn(() => mockOverlay);
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+    const cartBefore = sys.getActiveCartSnapshots()[0];
+    raider.x = cartBefore.x;
+    raider.y = cartBefore.y;
+
+    // Trigger raid at t=500ms
+    sys.step(100, 500);
+    const sites = sys.getActiveAmbushSites(500);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].routeId).toBe(cartBefore.routeId);
+    expect(sites[0].owner).toBe(0);
+    expect(sites[0].remainingMs).toBe(ROUTE_DISRUPTION_MS);
+
+    // Subsequent step renders the ambush marker on tacticalOverlay
+    sys.step(100, 600);
+    expect(overlayLog.strokeEllipses).toBeGreaterThan(0);
+    expect(overlayLog.lineColors).toContain(0xf97316);
+
+    // Move raider away; after disruption window expires, ambush site clears automatically
+    raider.x = 5000;
+    sys.step(100, 500 + ROUTE_DISRUPTION_MS + 100);
+    expect(sys.getActiveAmbushSites(500 + ROUTE_DISRUPTION_MS + 100)).toHaveLength(0);
+
+    // Re-trigger raid and verify restoreState clears stale ambush markers
+    raider.x = sys.getActiveCartSnapshots()[0]?.x ?? cartBefore.x;
+    raider.y = sys.getActiveCartSnapshots()[0]?.y ?? cartBefore.y;
+    sys.step(100, 500 + ROUTE_DISRUPTION_MS + 600);
+    expect(sys.getActiveAmbushSites(500 + ROUTE_DISRUPTION_MS + 600).length).toBeGreaterThanOrEqual(1);
+    sys.restoreState(undefined, 500 + ROUTE_DISRUPTION_MS + 700);
+    expect(sys.getActiveAmbushSites(500 + ROUTE_DISRUPTION_MS + 700)).toHaveLength(0);
+
+    sys.destroy();
+  });
 });

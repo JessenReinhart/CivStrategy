@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { Season } from '../../types';
 import type { DistrictArchetype, DistrictStatus } from './EmergentDistrictModel';
 import {
+  resolveAmbushPulseStyle,
   resolveCaravanMinimapStyle,
   resolveDistrictMinimapStyle,
   resolveMinimapSeasonPalette,
+  resolveSettlementPulseStyle,
 } from './MinimapVisualModel';
 
 describe('MinimapVisualModel', () => {
@@ -76,15 +78,49 @@ describe('MinimapVisualModel', () => {
     expect(fillColors.size).toBe(6);
   });
 
-  it('returns distinct frozen caravan styles for player, other, and disrupted convoys', () => {
+  it('returns distinct frozen caravan styles for player, escorted player, other, and disrupted convoys', () => {
     const player = resolveCaravanMinimapStyle(0, false);
+    const escortedPlayer = resolveCaravanMinimapStyle(0, false, true);
     const enemy = resolveCaravanMinimapStyle(1, false);
-    const disrupted = resolveCaravanMinimapStyle(0, true);
+    const enemyEscorted = resolveCaravanMinimapStyle(1, false, true);
+    const disrupted = resolveCaravanMinimapStyle(0, true, true);
 
     expect(Object.isFrozen(player)).toBe(true);
+    expect(Object.isFrozen(escortedPlayer)).toBe(true);
     expect(resolveCaravanMinimapStyle(0, false)).toBe(player);
+    expect(resolveCaravanMinimapStyle(0, false, true)).toBe(escortedPlayer);
+    expect(player.escortRingColor).toBeUndefined();
+    expect(escortedPlayer.escortRingColor).toBe(0x38bdf8);
+    expect(escortedPlayer.escortRingRadius).toBeGreaterThan(escortedPlayer.radius);
+    expect(enemyEscorted).toBe(enemy);
     expect(disrupted.color).toBe(0xef4444);
     expect(disrupted.radius).toBeGreaterThan(player.radius);
     expect(player.color).not.toBe(enemy.color);
+  });
+
+  it('returns frozen alert pulse styles for under_attack/raided settlements and convoy ambush sites', () => {
+    const connected = resolveSettlementPulseStyle('connected');
+    const isolated = resolveSettlementPulseStyle('isolated');
+    const raided = resolveSettlementPulseStyle('raided');
+    const underAttack = resolveSettlementPulseStyle('under_attack');
+
+    expect(connected.pulseAlert).toBe(false);
+    expect(isolated.pulseAlert).toBe(false);
+    expect(connected).toBe(isolated);
+    expect(Object.isFrozen(underAttack)).toBe(true);
+    expect(raided.pulseAlert).toBe(true);
+    expect(raided.color).toBe(0xf59e0b);
+    expect(underAttack.pulseAlert).toBe(true);
+    expect(underAttack.color).toBe(0xef4444);
+    expect(underAttack.expandRadius).toBeGreaterThan(raided.expandRadius);
+
+    const regionalAmbush = resolveAmbushPulseStyle(true);
+    const localAmbush = resolveAmbushPulseStyle(false);
+    expect(Object.isFrozen(regionalAmbush)).toBe(true);
+    expect(regionalAmbush.pulseAlert).toBe(true);
+    expect(localAmbush.pulseAlert).toBe(true);
+    expect(regionalAmbush.color).toBe(0xef4444);
+    expect(localAmbush.color).toBe(0xf97316);
+    expect(regionalAmbush.expandRadius).toBeGreaterThan(localAmbush.expandRadius);
   });
 });
