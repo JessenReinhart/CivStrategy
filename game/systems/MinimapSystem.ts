@@ -9,9 +9,11 @@ import { toCartesian, toIso } from '../utils/iso';
 import { ROAD_CELL_SIZE, RoadTier } from './EmergentRoadSystem';
 import type { SettlementStatus } from '../runtime/RealmSettlementModel';
 import {
+    resolveAmbushPulseStyle,
     resolveCaravanMinimapStyle,
     resolveDistrictMinimapStyle,
     resolveMinimapSeasonPalette,
+    resolveSettlementPulseStyle,
 } from '../runtime/MinimapVisualModel';
 
 export class MinimapSystem {
@@ -501,9 +503,18 @@ export class MinimapSystem {
             if (!this.isInBounds(pos)) continue;
 
             const disrupted = Boolean(disruptedRoutes?.has(cart.routeId));
-            const style = resolveCaravanMinimapStyle(cart.owner, disrupted);
+            const escorted = Boolean((cart as { escorted?: boolean }).escorted);
+            const style = resolveCaravanMinimapStyle(cart.owner, disrupted, escorted);
             this.livingCityGraphics.fillStyle(style.color, style.alpha);
             this.livingCityGraphics.fillCircle(pos.x, pos.y, style.radius);
+            if (
+                style.escortRingColor !== undefined
+                && style.escortRingRadius !== undefined
+                && style.escortRingAlpha !== undefined
+            ) {
+                this.livingCityGraphics.lineStyle(1.25, style.escortRingColor, style.escortRingAlpha);
+                this.livingCityGraphics.strokeCircle(pos.x, pos.y, style.escortRingRadius);
+            }
             drewAny = true;
         }
 
@@ -587,6 +598,44 @@ export class MinimapSystem {
         this.viewportGraphics.strokePath();
         this.drawAttackPings(scalar);
         this.drawDistrictSiegePulses(scalar);
+        this.drawRealmAlertPulses(scalar);
+    }
+
+    private drawRealmAlertPulses(scalar: number) {
+        const now = this.context.scene.time?.now ?? 0;
+
+        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
+        const settlements = realm?.settlements;
+        if (settlements && settlements.length > 0) {
+            for (let i = 0; i < settlements.length; i++) {
+                const settlement = settlements[i];
+                const style = resolveSettlementPulseStyle(settlement.status);
+                if (!style.pulseAlert) continue;
+
+                const pos = this.worldToMini(settlement.anchor.x, settlement.anchor.y, scalar);
+                if (!this.isInBounds(pos)) continue;
+
+                const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
+                this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
+                this.viewportGraphics.strokeCircle(pos.x, pos.y, style.baseRadius + phase * style.expandRadius);
+            }
+        }
+
+        const logistics = this.context.systems.getLogisticsCartSystem?.();
+        const ambushSites = logistics?.getActiveAmbushSites?.();
+        if (ambushSites && ambushSites.length > 0) {
+            for (let i = 0; i < ambushSites.length; i++) {
+                const site = ambushSites[i];
+                if (site.owner !== 0) continue;
+                const style = resolveAmbushPulseStyle(site.isRegional);
+                const pos = this.worldToMini(site.x, site.y, scalar);
+                if (!this.isInBounds(pos)) continue;
+
+                const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
+                this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
+                this.viewportGraphics.strokeCircle(pos.x, pos.y, style.baseRadius + phase * style.expandRadius);
+            }
+        }
     }
 
     private drawDistrictSiegePulses(scalar: number) {
