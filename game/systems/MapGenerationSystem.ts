@@ -2,6 +2,12 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import {
+    computeFertileMeadowVisualLayers,
+    isFertileMeadowSiteValid,
+    planFrontierMiningSites,
+    planStartingWoodlandCluster,
+} from '../runtime/RegionalResourceMapModel';
 import { TILE_SIZE, GOLD_MINE_COUNT, MAP_PRESETS, TERRAIN_CONFIG } from '../../constants';
 import { MapMode, AnimalSpecies } from '../../types';
 import { LoadingWorkProgress, runBudgetedWork, yieldToBrowser } from '../../utils/gameLoading';
@@ -55,18 +61,38 @@ export class MapGenerationSystem {
     }
 
     generateFertileZones() {
-        const mult = MAP_PRESETS[this.context.state.getSnapshot().mapPreset]?.resourceMultiplier ?? 1.0;
-        const zoneCount = Math.floor(((this.context.state.getSnapshot().mapWidth * this.context.state.getSnapshot().mapHeight) / (500 * 500)) * mult);
+        const snapshot = this.context.state.getSnapshot();
+        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        const zoneCount = Math.floor(((snapshot.mapWidth * snapshot.mapHeight) / (500 * 500)) * mult);
+        const terrain = this.context.systems.getTerrainSystem();
+
         for (let i = 0; i < zoneCount; i++) {
-            const x = randomBetween(this.rng, 150, this.context.state.getSnapshot().mapWidth - 150);
-            const y = randomBetween(this.rng, 150, this.context.state.getSnapshot().mapHeight - 150);
+            let x = 0;
+            let y = 0;
+            let valid = false;
+
+            for (let attempt = 0; attempt < 6; attempt++) {
+                x = randomBetween(this.rng, 150, snapshot.mapWidth - 150);
+                y = randomBetween(this.rng, 150, snapshot.mapHeight - 150);
+                if (!terrain || isFertileMeadowSiteValid(x, y, terrain)) {
+                    valid = true;
+                    break;
+                }
+            }
+
+            if (!valid) continue;
+
             const radius = randomBetween(this.rng, 100, 180);
             this.context.scene.fertileZones.push(new Phaser.Geom.Circle(x, y, radius));
             const iso = toIso(x, y);
             const graphics = this.context.scene.add.graphics();
             graphics.setDepth(-9500);
-            graphics.fillStyle(0x5d4037, 0.035);
-            graphics.fillEllipse(iso.x, iso.y, radius * 2, radius);
+
+            const layers = computeFertileMeadowVisualLayers(radius);
+            for (const layer of layers) {
+                graphics.fillStyle(layer.color, layer.alpha);
+                graphics.fillEllipse(iso.x, iso.y, layer.width, layer.height);
+            }
         }
     }
 
@@ -88,7 +114,10 @@ export class MapGenerationSystem {
     private *generateForestsAndAnimalsWork(): Generator<LoadingWorkProgress, void, void> {
         const mult = MAP_PRESETS[this.context.state.getSnapshot().mapPreset]?.resourceMultiplier ?? 1.0;
         const forestCount = Math.floor(((this.context.state.getSnapshot().mapWidth * this.context.state.getSnapshot().mapHeight) / (800 * 800)) * mult);
-        if (forestCount <= 0) return;
+        if (forestCount <= 0) {
+            this.spawnFrontierMiningOutposts();
+            return;
+        }
 
         for (let i = 0; i < forestCount; i++) {
             const fx = randomBetween(this.rng, 100, this.context.state.getSnapshot().mapWidth - 100);
@@ -146,6 +175,14 @@ export class MapGenerationSystem {
                 detail: 'Planting forests and spawning wildlife',
             };
         }
+
+        // Seed outer-frontier satellite mining sites for Phase 7 realm expansion
+        this.spawnFrontierMiningOutposts();
+        yield {
+            processed: forestCount,
+            total: forestCount,
+            detail: 'Seeding frontier mining sites',
+        };
     }
 
     /** Pick a random animal species using the seeded RNG, matching SPECIES_WEIGHTS. */
@@ -189,30 +226,64 @@ export class MapGenerationSystem {
 
     /**
      * Spawn a guaranteed cluster of trees near a faction's starting Town Center.
-     * Trees are placed in a ring between innerRadius (80px) and outerRadius (300px)
-     * so they don't overlap building footprints but are within Lumber Camp harvesting range.
+     * Uses RegionalResourceMapModel to guarantee a natural timber grove on valid
+     * non-water terrain within Lumber Camp harvesting range without encroaching
+     * on the initial building plaza.
      */
     public spawnStartingForest(cx: number, cy: number, count: number = 20): void {
-        const mult = MAP_PRESETS[this.context.state.getSnapshot().mapPreset]?.resourceMultiplier ?? 1.0;
+        const snapshot = this.context.state.getSnapshot();
+        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
         const adjustedCount = Math.max(5, Math.floor(count * mult));
-        const innerRadius = 80;   // Avoid overlapping TC and initial buildings
-        const outerRadius = 300;  // Within range of a Lumber Camp (effectRadius 200)
-        const isInfinite = this.context.state.getSnapshot().mapMode === MapMode.INFINITE;
-        const mapW = this.context.state.getSnapshot().mapWidth;
-        const mapH = this.context.state.getSnapshot().mapHeight;
+        const terrain = this.context.systems.getTerrainSystem();
+        const factory = this.context.systems.getEntityFactory();
 
-        for (let i = 0; i < adjustedCount; i++) {
-            const angle = this.rng() * Math.PI * 2;
-            // Use sqrt distribution to bias toward outer ring (more natural-looking)
-            const dist = innerRadius + Math.sqrt(this.rng()) * (outerRadius - innerRadius);
-            const tx = cx + Math.cos(angle) * dist;
-            const ty = cy + Math.sin(angle) * dist;
+        const points = planStartingWoodlandCluster({
+            cx,
+            cy,
+            targetCount: adjustedCount,
+            mapWidth: snapshot.mapWidth,
+            mapHeight: snapshot.mapHeight,
+            isInfinite: snapshot.mapMode === MapMode.INFINITE,
+            rng: this.rng,
+            terrain,
+            treeDensityByBiome: MapGenerationSystem.TREE_DENSITY,
+        });
 
-            // Bounds check for fixed maps; infinite maps have no bounds
-            if (isInfinite || (tx > 50 && tx < mapW - 50 && ty > 50 && ty < mapH - 50)) {
-                this._trySpawnTreeAt(tx, ty);
+        for (const pt of points) {
+            factory.spawnTree(pt.x, pt.y);
+        }
+    }
+
+    /**
+     * Spawn outer-frontier satellite mining sites (clusters of 2-3 gold veins)
+     * outside the capital settlement cluster radius so players have compelling
+     * regional mining-outpost targets across the map.
+     */
+    public spawnFrontierMiningOutposts(): number {
+        const snapshot = this.context.state.getSnapshot();
+        if (snapshot.mapMode === MapMode.INFINITE) return 0;
+
+        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        const terrain = this.context.systems.getTerrainSystem();
+        const factory = this.context.systems.getEntityFactory();
+        if (!terrain || !factory) return 0;
+
+        const sites = planFrontierMiningSites({
+            mapWidth: snapshot.mapWidth,
+            mapHeight: snapshot.mapHeight,
+            resourceMultiplier: mult,
+            rng: this.rng,
+            terrain,
+        });
+
+        let spawned = 0;
+        for (const site of sites) {
+            for (const vein of site.veins) {
+                factory.spawnGoldMine(vein.x, vein.y);
+                spawned++;
             }
         }
+        return spawned;
     }
 
     /**
