@@ -1436,3 +1436,55 @@ describe('SaveSystem explored fog memory', () => {
     expect(restoreExplored).not.toHaveBeenCalled();
   });
 });
+
+describe('SaveSystem workforce focus persistence', () => {
+  it('serializes non-balanced workforceFocus and restores it on deserialize', () => {
+    const saveScene = createScene({
+      workforceSystem: {
+        getWorkforceFocus: () => 'timber',
+        setWorkforceFocus: vi.fn(),
+      },
+    });
+
+    const save = serializeGame(saveScene) as SaveGame & { workforceFocus?: string };
+    expect(save.workforceFocus).toBe('timber');
+
+    const setWorkforceFocus = vi.fn();
+    const loadScene = createScene({
+      workforceSystem: {
+        getWorkforceFocus: () => 'balanced',
+        setWorkforceFocus,
+      },
+    });
+
+    deserializeGame(loadScene, save);
+    expect(setWorkforceFocus).toHaveBeenCalledWith('timber');
+  });
+
+  it('omits workforceFocus when balanced and falls back to balanced on legacy or invalid saves', () => {
+    const balancedScene = createScene({
+      workforceSystem: {
+        getWorkforceFocus: () => 'balanced',
+        setWorkforceFocus: vi.fn(),
+      },
+    });
+    const balancedSave = serializeGame(balancedScene) as SaveGame & { workforceFocus?: string };
+    expect(balancedSave.workforceFocus).toBeUndefined();
+
+    const setWorkforceFocusLegacy = vi.fn();
+    deserializeGame(
+      createScene({ workforceSystem: { getWorkforceFocus: () => 'harvest', setWorkforceFocus: setWorkforceFocusLegacy } }),
+      createSave(),
+    );
+    expect(setWorkforceFocusLegacy).toHaveBeenCalledWith('balanced');
+
+    const setWorkforceFocusInvalid = vi.fn();
+    const invalidSave = createSave() as SaveGame & { workforceFocus?: unknown };
+    invalidSave.workforceFocus = 'bogus_policy';
+    deserializeGame(
+      createScene({ workforceSystem: { getWorkforceFocus: () => 'harvest', setWorkforceFocus: setWorkforceFocusInvalid } }),
+      invalidSave,
+    );
+    expect(setWorkforceFocusInvalid).toHaveBeenCalledWith('balanced');
+  });
+});
