@@ -10,6 +10,7 @@ import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, 
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../constants';
 import { getRepairShortfall } from '../game/buildingRepair';
 import { formatStorageSummary, ROAD_TIER_LABELS } from '../game/runtime/SelectedBuildingContextModel';
+import { buildLivingCityHudTelemetry, TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
 import {
     Pickaxe, Wheat, Coins, User, Smile,
     Home, Hammer, Tent, Sword, Trash2,
@@ -290,6 +291,7 @@ export const GameUI: React.FC<GameUIProps> = ({
     const isPlayerBuildingSelected = selectedBuildingType !== null && stats.selectedBuildingOwner === 0;
 
     const netFood = stats.rates.food - stats.rates.foodConsumption;
+    const livingCityHud = buildLivingCityHudTelemetry(stats);
 
     return (
 
@@ -298,18 +300,18 @@ export const GameUI: React.FC<GameUIProps> = ({
             <div className="hud-top-row">
                 <div className="hud-surface hud-main-ribbon pointer-events-auto flex items-center h-9 px-3 gap-3.5 bg-[#080808]/95 border border-white/10 rounded-lg shadow-2xl backdrop-blur-md text-stone-100 select-none">
                     {/* Wood */}
-                    <div className="flex items-center gap-1.5" title="Wood">
+                    <div className="flex items-center gap-1.5" title={livingCityHud.woodTooltip}>
                         <Pickaxe size={15} className="text-[#897f73]" />
-                        <span className="font-bold text-xs text-[#b6b6b6] tabular-nums">{stats.resources.wood}</span>
+                        <span className={`font-bold text-xs tabular-nums ${livingCityHud.woodNearCap ? 'text-amber-300' : 'text-[#b6b6b6]'}`}>{stats.resources.wood}</span>
                         <span className="text-[10px] text-[#88918c] tabular-nums font-mono">{stats.rates.wood >= 0 ? `+${stats.rates.wood}` : stats.rates.wood}</span>
                     </div>
 
                     {/* Food */}
-                    <div className="flex items-center gap-1.5 relative" title="Food">
+                    <div className="flex items-center gap-1.5 relative" title={livingCityHud.foodTooltip}>
                         <Wheat size={15} className="text-[#a89858]" />
                         <div className="flex flex-col justify-center">
                             <div className="flex items-baseline gap-1">
-                                <span className="font-bold text-xs text-[#e4e4e4] tabular-nums">{stats.resources.food}</span>
+                                <span className={`font-bold text-xs tabular-nums ${livingCityHud.foodNearCap ? 'text-amber-300' : 'text-[#e4e4e4]'}`}>{stats.resources.food}</span>
                                 <span className={`text-[10px] tabular-nums font-mono ${netFood < 0 ? 'text-[#e06666] font-semibold' : 'text-[#88918c]'}`}>
                                     {netFood >= 0 ? `+${netFood}` : netFood}
                                 </span>
@@ -323,14 +325,14 @@ export const GameUI: React.FC<GameUIProps> = ({
                     </div>
 
                     {/* Gold */}
-                    <div className="flex items-center gap-1.5" title="Gold">
+                    <div className="flex items-center gap-1.5" title={livingCityHud.goldTooltip}>
                         <Coins size={15} className="text-[#b0a98c]" />
-                        <span className="font-bold text-xs text-[#e0e0e0] tabular-nums">{stats.resources.gold}</span>
+                        <span className={`font-bold text-xs tabular-nums ${livingCityHud.goldNearCap ? 'text-amber-300' : 'text-[#e0e0e0]'}`}>{stats.resources.gold}</span>
                         <span className="text-[10px] text-[#6b7a73] tabular-nums font-mono">+{stats.rates.gold}</span>
                     </div>
 
                     {/* Population with progress underline */}
-                    <div className="flex flex-col justify-center min-w-[48px]" title="Population">
+                    <div className="flex flex-col justify-center min-w-[48px]" title={livingCityHud.populationTooltip}>
                         <div className="flex items-center gap-1.5">
                             <User size={15} className="text-[#7f90a0]" />
                             <span className="font-bold text-xs text-[#f0f1f5] tabular-nums">
@@ -349,10 +351,31 @@ export const GameUI: React.FC<GameUIProps> = ({
                     <div className="w-px h-4 bg-white/10 self-center" />
 
                     {/* Morale / Happiness */}
-                    <div className="flex items-center gap-1 text-xs" title="Morale">
+                    <div className="flex items-center gap-1 text-xs" title={livingCityHud.moraleTooltip}>
                         <Smile size={14} className={stats.happiness < 50 ? 'text-rose-400' : 'text-[#8da79e]'} />
                         <span className="text-xs text-[#848889] tabular-nums font-medium">{stats.happiness}%</span>
                     </div>
+
+                    {/* Living City Society / Logistics Status Pill (clickable -> Workforce & Economy ledger) */}
+                    {livingCityHud.statusPill && (
+                        <button
+                            type="button"
+                            data-testid="living-city-hud-pill"
+                            data-pill-id={livingCityHud.statusPill.id}
+                            aria-label={livingCityHud.statusPill.ariaLabel}
+                            title={livingCityHud.statusPill.tooltip}
+                            onClick={() => window.dispatchEvent(new CustomEvent(TOGGLE_WORKFORCE_PANEL_EVENT))}
+                            className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-tight transition-colors cursor-pointer ${
+                                livingCityHud.statusPill.tone === 'danger'
+                                    ? 'bg-red-950/85 text-red-200 ring-1 ring-red-500/50 hover:bg-red-900/80 animate-pulse'
+                                    : livingCityHud.statusPill.tone === 'warning'
+                                        ? 'bg-amber-950/85 text-amber-200 ring-1 ring-amber-500/45 hover:bg-amber-900/75'
+                                        : 'bg-emerald-950/75 text-emerald-200 ring-1 ring-emerald-500/35 hover:bg-emerald-900/70'
+                            }`}
+                        >
+                            <span>{livingCityHud.statusPill.label}</span>
+                        </button>
+                    )}
 
                     {/* Season */}
                     <div className="flex items-center gap-1.5 text-xs" title="Season">
@@ -1040,7 +1063,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                                                 disabled={stats.resources.wood < MARKET_TRADE_AMOUNT}
                                                 onClick={() => onMarketTrade({ action: 'sell', resource: 'wood', amount: MARKET_TRADE_AMOUNT })}
                                                 title={`Sell ${MARKET_TRADE_AMOUNT} Wood for ${MARKET_SELL_PRICES.wood} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-colors ${
+                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
                                                     stats.resources.wood >= MARKET_TRADE_AMOUNT
                                                         ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
                                                         : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
@@ -1055,7 +1078,7 @@ export const GameUI: React.FC<GameUIProps> = ({
                                                 disabled={stats.resources.food < MARKET_TRADE_AMOUNT}
                                                 onClick={() => onMarketTrade({ action: 'sell', resource: 'food', amount: MARKET_TRADE_AMOUNT })}
                                                 title={`Sell ${MARKET_TRADE_AMOUNT} Food for ${MARKET_SELL_PRICES.food} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold transition-colors ${
+                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
                                                     stats.resources.food >= MARKET_TRADE_AMOUNT
                                                         ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
                                                         : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
