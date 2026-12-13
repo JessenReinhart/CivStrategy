@@ -19,39 +19,6 @@ import {
 import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
 import {
-    applyBuildingSpriteTexture,
-    ensureHouseVariantTexture,
-    isCornerHousePlacement,
-    preloadHouseVariantTextures,
-    resolveHouseVariantKey,
-    type NeighborPoint,
-} from './HouseVariantResolver';
-import {
-    ensureMarketVariantTexture,
-    preloadMarketVariantTextures,
-    resolveMarketVariantKey,
-} from './MarketVariantResolver';
-import {
-    ensureBarracksVariantTexture,
-    preloadBarracksVariantTextures,
-    resolveBarracksVariantKey,
-} from './BarracksVariantResolver';
-import {
-    ensureFarmVariantTexture,
-    preloadFarmVariantTextures,
-    resolveFarmVariantKey,
-} from './FarmVariantResolver';
-import {
-    ensureLumberCampVariantTexture,
-    preloadLumberCampVariantTextures,
-    resolveLumberCampVariantKey,
-} from './LumberCampVariantResolver';
-import {
-    ensureHuntersLodgeVariantTexture,
-    preloadHuntersLodgeVariantTextures,
-    resolveHuntersLodgeVariantKey,
-} from './HuntersLodgeVariantResolver';
-import {
     ROAD_FACING_BUILDING_TYPES,
     resolveBuildingRoadOrientation,
 } from './buildingPlacementSnap';
@@ -67,12 +34,6 @@ export class EntityFactory {
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
-        preloadHouseVariantTextures(this.context.scene?.textures);
-        preloadMarketVariantTextures(this.context.scene?.textures);
-        preloadBarracksVariantTextures(this.context.scene?.textures);
-        preloadFarmVariantTextures(this.context.scene?.textures);
-        preloadLumberCampVariantTextures(this.context.scene?.textures);
-        preloadHuntersLodgeVariantTextures(this.context.scene?.textures);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
         this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -81,139 +42,13 @@ export class EntityFactory {
         });
     }
 
-    private collectActiveBuildingPoints(): NeighborPoint[] {
-        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
-        const points: NeighborPoint[] = [];
-        for (let i = 0; i < children.length; i++) {
-            const child = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
-            if (!child.active) continue;
-            const hp = child.getData?.('hp') as number | undefined;
-            if (typeof hp === 'number' && hp <= 0) continue;
-            if (typeof child.x === 'number' && typeof child.y === 'number') {
-                points.push({ x: child.x, y: child.y });
-            }
-        }
-        return points;
-    }
-
-    private resolveFactionAge(owner: number): Age {
-        const snap = this.context.state.getSnapshot();
-        if (owner === 1) {
-            const aiAge = (this.context.scene as { aiCurrentAge?: Age }).aiCurrentAge;
-            return aiAge ?? snap.currentAge ?? Age.VILLAGE;
-        }
-        return snap.currentAge ?? Age.VILLAGE;
-    }
-
     /**
-     * Updates existing houses owned by `owner` to the deterministic architectural
-     * variant matching `age` (Village -> Town / Town-Corner).
+     * Preserved for save-load and age-advance compatibility.
+     * All buildings render their canonical painted sprite art from BUILDING_SPRITE_VISUALS
+     * rather than runtime procedural pixel-art overrides.
      */
-    public refreshHouseVariantsForOwner(owner: number, age: Age): void {
-        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
-        const neighbors = this.collectActiveBuildingPoints();
-        const houseVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
-        const houseDef = BUILDINGS[BuildingType.HOUSE];
-        const targetWidth = houseDef.width * houseVisualConfig.scaleMultiplier;
-        const marketVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.MARKET];
-        const marketDef = BUILDINGS[BuildingType.MARKET];
-        const marketTargetWidth = marketDef.width * marketVisualConfig.scaleMultiplier;
-        const barracksVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.BARRACKS];
-        const barracksDef = BUILDINGS[BuildingType.BARRACKS];
-        const barracksTargetWidth = barracksDef.width * barracksVisualConfig.scaleMultiplier;
-        const farmVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.FARM];
-        const farmDef = BUILDINGS[BuildingType.FARM];
-        const farmTargetWidth = farmDef.width * farmVisualConfig.scaleMultiplier;
-        const lumberCampVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.LUMBER_CAMP];
-        const lumberCampDef = BUILDINGS[BuildingType.LUMBER_CAMP];
-        const lumberCampTargetWidth = lumberCampDef.width * lumberCampVisualConfig.scaleMultiplier;
-        const huntersLodgeVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.HUNTERS_LODGE];
-        const huntersLodgeDef = BUILDINGS[BuildingType.HUNTERS_LODGE];
-        const huntersLodgeTargetWidth = huntersLodgeDef.width * huntersLodgeVisualConfig.scaleMultiplier;
-        const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-
-        for (let i = 0; i < children.length; i++) {
-            const b = children[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
-            if (!b.active) continue;
-            const hp = b.getData?.('hp') as number | undefined;
-            if (typeof hp === 'number' && hp <= 0) continue;
-            const bDef = b.getData?.('def') as BuildingDef | undefined;
-            if (
-                bDef?.type !== BuildingType.HOUSE &&
-                bDef?.type !== BuildingType.MARKET &&
-                bDef?.type !== BuildingType.BARRACKS &&
-                bDef?.type !== BuildingType.FARM &&
-                bDef?.type !== BuildingType.LUMBER_CAMP &&
-                bDef?.type !== BuildingType.HUNTERS_LODGE
-            ) continue;
-            if (b.getData?.('owner') !== owner) continue;
-
-            const sprite = b.visual?.getData?.('buildingSprite') as Phaser.GameObjects.Image | undefined;
-            if (!sprite || !sprite.active) continue;
-
-            if (bDef.type === BuildingType.HOUSE) {
-                const isCorner = isCornerHousePlacement(b.x, b.y, neighbors);
-                const variantKey = resolveHouseVariantKey({ mapSeed, x: b.x, y: b.y, owner, age, isCorner });
-                b.setData('houseVariantKey', variantKey);
-
-                if (ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('houseVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, targetWidth);
-                }
-            } else if (bDef.type === BuildingType.MARKET) {
-                const variantKey = resolveMarketVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
-                b.setData('marketVariantKey', variantKey);
-
-                if (ensureMarketVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('marketVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, marketTargetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, marketTargetWidth);
-                }
-            } else if (bDef.type === BuildingType.BARRACKS) {
-                const variantKey = resolveBarracksVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
-                b.setData('barracksVariantKey', variantKey);
-
-                if (ensureBarracksVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('barracksVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, barracksTargetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, barracksTargetWidth);
-                }
-            } else if (bDef.type === BuildingType.FARM) {
-                const variantKey = resolveFarmVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
-                b.setData('farmVariantKey', variantKey);
-
-                if (ensureFarmVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('farmVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, farmTargetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, farmTargetWidth);
-                }
-            } else if (bDef.type === BuildingType.LUMBER_CAMP) {
-                const variantKey = resolveLumberCampVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
-                b.setData('lumberCampVariantKey', variantKey);
-
-                if (ensureLumberCampVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('lumberCampVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
-                }
-            } else {
-                const variantKey = resolveHuntersLodgeVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
-                b.setData('huntersLodgeVariantKey', variantKey);
-
-                if (ensureHuntersLodgeVariantTexture(this.context.scene.textures, variantKey, () => {
-                    if (!b.active || !sprite.active || b.getData?.('huntersLodgeVariantKey') !== variantKey) return;
-                    applyBuildingSpriteTexture(sprite, variantKey, huntersLodgeTargetWidth);
-                })) {
-                    applyBuildingSpriteTexture(sprite, variantKey, huntersLodgeTargetWidth);
-                }
-            }
-        }
+    public refreshHouseVariantsForOwner(_owner: number, _age: Age): void {
+        // Intentionally a no-op: canonical painted sprites remain authoritative across ages.
     }
 
     private applyRoadFacingOrientation(
@@ -411,75 +246,7 @@ export class EntityFactory {
         };
 
         const spriteConfig = BUILDING_SPRITE_VISUALS[type];
-        let initialSpriteKey = spriteConfig.key;
-        let pendingHouseVariant: ReturnType<typeof resolveHouseVariantKey> | null = null;
-        let pendingMarketVariant: ReturnType<typeof resolveMarketVariantKey> | null = null;
-        let pendingBarracksVariant: ReturnType<typeof resolveBarracksVariantKey> | null = null;
-        let pendingFarmVariant: ReturnType<typeof resolveFarmVariantKey> | null = null;
-        let pendingLumberCampVariant: ReturnType<typeof resolveLumberCampVariantKey> | null = null;
-        let pendingHuntersLodgeVariant: ReturnType<typeof resolveHuntersLodgeVariantKey> | null = null;
-        if (type === BuildingType.HOUSE) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const isCorner = isCornerHousePlacement(x, y, this.collectActiveBuildingPoints());
-            const variantKey = resolveHouseVariantKey({ mapSeed, x, y, owner, age, isCorner });
-            b.setData('houseVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingHouseVariant = variantKey;
-            }
-        } else if (type === BuildingType.MARKET) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const variantKey = resolveMarketVariantKey({ mapSeed, x, y, owner, age });
-            b.setData('marketVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingMarketVariant = variantKey;
-            }
-        } else if (type === BuildingType.BARRACKS) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const variantKey = resolveBarracksVariantKey({ mapSeed, x, y, owner, age });
-            b.setData('barracksVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingBarracksVariant = variantKey;
-            }
-        } else if (type === BuildingType.FARM) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const variantKey = resolveFarmVariantKey({ mapSeed, x, y, owner, age });
-            b.setData('farmVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingFarmVariant = variantKey;
-            }
-        } else if (type === BuildingType.LUMBER_CAMP) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const variantKey = resolveLumberCampVariantKey({ mapSeed, x, y, owner, age });
-            b.setData('lumberCampVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingLumberCampVariant = variantKey;
-            }
-        } else if (type === BuildingType.HUNTERS_LODGE) {
-            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
-            const age = this.resolveFactionAge(owner);
-            const variantKey = resolveHuntersLodgeVariantKey({ mapSeed, x, y, owner, age });
-            b.setData('huntersLodgeVariantKey', variantKey);
-            if (this.context.scene.textures.exists(variantKey)) {
-                initialSpriteKey = variantKey;
-            } else {
-                pendingHuntersLodgeVariant = variantKey;
-            }
-        }
+        const initialSpriteKey = spriteConfig.key;
 
         let wallStackUsed = false;
         let buildingSprite: Phaser.GameObjects.Image | null = null;
@@ -510,49 +277,6 @@ export class EntityFactory {
             buildingSprite = setupSprite(initialSpriteKey, spriteConfig.scaleMultiplier, spriteConfig.originY);
             if (buildingSprite) {
                 spriteUsed = true;
-                if (pendingHouseVariant) {
-                    const variantKey = pendingHouseVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureHouseVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('houseVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                } else if (pendingMarketVariant) {
-                    const variantKey = pendingMarketVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureMarketVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('marketVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                } else if (pendingBarracksVariant) {
-                    const variantKey = pendingBarracksVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureBarracksVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('barracksVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                } else if (pendingFarmVariant) {
-                    const variantKey = pendingFarmVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureFarmVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('farmVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                } else if (pendingLumberCampVariant) {
-                    const variantKey = pendingLumberCampVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureLumberCampVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('lumberCampVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                } else if (pendingHuntersLodgeVariant) {
-                    const variantKey = pendingHuntersLodgeVariant;
-                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
-                    ensureHuntersLodgeVariantTexture(this.context.scene.textures, variantKey, () => {
-                        if (!b.active || !buildingSprite?.active || b.getData?.('huntersLodgeVariantKey') !== variantKey) return;
-                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
-                    });
-                }
             }
         }
         this.applyRoadFacingOrientation(b, def, buildingSprite);
