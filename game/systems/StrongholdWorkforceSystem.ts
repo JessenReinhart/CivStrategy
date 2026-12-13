@@ -11,11 +11,13 @@ import {
   type WorkforceStaffingReason,
 } from '../runtime/WorkforcePriorityModel';
 import { canBuildingAcceptResource } from './villagerCommandPolicy';
+import { toIsoElev } from '../utils/iso';
 
 export const WORKFORCE_EVENTS = {
   SNAPSHOT: 'workforce-snapshot',
   REQUEST_SNAPSHOT: 'request-workforce-snapshot',
   SET_TARGET: 'set-workforce-target',
+  FOCUS_BUILDING: 'focus-workforce-building',
 } as const;
 
 export interface WorkforceBuildingSnapshot {
@@ -83,10 +85,12 @@ export class StrongholdWorkforceSystem {
 
     scene.game.events.on(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
     scene.game.events.on(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
+    scene.game.events.on(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
 
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       scene.game.events.off(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
       scene.game.events.off(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
+      scene.game.events.off(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
       this.targets.clear();
     });
   }
@@ -162,6 +166,27 @@ export class StrongholdWorkforceSystem {
 
   private handleSnapshotRequest(): void {
     this.publishSnapshot(true);
+  }
+
+  public focusBuilding(buildingId: string): boolean {
+    if (!buildingId) return false;
+    const building = this.getWorkBuildings().find(
+      (candidate) => this.getBuildingId(candidate) === buildingId,
+    );
+    const cam = this.scene.cameras?.main;
+    if (!building || !cam?.centerOn) return false;
+
+    const h = this.scene.terrainSystem?.getHeightAt?.(building.x, building.y) ?? 0;
+    const iso = toIsoElev(building.x, building.y, h);
+    cam.centerOn(iso.x, iso.y);
+    return true;
+  }
+
+  private handleFocusBuilding(payload: { buildingId?: string } | string): void {
+    const buildingId = typeof payload === 'string' ? payload : payload?.buildingId;
+    if (buildingId) {
+      this.focusBuilding(buildingId);
+    }
   }
 
   private handleSetTarget(payload: { buildingId?: string; target?: number }): void {
@@ -262,6 +287,22 @@ export class StrongholdWorkforceSystem {
       } satisfies WorkforceBuildingSnapshot;
     });
 
+    const tierRank: Record<WorkforcePriorityTier, number> = {
+      deferred: 0,
+      critical: 1,
+      high: 2,
+      normal: 3,
+    };
+    const orderedRows = rows
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => {
+        const rankA = tierRank[a.row.priorityTier ?? 'normal'];
+        const rankB = tierRank[b.row.priorityTier ?? 'normal'];
+        if (rankA !== rankB) return rankA - rankB;
+        return a.index - b.index;
+      })
+      .map((entry) => entry.row);
+
     const assignedVillagers = villagers.filter((villager) => Boolean(villager.jobBuilding)).length;
     const totalSlots = rows.reduce((sum, row) => sum + row.capacity, 0);
     const enabledSlots = rows.reduce((sum, row) => sum + row.target, 0);
@@ -275,7 +316,7 @@ export class StrongholdWorkforceSystem {
       openSlots: Math.max(0, enabledSlots - filledSlots),
       enabledSlots,
       totalSlots,
-      buildings: rows,
+      buildings: orderedRows,
     };
   }
 
