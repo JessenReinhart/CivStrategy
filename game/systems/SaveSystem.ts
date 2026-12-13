@@ -3,6 +3,7 @@ import { MainScene } from '../MainScene';
 import { toIso } from '../utils/iso';
 import { sanitizeTrainQueue, type TrainJob } from './TrainingQueue';
 import { sanitizeControlGroups, type SerializedControlGroup } from './controlGroups';
+import { isWorkforceFocusPolicy, type WorkforceFocusPolicy } from '../runtime/WorkforcePriorityModel';
 import type { SerializedExploredMemory } from '../utils/fogExploredMemory';
 import { syncHealthBar, BUILDING_DAMAGE_WARNING_RATIO } from '../healthBar';
 import {
@@ -75,6 +76,7 @@ type SaveGameWithResourceNodes = SaveGame & {
   controlGroups?: SerializedControlGroup[];
   camera?: SerializedCameraViewport;
   fogExplored?: SerializedExploredMemory;
+  workforceFocus?: WorkforceFocusPolicy;
 };
 
 const VILLAGER_CARRY_TYPES = new Set<VillagerCarryType>(['wood', 'food', 'gold']);
@@ -201,6 +203,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     ...(() => { const roads = scene.terrainSystem?.emergentRoads?.serializeState?.(); return roads && roads.cells.length > 0 ? { emergentRoads: roads } : {}; })(),
     ...(() => { const logistics = ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.serializeState?.(scene.gameTime); return logistics && (logistics.totalDeliveries > 0 || logistics.totalRaids > 0 || logistics.disruptedRoutes.length > 0) ? { logisticsState: logistics } : {}; })(),
     ...(() => { const casualties = scene.economySystem?.getRecentMilitaryCasualties?.() ?? 0; return Number.isFinite(casualties) && casualties > 0 ? { recentMilitaryCasualties: casualties } : {}; })(),
+    ...(() => { const focus = (scene as any).workforceSystem?.getWorkforceFocus?.(); return isWorkforceFocusPolicy(focus) && focus !== 'balanced' ? { workforceFocus: focus } : {}; })(),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -520,6 +523,8 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
 
   // 9. Restore demographic casualty memory and recompute economy stats
   scene.economySystem?.setRecentMilitaryCasualties?.(save.recentMilitaryCasualties ?? 0);
+  const savedFocus = (save as SaveGameWithResourceNodes).workforceFocus;
+  (scene as any).workforceSystem?.setWorkforceFocus?.(isWorkforceFocusPolicy(savedFocus) ? savedFocus : 'balanced');
   scene.economySystem?.updateStats();
 
   // 10. Restore saved camera viewport, falling back to map center for legacy saves.
