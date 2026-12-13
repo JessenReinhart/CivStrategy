@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
+import { Season } from '../../types';
 import {
   ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
+  AUTUMN_HARVEST_PROVISIONS_BONUS,
   CRAFTED_GOODS_GOLD_CAP,
   CRAFTED_GOODS_GOLD_PER_LINK,
   evaluateProductionChains,
+  MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
+  PAVED_ROAD_ARMAMENTS_TRAINING_BONUS,
+  PAVED_ROAD_CRAFTED_GOODS_GOLD_BONUS,
+  PAVED_ROAD_PROVISIONS_FOOD_BONUS,
   PROVISIONS_FOOD_CAP,
   PROVISIONS_FOOD_PER_LINK,
   PROVISIONS_HAPPINESS_BONUS,
   REGIONAL_ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
   REGIONAL_PROVISIONS_HAPPINESS_BONUS,
   REGIONAL_ROUTE_LINK_WEIGHT,
+  WINTER_UNPAVED_PROVISIONS_PENALTY,
   type SupplyRouteStatus,
 } from './ProductionChainSystem';
 
@@ -115,6 +122,65 @@ describe('evaluateProductionChains', () => {
     expect(fallback.goldBonusPerTick).toBe(CRAFTED_GOODS_GOLD_PER_LINK);
     expect(fallback.happinessBonus).toBe(PROVISIONS_HAPPINESS_BONUS);
     expect(fallback.trainingSpeedMultiplier).toBe(ARMAMENTS_TRAINING_SPEED_MULTIPLIER);
+  });
+
+  it('rewards paved Roman stone supply corridors across all three chains within caps', () => {
+    const pavedLocal: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: false, isPaved: true },
+      { owner: 0, cargo: 'wood', disrupted: false, isPaved: true },
+      { owner: 0, cargo: 'goods', disrupted: false },
+      { owner: 0, cargo: 'military', disrupted: false, isPaved: true },
+    ];
+
+    const summary = evaluateProductionChains(pavedLocal, 0, Season.SUMMER);
+    expect(summary.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK + PAVED_ROAD_PROVISIONS_FOOD_BONUS);
+    expect(summary.goldBonusPerTick).toBe(CRAFTED_GOODS_GOLD_PER_LINK + PAVED_ROAD_CRAFTED_GOODS_GOLD_BONUS);
+    expect(summary.trainingSpeedMultiplier).toBeCloseTo(
+      ARMAMENTS_TRAINING_SPEED_MULTIPLIER + PAVED_ROAD_ARMAMENTS_TRAINING_BONUS,
+      5,
+    );
+
+    // Regional + paved armaments reaches cap cleanly
+    const pavedRegional: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'military', disrupted: false, isRegional: true, isPaved: true },
+    ];
+    expect(evaluateProductionChains(pavedRegional, 0).trainingSpeedMultiplier).toBe(
+      MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
+    );
+  });
+
+  it('applies Autumn harvest surplus and Winter unpaved frost drag shielded by paved or regional routes', () => {
+    const unpavedLocal: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: false },
+      { owner: 0, cargo: 'goods', disrupted: false },
+    ];
+
+    const spring = evaluateProductionChains(unpavedLocal, 0, Season.SPRING);
+    const summer = evaluateProductionChains(unpavedLocal, 0, Season.SUMMER);
+    const autumn = evaluateProductionChains(unpavedLocal, 0, Season.AUTUMN);
+    const winterUnpaved = evaluateProductionChains(unpavedLocal, 0, Season.WINTER);
+
+    expect(spring.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK);
+    expect(summer.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK);
+    expect(autumn.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK + AUTUMN_HARVEST_PROVISIONS_BONUS);
+    expect(winterUnpaved.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK - WINTER_UNPAVED_PROVISIONS_PENALTY);
+
+    // Paved Roman road shields Provisions from Winter frost drag and preserves its paved bonus
+    const pavedLocal: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: false, isPaved: true },
+      { owner: 0, cargo: 'goods', disrupted: false },
+    ];
+    const winterPaved = evaluateProductionChains(pavedLocal, 0, Season.WINTER);
+    expect(winterPaved.foodBonusPerTick).toBe(PROVISIONS_FOOD_PER_LINK + PAVED_ROAD_PROVISIONS_FOOD_BONUS);
+
+    // Regional convoy also shields Provisions from Winter frost drag
+    const regionalWinter: SupplyRouteStatus[] = [
+      { owner: 0, cargo: 'food', disrupted: false, isRegional: true },
+      { owner: 0, cargo: 'goods', disrupted: false },
+    ];
+    expect(evaluateProductionChains(regionalWinter, 0, Season.WINTER).foodBonusPerTick).toBe(
+      REGIONAL_ROUTE_LINK_WEIGHT * PROVISIONS_FOOD_PER_LINK,
+    );
   });
 
   it('isolates chains per owner so enemy supply routes do not benefit the player', () => {
