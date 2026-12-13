@@ -93,7 +93,7 @@ export class InputManager {
 
     private lastClickTime = Number.NEGATIVE_INFINITY;
     private lastClickPos = new Phaser.Math.Vector2();
-    /** AoE-style command mode: press A, then left-click a destination. */
+    /** AoE-style command mode: press F, then left-click a destination. */
     private attackMoveArmed = false;
     private controlGroups = new ControlGroupRegistry<GameUnit>();
 
@@ -159,15 +159,15 @@ export class InputManager {
         const kb = this.context.scene.input.keyboard;
         if (!kb) return;
 
-        // A â€” arm attack-move. The next LMB places an aggressive move order.
-        kb.on('keydown-A', () => {
+        // F — arm attack-move. The next LMB places an aggressive move order. (WASD stays reserved for camera pan.)
+        kb.on('keydown-F', () => {
             if (this.selectedUnits.length > 0 && !this.context.systems.getBuildingManager().previewBuildingType) {
                 this.setAttackMoveArmed(true);
             }
         });
 
-        // S â€” Stop selected units: clears orders, sets state IDLE
-        kb.on('keydown-S', () => {
+        // X — Stop selected units: clears orders, sets state IDLE (WASD stays reserved for camera pan.)
+        kb.on('keydown-X', () => {
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
                 this.context.systems.getUnitSystem().commandStop(this.selectedUnits);
