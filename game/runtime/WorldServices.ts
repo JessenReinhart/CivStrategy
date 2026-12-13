@@ -11,6 +11,9 @@ export interface WorldServices {
 
   /** Null when fog of war is disabled or in stress mode. */
   readonly fogOfWar: { update(): void } | null;
+
+  /** Optional Living City terrain update (emergent roads + seasonal tint); null in stress mode. */
+  readonly terrain?: { update?(now: number): void } | null;
 }
 
 export type WorldSceneView = {
@@ -18,6 +21,7 @@ export type WorldSceneView = {
   infiniteMapSystem?: WorldServices['infiniteMap'];
   minimapSystem?: WorldServices['minimap'];
   fogOfWar?: WorldServices['fogOfWar'];
+  terrainSystem?: WorldServices['terrain'];
   gameContext?: GameContext;
   gameState?: unknown;
   events?: unknown;
@@ -61,6 +65,10 @@ export function createWorldServices(
     },
     get fogOfWar() {
       const system = systems.fogOfWar ?? legacyScene.fogOfWar ?? null;
+      return isStress() ? null : system;
+    },
+    get terrain() {
+      const system = systems.terrainSystem ?? legacyScene.terrainSystem ?? null;
       return isStress() ? null : system;
     },
   };
