@@ -4,8 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('phaser', () => ({ default: {} }));
 
-import { Occupation, type WorkforceStats } from '../types';
+import { Occupation, UnitType, type WorkforceStats } from '../types';
 import {
+  MilitiaLevyBar,
   SocietySummarySection,
   WorkforceFocusBar,
   WorkplaceRow,
@@ -275,5 +276,67 @@ describe('WorkerManagementPanel Workforce Focus bar', () => {
     expect(markup).toContain('Commerce');
     expect(markup).toMatch(/aria-pressed="true"[^>]*>Timber<\/button>/);
     expect(markup).toMatch(/aria-pressed="false"[^>]*>Balanced<\/button>/);
+  });
+});
+
+describe('WorkerManagementPanel Militia Levy bar', () => {
+  it('renders enabled Raise Militia button with resource & happiness trade-off when ready', () => {
+    const markup = renderToStaticMarkup(
+      <MilitiaLevyBar
+        status={{
+          available: true,
+          cooldownRemainingMs: 0,
+          foodCost: 30,
+          woodCost: 20,
+          happinessPenalty: 4,
+          unitType: UnitType.PIKESMAN,
+        }}
+        onCallMilitia={() => undefined}
+      />,
+    );
+
+    expect(markup).toContain('Militia Levy');
+    expect(markup).toContain('Raise Militia');
+    expect(markup).toContain('30f · 20w · 1 worker · -4 mood');
+    expect(markup).not.toContain('disabled=""');
+  });
+
+  it('renders countdown and disabled state during cooldown or worker shortage', () => {
+    const coolingMarkup = renderToStaticMarkup(
+      <MilitiaLevyBar
+        status={{
+          available: false,
+          cooldownRemainingMs: 18_200,
+          foodCost: 30,
+          woodCost: 20,
+          happinessPenalty: 4,
+          unitType: UnitType.PIKESMAN,
+          reason: 'cooldown',
+        }}
+        onCallMilitia={() => undefined}
+      />,
+    );
+
+    expect(coolingMarkup).toContain('Muster ready in 19s');
+    expect(coolingMarkup).toContain('>19s</button>');
+    expect(coolingMarkup).toContain('disabled=""');
+
+    const lowWorkersMarkup = renderToStaticMarkup(
+      <MilitiaLevyBar
+        status={{
+          available: false,
+          cooldownRemainingMs: 0,
+          foodCost: 30,
+          woodCost: 20,
+          happinessPenalty: 4,
+          unitType: UnitType.PIKESMAN,
+          reason: 'insufficient_workers',
+        }}
+        onCallMilitia={() => undefined}
+      />,
+    );
+
+    expect(lowWorkersMarkup).toContain('Keep at least 2 civilians');
+    expect(lowWorkersMarkup).toContain('disabled=""');
   });
 });
