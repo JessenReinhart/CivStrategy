@@ -19,6 +19,12 @@ import {
   generateFarmFamily,
   generateFarmSprite,
 } from '../definitions/FarmFamily.ts';
+import {
+  buildLumberCampContactSheet,
+  DEFAULT_LUMBER_CAMP_FAMILY_SEED,
+  generateLumberCampFamily,
+  generateLumberCampSprite,
+} from '../definitions/LumberCampFamily.ts';
 import { generateCivilianAtlas } from '../definitions/CivilianSpriteFamily.ts';
 import { generatePropFamily } from '../definitions/PropFamily.ts';
 
@@ -137,6 +143,37 @@ describe('Living City sprite pipeline', () => {
 
     const sheetA = buildFarmContactSheet(family);
     const sheetB = buildFarmContactSheet(family);
+    expect(sheetA.keys).toEqual(family.map((s) => s.key));
+    expect(sheetA.width).toBeGreaterThanOrEqual(384);
+    expect(sheetA.height).toBeGreaterThanOrEqual(256);
+    expect(sha256(sheetA.png)).toBe(sha256(sheetB.png));
+    expect(Array.from(sheetA.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  });
+
+  it('generates a deterministic modular Lumber Camp family and visual review contact sheet (#639)', () => {
+    const singleDef = { age: 'town' as const, faction: 'roman', variant: 1, seed: DEFAULT_LUMBER_CAMP_FAMILY_SEED + 17 };
+    const singleA = generateLumberCampSprite(singleDef);
+    const singleB = generateLumberCampSprite(singleDef);
+    expect(sha256(singleA.png)).toBe(sha256(singleB.png));
+    expect(singleA.png).toEqual(singleB.png);
+
+    const family = generateLumberCampFamily(DEFAULT_LUMBER_CAMP_FAMILY_SEED);
+    expect(family).toHaveLength(6);
+    expect(family.map((s) => s.key)).toEqual([
+      'lumber_camp_roman_village_01',
+      'lumber_camp_roman_village_02',
+      'lumber_camp_roman_village_03',
+      'lumber_camp_roman_town_01',
+      'lumber_camp_roman_town_02',
+      'lumber_camp_roman_town_03',
+    ]);
+    expect(family.every((s) => s.width === 128 && s.height === 128)).toBe(true);
+    expect(new Set(family.map((s) => sha256(s.png))).size).toBe(6);
+    expect(family.filter((s) => s.metadata.age === 'village')).toHaveLength(3);
+    expect(family.filter((s) => s.metadata.age === 'town')).toHaveLength(3);
+
+    const sheetA = buildLumberCampContactSheet(family);
+    const sheetB = buildLumberCampContactSheet(family);
     expect(sheetA.keys).toEqual(family.map((s) => s.key));
     expect(sheetA.width).toBeGreaterThanOrEqual(384);
     expect(sheetA.height).toBeGreaterThanOrEqual(256);
