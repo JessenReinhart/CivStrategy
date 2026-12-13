@@ -13,6 +13,12 @@ import {
   generateBarracksFamily,
   generateBarracksSprite,
 } from '../definitions/BarracksFamily.ts';
+import {
+  buildFarmContactSheet,
+  DEFAULT_FARM_FAMILY_SEED,
+  generateFarmFamily,
+  generateFarmSprite,
+} from '../definitions/FarmFamily.ts';
 import { generateCivilianAtlas } from '../definitions/CivilianSpriteFamily.ts';
 import { generatePropFamily } from '../definitions/PropFamily.ts';
 
@@ -102,6 +108,37 @@ describe('Living City sprite pipeline', () => {
     const sheetB = buildBarracksContactSheet(family);
     expect(sheetA.keys).toEqual(family.map((s) => s.key));
     expect(sheetA.width).toBeGreaterThanOrEqual(256);
+    expect(sheetA.height).toBeGreaterThanOrEqual(256);
+    expect(sha256(sheetA.png)).toBe(sha256(sheetB.png));
+    expect(Array.from(sheetA.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  });
+
+  it('generates a deterministic modular Farm family and visual review contact sheet (#625)', () => {
+    const singleDef = { age: 'town' as const, faction: 'roman', variant: 1, seed: DEFAULT_FARM_FAMILY_SEED + 17 };
+    const singleA = generateFarmSprite(singleDef);
+    const singleB = generateFarmSprite(singleDef);
+    expect(sha256(singleA.png)).toBe(sha256(singleB.png));
+    expect(singleA.png).toEqual(singleB.png);
+
+    const family = generateFarmFamily(DEFAULT_FARM_FAMILY_SEED);
+    expect(family).toHaveLength(6);
+    expect(family.map((s) => s.key)).toEqual([
+      'farm_roman_village_01',
+      'farm_roman_village_02',
+      'farm_roman_village_03',
+      'farm_roman_town_01',
+      'farm_roman_town_02',
+      'farm_roman_town_03',
+    ]);
+    expect(family.every((s) => s.width === 128 && s.height === 128)).toBe(true);
+    expect(new Set(family.map((s) => sha256(s.png))).size).toBe(6);
+    expect(family.filter((s) => s.metadata.age === 'village')).toHaveLength(3);
+    expect(family.filter((s) => s.metadata.age === 'town')).toHaveLength(3);
+
+    const sheetA = buildFarmContactSheet(family);
+    const sheetB = buildFarmContactSheet(family);
+    expect(sheetA.keys).toEqual(family.map((s) => s.key));
+    expect(sheetA.width).toBeGreaterThanOrEqual(384);
     expect(sheetA.height).toBeGreaterThanOrEqual(256);
     expect(sha256(sheetA.png)).toBe(sha256(sheetB.png));
     expect(Array.from(sheetA.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);

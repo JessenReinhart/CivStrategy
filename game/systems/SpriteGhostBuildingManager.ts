@@ -33,6 +33,14 @@ import {
     type BarracksVariantKey,
 } from './BarracksVariantResolver';
 import {
+    ensureFarmVariantTexture,
+    preloadFarmVariantTextures,
+    resolveFarmVariantKey,
+    TOWN_FARM_VARIANTS,
+    VILLAGE_FARM_VARIANTS,
+    type FarmVariantKey,
+} from './FarmVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -184,6 +192,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveFarmGhostVariantKey(centerX: number, centerY: number): FarmVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveFarmVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncFarmGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: FarmVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('farmVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureFarmVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('farmVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -240,6 +273,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         let pendingHouseVariant: HouseVariantKey | null = null;
         let pendingMarketVariant: MarketVariantKey | null = null;
         let pendingBarracksVariant: BarracksVariantKey | null = null;
+        let pendingFarmVariant: FarmVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -271,6 +305,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             } else {
                 pendingBarracksVariant = defaultVariant;
             }
+        } else if (buildingType === BuildingType.FARM) {
+            preloadFarmVariantTextures(this.ghostScene.textures);
+            const defaultVariant: FarmVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_FARM_VARIANTS[0]
+                : TOWN_FARM_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingFarmVariant = defaultVariant;
+            }
         }
 
         if (!this.ghostScene.textures.exists(initialKey)) return;
@@ -288,6 +332,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             this.syncMarketGhostTexture(sprite, pendingMarketVariant, targetWidth);
         } else if (pendingBarracksVariant) {
             this.syncBarracksGhostTexture(sprite, pendingBarracksVariant, targetWidth);
+        } else if (pendingFarmVariant) {
+            this.syncFarmGhostTexture(sprite, pendingFarmVariant, targetWidth);
         }
     }
 
@@ -333,6 +379,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 placement.centerY,
             );
             this.syncBarracksGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.FARM) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.FARM];
+            const variantKey = this.resolveFarmGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncFarmGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;
