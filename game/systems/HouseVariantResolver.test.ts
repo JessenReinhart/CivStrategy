@@ -211,14 +211,14 @@ describe('HouseVariantResolver (Living City Phase 2 #443)', () => {
 
     const playerSprite = playerHouse.visual.getData('buildingSprite');
     const enemySprite = enemyHouse.visual.getData('buildingSprite');
-    expect(VILLAGE_HOUSE_VARIANTS).toContain(playerSprite.texture.key);
-    expect(VILLAGE_HOUSE_VARIANTS).toContain(enemySprite.texture.key);
+    expect(playerSprite.texture.key).toBe('house');
+    expect(enemySprite.texture.key).toBe('house');
 
-    // Player advances to Town Age -> player house upgrades, enemy house stays Village.
+    // Advancing to Town Age preserves canonical painted building sprites without procedural overrides.
     scene.currentAge = Age.TOWN;
     scene.events.emit(EVENTS.AGE_ADVANCED, Age.TOWN);
-    expect(TOWN_STRAIGHT_HOUSE_VARIANTS).toContain(playerSprite.texture.key);
-    expect(VILLAGE_HOUSE_VARIANTS).toContain(enemySprite.texture.key);
+    expect(playerSprite.texture.key).toBe('house');
+    expect(enemySprite.texture.key).toBe('house');
 
     // Shutdown unregisters listeners cleanly.
     for (const fn of shutdownHandlers) fn();

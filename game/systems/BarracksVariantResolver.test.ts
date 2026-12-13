@@ -126,28 +126,22 @@ describe('BarracksVariantResolver (Living City Phase 2 #620)', () => {
     }
   });
 
-  it('upgrades active Barracks buildings to Town variants when EntityFactory refreshes owner age variants', () => {
-    const loadedTextures = new Set<string>([
-      'barracks_roman_village_01',
-      'barracks_roman_village_02',
-      'barracks_roman_town_01',
-      'barracks_roman_town_02',
-    ]);
+  it('preserves canonical painted Barracks sprites when EntityFactory refreshes owner age variants', () => {
     const sprite = {
       active: true,
-      width: 128,
+      width: 256,
       setTexture: vi.fn(),
       setScale: vi.fn(),
     };
     const data = new Map<string, unknown>([
-      ['hp', 300],
+      ['hp', 200],
       ['owner', 0],
       ['def', { type: BuildingType.BARRACKS }],
     ]);
-    const barracksBuilding = {
+    const building = {
       active: true,
-      x: 520,
-      y: 440,
+      x: 420,
+      y: 360,
       getData: (k: string) => data.get(k),
       setData: (k: string, v: unknown) => data.set(k, v),
       visual: { getData: (k: string) => (k === 'buildingSprite' ? sprite : undefined) },
@@ -155,8 +149,8 @@ describe('BarracksVariantResolver (Living City Phase 2 #620)', () => {
 
     const scene = {
       mapSeed: 116,
-      textures: { exists: (k: string) => loadedTextures.has(k) },
-      buildings: { getChildren: () => [barracksBuilding] },
+      textures: { exists: () => true },
+      buildings: { getChildren: () => [building] },
       events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
       game: { events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() } },
     } as unknown as import('../MainScene').MainScene;
@@ -164,10 +158,7 @@ describe('BarracksVariantResolver (Living City Phase 2 #620)', () => {
     const factory = new EntityFactory(scene);
     factory.refreshHouseVariantsForOwner(0, Age.TOWN);
 
-    const expectedKey = resolveBarracksVariantKey({ mapSeed: 116, x: 520, y: 440, owner: 0, age: Age.TOWN });
-    expect(TOWN_BARRACKS_VARIANTS).toContain(expectedKey);
-    expect(data.get('barracksVariantKey')).toBe(expectedKey);
-    expect(sprite.setTexture).toHaveBeenCalledWith(expectedKey);
-    expect(sprite.setScale).toHaveBeenCalled();
+    expect(data.get('barracksVariantKey')).toBeUndefined();
+    expect(sprite.setTexture).not.toHaveBeenCalled();
   });
 });

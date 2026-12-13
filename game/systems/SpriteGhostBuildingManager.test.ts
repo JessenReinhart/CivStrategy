@@ -23,7 +23,6 @@ import { toIso } from '../utils/iso';
 import { BuildingManager } from './BuildingManager';
 import { SpriteGhostBuildingManager } from './SpriteGhostBuildingManager';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
-import { resolveHouseVariantKey } from './HouseVariantResolver';
 
 function makePreviewManager(
     isValid: boolean,
@@ -144,7 +143,7 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(calledCoords.some((coord) => coord !== '144,112')).toBe(true);
     });
 
-    it('uses the exact deterministic Roman house variant sprite in preview instead of the legacy house sprite', () => {
+    it('preserves canonical painted building sprites in preview without procedural variant overrides', () => {
         const mapSeed = 42;
         const { manager, ghost } = makePreviewManager(true, {
             mapSeed,
@@ -155,16 +154,8 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         const cursorIso = toIso(240, 160);
         manager.updatePreview(cursorIso.x, cursorIso.y);
 
-        const expectedVariant = resolveHouseVariantKey({
-            mapSeed,
-            x: 240,
-            y: 160,
-            owner: 0,
-            age: Age.TOWN,
-            isCorner: false,
-        });
-        expect(ghost.setTexture).toHaveBeenCalledWith(expectedVariant);
-        expect(ghost.setScale).toHaveBeenCalled();
+        expect(ghost.setTexture).not.toHaveBeenCalled();
+        expect(ghost.texture.key).toBe(BUILDING_SPRITE_VISUALS[BuildingType.HOUSE].key);
     });
 
     it('renders road-frontage chevron and urban-snap feedback cues when valid near roads, and hides when invalid', () => {

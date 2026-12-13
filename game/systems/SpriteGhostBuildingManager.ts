@@ -2,60 +2,11 @@ import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { Age, BuildingDef, BuildingType } from '../../types';
+import { BuildingDef, BuildingType } from '../../types';
 import { BUILDINGS } from '../../constants';
 import { BUILD_PLACEMENT_GRID_SIZE, BuildingManager } from './BuildingManager';
 import { BUILDING_SPRITE_VISUALS } from './BuildingSpriteVisuals';
-import {
-    TOWN_STRAIGHT_HOUSE_VARIANTS,
-    VILLAGE_HOUSE_VARIANTS,
-    applyBuildingSpriteTexture,
-    ensureHouseVariantTexture,
-    isCornerHousePlacement,
-    preloadHouseVariantTextures,
-    resolveHouseVariantKey,
-    type HouseVariantKey,
-} from './HouseVariantResolver';
-import {
-    ensureMarketVariantTexture,
-    preloadMarketVariantTextures,
-    resolveMarketVariantKey,
-    TOWN_MARKET_VARIANTS,
-    VILLAGE_MARKET_VARIANTS,
-    type MarketVariantKey,
-} from './MarketVariantResolver';
-import {
-    ensureBarracksVariantTexture,
-    preloadBarracksVariantTextures,
-    resolveBarracksVariantKey,
-    TOWN_BARRACKS_VARIANTS,
-    VILLAGE_BARRACKS_VARIANTS,
-    type BarracksVariantKey,
-} from './BarracksVariantResolver';
-import {
-    ensureFarmVariantTexture,
-    preloadFarmVariantTextures,
-    resolveFarmVariantKey,
-    TOWN_FARM_VARIANTS,
-    VILLAGE_FARM_VARIANTS,
-    type FarmVariantKey,
-} from './FarmVariantResolver';
-import {
-    ensureLumberCampVariantTexture,
-    preloadLumberCampVariantTextures,
-    resolveLumberCampVariantKey,
-    TOWN_LUMBER_CAMP_VARIANTS,
-    VILLAGE_LUMBER_CAMP_VARIANTS,
-    type LumberCampVariantKey,
-} from './LumberCampVariantResolver';
-import {
-    ensureHuntersLodgeVariantTexture,
-    preloadHuntersLodgeVariantTextures,
-    resolveHuntersLodgeVariantKey,
-    TOWN_HUNTERS_LODGE_VARIANTS,
-    VILLAGE_HUNTERS_LODGE_VARIANTS,
-    type HuntersLodgeVariantKey,
-} from './HuntersLodgeVariantResolver';
+import { isCornerHousePlacement } from './HouseVariantResolver';
 import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
@@ -124,165 +75,6 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         return undefined;
     }
 
-    private resolvePlayerAge(): Age {
-        return this.ghostScene?.currentAge ?? Age.VILLAGE;
-    }
-
-    private resolveHouseGhostVariantKey(
-        centerX: number,
-        centerY: number,
-        neighbors: readonly DenseSnapNeighbor[],
-    ): HouseVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        const isCorner = isCornerHousePlacement(centerX, centerY, neighbors);
-        return resolveHouseVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age, isCorner });
-    }
-
-    private syncHouseGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: HouseVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('houseVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureHouseVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('houseVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
-    private resolveMarketGhostVariantKey(centerX: number, centerY: number): MarketVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        return resolveMarketVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
-    }
-
-    private syncMarketGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: MarketVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('marketVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureMarketVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('marketVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
-    private resolveBarracksGhostVariantKey(centerX: number, centerY: number): BarracksVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        return resolveBarracksVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
-    }
-
-    private syncBarracksGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: BarracksVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('barracksVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureBarracksVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('barracksVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
-    private resolveFarmGhostVariantKey(centerX: number, centerY: number): FarmVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        return resolveFarmVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
-    }
-
-    private syncFarmGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: FarmVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('farmVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureFarmVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('farmVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
-    private resolveLumberCampGhostVariantKey(centerX: number, centerY: number): LumberCampVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        return resolveLumberCampVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
-    }
-
-    private syncLumberCampGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: LumberCampVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('lumberCampVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureLumberCampVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('lumberCampVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
-    private resolveHuntersLodgeGhostVariantKey(centerX: number, centerY: number): HuntersLodgeVariantKey {
-        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
-        const age = this.resolvePlayerAge();
-        return resolveHuntersLodgeVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
-    }
-
-    private syncHuntersLodgeGhostTexture(
-        ghost: Phaser.GameObjects.Image,
-        variantKey: HuntersLodgeVariantKey,
-        targetWidth: number,
-    ): void {
-        const textures = this.ghostScene?.textures;
-        if (!textures) return;
-        ghost.setData?.('huntersLodgeVariantKey', variantKey);
-        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
-        if (currentKey === variantKey) return;
-
-        if (ensureHuntersLodgeVariantTexture(textures, variantKey, () => {
-            if (ghost.active === false || ghost.getData?.('huntersLodgeVariantKey') !== variantKey) return;
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        })) {
-            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
-        }
-    }
-
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -335,75 +127,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         const def = BUILDINGS[buildingType];
         const targetWidth = def.width * config.scaleMultiplier;
-        let initialKey = config.key;
-        let pendingHouseVariant: HouseVariantKey | null = null;
-        let pendingMarketVariant: MarketVariantKey | null = null;
-        let pendingBarracksVariant: BarracksVariantKey | null = null;
-        let pendingFarmVariant: FarmVariantKey | null = null;
-        let pendingLumberCampVariant: LumberCampVariantKey | null = null;
-        let pendingHuntersLodgeVariant: HuntersLodgeVariantKey | null = null;
-
-        if (buildingType === BuildingType.HOUSE) {
-            preloadHouseVariantTextures(this.ghostScene.textures);
-            const defaultVariant: HouseVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_HOUSE_VARIANTS[0]
-                : TOWN_STRAIGHT_HOUSE_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingHouseVariant = defaultVariant;
-            }
-        } else if (buildingType === BuildingType.MARKET) {
-            preloadMarketVariantTextures(this.ghostScene.textures);
-            const defaultVariant: MarketVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_MARKET_VARIANTS[0]
-                : TOWN_MARKET_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingMarketVariant = defaultVariant;
-            }
-        } else if (buildingType === BuildingType.BARRACKS) {
-            preloadBarracksVariantTextures(this.ghostScene.textures);
-            const defaultVariant: BarracksVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_BARRACKS_VARIANTS[0]
-                : TOWN_BARRACKS_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingBarracksVariant = defaultVariant;
-            }
-        } else if (buildingType === BuildingType.FARM) {
-            preloadFarmVariantTextures(this.ghostScene.textures);
-            const defaultVariant: FarmVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_FARM_VARIANTS[0]
-                : TOWN_FARM_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingFarmVariant = defaultVariant;
-            }
-        } else if (buildingType === BuildingType.LUMBER_CAMP) {
-            preloadLumberCampVariantTextures(this.ghostScene.textures);
-            const defaultVariant: LumberCampVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_LUMBER_CAMP_VARIANTS[0]
-                : TOWN_LUMBER_CAMP_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingLumberCampVariant = defaultVariant;
-            }
-        } else if (buildingType === BuildingType.HUNTERS_LODGE) {
-            preloadHuntersLodgeVariantTextures(this.ghostScene.textures);
-            const defaultVariant: HuntersLodgeVariantKey = this.resolvePlayerAge() === Age.VILLAGE
-                ? VILLAGE_HUNTERS_LODGE_VARIANTS[0]
-                : TOWN_HUNTERS_LODGE_VARIANTS[0];
-            if (this.ghostScene.textures.exists(defaultVariant)) {
-                initialKey = defaultVariant;
-            } else {
-                pendingHuntersLodgeVariant = defaultVariant;
-            }
-        }
+        const initialKey = config.key;
 
         if (!this.ghostScene.textures.exists(initialKey)) return;
 
@@ -413,20 +137,6 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         sprite.setAlpha(0.62);
         sprite.setData('placementGhostSprite', true);
         preview.add(sprite);
-
-        if (pendingHouseVariant) {
-            this.syncHouseGhostTexture(sprite, pendingHouseVariant, targetWidth);
-        } else if (pendingMarketVariant) {
-            this.syncMarketGhostTexture(sprite, pendingMarketVariant, targetWidth);
-        } else if (pendingBarracksVariant) {
-            this.syncBarracksGhostTexture(sprite, pendingBarracksVariant, targetWidth);
-        } else if (pendingFarmVariant) {
-            this.syncFarmGhostTexture(sprite, pendingFarmVariant, targetWidth);
-        } else if (pendingLumberCampVariant) {
-            this.syncLumberCampGhostTexture(sprite, pendingLumberCampVariant, targetWidth);
-        } else if (pendingHuntersLodgeVariant) {
-            this.syncHuntersLodgeGhostTexture(sprite, pendingHuntersLodgeVariant, targetWidth);
-        }
     }
 
     public override updatePreview(worldX: number, worldY: number): void {
@@ -447,52 +157,9 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         if (!ghost) return;
 
         const def = BUILDINGS[this.previewBuildingType];
-        let isCorner = false;
-        if (this.previewBuildingType === BuildingType.HOUSE) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.HOUSE];
-            isCorner = isCornerHousePlacement(placement.centerX, placement.centerY, neighbors);
-            const variantKey = this.resolveHouseGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-                neighbors,
-            );
-            this.syncHouseGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        } else if (this.previewBuildingType === BuildingType.MARKET) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.MARKET];
-            const variantKey = this.resolveMarketGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-            );
-            this.syncMarketGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        } else if (this.previewBuildingType === BuildingType.BARRACKS) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.BARRACKS];
-            const variantKey = this.resolveBarracksGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-            );
-            this.syncBarracksGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        } else if (this.previewBuildingType === BuildingType.FARM) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.FARM];
-            const variantKey = this.resolveFarmGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-            );
-            this.syncFarmGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        } else if (this.previewBuildingType === BuildingType.LUMBER_CAMP) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.LUMBER_CAMP];
-            const variantKey = this.resolveLumberCampGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-            );
-            this.syncLumberCampGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        } else if (this.previewBuildingType === BuildingType.HUNTERS_LODGE) {
-            const config = BUILDING_SPRITE_VISUALS[BuildingType.HUNTERS_LODGE];
-            const variantKey = this.resolveHuntersLodgeGhostVariantKey(
-                placement.centerX,
-                placement.centerY,
-            );
-            this.syncHuntersLodgeGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
-        }
+        const isCorner = this.previewBuildingType === BuildingType.HOUSE
+            ? isCornerHousePlacement(placement.centerX, placement.centerY, neighbors)
+            : false;
 
         let roadOrientation: BuildingRoadOrientation | null = null;
         if (ROAD_FACING_BUILDING_TYPES.has(this.previewBuildingType)) {

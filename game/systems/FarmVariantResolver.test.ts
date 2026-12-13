@@ -126,18 +126,10 @@ describe('FarmVariantResolver (Living City Phase 2 #625)', () => {
     }
   });
 
-  it('upgrades active Farm buildings to Town variants when EntityFactory refreshes owner age variants', () => {
-    const loadedTextures = new Set<string>([
-      'farm_roman_village_01',
-      'farm_roman_village_02',
-      'farm_roman_village_03',
-      'farm_roman_town_01',
-      'farm_roman_town_02',
-      'farm_roman_town_03',
-    ]);
+  it('preserves canonical painted Farm sprites when EntityFactory refreshes owner age variants', () => {
     const sprite = {
       active: true,
-      width: 128,
+      width: 256,
       setTexture: vi.fn(),
       setScale: vi.fn(),
     };
@@ -146,7 +138,7 @@ describe('FarmVariantResolver (Living City Phase 2 #625)', () => {
       ['owner', 0],
       ['def', { type: BuildingType.FARM }],
     ]);
-    const farmBuilding = {
+    const building = {
       active: true,
       x: 420,
       y: 360,
@@ -157,8 +149,8 @@ describe('FarmVariantResolver (Living City Phase 2 #625)', () => {
 
     const scene = {
       mapSeed: 116,
-      textures: { exists: (k: string) => loadedTextures.has(k) },
-      buildings: { getChildren: () => [farmBuilding] },
+      textures: { exists: () => true },
+      buildings: { getChildren: () => [building] },
       events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
       game: { events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() } },
     } as unknown as import('../MainScene').MainScene;
@@ -166,10 +158,7 @@ describe('FarmVariantResolver (Living City Phase 2 #625)', () => {
     const factory = new EntityFactory(scene);
     factory.refreshHouseVariantsForOwner(0, Age.TOWN);
 
-    const expectedKey = resolveFarmVariantKey({ mapSeed: 116, x: 420, y: 360, owner: 0, age: Age.TOWN });
-    expect(TOWN_FARM_VARIANTS).toContain(expectedKey);
-    expect(data.get('farmVariantKey')).toBe(expectedKey);
-    expect(sprite.setTexture).toHaveBeenCalledWith(expectedKey);
-    expect(sprite.setScale).toHaveBeenCalled();
+    expect(data.get('farmVariantKey')).toBeUndefined();
+    expect(sprite.setTexture).not.toHaveBeenCalled();
   });
 });
