@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { Season } from '../../types';
 import {
   hasUrbanSiegeAlert,
   isPlayerEnemyEngagement,
@@ -8,6 +9,7 @@ import {
   resolveBattleTrackVolume,
   resolveCombatThreatLevel,
   resolveIdleTrackVolume,
+  resolveSeasonalPlaybackRate,
   resolveUrbanBattleWeight,
   type CombatThreatLevel,
 } from './MusicStateController';
@@ -115,5 +117,34 @@ describe('Living City urban soundtrack dynamics', () => {
     expect(nightVol).toBeLessThan(0.30);
     expect(thrivingDayVol).toBeGreaterThan(0.34);
     expect(thrivingDayVol).toBeLessThanOrEqual(0.34 * 1.08 + 1e-6);
+  });
+
+  it('hushes Winter peacetime, tempers recovering damaged cities, and lifts multi-settlement realms', () => {
+    const springVol = resolveIdleTrackVolume(0.34, { season: Season.SPRING, sunIntensity: 0.9 });
+    const winterVol = resolveIdleTrackVolume(0.34, { season: Season.WINTER, sunIntensity: 0.9 });
+    const recoveringVol = resolveIdleTrackVolume(0.34, {
+      season: Season.SPRING,
+      sunIntensity: 0.9,
+      thrivingDistrictCount: 2,
+      damagedDistrictCount: 1,
+    });
+    const realmVol = resolveIdleTrackVolume(0.34, {
+      season: Season.SUMMER,
+      sunIntensity: 0.9,
+      thrivingDistrictCount: 1,
+      activeSettlementCount: 3,
+    });
+
+    expect(winterVol).toBeLessThan(springVol);
+    expect(recoveringVol).toBeLessThan(springVol);
+    expect(realmVol).toBeGreaterThan(springVol);
+  });
+
+  it('computes seasonal calm and pitched-battle urgency playback rates within safe bounds', () => {
+    expect(resolveSeasonalPlaybackRate('idle', Season.WINTER, 'calm')).toBe(0.97);
+    expect(resolveSeasonalPlaybackRate('idle', Season.SPRING, 'calm')).toBe(1.0);
+    expect(resolveSeasonalPlaybackRate('battle', Season.SUMMER, 'skirmish')).toBe(1.015);
+    expect(resolveSeasonalPlaybackRate('battle', Season.SUMMER, 'pitched-battle')).toBe(1.03);
+    expect(resolveSeasonalPlaybackRate('battle', Season.WINTER, 'pitched-battle')).toBe(1.04);
   });
 });
