@@ -1,4 +1,4 @@
-import { Age, VictoryType } from '../../types';
+import { Age, GameResult, VictoryType } from '../../types';
 import type { GameContext } from './GameContext';
 
 /**
@@ -15,10 +15,44 @@ export interface MatchSummary {
   army: number;
   villagers: number;
   territoryPercent: number | null;
+  /** How the match ended; null while it is still running. */
+  result: GameResult | null;
+  victoryType: VictoryType | null;
 }
 
 /** Window event that carries the summary from the simulation to the React overlay. */
 export const MATCH_SUMMARY_EVENT = 'civstrategy:match-summary';
+
+/**
+ * Window event that scopes the report to one match. The report overlay lives
+ * above the React app for the whole session, so it must be told when the match
+ * it describes is gone (back to menu, or a new match).
+ */
+export const MATCH_SUMMARY_CLEARED_EVENT = 'civstrategy:match-summary-cleared';
+
+export interface MatchOutcome {
+  label: 'Victory' | 'Defeat';
+  detail: string;
+}
+
+/** Player-facing wording for the result banner; null while the match is live. */
+export function describeMatchOutcome(
+  result: GameResult | null,
+  victoryType: VictoryType | null,
+): MatchOutcome | null {
+  if (result === GameResult.WON) {
+    return {
+      label: 'Victory',
+      detail: victoryType === VictoryType.DOMINANCE
+        ? 'Territorial dominance achieved'
+        : 'The enemy civilization has fallen',
+    };
+  }
+  if (result === GameResult.LOST) {
+    return { label: 'Defeat', detail: 'Your civilization has been destroyed' };
+  }
+  return null;
+}
 
 type EntityView = {
   active?: boolean;
@@ -68,6 +102,8 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
     villagers,
     territoryPercent:
       snapshot.victoryType === VictoryType.DOMINANCE ? snapshot.playerTerritoryPercent : null,
+    result: snapshot.gameResult ?? null,
+    victoryType: snapshot.victoryType ?? null,
   };
 }
 
@@ -83,4 +119,18 @@ export function subscribeMatchSummary(listener: (summary: MatchSummary) => void)
   const handler = (event: Event) => listener((event as CustomEvent<MatchSummary>).detail);
   window.addEventListener(MATCH_SUMMARY_EVENT, handler);
   return () => window.removeEventListener(MATCH_SUMMARY_EVENT, handler);
+}
+
+/** Drops the report because the match session it described has ended. */
+export function clearMatchSummary(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(MATCH_SUMMARY_CLEARED_EVENT));
+}
+
+/** Subscribes to session-end clears. Returns an unsubscribe function. */
+export function subscribeMatchSummaryCleared(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => listener();
+  window.addEventListener(MATCH_SUMMARY_CLEARED_EVENT, handler);
+  return () => window.removeEventListener(MATCH_SUMMARY_CLEARED_EVENT, handler);
 }

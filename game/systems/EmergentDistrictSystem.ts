@@ -10,6 +10,7 @@ import {
   evaluateDistrictBonuses,
   evaluateDistrictCombatModifiers,
   findDistrictAt,
+  getDistrictArchetypeEffectLabel,
   type DistrictBonusSummary,
   type DistrictBuildingInput,
   type DistrictCombatModifiers,
@@ -44,6 +45,7 @@ export const DISTRICT_EVENTS = {
   SNAPSHOT: 'districts:snapshot',
   REQUEST_SNAPSHOT: 'districts:request-snapshot',
   RENAME: 'districts:rename',
+  RENAME_SETTLEMENT: 'districts:rename-settlement',
   FOCUS_DISTRICT: 'districts:focus',
   FOCUS_SETTLEMENT: 'districts:focus-settlement',
   TOGGLE_LABELS: 'districts:toggle-labels',
@@ -122,8 +124,11 @@ export class EmergentDistrictSystem {
   private realm: RealmOverview = EMPTY_REALM;
   private realmBonuses: RealmSatelliteBonuses = EMPTY_REALM_SATELLITE_BONUSES;
   private readonly customNames = new Map<string, string>();
+  private readonly customSettlementNames = new Map<string, string>();
   private readonly announcedIds = new Set<string>();
   private readonly announcedSettlementIds = new Set<string>();
+  private readonly previousDistrictStatus = new Map<string, EmergentDistrict['status']>();
+  private readonly districtAlertCooldownUntil = new Map<string, number>();
   private readonly previousSettlementStatus = new Map<string, SettlementStatus>();
   private readonly settlementAlertCooldownUntil = new Map<string, number>();
   private labelPool: Phaser.GameObjects.Text[] = [];
@@ -142,6 +147,7 @@ export class EmergentDistrictSystem {
   private readonly onShutdown: () => void;
   private readonly onRequestSnapshot: () => void;
   private readonly onRename: (payload: { id?: string; name?: string }) => void;
+  private readonly onRenameSettlement: (payload: { id?: string; name?: string }) => void;
   private readonly onFocusDistrict: (districtId: string) => void;
   private readonly onFocusSettlement: (settlementId: string) => void;
   private readonly onToggleLabels: (visible?: boolean) => void;
@@ -155,6 +161,11 @@ export class EmergentDistrictSystem {
     this.onRename = (payload) => {
       if (payload?.id) {
         this.renameDistrict(payload.id, payload.name ?? '');
+      }
+    };
+    this.onRenameSettlement = (payload) => {
+      if (payload?.id) {
+        this.renameSettlement(payload.id, payload.name ?? '');
       }
     };
     this.onFocusDistrict = (districtId) => {
@@ -178,6 +189,7 @@ export class EmergentDistrictSystem {
     const gameEvents = this.context.scene?.game?.events;
     gameEvents?.on?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
     gameEvents?.on?.(DISTRICT_EVENTS.RENAME, this.onRename);
+    gameEvents?.on?.(DISTRICT_EVENTS.RENAME_SETTLEMENT, this.onRenameSettlement);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.on?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
@@ -231,6 +243,7 @@ export class EmergentDistrictSystem {
 
     this.districts = next;
     this.districtBonuses = evaluateDistrictBonuses(next);
+    this.processDistrictAlerts(wasInitialized, gameTime);
     const terrain = this.context.systems?.getTerrainSystem?.();
     const mapPreset = this.context.state?.getSnapshot?.().mapPreset ?? MapPreset.STANDARD;
     const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
@@ -241,6 +254,8 @@ export class EmergentDistrictSystem {
         ? (x, y) => terrain.getHeightAt(x, y) < waterLevel
         : undefined,
       disruptedRouteIds,
+      previousSettlements: this.realm.settlements,
+      customSettlementNames: this.customSettlementNames,
     });
     this.realmBonuses = evaluateRealmSatelliteBonuses(this.realm);
     this.processSettlementAlerts(wasInitialized, gameTime);
@@ -305,6 +320,50 @@ export class EmergentDistrictSystem {
     return true;
   }
 
+  public renameSettlement(id: string, rawName: string): boolean {
+    const trimmed = rawName.trim().slice(0, 32);
+    const exists = this.realm.settlements.some((s) => s.id === id);
+    if (!exists) return false;
+
+    if (trimmed.length === 0) {
+      this.customSettlementNames.delete(id);
+    } else {
+      this.customSettlementNames.set(id, trimmed);
+    }
+
+    const updatedNameById = new Map<string, string>();
+    const updatedSettlements = this.realm.settlements.map((s) => {
+      if (s.id !== id) {
+        updatedNameById.set(s.id, s.name);
+        return s;
+      }
+      const custom = this.customSettlementNames.get(id);
+      const nextName = custom ?? s.defaultName ?? s.name;
+      updatedNameById.set(s.id, nextName);
+      return {
+        ...s,
+        name: nextName,
+        isCustomNamed: Boolean(custom),
+      };
+    });
+
+    const updatedRoutes = this.realm.regionalRoutes.map((route) => ({
+      ...route,
+      fromName: updatedNameById.get(route.fromSettlementId) ?? route.fromName,
+      toName: updatedNameById.get(route.toSettlementId) ?? route.toName,
+    }));
+
+    this.realm = {
+      ...this.realm,
+      settlements: updatedSettlements,
+      regionalRoutes: updatedRoutes,
+    };
+
+    this.syncWorldLabels();
+    this.emitSnapshot();
+    return true;
+  }
+
   public focusDistrict(id: string): boolean {
     const district = this.districts.find((d) => d.id === id);
     const cam = this.context.scene?.cameras?.main;
@@ -362,6 +421,28 @@ export class EmergentDistrictSystem {
     this.recompute();
   }
 
+  public getCustomSettlementNames(): Record<string, string> {
+    const result: Record<string, string> = {};
+    this.customSettlementNames.forEach((value, key) => {
+      result[key] = value;
+    });
+    return result;
+  }
+
+  public restoreCustomSettlementNames(names: Record<string, string> | undefined): void {
+    this.customSettlementNames.clear();
+    if (names && typeof names === 'object') {
+      for (const [id, name] of Object.entries(names)) {
+        if (typeof name !== 'string') continue;
+        const trimmed = name.trim().slice(0, 32);
+        if (trimmed.length > 0) {
+          this.customSettlementNames.set(id, trimmed);
+        }
+      }
+    }
+    this.recompute();
+  }
+
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -373,6 +454,7 @@ export class EmergentDistrictSystem {
     const gameEvents = this.context.scene?.game?.events;
     gameEvents?.off?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
     gameEvents?.off?.(DISTRICT_EVENTS.RENAME, this.onRename);
+    gameEvents?.off?.(DISTRICT_EVENTS.RENAME_SETTLEMENT, this.onRenameSettlement);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.off?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
@@ -466,6 +548,37 @@ export class EmergentDistrictSystem {
       list.push({ x: u.x, y: u.y, owner, active: true, hp, isMilitary });
     }
     return list;
+  }
+
+  private processDistrictAlerts(wasInitialized: boolean, gameTime: number): void {
+    const feedback = this.context.systems?.getFeedbackSystem?.();
+    const activeIds = new Set<string>();
+
+    for (let i = 0; i < this.districts.length; i++) {
+      const district = this.districts[i];
+      activeIds.add(district.id);
+
+      const prevStatus = this.previousDistrictStatus.get(district.id);
+      this.previousDistrictStatus.set(district.id, district.status);
+
+      if (!wasInitialized || prevStatus === undefined) continue;
+      if (gameTime < FORMATION_NOTIFY_GRACE_MS) continue;
+
+      if (prevStatus !== 'thriving' && district.status === 'thriving') {
+        const cooldownUntil = this.districtAlertCooldownUntil.get(district.id) ?? -Infinity;
+        if (gameTime >= cooldownUntil) {
+          this.districtAlertCooldownUntil.set(district.id, gameTime + SETTLEMENT_ALERT_COOLDOWN_MS);
+          const effect = getDistrictArchetypeEffectLabel(district.archetype);
+          feedback?.addNotification?.(`${district.name} is thriving — ${effect} active!`, 'info', 4500);
+        }
+      }
+    }
+
+    for (const id of Array.from(this.previousDistrictStatus.keys())) {
+      if (!activeIds.has(id)) {
+        this.previousDistrictStatus.delete(id);
+      }
+    }
   }
 
   private processSettlementAlerts(wasInitialized: boolean, gameTime: number): void {

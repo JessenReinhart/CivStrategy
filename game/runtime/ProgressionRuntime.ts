@@ -28,6 +28,14 @@ export class ProgressionRuntime {
     // Non-critical systems are skipped entirely in stress mode.
     if (services.isStressMode) return;
 
+    // The result overlay has no continue path, so once the final snapshot is
+    // published the progression clock must stop. Otherwise seasons keep
+    // rolling and depleted gold mines keep respawning behind the result screen.
+    if (!services.session.isPlaying && this.finalStatsPublished) {
+      this.accumulatedTime = 0;
+      return;
+    }
+
     this.accumulatedTime += dt;
 
     // ── 1s economy/progression window ───────────────────────────────
@@ -57,18 +65,22 @@ export class ProgressionRuntime {
         this.finalStatsPublished = true;
       }
 
-      // Seasonal clock (1-second tick aligned with economy). The scene owns
-      // the (serialized) seasonTimer storage; the runtime owns the cadence.
-      const seasonMs = services.season.elapsed + 1000;
-      if (seasonMs >= SEASON_DURATION_MS) {
-        services.season.change();
-        services.season.setElapsed(seasonMs - SEASON_DURATION_MS);
-      } else {
-        services.season.setElapsed(seasonMs);
-      }
+      // World maintenance only runs while the match is live: the seasonal
+      // clock changes terrain tint and ambience, and a respawned gold mine is
+      // a new harvestable node, so neither may advance after the result.
+      if (services.session.isPlaying) {
+        // Seasonal clock (1-second tick aligned with economy). The scene owns
+        // the (serialized) seasonTimer storage; the runtime owns the cadence.
+        const seasonMs = services.season.elapsed + 1000;
+        if (seasonMs >= SEASON_DURATION_MS) {
+          services.season.change();
+          services.season.setElapsed(seasonMs - SEASON_DURATION_MS);
+        } else {
+          services.season.setElapsed(seasonMs);
+        }
 
-      // Respawn depleted gold mines (runs regardless of game state).
-      services.world.respawnGoldMines(now);
+        services.world.respawnGoldMines(now);
+      }
 
       // Castle garrison firing, clamped to its own 3s interval.
       if (services.session.isPlaying && now - this.lastGarrisonFireTime >= CASTLE_GARRISON_FIRE_INTERVAL) {

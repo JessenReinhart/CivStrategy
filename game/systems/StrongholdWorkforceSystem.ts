@@ -1,7 +1,15 @@
 import Phaser from 'phaser';
 
 import type { MainScene } from '../MainScene';
-import { BuildingType, UnitState, type VillagerData } from '../../types';
+import { BuildingType, Season, UnitState, type VillagerData } from '../../types';
+import {
+  evaluateWorkplacePriority,
+  matchWorkplaceDistrict,
+  type WorkforceDistrictRef,
+  type WorkforcePriorityContext,
+  type WorkforcePriorityTier,
+  type WorkforceStaffingReason,
+} from '../runtime/WorkforcePriorityModel';
 import { canBuildingAcceptResource } from './villagerCommandPolicy';
 
 export const WORKFORCE_EVENTS = {
@@ -19,6 +27,9 @@ export interface WorkforceBuildingSnapshot {
   filled: number;
   efficiencyPct?: number;
   acceptedResources?: string[];
+  districtName?: string;
+  priorityTier?: WorkforcePriorityTier;
+  staffingReason?: WorkforceStaffingReason;
 }
 
 export interface WorkforceSnapshot {
@@ -37,12 +48,27 @@ type WorkBuilding = Phaser.GameObjects.GameObject & {
   y: number;
 };
 
+type LivingCityWorkforceScene = MainScene & {
+  emergentDistrictSystem?: {
+    getDistricts?: () => readonly WorkforceDistrictRef[];
+  };
+  gameState?: {
+    getSnapshot?: () => {
+      currentSeason?: Season;
+      resources?: { food?: number };
+      population?: number;
+    };
+  };
+};
+
 /**
  * Stronghold-style workforce controller.
  *
  * Villagers remain physical agents in the city, but the player no longer
  * selects or commands them directly. Production buildings expose worker
- * slots and this system fills those slots from the idle workforce pool.
+ * slots and this system fills those slots from the idle workforce pool,
+ * prioritizing survival chains in Winter/food crises and deferring new hires
+ * into actively raided districts.
  */
 export class StrongholdWorkforceSystem {
   private readonly targets = new Map<WorkBuilding, number>();
@@ -83,16 +109,34 @@ export class StrongholdWorkforceSystem {
       }
     }
 
-    // Then fill enabled vacancies from the shared idle workforce pool.
+    // Then fill enabled vacancies from the shared idle workforce pool in
+    // seasonal/food-crisis priority order, deferring raided workplaces.
     const idle = this.scene.villagerSystem
       .getIdleVillagers(0)
       .filter((villager) => !villager.jobBuilding);
 
-    for (const building of buildings) {
+    const priorityContext = this.buildPriorityContext();
+    const districts = this.getDistricts();
+
+    const prioritized = buildings.map((building, index) => {
       const capacity = this.getCapacity(building);
       const target = this.ensureTarget(building, capacity);
       const workers = this.getWorkersFor(building);
-      const needed = Math.max(0, target - workers.length);
+      const district = matchWorkplaceDistrict(building.x, building.y, districts);
+      const decision = this.evaluateBuilding(building, workers.length, target, district, priorityContext);
+      return { building, index, target, workers, decision };
+    });
+
+    prioritized.sort((a, b) => {
+      if (b.decision.priorityScore !== a.decision.priorityScore) {
+        return b.decision.priorityScore - a.decision.priorityScore;
+      }
+      return a.index - b.index;
+    });
+
+    for (const entry of prioritized) {
+      const { building, target, workers, decision } = entry;
+      const needed = decision.deferHiring ? 0 : Math.max(0, target - workers.length);
 
       for (let i = 0; i < needed && idle.length > 0; i++) {
         const nearestIndex = this.findNearestWorkerIndex(idle, building);
@@ -136,9 +180,57 @@ export class StrongholdWorkforceSystem {
     this.scene.economySystem.updateStats();
   }
 
+  private buildPriorityContext(): WorkforcePriorityContext {
+    const ext = this.scene as LivingCityWorkforceScene;
+    const snap = ext.gameState?.getSnapshot?.();
+    const season = snap?.currentSeason ?? this.scene.currentSeason;
+    const foodStockpile = snap?.resources?.food ?? this.scene.resources?.food;
+    const populationCount =
+      snap?.population
+      ?? this.scene.villagerSystem.getAllVillagers().filter((v) => v.owner === 0).length;
+
+    return {
+      season,
+      foodStockpile,
+      populationCount,
+    };
+  }
+
+  private getDistricts(): readonly WorkforceDistrictRef[] {
+    const ext = this.scene as LivingCityWorkforceScene;
+    return ext.emergentDistrictSystem?.getDistricts?.() ?? [];
+  }
+
+  private evaluateBuilding(
+    building: WorkBuilding,
+    existingWorkers: number,
+    targetWorkers: number,
+    district: WorkforceDistrictRef | undefined,
+    context: WorkforcePriorityContext,
+  ) {
+    const def = building.getData('def');
+    const hp = Number(building.getData('hp') ?? 0);
+    const maxHp = Number(building.getData('maxHp') ?? def?.maxHp ?? 0);
+    const hpRatio = maxHp > 0 ? hp / maxHp : 1;
+
+    return evaluateWorkplacePriority(
+      {
+        buildingType: String(def?.type ?? 'Workplace'),
+        hpRatio,
+        existingWorkers,
+        targetWorkers,
+        districtStatus: district?.status,
+        isUnderAttack: Boolean(building.getData('underAttack')),
+      },
+      context,
+    );
+  }
+
   private createSnapshot(): WorkforceSnapshot {
     const buildings = this.getWorkBuildings();
     const villagers = this.scene.villagerSystem.getAllVillagers().filter((villager) => villager.owner === 0);
+    const priorityContext = this.buildPriorityContext();
+    const districts = this.getDistricts();
 
     const rows = buildings.map((building) => {
       const capacity = this.getCapacity(building);
@@ -152,6 +244,9 @@ export class StrongholdWorkforceSystem {
       const acceptedResources = ['wood', 'food', 'stone', 'gold', 'iron'].filter((res) =>
         canBuildingAcceptResource(type, res),
       );
+      const district = matchWorkplaceDistrict(building.x, building.y, districts);
+      const decision = this.evaluateBuilding(building, filled, target, district, priorityContext);
+
       return {
         id: this.getBuildingId(building),
         type,
@@ -161,6 +256,9 @@ export class StrongholdWorkforceSystem {
         filled,
         efficiencyPct,
         acceptedResources,
+        ...(district ? { districtName: district.name } : {}),
+        priorityTier: decision.tier,
+        ...(decision.reason ? { staffingReason: decision.reason } : {}),
       } satisfies WorkforceBuildingSnapshot;
     });
 
