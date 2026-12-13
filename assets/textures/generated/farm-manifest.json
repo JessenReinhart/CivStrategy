@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "family": "farm",
+  "seed": 1178686029,
+  "assets": [
+    {
+      "key": "farm_roman_village_01",
+      "source": "variants/farm_roman_village_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1178686029,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "farm_roman_village_02",
+      "source": "variants/farm_roman_village_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1178686030,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "farm_roman_village_03",
+      "source": "variants/farm_roman_village_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1178686031,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "farm_roman_town_01",
+      "source": "variants/farm_roman_town_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1178686045,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "farm_roman_town_02",
+      "source": "variants/farm_roman_town_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1178686046,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "farm_roman_town_03",
+      "source": "variants/farm_roman_town_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/FarmFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1178686047,
+      "tags": [
+        "building",
+        "farm",
+        "agriculture",
+        "roman",
+        "town"
+      ]
+    }
+  ]
+}
