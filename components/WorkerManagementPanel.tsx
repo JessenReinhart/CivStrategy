@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
+import { TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
 import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
 import {
   WORKFORCE_EVENTS,
@@ -399,12 +400,17 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
         setOpen((prev) => !prev);
       }
     };
+    const handleTogglePanel = () => {
+      setOpen((prev) => !prev);
+    };
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener(TOGGLE_WORKFORCE_PANEL_EVENT, handleTogglePanel);
 
     return () => {
       gameInstance.events.off(WORKFORCE_EVENTS.SNAPSHOT, update);
       gameInstance.events.off(EVENTS.UPDATE_STATS, updateStats);
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener(TOGGLE_WORKFORCE_PANEL_EVENT, handleTogglePanel);
     };
   }, [gameInstance]);
 
