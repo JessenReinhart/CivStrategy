@@ -25,6 +25,14 @@ import {
     type MarketVariantKey,
 } from './MarketVariantResolver';
 import {
+    ensureBarracksVariantTexture,
+    preloadBarracksVariantTextures,
+    resolveBarracksVariantKey,
+    TOWN_BARRACKS_VARIANTS,
+    VILLAGE_BARRACKS_VARIANTS,
+    type BarracksVariantKey,
+} from './BarracksVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -151,6 +159,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveBarracksGhostVariantKey(centerX: number, centerY: number): BarracksVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveBarracksVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncBarracksGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: BarracksVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('barracksVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureBarracksVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('barracksVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -206,6 +239,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         let initialKey = config.key;
         let pendingHouseVariant: HouseVariantKey | null = null;
         let pendingMarketVariant: MarketVariantKey | null = null;
+        let pendingBarracksVariant: BarracksVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -227,6 +261,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             } else {
                 pendingMarketVariant = defaultVariant;
             }
+        } else if (buildingType === BuildingType.BARRACKS) {
+            preloadBarracksVariantTextures(this.ghostScene.textures);
+            const defaultVariant: BarracksVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_BARRACKS_VARIANTS[0]
+                : TOWN_BARRACKS_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingBarracksVariant = defaultVariant;
+            }
         }
 
         if (!this.ghostScene.textures.exists(initialKey)) return;
@@ -242,6 +286,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             this.syncHouseGhostTexture(sprite, pendingHouseVariant, targetWidth);
         } else if (pendingMarketVariant) {
             this.syncMarketGhostTexture(sprite, pendingMarketVariant, targetWidth);
+        } else if (pendingBarracksVariant) {
+            this.syncBarracksGhostTexture(sprite, pendingBarracksVariant, targetWidth);
         }
     }
 
@@ -280,6 +326,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 placement.centerY,
             );
             this.syncMarketGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.BARRACKS) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.BARRACKS];
+            const variantKey = this.resolveBarracksGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncBarracksGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;

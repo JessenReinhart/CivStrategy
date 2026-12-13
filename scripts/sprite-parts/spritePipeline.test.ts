@@ -7,6 +7,12 @@ import {
   generateMarketFamily,
   generateMarketSprite,
 } from '../definitions/MarketFamily.ts';
+import {
+  buildBarracksContactSheet,
+  DEFAULT_BARRACKS_FAMILY_SEED,
+  generateBarracksFamily,
+  generateBarracksSprite,
+} from '../definitions/BarracksFamily.ts';
 import { generateCivilianAtlas } from '../definitions/CivilianSpriteFamily.ts';
 import { generatePropFamily } from '../definitions/PropFamily.ts';
 
@@ -69,6 +75,35 @@ describe('Living City sprite pipeline', () => {
     expect(sheetA.height).toBeGreaterThanOrEqual(256);
     expect(sha256(sheetA.png)).toBe(sha256(sheetB.png));
     // Verify PNG signature bytes
+    expect(Array.from(sheetA.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+  });
+
+  it('generates a deterministic modular Barracks family and visual review contact sheet (#620)', () => {
+    const singleDef = { age: 'town' as const, faction: 'roman', variant: 1, seed: DEFAULT_BARRACKS_FAMILY_SEED + 17 };
+    const singleA = generateBarracksSprite(singleDef);
+    const singleB = generateBarracksSprite(singleDef);
+    expect(sha256(singleA.png)).toBe(sha256(singleB.png));
+    expect(singleA.png).toEqual(singleB.png);
+
+    const family = generateBarracksFamily(DEFAULT_BARRACKS_FAMILY_SEED);
+    expect(family).toHaveLength(4);
+    expect(family.map((s) => s.key)).toEqual([
+      'barracks_roman_village_01',
+      'barracks_roman_village_02',
+      'barracks_roman_town_01',
+      'barracks_roman_town_02',
+    ]);
+    expect(family.every((s) => s.width === 128 && s.height === 128)).toBe(true);
+    expect(new Set(family.map((s) => sha256(s.png))).size).toBe(4);
+    expect(family.filter((s) => s.metadata.age === 'village')).toHaveLength(2);
+    expect(family.filter((s) => s.metadata.age === 'town')).toHaveLength(2);
+
+    const sheetA = buildBarracksContactSheet(family);
+    const sheetB = buildBarracksContactSheet(family);
+    expect(sheetA.keys).toEqual(family.map((s) => s.key));
+    expect(sheetA.width).toBeGreaterThanOrEqual(256);
+    expect(sheetA.height).toBeGreaterThanOrEqual(256);
+    expect(sha256(sheetA.png)).toBe(sha256(sheetB.png));
     expect(Array.from(sheetA.png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
   });
 });
