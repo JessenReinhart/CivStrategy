@@ -515,16 +515,20 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   // HUD ControlGroupBar and 1-9 hotkeys match the restored army immediately.
   restoreControlGroups(scene, save, restoredUnitsByIndex);
 
-  // 8. Rebuild durable workforce ownership before ordinary assignment. This
-  // keeps saved worker/building relationships stable while still allowing the
-  // economy to fill genuinely vacant jobs and legacy saves afterward.
+  // 8. Rebuild durable workforce ownership and restore settlement-wide focus
+  // decree before ordinary assignment. This keeps saved worker/building
+  // relationships stable while ensuring vacant slots obey the restored decree
+  // without a redundant reconcile pass.
   reconnectVillagerJobs(scene, restoredVillagers);
+  const savedFocus = (save as SaveGameWithResourceNodes).workforceFocus;
+  (scene as any).workforceSystem?.setWorkforceFocus?.(
+    isWorkforceFocusPolicy(savedFocus) ? savedFocus : 'balanced',
+    { reconcile: false },
+  );
   scene.economySystem?.assignJobs?.();
 
   // 9. Restore demographic casualty memory and recompute economy stats
   scene.economySystem?.setRecentMilitaryCasualties?.(save.recentMilitaryCasualties ?? 0);
-  const savedFocus = (save as SaveGameWithResourceNodes).workforceFocus;
-  (scene as any).workforceSystem?.setWorkforceFocus?.(isWorkforceFocusPolicy(savedFocus) ? savedFocus : 'balanced');
   scene.economySystem?.updateStats();
 
   // 10. Restore saved camera viewport, falling back to map center for legacy saves.
