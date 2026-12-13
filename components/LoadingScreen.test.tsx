@@ -73,22 +73,27 @@ describe('LoadingScreen first-run command tips', () => {
         expect(new Set(LOADING_TIPS.map((tip) => tip.id)).size).toBe(LOADING_TIPS.length);
     });
 
-    it('only advertises keys the input layer binds', () => {
+    it('only advertises keys the input layer binds and never clashes with WASD camera pan', () => {
         // Bindings registered in InputManager.setupInputs, Living City HUD panels, plus pointer/zoom commands.
         const boundKeys = new Set([
-            'A', 'S', 'H', 'Q', 'B', 'Space', 'Backspace', 'F1', 'F2',
+            'F', 'X', 'H', 'Q', 'B', 'Space', 'Backspace', 'F1', 'F2',
             'Ctrl', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-            'Left-click', 'Right-click', 'W', 'N', 'Esc',
+            'Left-click', 'Right-click', 'V', 'N', 'Esc',
         ]);
+        const wasdPanKeys = new Set(['W', 'A', 'S', 'D']);
         for (const tip of LOADING_TIPS) {
-            for (const key of tip.keys) expect(boundKeys.has(key)).toBe(true);
+            for (const key of tip.keys) {
+                expect(boundKeys.has(key)).toBe(true);
+                expect(wasdPanKeys.has(key)).toBe(false);
+            }
             expect(tip.body.length).toBeGreaterThan(0);
         }
     });
 
-    it('includes Living City (W, N) and Whole Army (F2) tips in the rotation', () => {
+    it('includes Living City (V, N), Attack-move (F), and Whole Army (F2) tips in the rotation', () => {
         const byId = new Map(LOADING_TIPS.map((tip) => [tip.id, tip]));
-        expect(byId.get('workforce')?.keys).toEqual(['W']);
+        expect(byId.get('attack-move')?.keys).toEqual(['F', 'Left-click']);
+        expect(byId.get('workforce')?.keys).toEqual(['V']);
         expect(byId.get('realm-districts')?.keys).toEqual(['N']);
         expect(byId.get('realm-districts')?.body).toContain('emergent districts');
         expect(byId.get('whole-army')?.keys).toEqual(['F2']);

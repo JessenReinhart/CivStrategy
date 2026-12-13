@@ -28,15 +28,16 @@ describe('ControlsHelp', () => {
     }
   });
 
-  it('documents the commands a player otherwise cannot discover', () => {
+  it('documents the commands a player otherwise cannot discover without clashing with WASD camera pan', () => {
     const keys = CONTROL_SECTIONS.flatMap((section) => section.entries.map((entry) => entry.keys));
 
     for (const undiscoverable of [
-      'A, then left-click',
+      'F, then left-click',
+      'X / H',
       'Shift + right-click',
       'Right-drag',
       'F2',
-      'W',
+      'V',
       'N',
       'B',
       'Ctrl+S',
@@ -44,6 +45,9 @@ describe('ControlsHelp', () => {
       'Backspace',
     ]) {
       expect(keys).toContain(undiscoverable);
+    }
+    for (const reservedWasd of ['W', 'A', 'S', 'D', 'A, then left-click', 'S / H']) {
+      expect(keys).not.toContain(reservedWasd);
     }
     expect(new Set(keys).size).toBe(keys.length);
   });
@@ -53,7 +57,7 @@ describe('ControlsHelp', () => {
     expect(livingCitySection).toBeDefined();
 
     const livingCityKeys = livingCitySection!.entries.map((entry) => entry.keys);
-    expect(livingCityKeys).toEqual(expect.arrayContaining(['W', 'N', 'B']));
+    expect(livingCityKeys).toEqual(expect.arrayContaining(['V', 'N', 'B']));
 
     const html = renderToStaticMarkup(<ControlsHelpPanel onClose={() => {}} />);
     expect(html).toContain('Living City &amp; Realm');
