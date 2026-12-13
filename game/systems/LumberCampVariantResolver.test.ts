@@ -126,27 +126,19 @@ describe('LumberCampVariantResolver (Living City Phase 2 #639)', () => {
     }
   });
 
-  it('upgrades active Lumber Camp buildings to Town variants when EntityFactory refreshes owner age variants', () => {
-    const loadedTextures = new Set<string>([
-      'lumber_camp_roman_village_01',
-      'lumber_camp_roman_village_02',
-      'lumber_camp_roman_village_03',
-      'lumber_camp_roman_town_01',
-      'lumber_camp_roman_town_02',
-      'lumber_camp_roman_town_03',
-    ]);
+  it('preserves canonical painted Lumber Camp sprites when EntityFactory refreshes owner age variants', () => {
     const sprite = {
       active: true,
-      width: 128,
+      width: 256,
       setTexture: vi.fn(),
       setScale: vi.fn(),
     };
     const data = new Map<string, unknown>([
-      ['hp', 250],
+      ['hp', 200],
       ['owner', 0],
       ['def', { type: BuildingType.LUMBER_CAMP }],
     ]);
-    const lumberCampBuilding = {
+    const building = {
       active: true,
       x: 420,
       y: 360,
@@ -157,8 +149,8 @@ describe('LumberCampVariantResolver (Living City Phase 2 #639)', () => {
 
     const scene = {
       mapSeed: 116,
-      textures: { exists: (k: string) => loadedTextures.has(k) },
-      buildings: { getChildren: () => [lumberCampBuilding] },
+      textures: { exists: () => true },
+      buildings: { getChildren: () => [building] },
       events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
       game: { events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() } },
     } as unknown as import('../MainScene').MainScene;
@@ -166,10 +158,7 @@ describe('LumberCampVariantResolver (Living City Phase 2 #639)', () => {
     const factory = new EntityFactory(scene);
     factory.refreshHouseVariantsForOwner(0, Age.TOWN);
 
-    const expectedKey = resolveLumberCampVariantKey({ mapSeed: 116, x: 420, y: 360, owner: 0, age: Age.TOWN });
-    expect(TOWN_LUMBER_CAMP_VARIANTS).toContain(expectedKey);
-    expect(data.get('lumberCampVariantKey')).toBe(expectedKey);
-    expect(sprite.setTexture).toHaveBeenCalledWith(expectedKey);
-    expect(sprite.setScale).toHaveBeenCalled();
+    expect(data.get('lumberCampVariantKey')).toBeUndefined();
+    expect(sprite.setTexture).not.toHaveBeenCalled();
   });
 });

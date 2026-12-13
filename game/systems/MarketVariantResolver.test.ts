@@ -126,16 +126,10 @@ describe('MarketVariantResolver (Living City Phase 2 #583)', () => {
     }
   });
 
-  it('upgrades active Market buildings to Town variants when EntityFactory refreshes owner age variants', () => {
-    const loadedTextures = new Set<string>([
-      'market_roman_village_01',
-      'market_roman_village_02',
-      'market_roman_town_01',
-      'market_roman_town_02',
-    ]);
+  it('preserves canonical painted Market sprites when EntityFactory refreshes owner age variants', () => {
     const sprite = {
       active: true,
-      width: 128,
+      width: 256,
       setTexture: vi.fn(),
       setScale: vi.fn(),
     };
@@ -144,7 +138,7 @@ describe('MarketVariantResolver (Living City Phase 2 #583)', () => {
       ['owner', 0],
       ['def', { type: BuildingType.MARKET }],
     ]);
-    const marketBuilding = {
+    const building = {
       active: true,
       x: 420,
       y: 360,
@@ -155,8 +149,8 @@ describe('MarketVariantResolver (Living City Phase 2 #583)', () => {
 
     const scene = {
       mapSeed: 116,
-      textures: { exists: (k: string) => loadedTextures.has(k) },
-      buildings: { getChildren: () => [marketBuilding] },
+      textures: { exists: () => true },
+      buildings: { getChildren: () => [building] },
       events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
       game: { events: { on: vi.fn(), off: vi.fn(), emit: vi.fn() } },
     } as unknown as import('../MainScene').MainScene;
@@ -164,10 +158,7 @@ describe('MarketVariantResolver (Living City Phase 2 #583)', () => {
     const factory = new EntityFactory(scene);
     factory.refreshHouseVariantsForOwner(0, Age.TOWN);
 
-    const expectedKey = resolveMarketVariantKey({ mapSeed: 116, x: 420, y: 360, owner: 0, age: Age.TOWN });
-    expect(TOWN_MARKET_VARIANTS).toContain(expectedKey);
-    expect(data.get('marketVariantKey')).toBe(expectedKey);
-    expect(sprite.setTexture).toHaveBeenCalledWith(expectedKey);
-    expect(sprite.setScale).toHaveBeenCalled();
+    expect(data.get('marketVariantKey')).toBeUndefined();
+    expect(sprite.setTexture).not.toHaveBeenCalled();
   });
 });

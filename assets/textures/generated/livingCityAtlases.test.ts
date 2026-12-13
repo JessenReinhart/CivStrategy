@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
+import { CIVIC_BUILDING_SPRITES } from './civicBuildingSpritesData';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from './civilianAtlasData';
 import { LOGISTICS_CART_ATLAS_DATA_URI, LOGISTICS_CART_ATLAS_META } from './logisticsCartAtlasData';
 import { PROPS_ATLAS_DATA_URI, PROPS_ATLAS_META } from './propsAtlasData';
@@ -47,5 +48,15 @@ describe('Living City generated WebP sprite atlases integrity', () => {
     expect(PROPS_ATLAS_META.height).toBe(512);
     expect(LOGISTICS_CART_ATLAS_META.width).toBe(320);
     expect(LOGISTICS_CART_ATLAS_META.height).toBe(64);
+  });
+
+  it('exports complete, non-truncated painterly WebP payloads for all civic buildings', () => {
+    const tavern = decodeAndVerifyWebpDataUri('civicBuildingSprites.tavern', CIVIC_BUILDING_SPRITES.tavern);
+    const bathhouse = decodeAndVerifyWebpDataUri('civicBuildingSprites.bathhouse', CIVIC_BUILDING_SPRITES.bathhouse);
+    const amphitheater = decodeAndVerifyWebpDataUri('civicBuildingSprites.amphitheater', CIVIC_BUILDING_SPRITES.amphitheater);
+
+    expect(tavern.length).toBeGreaterThan(10_000);
+    expect(bathhouse.length).toBeGreaterThan(10_000);
+    expect(amphitheater.length).toBeGreaterThan(10_000);
   });
 });
