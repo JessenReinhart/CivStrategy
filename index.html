@@ -68,12 +68,23 @@
         align-items: center;
         pointer-events: none;
       }
+      /* Doubled class so the position beats the component's Tailwind `top-6`
+         utility regardless of stylesheet order. */
+      .hud-clock.hud-clock {
+        top: 1.5rem;
+      }
+      /* The resource ribbon is centered. Below 1400px its left edge can reach
+         the clock column, so the clock drops under the ribbon instead of
+         covering wood, food and gold as resource counts grow. */
+      @media (min-width: 1024px) and (max-width: 1399px) {
+        .hud-clock.hud-clock {
+          top: 4.75rem;
+        }
+      }
+      /* Keep the existing flex behaviour; positioning is set above. */
       .hud-clock {
         flex-grow: 0;
         flex-shrink: 1;
-      }
-      .hud-main-ribbon {
-        flex: 0 0 auto;
       }
       .hud-dominance {
         margin-top: 0.75rem;
@@ -81,7 +92,8 @@
 
       @media (max-width: 1023px) {
         .hud-top-row {
-          top: 6rem;
+          /* Below the clock's full height (1.5rem top + 5rem content). */
+          top: 7rem;
           left: 50%;
           transform: translateX(-50%);
           max-width: calc(100vw - 2rem);
@@ -144,7 +156,7 @@
 {
   "imports": {
     "react-dom/": "https://esm.sh/react-dom@18.2.0/",
-    "react/": "https://esm.sh/react@18.2.0/",
+    "react/": "https://esm.sh/react@18.2.0",
     "react": "https://esm.sh/react@18.2.0",
     "react-dom": "https://esm.sh/react-dom@18.2.0",
     "lucide-react": "https://esm.sh/lucide-react@0.562.0",
