@@ -240,7 +240,7 @@ export interface GameStats {
   ageProgress: number; // 0–1 during advancement research
   nextAge: Age | null; // target age if advancing, null otherwise
   currentSeason: Season;
-  notifications: readonly { id: number; text: string; severity: 'info' | 'warning' | 'danger' | 'success'; timestamp: number; duration: number; personality?: string; senderName?: string }[];
+  notifications: readonly { id: number; text: string; severity: 'info' | 'warning' | 'danger' | 'success'; timestamp: number; duration: number; personality?: string; senderName?: string; x?: number; y?: number }[];
   activeResearch: { techId: TechId; progress: number; duration: number } | null;
   completedTechs: TechId[];
   selectedBuildingOwner?: number | null;
