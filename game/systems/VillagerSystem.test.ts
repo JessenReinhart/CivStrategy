@@ -34,7 +34,14 @@ import {
     VILLAGER_WALK_TRAFFIC_HEAT,
     VillagerSystem,
 } from './VillagerSystem';
-import { Season } from '../../types';
+import { BuildingType, Season } from '../../types';
+import {
+    VILLAGER_ALL_CLEAR_RADIUS,
+    VILLAGER_MANUAL_COMMAND_GRACE_MS,
+    VILLAGER_PANIC_TINT,
+    VILLAGER_SHELTER_CALM_MS,
+    VILLAGER_THREAT_SCAN_INTERVAL_MS,
+} from '../runtime/VillagerShelterModel';
 import type { VillagerData } from '../../types';
 import type { MainScene } from '../MainScene';
 
@@ -726,5 +733,173 @@ describe('VillagerSystem Living City integration', () => {
         expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 0, y: 0 }), expect.objectContaining({ x: 132, y: 100 }));
         expect(findPath).toHaveBeenCalledWith(expect.objectContaining({ x: 0, y: 0 }), expect.objectContaining({ x: 100, y: 100 }));
         expect(walker.jobBuilding).toBe(camp);
+    });
+});
+
+describe('VillagerSystem — raid evasion, shelter-seeking & post-raid recovery', () => {
+    function makeMilitaryUnit(x: number, y: number, owner: number, unitType = 'Swordsman', hp = 100) {
+        const data: Record<string, unknown> = { owner, unitType, hp };
+        return {
+            x,
+            y,
+            active: true,
+            getData: (k: string) => data[k],
+            setData: (k: string, v: unknown) => { data[k] = v; },
+        };
+    }
+
+    function makeShelterBuilding(x: number, y: number, type: BuildingType, owner = 0) {
+        const data: Record<string, unknown> = {
+            owner,
+            def: { type, width: 64, height: 64 },
+            type,
+        };
+        return {
+            x,
+            y,
+            active: true,
+            getData: (k: string) => data[k],
+            setData: (k: string, v: unknown) => { data[k] = v; },
+        };
+    }
+
+    function makeMockVisualWithTint() {
+        const setTint = vi.fn();
+        const clearTint = vi.fn();
+        const sprite = {
+            setY: vi.fn(),
+            setRotation: vi.fn(),
+            setTexture: vi.fn(),
+            setTint,
+            clearTint,
+        };
+        const data: Record<string, unknown> = { villagerSprite: sprite, villagerFacing: 'south' };
+        const visual = {
+            getData: (k: string) => data[k],
+            setData: (k: string, v: unknown) => { data[k] = v; },
+            setPosition: vi.fn(),
+            setDepth: vi.fn(),
+            add: vi.fn(),
+            destroy: vi.fn(),
+        };
+        return { visual, setTint, clearTint };
+    }
+
+    it('evacuates threatened worker to Town Center, applies panic tint, deposits cargo on arrival, and resumes workplace after all-clear', () => {
+        const depositResource = vi.fn();
+        const townCenter = makeShelterBuilding(40, 100, BuildingType.TOWN_CENTER, 0);
+        const farm = makeShelterBuilding(220, 100, BuildingType.FARM, 0);
+        const raider = makeMilitaryUnit(280, 100, 1, 'Cavalry');
+
+        const findPath = vi.fn((start: { x: number; y: number }, target: { x: number; y: number }) => [
+            { x: start.x, y: start.y },
+            { x: target.x, y: target.y },
+        ]);
+
+        const scene = makeScene(findPath, [], depositResource, [townCenter, farm]);
+        (scene as unknown as Record<string, unknown>).units = { getChildren: () => [raider] };
+        (scene as unknown as Record<string, unknown>).terrainSystem = { getHeightAt: () => 0, getRoadSpeedMultiplierAt: () => 1.0 };
+
+        const system = new VillagerSystem(scene);
+        const { visual, setTint, clearTint } = makeMockVisualWithTint();
+        const worker = makeVillager(220, 100);
+        worker.visual = visual as never;
+        worker.jobBuilding = farm as never;
+        worker.carryType = 'food';
+        worker.carryAmount = 12;
+        worker.state = 'working' as VillagerData['state'];
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(worker);
+
+        // Trigger throttled raid scan -> worker begins fleeing to Town Center
+        system.update(0, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(true);
+        expect(system.getShelteredVillagerCount(0)).toBe(1);
+        expect(setTint).toHaveBeenCalledWith(VILLAGER_PANIC_TINT);
+        expect(system.getIdleVillagers(0)).toHaveLength(0);
+
+        // Advance worker to shelter arrival
+        worker.x = townCenter.x;
+        worker.y = townCenter.y;
+        worker.pathStep = worker.path!.length;
+        system.update(VILLAGER_THREAT_SCAN_INTERVAL_MS, 50);
+
+        // Carried cargo is safely deposited at dropsite stronghold on arrival
+        expect(depositResource).toHaveBeenCalledWith(0, 'food', 12, townCenter);
+        expect(worker.carryAmount).toBe(0);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(true);
+        expect(system.getIdleVillagers(0)).toHaveLength(0);
+
+        // Move raider outside all-clear radius and advance past calm window
+        raider.x = townCenter.x + VILLAGER_ALL_CLEAR_RADIUS + 80;
+        const steps = Math.ceil(VILLAGER_SHELTER_CALM_MS / VILLAGER_THREAT_SCAN_INTERVAL_MS) + 1;
+        for (let i = 0; i < steps; i++) {
+            system.update(1000 + i * VILLAGER_THREAT_SCAN_INTERVAL_MS, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        }
+
+        // Worker clears panic tint and automatically resumes prior farm workplace
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(false);
+        expect(system.getShelteredVillagerCount(0)).toBe(0);
+        expect(clearTint).toHaveBeenCalled();
+        expect(worker.jobBuilding).toBe(farm);
+        expect(worker.state).toBe(MOVING_TO_WORK);
+    });
+
+    it('immediately respects explicit player commands during a raid for the manual grace window', () => {
+        const townCenter = makeShelterBuilding(40, 100, BuildingType.TOWN_CENTER, 0);
+        const raider = makeMilitaryUnit(250, 100, 1);
+        const findPath = vi.fn((start: { x: number; y: number }, target: { x: number; y: number }) => [
+            { x: start.x, y: start.y },
+            { x: target.x, y: target.y },
+        ]);
+
+        const scene = makeScene(findPath, [], vi.fn(), [townCenter]);
+        (scene as unknown as Record<string, unknown>).units = { getChildren: () => [raider] };
+        (scene as unknown as Record<string, unknown>).terrainSystem = { getHeightAt: () => 0, getRoadSpeedMultiplierAt: () => 1.0 };
+
+        const system = new VillagerSystem(scene);
+        const { visual, clearTint } = makeMockVisualWithTint();
+        const worker = makeVillager(200, 100);
+        worker.visual = visual as never;
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(worker);
+
+        // Raider triggers shelter flight
+        system.update(0, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(true);
+
+        // Player manually orders worker to rally point -> immediately overrides shelter
+        system.sendToRallyPoint(worker, 260, 140);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(false);
+        expect(clearTint).toHaveBeenCalled();
+
+        // Subsequent scan within grace window must NOT fight the player's command
+        system.update(VILLAGER_THREAT_SCAN_INTERVAL_MS, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(false);
+
+        // Once grace expires while still beside the raider, auto-shelter re-engages
+        system.update(VILLAGER_MANUAL_COMMAND_GRACE_MS + 100, VILLAGER_MANUAL_COMMAND_GRACE_MS + 100);
+        expect(system.isVillagerSeekingShelter(worker.id)).toBe(true);
+    });
+
+    it('also triggers panic evacuation for enemy AI villagers when player soldiers raid an enemy town', () => {
+        const enemyTc = makeShelterBuilding(600, 100, BuildingType.TOWN_CENTER, 1);
+        const playerSoldier = makeMilitaryUnit(450, 100, 0, 'Knight');
+        const findPath = vi.fn((start: { x: number; y: number }, target: { x: number; y: number }) => [
+            { x: start.x, y: start.y },
+            { x: target.x, y: target.y },
+        ]);
+
+        const scene = makeScene(findPath, [], vi.fn(), [enemyTc]);
+        (scene as unknown as Record<string, unknown>).units = { getChildren: () => [playerSoldier] };
+        (scene as unknown as Record<string, unknown>).terrainSystem = { getHeightAt: () => 0, getRoadSpeedMultiplierAt: () => 1.0 };
+
+        const system = new VillagerSystem(scene);
+        const enemyWorker = makeVillager(500, 100);
+        enemyWorker.owner = 1;
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(enemyWorker);
+
+        system.update(0, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        expect(system.isVillagerSeekingShelter(enemyWorker.id)).toBe(true);
+        expect(system.getShelteredVillagerCount(1)).toBe(1);
+        expect(system.getShelteredVillagerCount(0)).toBe(0);
     });
 });
