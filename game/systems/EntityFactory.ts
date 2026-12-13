@@ -42,6 +42,11 @@ import {
     resolveFarmVariantKey,
 } from './FarmVariantResolver';
 import {
+    ensureLumberCampVariantTexture,
+    preloadLumberCampVariantTextures,
+    resolveLumberCampVariantKey,
+} from './LumberCampVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     resolveBuildingRoadOrientation,
 } from './buildingPlacementSnap';
@@ -61,6 +66,7 @@ export class EntityFactory {
         preloadMarketVariantTextures(this.context.scene?.textures);
         preloadBarracksVariantTextures(this.context.scene?.textures);
         preloadFarmVariantTextures(this.context.scene?.textures);
+        preloadLumberCampVariantTextures(this.context.scene?.textures);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
         this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -112,6 +118,9 @@ export class EntityFactory {
         const farmVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.FARM];
         const farmDef = BUILDINGS[BuildingType.FARM];
         const farmTargetWidth = farmDef.width * farmVisualConfig.scaleMultiplier;
+        const lumberCampVisualConfig = BUILDING_SPRITE_VISUALS[BuildingType.LUMBER_CAMP];
+        const lumberCampDef = BUILDINGS[BuildingType.LUMBER_CAMP];
+        const lumberCampTargetWidth = lumberCampDef.width * lumberCampVisualConfig.scaleMultiplier;
         const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
 
         for (let i = 0; i < children.length; i++) {
@@ -124,7 +133,8 @@ export class EntityFactory {
                 bDef?.type !== BuildingType.HOUSE &&
                 bDef?.type !== BuildingType.MARKET &&
                 bDef?.type !== BuildingType.BARRACKS &&
-                bDef?.type !== BuildingType.FARM
+                bDef?.type !== BuildingType.FARM &&
+                bDef?.type !== BuildingType.LUMBER_CAMP
             ) continue;
             if (b.getData?.('owner') !== owner) continue;
 
@@ -162,7 +172,7 @@ export class EntityFactory {
                 })) {
                     applyBuildingSpriteTexture(sprite, variantKey, barracksTargetWidth);
                 }
-            } else {
+            } else if (bDef.type === BuildingType.FARM) {
                 const variantKey = resolveFarmVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
                 b.setData('farmVariantKey', variantKey);
 
@@ -171,6 +181,16 @@ export class EntityFactory {
                     applyBuildingSpriteTexture(sprite, variantKey, farmTargetWidth);
                 })) {
                     applyBuildingSpriteTexture(sprite, variantKey, farmTargetWidth);
+                }
+            } else {
+                const variantKey = resolveLumberCampVariantKey({ mapSeed, x: b.x, y: b.y, owner, age });
+                b.setData('lumberCampVariantKey', variantKey);
+
+                if (ensureLumberCampVariantTexture(this.context.scene.textures, variantKey, () => {
+                    if (!b.active || !sprite.active || b.getData?.('lumberCampVariantKey') !== variantKey) return;
+                    applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
+                })) {
+                    applyBuildingSpriteTexture(sprite, variantKey, lumberCampTargetWidth);
                 }
             }
         }
@@ -376,6 +396,7 @@ export class EntityFactory {
         let pendingMarketVariant: ReturnType<typeof resolveMarketVariantKey> | null = null;
         let pendingBarracksVariant: ReturnType<typeof resolveBarracksVariantKey> | null = null;
         let pendingFarmVariant: ReturnType<typeof resolveFarmVariantKey> | null = null;
+        let pendingLumberCampVariant: ReturnType<typeof resolveLumberCampVariantKey> | null = null;
         if (type === BuildingType.HOUSE) {
             const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
             const age = this.resolveFactionAge(owner);
@@ -416,6 +437,16 @@ export class EntityFactory {
                 initialSpriteKey = variantKey;
             } else {
                 pendingFarmVariant = variantKey;
+            }
+        } else if (type === BuildingType.LUMBER_CAMP) {
+            const mapSeed = typeof this.context.scene.mapSeed === 'number' ? this.context.scene.mapSeed : 0;
+            const age = this.resolveFactionAge(owner);
+            const variantKey = resolveLumberCampVariantKey({ mapSeed, x, y, owner, age });
+            b.setData('lumberCampVariantKey', variantKey);
+            if (this.context.scene.textures.exists(variantKey)) {
+                initialSpriteKey = variantKey;
+            } else {
+                pendingLumberCampVariant = variantKey;
             }
         }
 
@@ -474,6 +505,13 @@ export class EntityFactory {
                     const targetWidth = def.width * spriteConfig.scaleMultiplier;
                     ensureFarmVariantTexture(this.context.scene.textures, variantKey, () => {
                         if (!b.active || !buildingSprite?.active || b.getData?.('farmVariantKey') !== variantKey) return;
+                        applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
+                    });
+                } else if (pendingLumberCampVariant) {
+                    const variantKey = pendingLumberCampVariant;
+                    const targetWidth = def.width * spriteConfig.scaleMultiplier;
+                    ensureLumberCampVariantTexture(this.context.scene.textures, variantKey, () => {
+                        if (!b.active || !buildingSprite?.active || b.getData?.('lumberCampVariantKey') !== variantKey) return;
                         applyBuildingSpriteTexture(buildingSprite, variantKey, targetWidth);
                     });
                 }

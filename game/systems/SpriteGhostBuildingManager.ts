@@ -41,6 +41,14 @@ import {
     type FarmVariantKey,
 } from './FarmVariantResolver';
 import {
+    ensureLumberCampVariantTexture,
+    preloadLumberCampVariantTextures,
+    resolveLumberCampVariantKey,
+    TOWN_LUMBER_CAMP_VARIANTS,
+    VILLAGE_LUMBER_CAMP_VARIANTS,
+    type LumberCampVariantKey,
+} from './LumberCampVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -217,6 +225,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveLumberCampGhostVariantKey(centerX: number, centerY: number): LumberCampVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveLumberCampVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncLumberCampGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: LumberCampVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('lumberCampVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureLumberCampVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('lumberCampVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -274,6 +307,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         let pendingMarketVariant: MarketVariantKey | null = null;
         let pendingBarracksVariant: BarracksVariantKey | null = null;
         let pendingFarmVariant: FarmVariantKey | null = null;
+        let pendingLumberCampVariant: LumberCampVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -315,6 +349,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             } else {
                 pendingFarmVariant = defaultVariant;
             }
+        } else if (buildingType === BuildingType.LUMBER_CAMP) {
+            preloadLumberCampVariantTextures(this.ghostScene.textures);
+            const defaultVariant: LumberCampVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_LUMBER_CAMP_VARIANTS[0]
+                : TOWN_LUMBER_CAMP_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingLumberCampVariant = defaultVariant;
+            }
         }
 
         if (!this.ghostScene.textures.exists(initialKey)) return;
@@ -334,6 +378,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             this.syncBarracksGhostTexture(sprite, pendingBarracksVariant, targetWidth);
         } else if (pendingFarmVariant) {
             this.syncFarmGhostTexture(sprite, pendingFarmVariant, targetWidth);
+        } else if (pendingLumberCampVariant) {
+            this.syncLumberCampGhostTexture(sprite, pendingLumberCampVariant, targetWidth);
         }
     }
 
@@ -386,6 +432,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 placement.centerY,
             );
             this.syncFarmGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.LUMBER_CAMP) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.LUMBER_CAMP];
+            const variantKey = this.resolveLumberCampGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncLumberCampGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;
