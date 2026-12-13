@@ -49,6 +49,14 @@ import {
     type LumberCampVariantKey,
 } from './LumberCampVariantResolver';
 import {
+    ensureHuntersLodgeVariantTexture,
+    preloadHuntersLodgeVariantTextures,
+    resolveHuntersLodgeVariantKey,
+    TOWN_HUNTERS_LODGE_VARIANTS,
+    VILLAGE_HUNTERS_LODGE_VARIANTS,
+    type HuntersLodgeVariantKey,
+} from './HuntersLodgeVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -250,6 +258,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveHuntersLodgeGhostVariantKey(centerX: number, centerY: number): HuntersLodgeVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveHuntersLodgeVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncHuntersLodgeGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: HuntersLodgeVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('huntersLodgeVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureHuntersLodgeVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('huntersLodgeVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -308,6 +341,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         let pendingBarracksVariant: BarracksVariantKey | null = null;
         let pendingFarmVariant: FarmVariantKey | null = null;
         let pendingLumberCampVariant: LumberCampVariantKey | null = null;
+        let pendingHuntersLodgeVariant: HuntersLodgeVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -359,6 +393,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             } else {
                 pendingLumberCampVariant = defaultVariant;
             }
+        } else if (buildingType === BuildingType.HUNTERS_LODGE) {
+            preloadHuntersLodgeVariantTextures(this.ghostScene.textures);
+            const defaultVariant: HuntersLodgeVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_HUNTERS_LODGE_VARIANTS[0]
+                : TOWN_HUNTERS_LODGE_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingHuntersLodgeVariant = defaultVariant;
+            }
         }
 
         if (!this.ghostScene.textures.exists(initialKey)) return;
@@ -380,6 +424,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             this.syncFarmGhostTexture(sprite, pendingFarmVariant, targetWidth);
         } else if (pendingLumberCampVariant) {
             this.syncLumberCampGhostTexture(sprite, pendingLumberCampVariant, targetWidth);
+        } else if (pendingHuntersLodgeVariant) {
+            this.syncHuntersLodgeGhostTexture(sprite, pendingHuntersLodgeVariant, targetWidth);
         }
     }
 
@@ -439,6 +485,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 placement.centerY,
             );
             this.syncLumberCampGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.HUNTERS_LODGE) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.HUNTERS_LODGE];
+            const variantKey = this.resolveHuntersLodgeGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncHuntersLodgeGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;
