@@ -3,12 +3,19 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { Noise } from '../utils/Noise';
-import { TERRAIN_CONFIG, MAP_PRESETS } from '../../constants';
-import { TerrainModifiers, SlopeInfo, MapPreset, UnitType } from '../../types';
+import { TERRAIN_CONFIG, MAP_PRESETS, EVENTS } from '../../constants';
+import { TerrainModifiers, SlopeInfo, MapPreset, Season, UnitType } from '../../types';
 import { toIso, toIsoElev } from '../utils/iso';
 import { LoadingWorkProgress, runBudgetedWork } from '../../utils/gameLoading';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 import { EmergentRoadSystem, RoadTier } from './EmergentRoadSystem';
+import {
+  TERRAIN_SEASON_TRANSITION_MS,
+  TERRAIN_VISUAL_REFRESH_INTERVAL_MS,
+  computeSeasonalOffRoadMultiplier,
+  computeSeasonalRiverCrossingMultiplier,
+  computeTerrainTintColor,
+} from '../runtime/TerrainAtmosphereModel';
 import {
   MILITARY_ROAD_STAMP_INTERVAL_MS,
   resolveMilitaryRoadTrafficHeat,
@@ -31,6 +38,12 @@ export class TerrainSystem {
   public readonly emergentRoads: EmergentRoadSystem;
   private lastRoadCostSyncSignature = -1;
   private lastRoadCostSyncTime = -4000;
+  private currentSeason: Season;
+  private previousSeason: Season;
+  private seasonTransitionStartMs = -TERRAIN_SEASON_TRANSITION_MS;
+  private lastVisualUpdateMs = -TERRAIN_VISUAL_REFRESH_INTERVAL_MS;
+  private lastAppliedTint = -1;
+  private readonly seasonChangedHandler: (data?: { season?: Season }) => void;
   private lastMilitaryRoadStampMs = -MILITARY_ROAD_STAMP_INTERVAL_MS;
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
@@ -42,6 +55,23 @@ export class TerrainSystem {
     this.preset = preset;
     this.presetConfig = MAP_PRESETS[preset];
     this.emergentRoads = new EmergentRoadSystem(this.context, this, mapWidth, mapHeight);
+    this.currentSeason = this.scene?.currentSeason ?? Season.SPRING;
+    this.previousSeason = this.currentSeason;
+    this.seasonChangedHandler = (data?: { season?: Season }) => {
+      const nextSeason = data?.season ?? this.scene?.currentSeason ?? Season.SPRING;
+      if (nextSeason === this.currentSeason) return;
+      this.previousSeason = this.currentSeason;
+      this.currentSeason = nextSeason;
+      const now = this.scene?.gameTime ?? 0;
+      this.seasonTransitionStartMs = now;
+      this.lastVisualUpdateMs = -TERRAIN_VISUAL_REFRESH_INTERVAL_MS;
+      this.updateSeasonalVisuals(now, true);
+    };
+    this.context.events?.on?.(EVENTS.SEASON_CHANGED, this.seasonChangedHandler);
+  }
+
+  private getActiveSeason(): Season {
+    return this.scene?.currentSeason ?? this.currentSeason ?? Season.SPRING;
   }
 
   generateHeightMap(): void {
@@ -203,6 +233,68 @@ export class TerrainSystem {
     return this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
   }
 
+  /**
+   * Unified per-frame Living City terrain tick: evolves emergent roads and
+   * updates seasonal/diurnal terrain ground tinting (throttled & stress-gated).
+   */
+  update(gameTimeMs: number): void {
+    if (this.scene?.stressTestConfig) return;
+    this.updateEmergentRoads(gameTimeMs);
+    this.updateSeasonalVisuals(gameTimeMs);
+  }
+
+  /**
+   * Smoothly blends seasonal ground palettes and subtle diurnal light tones on
+   * `visualSprite` via an O(1) GPU sprite tint (zero canvas re-bakes).
+   */
+  updateSeasonalVisuals(gameTimeMs: number, force = false): void {
+    if (this.scene?.stressTestConfig) return;
+
+    const sceneSeason = this.scene?.currentSeason;
+    if (sceneSeason && sceneSeason !== this.currentSeason) {
+      this.previousSeason = sceneSeason;
+      this.currentSeason = sceneSeason;
+      this.seasonTransitionStartMs = gameTimeMs - TERRAIN_SEASON_TRANSITION_MS;
+      force = true;
+    }
+
+    if (!force && gameTimeMs - this.lastVisualUpdateMs < TERRAIN_VISUAL_REFRESH_INTERVAL_MS) {
+      return;
+    }
+    this.lastVisualUpdateMs = gameTimeMs;
+
+    const elapsed = Math.max(0, gameTimeMs - this.seasonTransitionStartMs);
+    const seasonBlend = TERRAIN_SEASON_TRANSITION_MS > 0
+      ? Math.min(1, elapsed / TERRAIN_SEASON_TRANSITION_MS)
+      : 1;
+    const normalizedDay = this.scene?.dayNightSystem?.getState?.()?.normalizedDay ?? 0.5;
+
+    const tint = computeTerrainTintColor({
+      fromSeason: this.previousSeason,
+      toSeason: this.currentSeason,
+      seasonBlend,
+      normalizedDay,
+    });
+
+    if (!this.visualSprite) return;
+    if (tint === this.lastAppliedTint) return;
+    this.lastAppliedTint = tint;
+    this.visualSprite.setTint?.(tint);
+  }
+
+  /** Returns the latest packed 24-bit RGB seasonal/diurnal terrain tint. */
+  getCurrentTerrainTint(): number {
+    if (this.lastAppliedTint >= 0) return this.lastAppliedTint;
+    const activeSeason = this.getActiveSeason();
+    const normalizedDay = this.scene?.dayNightSystem?.getState?.()?.normalizedDay ?? 0.5;
+    return computeTerrainTintColor({
+      fromSeason: activeSeason,
+      toSeason: activeSeason,
+      seasonBlend: 1,
+      normalizedDay,
+    });
+  }
+
   updateEmergentRoads(gameTimeMs: number): void {
     this.stampMilitaryRoadTraffic(gameTimeMs);
     this.emergentRoads.update(gameTimeMs);
@@ -245,12 +337,15 @@ export class TerrainSystem {
 
   getMovementModifier(wx: number, wy: number, unitType?: UnitType): number {
     const roadMult = this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
-    const currentSeason = this.context.state?.getSnapshot?.()?.currentSeason;
-    const seasonalRoadMult =
-      roadMult * resolveMilitaryWeatherSpeedMultiplier(currentSeason, roadMult, unitType);
+    const activeSeason = this.getActiveSeason();
+    const roadTier = this.emergentRoads.getRoadTierAt?.(wx, wy) ?? (roadMult > 1 ? 1 : 0);
+    const weatherMult = unitType !== undefined
+      ? resolveMilitaryWeatherSpeedMultiplier(activeSeason, roadMult, unitType)
+      : computeSeasonalOffRoadMultiplier(activeSeason, roadTier);
+    const surfaceMult = roadMult * weatherMult;
     const slopeInfo = this.getSlopeAt(wx, wy);
     if (slopeInfo.slope < TERRAIN_CONFIG.SLOPE_THRESHOLD) {
-      return seasonalRoadMult; // Flat terrain — apply emergent road & seasonal mobility
+      return surfaceMult; // Flat terrain — apply emergent road + seasonal surface/march modifiers
     }
 
     // Directional check: sample height ahead vs behind
@@ -262,13 +357,13 @@ export class TerrainSystem {
 
     if (diffForward > TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Uphill — slower
-      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY * seasonalRoadMult;
+      return TERRAIN_CONFIG.UPHILL_SPEED_PENALTY * surfaceMult;
     } else if (diffForward < -TERRAIN_CONFIG.SLOPE_THRESHOLD) {
       // Downhill — faster
-      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS * seasonalRoadMult;
+      return TERRAIN_CONFIG.DOWNHILL_SPEED_BONUS * surfaceMult;
     }
 
-    return seasonalRoadMult;
+    return surfaceMult;
   }
 
   getCombatModifiers(attackerX: number, attackerY: number, defenderX: number, defenderY: number): TerrainModifiers {
@@ -751,6 +846,8 @@ export class TerrainSystem {
     this.visualSprite = this.scene.add.sprite(ox - 1, oy - 1, '_terrainTint').setOrigin(0);
     this.visualSprite.setDepth(-10000);
     if (this.scene.worldLayer) this.scene.worldLayer.add(this.visualSprite);
+    this.lastAppliedTint = -1;
+    this.updateSeasonalVisuals(this.scene?.gameTime ?? 0, true);
   }
 
   getHeightMapData(): Float32Array {
@@ -911,10 +1008,15 @@ export class TerrainSystem {
 
   /**
    * Get movement speed multiplier for river crossings.
-   * Returns 0.5 (half speed) for river cells, 1.0 otherwise.
+   * Returns 0.5 (half speed) for river cells in non-winter seasons, eases to
+   * frozen-river traversal in winter, and returns 1.0 on dry land.
    */
   getRiverCrossingPenalty(worldX: number, worldY: number): number {
-    return this.isRiverAt(worldX, worldY) ? TERRAIN_CONFIG.RIVER_CROSSING_SPEED_PENALTY : 1.0;
+    if (!this.isRiverAt(worldX, worldY)) return 1.0;
+    return computeSeasonalRiverCrossingMultiplier(
+      this.getActiveSeason(),
+      TERRAIN_CONFIG.RIVER_CROSSING_SPEED_PENALTY,
+    );
   }
   /**
    * Raise all height-grid cells within `radius` world-pixels of (wx, wy)
@@ -981,12 +1083,13 @@ export class TerrainSystem {
     return TERRAIN_CONFIG.BIOMES[idx]?.label ?? 'grass';
   }
   destroy(): void {
+    this.context.events?.off?.(EVENTS.SEASON_CHANGED, this.seasonChangedHandler);
     this.emergentRoads.destroy();
     if (this.visualSprite) {
       this.visualSprite.destroy();
       this.visualSprite = null;
     }
-    if (this.scene.textures.exists('_terrainTint')) {
+    if (this.scene?.textures?.exists?.('_terrainTint')) {
       this.scene.textures.remove('_terrainTint');
     }
   }
