@@ -208,4 +208,19 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     expect(internals.idleTrack.volume).toBeLessThan(summerVolume);
     expect(internals.idleTrack.playbackRate).toBe(0.97);
   });
+
+  it('switches modes cleanly with omitted optional urbanSignals and units without optional-chain default-param codegen bugs', () => {
+    const { system, internals } = createSystem([], {
+      units: undefined,
+    });
+    const switchMode = (
+      system as unknown as { switchMode: (mode: 'idle' | 'battle', immediate?: boolean) => void }
+    ).switchMode.bind(system);
+
+    expect(internals.currentMode).toBe('idle');
+    expect(() => switchMode('battle', true)).not.toThrow();
+    expect(internals.currentMode).toBe('battle');
+    expect(() => switchMode('idle', true)).not.toThrow();
+    expect(internals.currentMode).toBe('idle');
+  });
 });

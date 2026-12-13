@@ -246,24 +246,26 @@ export class DynamicMusicSystem {
   private switchMode(
     mode: MusicMode,
     immediate = false,
-    urbanSignals = this.sampleUrbanSignals(),
-    units = (this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[],
+    urbanSignals?: UrbanMusicSignals,
+    units?: GameUnit[],
   ): void {
     if (!this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
 
+    const resolvedSignals = urbanSignals ?? this.sampleUrbanSignals();
+    const resolvedUnits = units ?? ((this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[]);
     const previous = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     const next = mode === 'battle' ? this.battleTrack : this.idleTrack;
-    const engagedCount = mode === 'battle' ? this.countEngagedUnits(units) : 0;
-    const threatLevel = resolveCombatThreatLevel(engagedCount, 0, mode === 'battle' ? urbanSignals : undefined);
+    const engagedCount = mode === 'battle' ? this.countEngagedUnits(resolvedUnits) : 0;
+    const threatLevel = resolveCombatThreatLevel(engagedCount, 0, mode === 'battle' ? resolvedSignals : undefined);
     const crossfadeDurationMs = resolveAdaptiveCrossfadeMs(mode, threatLevel);
-    const effectiveBattleWeight = engagedCount + resolveUrbanBattleWeight(urbanSignals);
+    const effectiveBattleWeight = engagedCount + resolveUrbanBattleWeight(resolvedSignals);
     const baseVolume = mode === 'battle'
       ? resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, effectiveBattleWeight))
-      : resolveIdleTrackVolume(IDLE_VOLUME, urbanSignals);
+      : resolveIdleTrackVolume(IDLE_VOLUME, resolvedSignals);
     if (mode === 'battle') this.battleBaseVolume = baseVolume;
     else this.idleBaseVolume = baseVolume;
     const nextVolume = baseVolume * this.masterVolume;
-    this.applyPlaybackRate(next, mode, urbanSignals.season, threatLevel);
+    this.applyPlaybackRate(next, mode, resolvedSignals.season, threatLevel);
 
     if (mode === 'battle') {
       try {
