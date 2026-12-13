@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "family": "hunters_lodge",
+  "seed": 1213550164,
+  "assets": [
+    {
+      "key": "hunters_lodge_roman_village_01",
+      "source": "variants/hunters_lodge_roman_village_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1213550164,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "hunters_lodge_roman_village_02",
+      "source": "variants/hunters_lodge_roman_village_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1213550165,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "hunters_lodge_roman_village_03",
+      "source": "variants/hunters_lodge_roman_village_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1213550166,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "hunters_lodge_roman_town_01",
+      "source": "variants/hunters_lodge_roman_town_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1213550180,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "hunters_lodge_roman_town_02",
+      "source": "variants/hunters_lodge_roman_town_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1213550181,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "hunters_lodge_roman_town_03",
+      "source": "variants/hunters_lodge_roman_town_03.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/HuntersLodgeFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 2,
+      "seed": 1213550182,
+      "tags": [
+        "building",
+        "hunters_lodge",
+        "economy",
+        "food",
+        "woodland",
+        "roman",
+        "town"
+      ]
+    }
+  ]
+}
