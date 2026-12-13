@@ -172,12 +172,39 @@ export interface LogisticsSummary {
 
 export interface SelectedBuildingInfo {
   type: BuildingType;
+  /** Whether this building type uses an assigned worker (false for Houses, Town Centers, Markets, Barracks, etc.). */
+  requiresWorker?: boolean;
   hasWorker: boolean;
   nearbyResources: number;
   resourceLabel: string;
   garrisonCount?: number;
   production?: BuildingProduction;
   storage?: StorageContribution;
+  /** Emergent district attribution when the selected building sits inside a named district. */
+  district?: {
+    name: string;
+    archetype: string;
+    status: 'thriving' | 'stable' | 'damaged' | 'under_attack';
+    effectLabel?: string;
+  };
+  /** Satellite settlement attribution for non-capital outposts, villages, forts, and ports. */
+  settlement?: {
+    name: string;
+    role: string;
+    status: 'connected' | 'raided' | 'under_attack' | 'isolated';
+  };
+  /** Highest emergent road tier on or immediately adjacent to the building (1 = trail, 2 = dirt, 3 = paved). */
+  roadTier?: 0 | 1 | 2 | 3;
+  /** Active supply convoy routes touching this building. */
+  supplyRoutes?: {
+    connected: number;
+    raided: number;
+    regional: number;
+  };
+  /** Farm soil fertility yield percentage (e.g. 125 for fertile grassland, 80 for arid sand). */
+  terrainYieldPercent?: number;
+  /** Barracks Armaments chain training speed bonus percentage (e.g. 15 for +15%). */
+  armamentsBonusPercent?: number;
   hp: number;
   maxHp: number;
   isRepairing: boolean;

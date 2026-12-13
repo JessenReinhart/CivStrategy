@@ -531,3 +531,157 @@ describe('EconomySystem Phase 4 migration and military casualty economics', () =
         expect(scene.resources.gold).toBe(calmGold);
     });
 });
+
+describe('EconomySystem selected building Living City context', () => {
+    it('populates requiresWorker, district, settlement, road tier, convoys, fertility, and storage on updateStats', () => {
+        const farm = makeDataObject(900, 200, {
+            owner: 0,
+            hp: 150,
+            maxHp: 150,
+            terrainYield: 1.25,
+            def: { type: FARM, maxHp: 150, effectRadius: 100, workerNeeds: true },
+        });
+        const emit = vi.fn();
+
+        const scene = {
+            population: 8,
+            maxPopulation: 20,
+            happiness: 80,
+            taxRate: 1,
+            gameTime: 5000,
+            peacefulMode: false,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 120, food: 120, gold: 120 },
+            buildings: { getChildren: () => [farm] },
+            units: { getChildren: () => [] },
+            inputManager: { selectedBuilding: farm },
+            feedbackSystem: { getNotifications: () => [] },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            emergentDistrictSystem: {
+                getDistrictAt: () => ({
+                    id: 'd-farm',
+                    archetype: 'farmlands',
+                    defaultName: 'Farmlands',
+                    name: 'River Farmlands',
+                    isCustomNamed: true,
+                    centroid: { x: 900, y: 200 },
+                    radius: 180,
+                    buildingCount: 3,
+                    avgHpRatio: 1,
+                    prosperity: 0.9,
+                    status: 'thriving',
+                }),
+                getRealmOverview: () => ({
+                    settlements: [{
+                        id: 's-north',
+                        owner: 0,
+                        role: 'farming_settlement',
+                        name: 'North Farmstead',
+                        centroid: { x: 900, y: 200 },
+                        anchor: { x: 900, y: 200 },
+                        radius: 200,
+                        buildingCount: 3,
+                        militaryGarrison: 1,
+                        status: 'connected',
+                    }],
+                    regionalRoutes: [],
+                    satelliteCount: 1,
+                    connectedSatellites: 1,
+                    raidedRoutes: 0,
+                }),
+            },
+            terrainSystem: {
+                getRoadTierAt: (x: number, y: number) => (x === 940 && y === 200 ? 2 : 0),
+            },
+            logisticsCartSystem: {
+                getStats: () => ({
+                    activeRoutes: 2,
+                    activeCarts: 2,
+                    disruptedRoutes: 0,
+                    totalDeliveries: 4,
+                    totalRaids: 0,
+                }),
+                getRouteSummaryNear: () => ({ connected: 2, raided: 1, regional: 1 }),
+            },
+            game: { events: { emit } },
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        economy.updateStats();
+
+        const emittedStats = emit.mock.calls[0]?.[1];
+        expect(emittedStats?.selectedBuildingInfo).toMatchObject({
+            type: FARM,
+            requiresWorker: true,
+            hasWorker: false,
+            terrainYieldPercent: 125,
+            roadTier: 2,
+            district: {
+                name: 'River Farmlands',
+                archetype: 'farmlands',
+                status: 'thriving',
+            },
+            settlement: {
+                name: 'North Farmstead',
+                role: 'farming_settlement',
+                status: 'connected',
+            },
+            supplyRoutes: { connected: 2, raided: 1, regional: 1 },
+        });
+    });
+
+    it('marks non-worker structures with requiresWorker=false and exposes barracks armaments boost', () => {
+        const barracks = makeDataObject(100, 100, {
+            owner: 0,
+            hp: 300,
+            maxHp: 300,
+            def: { type: 'Barracks', maxHp: 300 },
+        });
+        const emit = vi.fn();
+
+        const scene = {
+            population: 8,
+            maxPopulation: 20,
+            happiness: 80,
+            taxRate: 1,
+            gameTime: 5000,
+            peacefulMode: false,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 120, food: 120, gold: 120 },
+            buildings: { getChildren: () => [barracks] },
+            units: { getChildren: () => [] },
+            inputManager: { selectedBuilding: barracks },
+            feedbackSystem: { getNotifications: () => [] },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            logisticsCartSystem: {
+                getStats: () => ({
+                    activeRoutes: 1,
+                    activeCarts: 1,
+                    disruptedRoutes: 0,
+                    totalDeliveries: 3,
+                    totalRaids: 0,
+                    productionChains: {
+                        chains: [],
+                        foodBonusPerTick: 0,
+                        goldBonusPerTick: 0,
+                        happinessBonus: 0,
+                        trainingSpeedMultiplier: 1.15,
+                    },
+                }),
+                getRouteSummaryNear: () => ({ connected: 1, raided: 0, regional: 0 }),
+            },
+            game: { events: { emit } },
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        economy.updateStats();
+
+        const emittedStats = emit.mock.calls[0]?.[1];
+        expect(emittedStats?.selectedBuildingInfo?.requiresWorker).toBe(false);
+        expect(emittedStats?.selectedBuildingInfo?.armamentsBonusPercent).toBe(15);
+    });
+});
