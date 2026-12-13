@@ -31,7 +31,7 @@ vi.mock('../utils/iso', () => ({
   toIsoElev: (wx: number, wy: number) => ({ x: wx, y: wy }),
 }));
 
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 import { RoadTier } from './EmergentRoadSystem';
 import { LightingEffectsSystem } from './LightingEffectsSystem';
 
@@ -414,5 +414,45 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
     system.destroy();
     expect(firstLantern.destroy).toHaveBeenCalledTimes(1);
     expect(system.getCaravanLanternPoolSize()).toBe(0);
+  });
+
+  it('modulates settlement light & peaceful road brazier alpha/tint by season and prosperity while keeping raid tint intact (#589)', () => {
+    buildings.push(createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 300, y: 260 }));
+    roadCells.push(
+      { wx: 100, wy: 100, tier: RoadTier.PAVED_ROAD },
+      { wx: 320, wy: 100, tier: RoadTier.PAVED_ROAD },
+    );
+    districtStatusAt = (wx) => (wx >= 250 ? { status: 'under_attack' } : { status: 'thriving' });
+
+    // Thriving Winter night
+    mockScene.currentSeason = Season.WINTER;
+    mockScene.happiness = 95;
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    const townLight = createdImages[5];
+    const peacefulBrazier = createdImages[6];
+    const raidedBrazier = createdImages[7];
+
+    const winterThrivingTownAlpha = townLight.alpha;
+    const winterThrivingTownTint = townLight.tint;
+    const winterThrivingBrazierAlpha = peacefulBrazier.alpha;
+    const winterThrivingBrazierTint = peacefulBrazier.tint;
+    const raidTintBefore = raidedBrazier.tint;
+
+    // Switch to Distressed Summer night
+    mockScene.currentSeason = Season.SUMMER;
+    mockScene.happiness = 10;
+    updateCallback?.(1300);
+
+    expect(winterThrivingTownAlpha).toBeGreaterThan(townLight.alpha);
+    expect(winterThrivingTownTint).not.toBe(townLight.tint);
+    expect(winterThrivingBrazierAlpha).toBeGreaterThan(peacefulBrazier.alpha);
+    expect(winterThrivingBrazierTint).not.toBe(peacefulBrazier.tint);
+    // Raided road brazier preserves its fixed crimson-ember raid tint
+    expect(raidedBrazier.tint).toBe(raidTintBefore);
+    expect(raidedBrazier.alpha).toBeLessThan(peacefulBrazier.alpha * 0.4);
+
+    system.destroy();
   });
 });

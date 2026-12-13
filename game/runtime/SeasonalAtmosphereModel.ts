@@ -29,13 +29,92 @@ export interface HearthCadence {
   readonly alphaMult: number;
 }
 
+export type ProsperityHearthTier = 'thriving' | 'neutral' | 'strained';
+
+export interface ProsperityHearthProfile {
+  readonly tier: ProsperityHearthTier;
+  readonly intervalMult: number;
+  readonly alphaMult: number;
+  readonly scaleMult: number;
+  readonly tintTarget: number;
+  readonly tintMix: number;
+}
+
+export interface RaidHearthDampening {
+  readonly active: boolean;
+  readonly intervalMult: number;
+  readonly alphaMult: number;
+}
+
 export const MAX_SEASONAL_MOTES = 36;
+
+export const PROSPERITY_HEARTH_THRIVING_MIN = 75;
+export const PROSPERITY_HEARTH_STRAINED_MAX = 45;
 
 const NIGHT_START_HOUR = 19.0;
 const NIGHT_END_HOUR = 6.0;
 
+const DAWN_TINT_START = 5.5;
+const DAWN_TINT_END = 8.0;
+const EVENING_TINT_START = 18.5;
+const EVENING_TINT_END = 21.5;
+
+const WARM_HEARTH_TINT = 0xffd9a0;
+const WARM_HEARTH_MIX = 0.24;
+const NIGHT_SLATE_TINT = 0xb8c8de;
+const NIGHT_SLATE_MIX = 0.22;
+
+export const THRIVING_PROSPERITY_HEARTH_PROFILE: ProsperityHearthProfile = Object.freeze({
+  tier: 'thriving',
+  intervalMult: 0.85,
+  alphaMult: 1.12,
+  scaleMult: 1.12,
+  tintTarget: 0xffe8c2,
+  tintMix: 0.22,
+});
+
+export const NEUTRAL_PROSPERITY_HEARTH_PROFILE: ProsperityHearthProfile = Object.freeze({
+  tier: 'neutral',
+  intervalMult: 1.0,
+  alphaMult: 1.0,
+  scaleMult: 1.0,
+  tintTarget: 0xffffff,
+  tintMix: 0,
+});
+
+export const STRAINED_PROSPERITY_HEARTH_PROFILE: ProsperityHearthProfile = Object.freeze({
+  tier: 'strained',
+  intervalMult: 1.4,
+  alphaMult: 0.72,
+  scaleMult: 0.86,
+  tintTarget: 0x9aa3ad,
+  tintMix: 0.28,
+});
+
+export const NEUTRAL_RAID_HEARTH_DAMPENING: RaidHearthDampening = Object.freeze({
+  active: false,
+  intervalMult: 1.0,
+  alphaMult: 1.0,
+});
+
+export const ACTIVE_RAID_HEARTH_DAMPENING: RaidHearthDampening = Object.freeze({
+  active: true,
+  intervalMult: 1.45,
+  alphaMult: 0.65,
+});
+
 function normalizeHour(hour: number): number {
   return ((hour % 24) + 24) % 24;
+}
+
+function mixRgbColor(baseColor: number, targetColor: number, amount: number): number {
+  if (amount <= 0) return baseColor & 0xffffff;
+  const t = amount >= 1 ? 1 : amount;
+  const invT = 1 - t;
+  const r = Math.round(((baseColor >> 16) & 0xff) * invT + ((targetColor >> 16) & 0xff) * t);
+  const g = Math.round(((baseColor >> 8) & 0xff) * invT + ((targetColor >> 8) & 0xff) * t);
+  const b = Math.round((baseColor & 0xff) * invT + (targetColor & 0xff) * t);
+  return ((r & 0xff) << 16) | ((g & 0xff) << 8) | (b & 0xff);
 }
 
 const BLOSSOM_PROFILE: SeasonalMoteProfile = Object.freeze({
@@ -178,14 +257,89 @@ export function resolveSeasonalMoteProfile(
 }
 
 /**
- * Computes seasonal + diurnal hearth chimney smoke cadence.
- * Preserves exact baseline seasonal cadence when `hour` is omitted; when diurnal hour
- * is available, village hearths stoke warmer at dusk/night and ease slightly at midday
- * during non-Winter seasons.
+ * Returns a frozen zero-allocation prosperity hearth profile based on settlement
+ * happiness. Preserves exact `1.0x` neutral invariance when `happiness` is omitted,
+ * non-finite, or within the neutral band (`45..74`).
+ */
+export function resolveProsperityHearthProfile(
+  happiness?: number,
+): ProsperityHearthProfile {
+  if (typeof happiness !== 'number' || !Number.isFinite(happiness)) {
+    return NEUTRAL_PROSPERITY_HEARTH_PROFILE;
+  }
+  if (happiness >= PROSPERITY_HEARTH_THRIVING_MIN) {
+    return THRIVING_PROSPERITY_HEARTH_PROFILE;
+  }
+  if (happiness < PROSPERITY_HEARTH_STRAINED_MAX) {
+    return STRAINED_PROSPERITY_HEARTH_PROFILE;
+  }
+  return NEUTRAL_PROSPERITY_HEARTH_PROFILE;
+}
+
+/**
+ * Returns a frozen zero-allocation hearth dampening multiplier when one or more
+ * player districts are actively under attack (citizens shelter indoors while
+ * burning-structure smoke takes visual priority).
+ */
+export function resolveRaidHearthDampening(
+  underAttackDistrictCount?: number,
+): RaidHearthDampening {
+  if (
+    typeof underAttackDistrictCount === 'number'
+    && Number.isFinite(underAttackDistrictCount)
+    && underAttackDistrictCount > 0
+  ) {
+    return ACTIVE_RAID_HEARTH_DAMPENING;
+  }
+  return NEUTRAL_RAID_HEARTH_DAMPENING;
+}
+
+/**
+ * Tints settlement hearth smoke to reflect time of day (warm dawn/evening hearth
+ * light vs. cool moonlit late-night wisps) and settlement prosperity (warm ivory-gold
+ * when thriving vs. cool muted ash when strained). Returns `baseTint` unchanged
+ * when both `hour` and `happiness` are omitted or neutral.
+ */
+export function tintHearthSmokeColor(
+  baseTint: number,
+  hour?: number,
+  happiness?: number,
+): number {
+  let tinted = baseTint & 0xffffff;
+
+  if (typeof hour === 'number' && Number.isFinite(hour)) {
+    const h = normalizeHour(hour);
+    const isWarmWindow =
+      (h >= DAWN_TINT_START && h < DAWN_TINT_END)
+      || (h >= EVENING_TINT_START && h < EVENING_TINT_END);
+    const isDeepNight = h >= EVENING_TINT_END || h < DAWN_TINT_START;
+
+    if (isWarmWindow) {
+      tinted = mixRgbColor(tinted, WARM_HEARTH_TINT, WARM_HEARTH_MIX);
+    } else if (isDeepNight) {
+      tinted = mixRgbColor(tinted, NIGHT_SLATE_TINT, NIGHT_SLATE_MIX);
+    }
+  }
+
+  const prosperity = resolveProsperityHearthProfile(happiness);
+  if (prosperity.tintMix > 0) {
+    tinted = mixRgbColor(tinted, prosperity.tintTarget, prosperity.tintMix);
+  }
+
+  return tinted;
+}
+
+/**
+ * Computes seasonal + diurnal + prosperity + raid-aware hearth chimney smoke cadence.
+ * Preserves exact baseline seasonal cadence when optional inputs are omitted or neutral;
+ * when diurnal hour, happiness, or active district raids are present, hearths stoke
+ * livelier in thriving evening towns and quiet down in strained or besieged districts.
  */
 export function resolveDiurnalHearthCadence(
   season: Season,
   hour?: number,
+  happiness?: number,
+  underAttackDistrictCount?: number,
 ): HearthCadence {
   let baseIntervalMs: number;
   let baseAlphaMult: number;
@@ -210,27 +364,30 @@ export function resolveDiurnalHearthCadence(
       break;
   }
 
-  if (typeof hour !== 'number' || !Number.isFinite(hour)) {
-    return { intervalMs: baseIntervalMs, alphaMult: baseAlphaMult };
+  let intervalMs = baseIntervalMs;
+  let alphaMult = baseAlphaMult;
+
+  if (typeof hour === 'number' && Number.isFinite(hour)) {
+    const h = normalizeHour(hour);
+    const isEveningOrNight = h >= 18.5 || h < 6.5;
+    const isMidday = h >= 10.0 && h <= 16.0;
+
+    if (isEveningOrNight) {
+      intervalMs = Math.round(baseIntervalMs * 0.82);
+      alphaMult = Number((baseAlphaMult * 1.15).toFixed(3));
+    } else if (isMidday && season !== Season.WINTER) {
+      intervalMs = Math.round(baseIntervalMs * 1.12);
+      alphaMult = Number((baseAlphaMult * 0.90).toFixed(3));
+    }
   }
 
-  const h = normalizeHour(hour);
-  const isEveningOrNight = h >= 18.5 || h < 6.5;
-  const isMidday = h >= 10.0 && h <= 16.0;
+  const prosperity = resolveProsperityHearthProfile(happiness);
+  const raid = resolveRaidHearthDampening(underAttackDistrictCount);
 
-  if (isEveningOrNight) {
-    return {
-      intervalMs: Math.round(baseIntervalMs * 0.82),
-      alphaMult: Number((baseAlphaMult * 1.15).toFixed(3)),
-    };
+  if (prosperity.tier !== 'neutral' || raid.active) {
+    intervalMs = Math.round(intervalMs * prosperity.intervalMult * raid.intervalMult);
+    alphaMult = Number((alphaMult * prosperity.alphaMult * raid.alphaMult).toFixed(3));
   }
 
-  if (isMidday && season !== Season.WINTER) {
-    return {
-      intervalMs: Math.round(baseIntervalMs * 1.12),
-      alphaMult: Number((baseAlphaMult * 0.90).toFixed(3)),
-    };
-  }
-
-  return { intervalMs: baseIntervalMs, alphaMult: baseAlphaMult };
+  return { intervalMs, alphaMult };
 }

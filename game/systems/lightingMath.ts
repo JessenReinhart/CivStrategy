@@ -1,5 +1,61 @@
+import { Season } from '../../types';
+
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+export interface SeasonalLightingProfile {
+  readonly onsetBias: number;
+  readonly settlementAlphaMult: number;
+  readonly brazierAlphaMult: number;
+  readonly warmthColor: number;
+  readonly warmthMix: number;
+}
+
+export interface ProsperityLightingProfile {
+  readonly settlementAlphaMult: number;
+  readonly brazierAlphaMult: number;
+  readonly warmthColor: number;
+  readonly warmthMix: number;
+}
+
+export const NEUTRAL_SEASONAL_LIGHTING_PROFILE: SeasonalLightingProfile = Object.freeze({
+  onsetBias: 0,
+  settlementAlphaMult: 1.0,
+  brazierAlphaMult: 1.0,
+  warmthColor: 0xffffff,
+  warmthMix: 0,
+});
+
+export const NEUTRAL_PROSPERITY_LIGHTING_PROFILE: ProsperityLightingProfile = Object.freeze({
+  settlementAlphaMult: 1.0,
+  brazierAlphaMult: 1.0,
+  warmthColor: 0xffffff,
+  warmthMix: 0,
+});
+
+const WINTER_LIGHTING_PROFILE: SeasonalLightingProfile = Object.freeze({
+  onsetBias: 0.03,
+  settlementAlphaMult: 1.20,
+  brazierAlphaMult: 1.18,
+  warmthColor: 0xffa84c,
+  warmthMix: 0.28,
+});
+
+const AUTUMN_LIGHTING_PROFILE: SeasonalLightingProfile = Object.freeze({
+  onsetBias: 0.015,
+  settlementAlphaMult: 1.10,
+  brazierAlphaMult: 1.08,
+  warmthColor: 0xffb347,
+  warmthMix: 0.16,
+});
+
+const SUMMER_LIGHTING_PROFILE: SeasonalLightingProfile = Object.freeze({
+  onsetBias: -0.015,
+  settlementAlphaMult: 0.92,
+  brazierAlphaMult: 0.94,
+  warmthColor: 0xffe4a8,
+  warmthMix: 0.10,
+});
 
 interface LightColorKeyframe {
   readonly hour: number;
@@ -32,6 +88,76 @@ function lerpColor(a: number, b: number, t: number): number {
   const green = Math.round(lerp(ag, bg, t));
   const blue = Math.round(lerp(ab, bb, t));
   return (red << 16) | (green << 8) | blue;
+}
+
+/**
+ * Seasonal modulation for settlement night illumination, road braziers, and hearth
+ * color temperature. Returns exact neutral singleton when omitted or in Spring.
+ */
+export function resolveSeasonalLightingProfile(season?: Season): SeasonalLightingProfile {
+  switch (season) {
+    case Season.WINTER:
+      return WINTER_LIGHTING_PROFILE;
+    case Season.AUTUMN:
+      return AUTUMN_LIGHTING_PROFILE;
+    case Season.SUMMER:
+      return SUMMER_LIGHTING_PROFILE;
+    case Season.SPRING:
+    default:
+      return NEUTRAL_SEASONAL_LIGHTING_PROFILE;
+  }
+}
+
+/**
+ * Translates settlement happiness (0-100) into night illumination radiance and
+ * festive vs. subdued color temperature. Returns exact neutral singleton when
+ * omitted, non-finite, or within the neutral band (`45..74`).
+ */
+export function resolveProsperityLightingProfile(happiness?: number): ProsperityLightingProfile {
+  if (typeof happiness !== 'number' || !Number.isFinite(happiness)) {
+    return NEUTRAL_PROSPERITY_LIGHTING_PROFILE;
+  }
+  const h = Math.min(100, Math.max(0, happiness));
+  if (h >= 45 && h < 75) {
+    return NEUTRAL_PROSPERITY_LIGHTING_PROFILE;
+  }
+  if (h >= 75) {
+    const t = (h - 75) / 25;
+    return {
+      settlementAlphaMult: 1 + t * 0.20,
+      brazierAlphaMult: 1 + t * 0.18,
+      warmthColor: 0xffd275,
+      warmthMix: t * 0.18,
+    };
+  }
+  const t = (45 - h) / 45;
+  return {
+    settlementAlphaMult: 1 - t * 0.32,
+    brazierAlphaMult: 1 - t * 0.28,
+    warmthColor: 0xc2b8a3,
+    warmthMix: t * 0.22,
+  };
+}
+
+/**
+ * Blends a base settlement or road-brazier RGB tint with seasonal hearth warmth
+ * and prosperity tone. Returns `baseTint` unchanged when both profiles are neutral.
+ */
+export function tintSettlementLightColor(
+  baseTint: number,
+  season?: Season,
+  happiness?: number,
+): number {
+  const seasonal = resolveSeasonalLightingProfile(season);
+  const prosperity = resolveProsperityLightingProfile(happiness);
+  let tint = baseTint;
+  if (seasonal.warmthMix > 0) {
+    tint = lerpColor(tint, seasonal.warmthColor, seasonal.warmthMix);
+  }
+  if (prosperity.warmthMix > 0) {
+    tint = lerpColor(tint, prosperity.warmthColor, prosperity.warmthMix);
+  }
+  return tint;
 }
 
 function sunlightColorForHour(hour: number): number {
@@ -92,16 +218,23 @@ export function calculateLocalLightAlpha(
 
 /**
  * Settlement window and lantern glow stays completely off during bright daytime
- * (O(1) daytime skip) and smoothly illuminates inhabited towns as dusk settles.
+ * (O(1) daytime skip) and smoothly illuminates inhabited towns as dusk settles,
+ * modulated by active season and settlement prosperity.
  */
 export function calculateSettlementLightAlpha(
   sunIntensity: number,
   ambientAlpha: number,
+  season?: Season,
+  happiness?: number,
 ): number {
-  const darkness = clamp01((ambientAlpha - 0.16) / 0.38);
+  const seasonal = resolveSeasonalLightingProfile(season);
+  const prosperity = resolveProsperityLightingProfile(happiness);
+  const darkness = clamp01((ambientAlpha - (0.16 - seasonal.onsetBias)) / 0.38);
   if (darkness <= 0.001) return 0;
   const solarSuppression = 1 - clamp01(sunIntensity) * 0.45;
-  return clamp01(darkness * 0.38 * solarSuppression);
+  return clamp01(
+    darkness * 0.38 * solarSuppression * seasonal.settlementAlphaMult * prosperity.settlementAlphaMult,
+  );
 }
 
 export interface TorchFlickerState {
@@ -245,18 +378,25 @@ export interface RoadBrazierCandidate {
 
 /**
  * Paved-road street brazier glow stays completely off during bright daytime
- * (O(1) daytime skip) and warms stone avenues at dusk/night. When a district is
- * under attack, street braziers dim sharply so crimson raid firelight dominates.
+ * (O(1) daytime skip) and warms stone avenues at dusk/night, modulated by season
+ * and prosperity. When a district is under attack, street braziers dim sharply
+ * so crimson raid firelight dominates.
  */
 export function calculateRoadBrazierAlpha(
   sunIntensity: number,
   ambientAlpha: number,
   underAttack = false,
+  season?: Season,
+  happiness?: number,
 ): number {
-  const darkness = clamp01((ambientAlpha - 0.16) / 0.38);
+  const seasonal = resolveSeasonalLightingProfile(season);
+  const prosperity = resolveProsperityLightingProfile(happiness);
+  const darkness = clamp01((ambientAlpha - (0.16 - seasonal.onsetBias)) / 0.38);
   if (darkness <= 0.001) return 0;
   const solarSuppression = 1 - clamp01(sunIntensity) * 0.45;
-  const base = clamp01(darkness * 0.30 * solarSuppression);
+  const base = clamp01(
+    darkness * 0.30 * solarSuppression * seasonal.brazierAlphaMult * prosperity.brazierAlphaMult,
+  );
   return underAttack ? base * 0.25 : base;
 }
 

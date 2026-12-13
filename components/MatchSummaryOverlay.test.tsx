@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { Age } from '../types';
+import { Age, GameResult, VictoryType } from '../types';
 import { MatchSummaryCard, MatchSummaryOverlay } from './MatchSummaryOverlay';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
 
@@ -14,6 +14,8 @@ const summary = {
     army: 9,
     villagers: 5,
     territoryPercent: null,
+    result: GameResult.WON,
+    victoryType: VictoryType.CONQUEST,
 };
 
 describe('MatchSummaryCard', () => {
@@ -34,6 +36,27 @@ describe('MatchSummaryCard', () => {
         expect(markup).toContain('>9<');
         expect(markup).toContain('>5<');
         expect(markup).not.toContain('Territory');
+    });
+
+    it('states how the match ended so the player can read the result without the banner', () => {
+        const victory = renderToStaticMarkup(<MatchSummaryCard summary={summary} onDismiss={vi.fn()} />);
+        expect(victory).toContain('Victory');
+        expect(victory).toContain('The enemy civilization has fallen');
+
+        const defeat = renderToStaticMarkup(
+            <MatchSummaryCard summary={{ ...summary, result: GameResult.LOST }} onDismiss={vi.fn()} />,
+        );
+        expect(defeat).toContain('Defeat');
+        expect(defeat).toContain('Your civilization has been destroyed');
+    });
+
+    it('leaves the outcome out when the match is still running', () => {
+        const markup = renderToStaticMarkup(
+            <MatchSummaryCard summary={{ ...summary, result: GameResult.PLAYING }} onDismiss={vi.fn()} />,
+        );
+
+        expect(markup).not.toContain('Victory');
+        expect(markup).not.toContain('Defeat');
     });
 
     it('adds the held territory only when the match ended by dominance', () => {

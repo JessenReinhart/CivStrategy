@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "family": "market",
+  "seed": 1296126539,
+  "assets": [
+    {
+      "key": "market_roman_village_01",
+      "source": "variants/market_roman_village_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/MarketFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1296126539,
+      "tags": [
+        "building",
+        "market",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "market_roman_village_02",
+      "source": "variants/market_roman_village_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/MarketFamily.ts",
+      "age": "village",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1296126540,
+      "tags": [
+        "building",
+        "market",
+        "roman",
+        "village"
+      ]
+    },
+    {
+      "key": "market_roman_town_01",
+      "source": "variants/market_roman_town_01.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/MarketFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 0,
+      "seed": 1296126555,
+      "tags": [
+        "building",
+        "market",
+        "roman",
+        "town"
+      ]
+    },
+    {
+      "key": "market_roman_town_02",
+      "source": "variants/market_roman_town_02.ts",
+      "width": 128,
+      "height": 128,
+      "sourceDefinition": "scripts/definitions/MarketFamily.ts",
+      "age": "town",
+      "faction": "roman",
+      "variant": 1,
+      "seed": 1296126556,
+      "tags": [
+        "building",
+        "market",
+        "roman",
+        "town"
+      ]
+    }
+  ]
+}

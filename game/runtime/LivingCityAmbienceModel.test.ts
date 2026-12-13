@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { BuildingType } from '../../types';
+import { BuildingType, Season } from '../../types';
 import {
   AMBIENCE_FULL_ZOOM,
   AMBIENCE_MIN_ZOOM,
+  HEARTH_MAX_CRACKLE_GAIN,
+  NEUTRAL_PROSPERITY_AMBIENCE_PROFILE,
+  NEUTRAL_SEASONAL_AMBIENCE_PROFILE,
   RAID_ALARM_COOLDOWN_MS,
+  resolveProsperityAmbienceProfile,
+  resolveSeasonalAmbienceProfile,
   computeDiurnalActivityFactor,
   computeLivingCitySoundscape,
   computeZoomAmbienceFactor,
@@ -240,5 +245,120 @@ describe('LivingCityAmbienceModel', () => {
         nowMs: 15_000,
       }),
     ).toBeNull();
+  });
+
+  it('returns exact neutral seasonal and prosperity profiles when omitted or in neutral happiness band', () => {
+    expect(resolveSeasonalAmbienceProfile(undefined)).toBe(NEUTRAL_SEASONAL_AMBIENCE_PROFILE);
+    expect(resolveProsperityAmbienceProfile(undefined)).toBe(NEUTRAL_PROSPERITY_AMBIENCE_PROFILE);
+    expect(resolveProsperityAmbienceProfile(Number.NaN)).toBe(NEUTRAL_PROSPERITY_AMBIENCE_PROFILE);
+    expect(resolveProsperityAmbienceProfile(45)).toBe(NEUTRAL_PROSPERITY_AMBIENCE_PROFILE);
+    expect(resolveProsperityAmbienceProfile(60)).toBe(NEUTRAL_PROSPERITY_AMBIENCE_PROFILE);
+    expect(resolveProsperityAmbienceProfile(74.9)).toBe(NEUTRAL_PROSPERITY_AMBIENCE_PROFILE);
+  });
+
+  it('modulates outdoor markets, evening taverns, and workshop cadence across seasons and prosperity (#587)', () => {
+    const marketAndBarracks = [
+      makeBuilding({ type: BuildingType.MARKET, isoX: 40, isoY: 0, worldX: 20, worldY: 20 }),
+      makeBuilding({ type: BuildingType.BARRACKS, isoX: -40, isoY: 0, worldX: -20, worldY: -20 }),
+    ];
+
+    const autumnThriving = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.0,
+      buildings: marketAndBarracks,
+      ambientCitizenCount: 35,
+      panicRatio: 0,
+      hour: 12,
+      season: Season.AUTUMN,
+      happiness: 95,
+    });
+
+    const neutralBase = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.0,
+      buildings: marketAndBarracks,
+      ambientCitizenCount: 35,
+      panicRatio: 0,
+      hour: 12,
+      happiness: 60,
+    });
+
+    const winterDistressed = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.0,
+      buildings: marketAndBarracks,
+      ambientCitizenCount: 35,
+      panicRatio: 0,
+      hour: 12,
+      season: Season.WINTER,
+      happiness: 15,
+    });
+
+    expect(autumnThriving.marketMurmurGain).toBeGreaterThan(neutralBase.marketMurmurGain);
+    expect(neutralBase.marketMurmurGain).toBeGreaterThan(winterDistressed.marketMurmurGain);
+    expect(autumnThriving.workshopCadenceMultiplier).toBeGreaterThan(neutralBase.workshopCadenceMultiplier);
+    expect(neutralBase.workshopCadenceMultiplier).toBeGreaterThan(winterDistressed.workshopCadenceMultiplier);
+
+    // Winter keeps evening Taverns warmer than Summer
+    const tavernOnly = [makeBuilding({ type: BuildingType.TAVERN, isoX: 30, isoY: 0 })];
+    const winterEveningTavern = computeLivingCitySoundscape({
+      cameraIsoX: 0, cameraIsoY: 0, cameraWidth: 800, cameraHeight: 600, cameraZoom: 1.0,
+      buildings: tavernOnly, ambientCitizenCount: 25, panicRatio: 0, hour: 21, season: Season.WINTER,
+    });
+    const summerEveningTavern = computeLivingCitySoundscape({
+      cameraIsoX: 0, cameraIsoY: 0, cameraWidth: 800, cameraHeight: 600, cameraZoom: 1.0,
+      buildings: tavernOnly, ambientCitizenCount: 25, panicRatio: 0, hour: 21, season: Season.SUMMER,
+    });
+    expect(winterEveningTavern.marketMurmurGain).toBeGreaterThan(summerEveningTavern.marketMurmurGain);
+  });
+
+  it('adds zoom-gated street-level hearth crackle for intact Bonfires & winter Taverns without flagging fires (#587)', () => {
+    const hearthSquare = [
+      makeBuilding({ type: BuildingType.BONFIRE, isoX: 160, isoY: 0, hp: 100, maxHp: 100 }),
+      makeBuilding({ type: BuildingType.TAVERN, isoX: 180, isoY: 20, hp: 200, maxHp: 200 }),
+    ];
+
+    const streetWinterNight = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings: hearthSquare,
+      ambientCitizenCount: 20,
+      panicRatio: 0,
+      hour: 21,
+      season: Season.WINTER,
+    });
+
+    const strategicWinterNight = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 0.3,
+      buildings: hearthSquare,
+      ambientCitizenCount: 20,
+      panicRatio: 0,
+      hour: 21,
+      season: Season.WINTER,
+    });
+
+    expect(streetWinterNight.burningBuildingCount).toBe(0);
+    expect(streetWinterNight.hearthCrackleGain).toBeGreaterThan(0.1);
+    expect(streetWinterNight.hearthCrackleGain).toBeLessThanOrEqual(HEARTH_MAX_CRACKLE_GAIN);
+    expect(streetWinterNight.fireCrackleGain).toBeCloseTo(streetWinterNight.hearthCrackleGain, 5);
+    expect(streetWinterNight.firePan).toBeGreaterThan(0.2);
+    expect(strategicWinterNight.hearthCrackleGain).toBe(0);
+    expect(strategicWinterNight.fireCrackleGain).toBe(0);
   });
 });

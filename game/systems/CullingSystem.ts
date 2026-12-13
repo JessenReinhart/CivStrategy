@@ -1,7 +1,13 @@
 import Phaser from 'phaser';
+import { Season } from '../../types';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
+import {
+  computeTreeSwayPhaseIndex,
+  computeTreeSwayRotation,
+  resolveTreeSeasonalTint,
+} from '../runtime/SeasonalFoliageModel';
 import { toIso, toIsoElev, toCartesian } from '../utils/iso';
 
 /** Tree logic entity with optional pooled visual (set by this system). */
@@ -40,20 +46,53 @@ export class CullingSystem {
   private lastScrollX = 0;
   private lastScrollY = 0;
   private lastZoom = 0;
+  private lastAppliedSeason: Season | undefined;
   // R14: reusable view frustum / far cull bounds (no per-tick Rectangle allocation).
   private viewBounds = new Phaser.Geom.Rectangle();
   private farBounds = new Phaser.Geom.Rectangle();
-  // R21: precomputed sway phase table (single sin per visible tree per frame).
+  // R21: precomputed sway phase table (single lookup per visible tree per frame).
   private swayPhases = new Float32Array(SWAY_TABLE_SIZE);
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
+    this.lastAppliedSeason = this.getActiveSeason();
     for (let i = 0; i < SWAY_TABLE_SIZE; i++) {
       this.swayPhases[i] = Math.sin(i * 0.0245436926) * 0.05;
     }
   }
 
+  private getActiveSeason(): Season | undefined {
+    return this.context.state.getSnapshot().currentSeason ?? this.scene.currentSeason;
+  }
+
+  private resolveVisualTint(tree: TreeEntity, season: Season | undefined): number {
+    return resolveTreeSeasonalTint({
+      season,
+      x: tree.x,
+      y: tree.y,
+      visualTexture: tree.getData('visualTexture') || 'tree',
+      baseTint: tree.getData('visualTint'),
+      isChopped: Boolean(tree.getData('isChopped')),
+    });
+  }
+
+  private refreshVisibleTreeTints(season: Season | undefined): void {
+    this.visibleTrees.forEach(treeObj => {
+      const tree = treeObj as TreeEntity;
+      const visual = tree.visual;
+      if (!visual || !visual.active) return;
+      visual.setTint(this.resolveVisualTint(tree, season));
+    });
+  }
+
   update(time: number, delta: number) {
+    const activeSeason = this.getActiveSeason();
+    const seasonChanged = activeSeason !== this.lastAppliedSeason;
+    if (seasonChanged) {
+      this.lastAppliedSeason = activeSeason;
+      this.refreshVisibleTreeTints(activeSeason);
+    }
+
     // Skip expensive culling in stress test mode (all units visible)
     if (this.scene.stressTestConfig) {
       // Only do tree animations
@@ -114,6 +153,7 @@ export class CullingSystem {
     visual.setVisible(false);
     visual.setActive(false);
     visual.setAlpha(1);
+    visual.setRotation(0);
     tree.setData('fadingOut', false);
     tree.setData('fadingIn', false);
     this.scene.treeVisuals.killAndHide(visual);
@@ -211,6 +251,7 @@ export class CullingSystem {
     const searchRadius = Math.max(maxX - minX, maxY - minY) / 2;
 
     const candidates = this.scene.treeSpatialHash.query(midX, midY, searchRadius);
+    const activeSeason = this.lastAppliedSeason;
 
     const treesInView = new Set<Phaser.GameObjects.GameObject>();
     candidates.forEach((tree: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -241,6 +282,7 @@ export class CullingSystem {
       // Re-entering while fade-out still running — reverse it
       if (tree.visual && tree.visual.active) {
         this.stopFade(tree.visual);
+        tree.visual.setTint(this.resolveVisualTint(tree, activeSeason));
         this.fadeInTree(tree.visual);
         this.visibleTrees.add(treeObj);
         return;
@@ -259,7 +301,8 @@ export class CullingSystem {
       visual.setTexture(tree.getData('visualTexture') || 'tree');
       visual.setScale(tree.getData('visualScale') || 0.08);
       visual.setOrigin(0.5, tree.getData('visualOriginY') || 0.95);
-      visual.setTint(tree.getData('visualTint') || 0xffffff);
+      visual.setRotation(0);
+      visual.setTint(this.resolveVisualTint(tree, activeSeason));
 
       tree.visual = visual;
       this.fadeInTree(visual);
@@ -297,18 +340,20 @@ export class CullingSystem {
   }
 
   private animateTrees(time: number) {
-    const windMult = this.scene.atmosphericSystem.getSeasonalWindMultiplier?.() ?? 1;
+    const windMult = this.scene.atmosphericSystem?.getSeasonalWindMultiplier?.() ?? 1;
     const base = Math.sin(time * 0.0005);
     const gust = Math.sin(time * 0.002 * windMult) * (0.3 * windMult);
     const frameSway = (base + gust) * 0.05 * (0.7 + 0.3 * windMult);
 
     this.visibleTrees.forEach(treeObj => {
       if (treeObj.getData('isChopped')) return;
+      const texture = treeObj.getData('visualTexture') || 'tree';
+      if (texture !== 'tree') return;
       const tree = treeObj as TreeEntity;
       const visual = tree.visual;
       if (visual && visual.visible) {
-        const idx = ((Math.floor(tree.x) + Math.floor(tree.y) * 2654435761) >>> 0) % SWAY_TABLE_SIZE;
-        visual.setRotation(frameSway + this.swayPhases[idx]);
+        const idx = computeTreeSwayPhaseIndex(tree.x, tree.y, time, windMult, SWAY_TABLE_SIZE);
+        visual.setRotation(computeTreeSwayRotation(frameSway, this.swayPhases[idx], windMult));
       }
     });
   }

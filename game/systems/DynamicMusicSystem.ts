@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { UnitState, type GameUnit } from '../../types';
+import { Season, UnitState, type GameUnit } from '../../types';
 import type { MainScene } from '../MainScene';
 import {
   currentAudioSettings,
@@ -15,7 +15,9 @@ import {
   resolveBattleTrackVolume,
   resolveCombatThreatLevel,
   resolveIdleTrackVolume,
+  resolveSeasonalPlaybackRate,
   resolveUrbanBattleWeight,
+  type CombatThreatLevel,
   type MusicMode,
   type UrbanMusicSignals,
 } from './MusicStateController';
@@ -34,6 +36,7 @@ type MusicTarget = Phaser.GameObjects.GameObject & {
 type LivingCityMusicScene = MainScene & {
   emergentDistrictSystem?: {
     getDistricts?: () => ReadonlyArray<{ owner?: number; status?: string }>;
+    getSettlements?: () => ReadonlyArray<unknown>;
   };
   ambientPopulationSystem?: {
     getPanicStats?: (owner?: number) => { panickingCount?: number };
@@ -43,6 +46,9 @@ type LivingCityMusicScene = MainScene & {
   };
   dayNightSystem?: {
     getState?: () => { sunIntensity?: number };
+  };
+  gameState?: {
+    getSnapshot?: () => { currentSeason?: Season };
   };
 };
 
@@ -137,21 +143,39 @@ export class DynamicMusicSystem {
     return track;
   }
 
+  private applyPlaybackRate(
+    track: HTMLAudioElement,
+    mode: MusicMode,
+    season: Season | undefined,
+    threatLevel: CombatThreatLevel,
+  ): void {
+    const rate = resolveSeasonalPlaybackRate(mode, season, threatLevel);
+    if (typeof track.playbackRate === 'number' && Math.abs(track.playbackRate - rate) > 0.001) {
+      track.playbackRate = rate;
+    }
+  }
+
   private sampleUrbanSignals(): UrbanMusicSignals {
     const livingScene = this.scene as LivingCityMusicScene;
     let underAttackDistrictCount = 0;
     let thrivingDistrictCount = 0;
+    let damagedDistrictCount = 0;
 
     const districts = livingScene.emergentDistrictSystem?.getDistricts?.();
     if (districts) {
       for (let i = 0; i < districts.length; i++) {
         const d = districts[i];
-        if (d.owner !== 0) continue;
+        // Player-scoped EmergentDistrict objects omit `owner`; only skip explicit non-player owners.
+        if (d.owner !== undefined && d.owner !== 0) continue;
         if (d.status === 'under_attack') underAttackDistrictCount++;
         else if (d.status === 'thriving') thrivingDistrictCount++;
+        else if (d.status === 'damaged') damagedDistrictCount++;
       }
     }
 
+    const settlements = livingScene.emergentDistrictSystem?.getSettlements?.();
+    const activeSettlementCount = settlements && settlements.length > 0 ? settlements.length : undefined;
+    const season = livingScene.gameState?.getSnapshot?.()?.currentSeason ?? livingScene.currentSeason;
     const panickingCitizenCount = livingScene.ambientPopulationSystem?.getPanicStats?.(0)?.panickingCount ?? 0;
     const disruptedSupplyRoutes = livingScene.logisticsCartSystem?.getStats?.()?.disruptedRoutes ?? 0;
     const sunIntensity = livingScene.dayNightSystem?.getState?.()?.sunIntensity;
@@ -159,6 +183,9 @@ export class DynamicMusicSystem {
     return {
       underAttackDistrictCount,
       thrivingDistrictCount,
+      damagedDistrictCount,
+      activeSettlementCount,
+      season,
       panickingCitizenCount,
       disruptedSupplyRoutes,
       sunIntensity,
@@ -190,7 +217,7 @@ export class DynamicMusicSystem {
       return;
     }
 
-    // Gently adapt active track headroom to diurnal atmosphere, thriving cities,
+    // Gently adapt active track headroom & seasonal tempo to atmosphere, thriving cities,
     // or escalating battles without colliding with an in-flight crossfade tween.
     if (!this.fadeTween && this.idleTrack && this.battleTrack) {
       if (this.currentMode === 'idle') {
@@ -200,14 +227,18 @@ export class DynamicMusicSystem {
           this.idleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
           this.idleTrack.volume = this.idleBaseVolume * this.masterVolume;
         }
+        this.applyPlaybackRate(this.idleTrack, 'idle', urbanSignals.season, 'calm');
       } else if (this.currentMode === 'battle') {
-        const engaged = this.countEngagedUnits(units) + resolveUrbanBattleWeight(urbanSignals);
+        const engagedCount = this.countEngagedUnits(units);
+        const engaged = engagedCount + resolveUrbanBattleWeight(urbanSignals);
+        const threatLevel = resolveCombatThreatLevel(engagedCount, 0, urbanSignals);
         const targetBattle = resolveBattleTrackVolume(BATTLE_VOLUME, Math.max(1, engaged));
         const delta = targetBattle - this.battleBaseVolume;
         if (Math.abs(delta) > 0.0005) {
           this.battleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
           this.battleTrack.volume = this.battleBaseVolume * this.masterVolume;
         }
+        this.applyPlaybackRate(this.battleTrack, 'battle', urbanSignals.season, threatLevel);
       }
     }
   };
@@ -232,6 +263,7 @@ export class DynamicMusicSystem {
     if (mode === 'battle') this.battleBaseVolume = baseVolume;
     else this.idleBaseVolume = baseVolume;
     const nextVolume = baseVolume * this.masterVolume;
+    this.applyPlaybackRate(next, mode, urbanSignals.season, threatLevel);
 
     if (mode === 'battle') {
       try {
