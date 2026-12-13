@@ -169,7 +169,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         if (neighbors.length === 0) {
             return { ...base, snapped: false };
         }
-        return snapBuildingToAdjacentNeighbor(
+        const snapped = snapBuildingToAdjacentNeighbor(
             base.centerX,
             base.centerY,
             def.width,
@@ -178,6 +178,20 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             neighbors,
             BUILD_PLACEMENT_GRID_SIZE,
         );
+        if (!snapped.snapped) {
+            return snapped;
+        }
+        const managerValidity = this as unknown as {
+            checkBuildValidity?: (x: number, y: number, type: BuildingType) => boolean;
+        };
+        if (
+            typeof managerValidity.checkBuildValidity === 'function'
+            && !managerValidity.checkBuildValidity(snapped.centerX, snapped.centerY, buildingType)
+            && managerValidity.checkBuildValidity(base.centerX, base.centerY, buildingType)
+        ) {
+            return { ...base, snapped: false };
+        }
+        return snapped;
     }
 
     public override enterBuildMode(buildingType: BuildingType): void {
