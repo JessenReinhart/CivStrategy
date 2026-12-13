@@ -6,6 +6,7 @@ import { FactionType, MapMode, MapSize, MapPreset } from '../types';
 import { EVENTS } from '../constants';
 import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
+import { clearMatchSummary } from '../game/runtime/matchSummary';
 
 interface PhaserGameProps {
   faction: FactionType;
@@ -26,6 +27,9 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
   const containerId = `game-container-${reactId.replace(/:/g, '')}`;
 
   useEffect(() => {
+    // A match session owns the result report: drop any report left by an earlier
+    // match when this one starts and when it ends (back to menu or restart).
+    clearMatchSummary();
     const localContainerId = containerId;
     const containerElement = document.getElementById(localContainerId);
     if (containerElement) containerElement.innerHTML = '';
@@ -119,6 +123,7 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     });
 
     return () => {
+      clearMatchSummary();
       window.removeEventListener('keydown', handleSpeedKeyDown, true);
       removeReadyHandler();
       removeGameProbe();
