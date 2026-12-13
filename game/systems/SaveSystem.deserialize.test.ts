@@ -1449,16 +1449,25 @@ describe('SaveSystem workforce focus persistence', () => {
     const save = serializeGame(saveScene) as SaveGame & { workforceFocus?: string };
     expect(save.workforceFocus).toBe('timber');
 
-    const setWorkforceFocus = vi.fn();
+    const callOrder: string[] = [];
+    const setWorkforceFocus = vi.fn(() => {
+      callOrder.push('setWorkforceFocus');
+    });
     const loadScene = createScene({
       workforceSystem: {
         getWorkforceFocus: () => 'balanced',
         setWorkforceFocus,
       },
     });
+    const originalAssignJobs = loadScene.economySystem.assignJobs;
+    loadScene.economySystem.assignJobs = vi.fn(() => {
+      callOrder.push('assignJobs');
+      originalAssignJobs?.();
+    });
 
     deserializeGame(loadScene, save);
-    expect(setWorkforceFocus).toHaveBeenCalledWith('timber');
+    expect(setWorkforceFocus).toHaveBeenCalledWith('timber', { reconcile: false });
+    expect(callOrder).toEqual(['setWorkforceFocus', 'assignJobs']);
   });
 
   it('omits workforceFocus when balanced and falls back to balanced on legacy or invalid saves', () => {
@@ -1476,7 +1485,7 @@ describe('SaveSystem workforce focus persistence', () => {
       createScene({ workforceSystem: { getWorkforceFocus: () => 'harvest', setWorkforceFocus: setWorkforceFocusLegacy } }),
       createSave(),
     );
-    expect(setWorkforceFocusLegacy).toHaveBeenCalledWith('balanced');
+    expect(setWorkforceFocusLegacy).toHaveBeenCalledWith('balanced', { reconcile: false });
 
     const setWorkforceFocusInvalid = vi.fn();
     const invalidSave = createSave() as SaveGame & { workforceFocus?: unknown };
@@ -1485,6 +1494,6 @@ describe('SaveSystem workforce focus persistence', () => {
       createScene({ workforceSystem: { getWorkforceFocus: () => 'harvest', setWorkforceFocus: setWorkforceFocusInvalid } }),
       invalidSave,
     );
-    expect(setWorkforceFocusInvalid).toHaveBeenCalledWith('balanced');
+    expect(setWorkforceFocusInvalid).toHaveBeenCalledWith('balanced', { reconcile: false });
   });
 });
