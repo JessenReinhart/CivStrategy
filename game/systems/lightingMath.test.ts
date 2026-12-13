@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { Season } from '../../types';
 import {
+  NEUTRAL_PROSPERITY_LIGHTING_PROFILE,
+  NEUTRAL_SEASONAL_LIGHTING_PROFILE,
   calculateCaravanLanternAlpha,
   calculateLanternGlow,
   calculateLocalLightAlpha,
@@ -11,7 +14,10 @@ import {
   calculateSunlightStyle,
   calculateTorchFlicker,
   calculateWaterSpecularShimmer,
+  resolveProsperityLightingProfile,
+  resolveSeasonalLightingProfile,
   selectSpacedRoadBrazierCells,
+  tintSettlementLightColor,
   type WaterSpecularShimmer,
 } from './lightingMath';
 
@@ -220,5 +226,59 @@ describe('selectSpacedRoadBrazierCells', () => {
     const capped = selectSpacedRoadBrazierCells(cluster, 136, 2);
     expect(capped).toHaveLength(2);
     expect(selectSpacedRoadBrazierCells([], 136, 24)).toEqual([]);
+  });
+});
+
+describe('seasonal & prosperity settlement lighting modulation (#589)', () => {
+  it('returns exact neutral singletons when season/happiness are omitted or in neutral band', () => {
+    expect(resolveSeasonalLightingProfile(undefined)).toBe(NEUTRAL_SEASONAL_LIGHTING_PROFILE);
+    expect(resolveSeasonalLightingProfile(Season.SPRING)).toBe(NEUTRAL_SEASONAL_LIGHTING_PROFILE);
+    expect(resolveProsperityLightingProfile(undefined)).toBe(NEUTRAL_PROSPERITY_LIGHTING_PROFILE);
+    expect(resolveProsperityLightingProfile(Number.NaN)).toBe(NEUTRAL_PROSPERITY_LIGHTING_PROFILE);
+    expect(resolveProsperityLightingProfile(45)).toBe(NEUTRAL_PROSPERITY_LIGHTING_PROFILE);
+    expect(resolveProsperityLightingProfile(60)).toBe(NEUTRAL_PROSPERITY_LIGHTING_PROFILE);
+    expect(resolveProsperityLightingProfile(74.9)).toBe(NEUTRAL_PROSPERITY_LIGHTING_PROFILE);
+    expect(tintSettlementLightColor(0xffc66e)).toBe(0xffc66e);
+    expect(tintSettlementLightColor(0xffc66e, Season.SPRING, 60)).toBe(0xffc66e);
+  });
+
+  it('starts winter dusk illumination earlier and radiates brighter & warmer than summer', () => {
+    // At ambientAlpha = 0.145, Winter has already crossed dusk onset (0.16 - 0.03 = 0.13) while Summer/neutral stay 0
+    expect(calculateSettlementLightAlpha(0.35, 0.145, Season.WINTER)).toBeGreaterThan(0);
+    expect(calculateSettlementLightAlpha(0.35, 0.145, Season.SUMMER)).toBe(0);
+    expect(calculateSettlementLightAlpha(0.35, 0.145)).toBe(0);
+    // Bright midday still skips at O(1) even in Winter
+    expect(calculateSettlementLightAlpha(1.0, 0.05, Season.WINTER, 100)).toBe(0);
+
+    const winterNight = calculateSettlementLightAlpha(0, 0.56, Season.WINTER, 60);
+    const neutralNight = calculateSettlementLightAlpha(0, 0.56);
+    const summerNight = calculateSettlementLightAlpha(0, 0.56, Season.SUMMER, 60);
+    expect(winterNight).toBeGreaterThan(neutralNight);
+    expect(neutralNight).toBeGreaterThan(summerNight);
+
+    const baseTint = 0xffc66e;
+    const winterTint = tintSettlementLightColor(baseTint, Season.WINTER, 60);
+    const summerTint = tintSettlementLightColor(baseTint, Season.SUMMER, 60);
+    expect(winterTint).not.toBe(baseTint);
+    expect(winterTint).not.toBe(summerTint);
+  });
+
+  it('brightens thriving cities and dims distressed settlements while preserving raid brazier dimming', () => {
+    const thrivingNight = calculateSettlementLightAlpha(0, 0.56, Season.AUTUMN, 95);
+    const neutralNight = calculateSettlementLightAlpha(0, 0.56, Season.AUTUMN, 60);
+    const distressedNight = calculateSettlementLightAlpha(0, 0.56, Season.AUTUMN, 10);
+
+    expect(thrivingNight).toBeGreaterThan(neutralNight);
+    expect(neutralNight).toBeGreaterThan(distressedNight);
+
+    const thrivingBrazier = calculateRoadBrazierAlpha(0, 0.56, false, Season.WINTER, 95);
+    const distressedBrazier = calculateRoadBrazierAlpha(0, 0.56, false, Season.WINTER, 10);
+    const raidedThrivingBrazier = calculateRoadBrazierAlpha(0, 0.56, true, Season.WINTER, 95);
+
+    expect(thrivingBrazier).toBeGreaterThan(distressedBrazier);
+    expect(raidedThrivingBrazier).toBeCloseTo(thrivingBrazier * 0.25, 5);
+    expect(tintSettlementLightColor(0xffc66e, undefined, 95)).not.toBe(
+      tintSettlementLightColor(0xffc66e, undefined, 10),
+    );
   });
 });
