@@ -247,4 +247,61 @@ describe('LivingCityHudModel', () => {
     expect(pill?.tone).toBe('positive');
     expect(pill?.label).toBe('2 Chains · 3 Carts');
   });
+
+  it('keeps pill accessible names free of build-bar category words to prevent strict button selector collisions', () => {
+    const buildBarCollision = /Economy|Military|Civic|Defense|House|Barracks/i;
+    const baseWorkforce = {
+      households: 4,
+      workingAgePopulation: 10,
+      dependents: 6,
+      militaryPersonnel: 2,
+      availableWorkforce: 8,
+      employedWorkforce: 6,
+      unemployedWorkforce: 2,
+      laborShortfall: 0,
+      migrationPressure: 0,
+      occupationDistribution: baseOccupations,
+      warExhaustion: 0,
+      commerceEfficiency: 1,
+      panickingCivilians: 0,
+      shelteredCivilians: 0,
+      civilianPanicRatio: 0,
+    };
+    const baseLogistics = {
+      activeRoutes: 1,
+      activeCarts: 0,
+      disruptedRoutes: 0,
+      totalDeliveries: 0,
+      totalRaids: 0,
+      productionChains: {
+        chains: [],
+        foodBonusPerTick: 0,
+        goldBonusPerTick: 0,
+        happinessBonus: 0,
+        trainingSpeedMultiplier: 1,
+      },
+    };
+    const states: GameStats[] = [
+      makeStats({ logistics: { ...baseLogistics, disruptedRoutes: 1 } }),
+      makeStats({ workforce: { ...baseWorkforce, panickingCivilians: 4, civilianPanicRatio: 0.3 } }),
+      makeStats({ workforce: { ...baseWorkforce, warExhaustion: 0.4 } }),
+      makeStats({
+        storage: {
+          capacity: { wood: 1000, food: 1000, gold: 1000 },
+          used: { wood: 900, food: 200, gold: 100 },
+          utilization: { wood: 0.9, food: 0.2, gold: 0.1 },
+          hubCount: 1,
+          storageBonusMult: 1,
+        },
+      }),
+      makeStats({ logistics: { ...baseLogistics, activeCarts: 2 } }),
+    ];
+
+    for (const snapshot of states) {
+      const pill = resolveLivingCityRibbonPill(snapshot);
+      expect(pill).not.toBeNull();
+      expect(pill?.label).not.toMatch(buildBarCollision);
+      expect(pill?.ariaLabel).not.toMatch(buildBarCollision);
+    }
+  });
 });

@@ -252,7 +252,7 @@ function buildSocietySummaryLine(
   if (peak && peak.utilization >= STORAGE_NEAR_CAP_THRESHOLD) {
     lines.push(`${peak.resource} storage at ${formatPercent(peak.utilization)}`);
   }
-  lines.push('Click or press V to open Workforce & Economy ledger');
+  lines.push('Click or press V to open Workforce ledger');
   return lines.join(' • ');
 }
 
@@ -273,7 +273,7 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
       label,
       tone: 'danger',
       tooltip,
-      ariaLabel: `${label}. Open Workforce and Economy ledger`,
+      ariaLabel: `${label}. Open Workforce ledger`,
     };
   }
 
@@ -288,7 +288,7 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
       label,
       tone: 'danger',
       tooltip,
-      ariaLabel: `${label}. Open Workforce and Economy ledger`,
+      ariaLabel: `${label}. Open Workforce ledger`,
     };
   }
 
@@ -304,7 +304,7 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
       label,
       tone: 'warning',
       tooltip,
-      ariaLabel: `${label}. Open Workforce and Economy ledger`,
+      ariaLabel: `${label}. Open Workforce ledger`,
     };
   }
 
@@ -319,7 +319,7 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
       label,
       tone: 'warning',
       tooltip,
-      ariaLabel: `${label}. Open Workforce and Economy ledger`,
+      ariaLabel: `${label}. Open Workforce ledger`,
     };
   }
 
@@ -340,7 +340,7 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
       label,
       tone: 'positive',
       tooltip,
-      ariaLabel: `${label}. Open Workforce and Economy ledger`,
+      ariaLabel: `${label}. Open Workforce ledger`,
     };
   }
 
