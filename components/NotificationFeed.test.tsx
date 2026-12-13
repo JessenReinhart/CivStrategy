@@ -1,0 +1,67 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { NotificationFeed } from './NotificationFeed';
+
+describe('NotificationFeed', () => {
+  it('renders nothing when there are no notifications', () => {
+    const html = renderToStaticMarkup(<NotificationFeed notifications={[]} />);
+    expect(html).toBe('');
+  });
+
+  it('renders Living City event categories and clickable focus buttons only for located notifications', () => {
+    const now = Date.now();
+    const html = renderToStaticMarkup(
+      <NotificationFeed
+        notifications={[
+          {
+            id: 101,
+            text: 'New district formed: Market Quarter',
+            severity: 'info',
+            timestamp: now,
+            duration: 4500,
+            x: 640,
+            y: 820,
+          },
+          {
+            id: 102,
+            text: 'Supply route to River Outpost raided!',
+            severity: 'warning',
+            timestamp: now,
+            duration: 4500,
+            x: 1600,
+            y: 1600,
+          },
+          {
+            id: 103,
+            text: 'New settlement founded: East Border Fort',
+            severity: 'info',
+            timestamp: now,
+            duration: 4500,
+            x: 1500,
+            y: 400,
+          },
+          {
+            id: 104,
+            text: 'Winter has arrived — farms lie fallow and hearths burn brighter.',
+            severity: 'info',
+            timestamp: now,
+            duration: 4000,
+          },
+        ]}
+      />,
+    );
+
+    expect(html).toContain('data-category="district"');
+    expect(html).toContain('data-category="logistics"');
+    expect(html).toContain('data-category="realm"');
+    expect(html).toContain('data-category="season"');
+    expect(html).toContain('data-located="true"');
+    expect(html).toContain('data-located="false"');
+    expect(html).toContain('aria-label="Jump camera to event: New district formed: Market Quarter"');
+    expect(html).toContain('aria-label="Jump camera to event: Supply route to River Outpost raided!"');
+    expect(html).toContain('aria-label="Jump camera to event: New settlement founded: East Border Fort"');
+    expect(html).not.toContain('aria-label="Jump camera to event: Winter has arrived');
+    expect(html).toContain('aria-label="Dismiss notification: Supply route to River Outpost raided!"');
+  });
+});

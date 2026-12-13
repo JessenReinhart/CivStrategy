@@ -1,0 +1,153 @@
+import React from 'react';
+import {
+  BookOpen,
+  Circle,
+  Crown,
+  Hammer,
+  Handshake,
+  Landmark,
+  MapPin,
+  Route,
+  Sun,
+  Sword,
+  User,
+  Wheat,
+  X,
+} from 'lucide-react';
+import type { GameStats } from '../types';
+import {
+  buildNotificationJumpLabel,
+  classifyNotificationCategory,
+  hasNotificationLocation,
+  type NotificationCategoryId,
+} from '../game/runtime/NotificationFeedModel';
+
+export type GameNotification = GameStats['notifications'][number];
+
+interface NotificationFeedProps {
+  notifications: readonly GameNotification[];
+  onDismiss?: (id: number) => void;
+  onFocus?: (id: number) => void;
+}
+
+const CATEGORY_ICONS: Record<NotificationCategoryId, React.ReactNode> = {
+  diplomacy: <Handshake size={19} strokeWidth={1.7} />,
+  research: <BookOpen size={19} strokeWidth={1.7} />,
+  logistics: <Route size={19} strokeWidth={1.7} />,
+  district: <Landmark size={19} strokeWidth={1.7} />,
+  realm: <Crown size={19} strokeWidth={1.7} />,
+  military: <Sword size={19} strokeWidth={1.7} />,
+  season: <Sun size={19} strokeWidth={1.7} />,
+  population: <User size={19} strokeWidth={1.7} />,
+  construction: <Hammer size={19} strokeWidth={1.7} />,
+  economy: <Wheat size={19} strokeWidth={1.7} />,
+  event: <Circle size={18} strokeWidth={1.7} />,
+};
+
+function formatNotificationAge(timestamp: number): string {
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (elapsedSeconds < 5) return 'now';
+  if (elapsedSeconds < 60) return `${elapsedSeconds}s ago`;
+  const minutes = Math.floor(elapsedSeconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ago`;
+}
+
+export const NotificationFeed: React.FC<NotificationFeedProps> = ({
+  notifications,
+  onDismiss,
+  onFocus,
+}) => {
+  if (!notifications || notifications.length === 0) return null;
+
+  return (
+    <div
+      className="hud-notification-stack absolute top-16 xl:top-24 right-5 z-20 flex max-h-[calc(100vh-12rem)] w-[min(29rem,calc(100vw-2.5rem))] flex-col gap-2 overflow-y-auto pointer-events-auto"
+      aria-label="Recent events"
+    >
+      <div className="px-4 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.24em] text-stone-500">
+        Recent events
+      </div>
+      {notifications.slice(-5).reverse().map((notification, index) => {
+        const classified = classifyNotificationCategory(notification);
+        const isTaunt = !!notification.personality;
+        const icon = (notification.personality || notification.senderName)
+          ? <Sword size={19} strokeWidth={1.7} />
+          : CATEGORY_ICONS[classified.id];
+        const isLocated = hasNotificationLocation(notification);
+
+        const body = (
+          <>
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-black/25 text-stone-300">
+              {icon}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="mb-1 flex items-center gap-2">
+                <span className="truncate text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-500">
+                  {classified.label}
+                </span>
+                {notification.severity === 'danger' && (
+                  <span className="text-[10px] font-medium uppercase tracking-[0.16em] text-stone-600">
+                    Critical
+                  </span>
+                )}
+                {isLocated && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-amber-300/80 transition-colors group-hover:text-amber-200">
+                    <MapPin size={10} strokeWidth={2} />
+                    Focus
+                  </span>
+                )}
+              </div>
+              <div className={`text-[14px] font-medium leading-snug text-stone-100 ${isTaunt ? 'italic' : ''}`}>
+                {notification.text}
+              </div>
+            </div>
+          </>
+        );
+
+        return (
+          <article
+            key={notification.id}
+            className={`hud-notification-card group flex min-h-[72px] items-center gap-3 px-4 py-3 text-stone-100 ${index >= 3 ? 'hidden xl:flex' : ''}`}
+            style={{ opacity: Math.max(0.48, 1 - index * 0.12) }}
+            data-severity={notification.severity}
+            data-category={classified.id}
+            data-located={isLocated ? 'true' : 'false'}
+          >
+            {isLocated ? (
+              <button
+                type="button"
+                onClick={() => onFocus?.(notification.id)}
+                aria-label={buildNotificationJumpLabel(notification)}
+                title="Click to focus camera on this event"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left transition-colors hover:text-amber-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300/50"
+              >
+                {body}
+              </button>
+            ) : (
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                {body}
+              </div>
+            )}
+
+            <div className="flex shrink-0 self-start items-center gap-1.5 pt-0.5">
+              <time className="whitespace-nowrap text-[10px] tabular-nums text-stone-500">
+                {formatNotificationAge(notification.timestamp)}
+              </time>
+              <button
+                type="button"
+                onClick={() => onDismiss?.(notification.id)}
+                className="flex h-7 w-7 items-center justify-center rounded-md text-stone-600 opacity-0 transition-[opacity,color,background-color] group-hover:opacity-100 hover:bg-white/[0.05] hover:text-stone-300 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/20"
+                aria-label={`Dismiss notification: ${notification.text}`}
+              >
+                <X size={14} strokeWidth={1.6} />
+              </button>
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  );
+};
