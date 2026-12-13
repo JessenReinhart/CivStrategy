@@ -365,4 +365,90 @@ describe('FeedbackSystem - located attack alerts', () => {
         expect(alertNotifications()).toHaveLength(1);
         expect(alertNotifications()[0].text).toContain('House is under attack');
     });
+
+    it('attributes alerts and building events to satellite settlements and pairs satellite districts with settlement names', () => {
+        const { scene } = makeAlertHarness();
+        scene.emergentDistrictSystem = {
+            getDistrictNameAt: (x: number) => (x > 2200 ? 'Granary Quarter' : null),
+            getRealmOverview: () => ({
+                settlements: [
+                    {
+                        id: 'settlement_west_mine',
+                        owner: 0,
+                        role: 'mining_settlement',
+                        name: 'West Mining Outpost',
+                        centroid: { x: 420, y: 1900 },
+                        anchor: { x: 420, y: 1900 },
+                        radius: 160,
+                        buildingCount: 1,
+                        militaryGarrison: 0,
+                        status: 'connected',
+                    },
+                    {
+                        id: 'settlement_east_farm',
+                        owner: 0,
+                        role: 'farming_settlement',
+                        name: 'Riverwood',
+                        centroid: { x: 2400, y: 900 },
+                        anchor: { x: 2400, y: 900 },
+                        radius: 220,
+                        buildingCount: 4,
+                        militaryGarrison: 1,
+                        status: 'connected',
+                    },
+                ],
+            }),
+        };
+
+        const realmFeedback = new FeedbackSystem(scene);
+        // Bare satellite mining outpost without a formal district
+        realmFeedback.notifyBuildingComplete('Watchtower', 450, 1920);
+        // Satellite district paired with its settlement name
+        const alert = realmFeedback.reportPlayerUnderAttack('building', 2420, 910, 'Farm');
+        expect(alert).not.toBeNull();
+
+        const texts = realmFeedback.getNotifications().map((n) => n.text);
+        expect(texts[0]).toBe('Watchtower built in West Mining Outpost');
+        expect(texts[1]).toContain('Farm is under attack in Granary Quarter (Riverwood)!');
+    });
+
+    it('raises located convoy raid alerts with minimap ping and Backspace jump support', () => {
+        const { scene } = makeAlertHarness();
+        scene.emergentDistrictSystem = {
+            getDistrictNameAt: () => null,
+            getRealmOverview: () => ({
+                settlements: [
+                    {
+                        id: 'settlement_north_village',
+                        owner: 0,
+                        role: 'satellite_village',
+                        name: 'North Village',
+                        centroid: { x: 2000, y: 2000 },
+                        anchor: { x: 2000, y: 2000 },
+                        radius: 200,
+                        buildingCount: 3,
+                        militaryGarrison: 0,
+                        status: 'connected',
+                    },
+                ],
+            }),
+        };
+
+        const convoyFeedback = new FeedbackSystem(scene);
+        const alert = convoyFeedback.notifyConvoyRaided(2050, 2020, 'Grain');
+        expect(alert).not.toBeNull();
+        expect(alert?.kind).toBe('convoy');
+        expect(convoyFeedback.getActiveAttackPings(scene.time.now + 500)).toHaveLength(1);
+        expect(convoyFeedback.jumpToLatestAttackAlert()).toBe(true);
+        expect(convoyFeedback.getNotifications()[0].text).toContain('Supply convoy (Grain) is under attack in North Village!');
+    });
+
+    it('formats seasonal transition bulletins with Living City atmosphere', () => {
+        const { feedback } = makeAlertHarness();
+        feedback.notifySeasonChanged('Winter');
+        feedback.notifySeasonChanged('Spring');
+        const texts = feedback.getNotifications().map((n) => n.text);
+        expect(texts[0]).toBe('Winter has arrived — farms lie fallow and hearths burn brighter.');
+        expect(texts[1]).toBe('Spring has arrived — fields green and herds return.');
+    });
 });

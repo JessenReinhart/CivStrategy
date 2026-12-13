@@ -5,6 +5,7 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso, toIsoElev } from '../utils/iso';
 import { EVENTS } from '../../constants';
 import { AttackAlertLog, attackAlertMessage, type AttackAlert, type AttackAlertKind } from './attackAlerts';
+import { formatSeasonTransitionMessage, resolveUrbanEventLocation } from '../runtime/RealmFeedbackLocationModel';
 
 export interface Notification {
     id: number;
@@ -105,15 +106,22 @@ export class FeedbackSystem {
     notifyResearchComplete(techName: string): void { this.addNotification(`Research complete: ${techName}`, 'success'); }
     notifyEnemyApproaching(): void { this.addNotification('Enemy forces are approaching!', 'danger'); }
     notifyAnimalDepleted(species: string): void { this.addNotification(`${species} population depleted`, 'warning'); }
-    notifySeasonChanged(season: string): void { this.addNotification(`Season changed to ${season}`, 'info'); }
+    notifySeasonChanged(season: string): void { this.addNotification(formatSeasonTransitionMessage(season), 'info'); }
     notifyHappinessCritical(): void { this.addNotification('Happiness critically low — revolt risk!', 'danger'); }
 
-    private resolveDistrictSuffix(x?: number, y?: number): string {
+    private resolveUrbanLocation(x?: number, y?: number): string | null {
         if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
-            return '';
+            return null;
         }
-        const districtName = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictNameAt?.(x, y) ?? null;
-        return districtName ? ` in ${districtName}` : '';
+        const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+        const districtName = districtSystem?.getDistrictNameAt?.(x, y) ?? null;
+        const settlements = districtSystem?.getRealmOverview?.()?.settlements;
+        return resolveUrbanEventLocation({ x, y, districtName, settlements, playerOwner: 0 });
+    }
+
+    private resolveDistrictSuffix(x?: number, y?: number): string {
+        const location = this.resolveUrbanLocation(x, y);
+        return location ? ` in ${location}` : '';
     }
 
     notifyBuildingDestroyed(buildingName: string, x?: number, y?: number): void {
@@ -152,8 +160,8 @@ export class FeedbackSystem {
         const now = scene.time?.now ?? Date.now();
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
         if (!alert) return null;
-        const districtName = this.context.systems.getEmergentDistrictSystem?.()?.getDistrictNameAt?.(x, y) ?? null;
-        this.addNotification(attackAlertMessage(alert, districtName), 'danger', 6000);
+        const locationName = this.resolveUrbanLocation(x, y);
+        this.addNotification(attackAlertMessage(alert, locationName), 'danger', 6000);
         try {
             this.context.systems.getProceduralSound?.()?.playAttackAlert?.();
         } catch { /* audio is optional feedback */ }
@@ -161,6 +169,13 @@ export class FeedbackSystem {
         // attack alert is urgent enough to publish now (alerts are throttled).
         this.context.systems.getEconomySystem?.()?.updateStats?.();
         return alert;
+    }
+
+    /**
+     * Raise a located supply-convoy raid alert with minimap ping and Backspace jump support.
+     */
+    notifyConvoyRaided(x: number, y: number, cargoLabel = 'Goods'): AttackAlert | null {
+        return this.reportPlayerUnderAttack('convoy', x, y, cargoLabel);
     }
 
     getLatestAttackAlert(): AttackAlert | null {
