@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self' https://esm.sh; script-src 'self' https://esm.sh; style-src 'self' 'unsafe-inline' https://esm.sh; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https://esm.sh ws: wss:;"
+      content="default-src 'self' https://esm.sh; script-src 'self' https://esm.sh; style-src 'self' 'unsafe-inline' https://esm.sh https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://esm.sh ws: wss:;"
     />
     <title>CivStrategy — Ancient Realms</title>
     <style>
@@ -68,23 +68,12 @@
         align-items: center;
         pointer-events: none;
       }
-      /* Doubled class so the position beats the component's Tailwind `top-6`
-         utility regardless of stylesheet order. */
-      .hud-clock.hud-clock {
-        top: 1.5rem;
-      }
-      /* The resource ribbon is centered. Below 1400px its left edge can reach
-         the clock column, so the clock drops under the ribbon instead of
-         covering wood, food and gold as resource counts grow. */
-      @media (min-width: 1024px) and (max-width: 1399px) {
-        .hud-clock.hud-clock {
-          top: 4.75rem;
-        }
-      }
-      /* Keep the existing flex behaviour; positioning is set above. */
       .hud-clock {
         flex-grow: 0;
         flex-shrink: 1;
+      }
+      .hud-main-ribbon {
+        flex: 0 0 auto;
       }
       .hud-dominance {
         margin-top: 0.75rem;
@@ -92,8 +81,7 @@
 
       @media (max-width: 1023px) {
         .hud-top-row {
-          /* Below the clock's full height (1.5rem top + 5rem content). */
-          top: 7rem;
+          top: 6rem;
           left: 50%;
           transform: translateX(-50%);
           max-width: calc(100vw - 2rem);
@@ -156,7 +144,7 @@
 {
   "imports": {
     "react-dom/": "https://esm.sh/react-dom@18.2.0/",
-    "react/": "https://esm.sh/react@18.2.0/",
+    "react/": "https://esm.sh/react@18.2.0",
     "react": "https://esm.sh/react@18.2.0",
     "react-dom": "https://esm.sh/react-dom@18.2.0",
     "lucide-react": "https://esm.sh/lucide-react@0.562.0",
