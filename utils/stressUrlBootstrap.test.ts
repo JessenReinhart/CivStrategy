@@ -81,6 +81,21 @@ describe('scheduleStressUrlBootstrap', () => {
     expect(onStart).toHaveBeenCalledWith({ city: true, density: 'high' });
   });
 
+  it('parses combined city + siege combat flags and optional combat unit count', () => {
+    vi.useFakeTimers();
+    const onStart = vi.fn();
+
+    scheduleStressUrlBootstrap('?stress=city&density=medium&enemies=true&units=140', onStart, true);
+    vi.runAllTimers();
+
+    expect(onStart).toHaveBeenCalledWith({
+      city: true,
+      density: 'medium',
+      enableEnemies: true,
+      unitCount: 140,
+    });
+  });
+
   it('keeps the enemies alias for numeric stress unchanged', () => {
     vi.useFakeTimers();
     const onStart = vi.fn();
@@ -121,6 +136,7 @@ describe('scheduleStressUrlBootstrap', () => {
 
     expect(onStart).not.toHaveBeenCalled();
   });
+
   it('does not schedule stress mode when no stress parameter is present', () => {
     vi.useFakeTimers();
     const onStart = vi.fn();
@@ -143,9 +159,9 @@ describe('scheduleStressUrlBootstrap', () => {
 });
 
 describe('stripStressUrlParams', () => {
-  it('removes stress-only parameters while preserving unrelated query state', () => {
+  it('removes stress-only parameters including city combat units while preserving unrelated query state', () => {
     expect(
-      stripStressUrlParams('?map=island&stress=5000&enableEnemies=true&seed=42&enemies=true'),
+      stripStressUrlParams('?map=island&stress=city&enableEnemies=true&seed=42&enemies=true&units=160'),
     ).toBe('?map=island&seed=42');
   });
 
