@@ -112,15 +112,23 @@ export class StrongholdWorkforceSystem {
     return this.workforceFocus;
   }
 
-  public setWorkforceFocus(policy: WorkforceFocusPolicy): boolean {
+  public setWorkforceFocus(
+    policy: WorkforceFocusPolicy,
+    options?: { reconcile?: boolean },
+  ): boolean {
     if (!isWorkforceFocusPolicy(policy)) return false;
+    const shouldReconcile = options?.reconcile ?? true;
     if (this.workforceFocus === policy) {
-      this.publishSnapshot(true);
+      if (shouldReconcile) {
+        this.publishSnapshot(true);
+      }
       return true;
     }
     this.workforceFocus = policy;
-    this.reconcile();
-    this.scene.economySystem.updateStats?.();
+    if (shouldReconcile) {
+      this.reconcile();
+      this.scene.economySystem.updateStats?.();
+    }
     return true;
   }
 

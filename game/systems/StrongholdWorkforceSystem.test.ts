@@ -326,9 +326,15 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
     expect(marketRow?.priorityTier).toBe('high');
     expect(marketRow?.staffingReason).toBe('policy_focus');
 
+    // Restoring focus with reconcile: false updates state without triggering premature updateStats
+    const updateStatsCallsBefore = scene.economySystem.updateStats.mock.calls.length;
+    expect(system.setWorkforceFocus('harvest', { reconcile: false })).toBe(true);
+    expect(system.getWorkforceFocus()).toBe('harvest');
+    expect(scene.economySystem.updateStats.mock.calls.length).toBe(updateStatsCallsBefore);
+
     // Invalid policy payloads are ignored safely
     scene.game.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy: 'invalid_policy' });
-    expect(system.getWorkforceFocus()).toBe('commerce');
+    expect(system.getWorkforceFocus()).toBe('harvest');
 
     // Trigger SHUTDOWN and verify SET_FOCUS listener and scene reference are cleaned up
     const shutdownCall = scene.events.once.mock.calls.find(([evt]) => evt === 'shutdown');
