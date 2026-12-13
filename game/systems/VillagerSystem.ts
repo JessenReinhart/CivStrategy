@@ -1,4 +1,19 @@
 import { isStorageDropsite } from '../runtime/SettlementStorageModel';
+import {
+    VILLAGER_ALL_CLEAR_RADIUS,
+    VILLAGER_FLEE_SPEED_MULTIPLIER,
+    VILLAGER_MANUAL_COMMAND_GRACE_MS,
+    VILLAGER_PANIC_TINT,
+    VILLAGER_THREAT_RADIUS,
+    VILLAGER_THREAT_SCAN_INTERVAL_MS,
+    computeEmergencyFleePoint,
+    findNearestHostileThreat,
+    isShelterSafeToResume,
+    isVillagerShelterBuilding,
+    selectBestVillagerShelter,
+    type HostileMilitaryPoint,
+    type ShelterBuildingCandidate,
+} from '../runtime/VillagerShelterModel';
 import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
@@ -25,6 +40,12 @@ const FARM_FOOD_GATHER_AMOUNT_PER_TICK = 3;
 const WOOD_CARRY_CAPACITY = 20;
 
 type PathResult = 'moving' | 'arrived' | 'unreachable';
+interface VillagerShelterState {
+    status: 'fleeing' | 'sheltered';
+    shelterBuilding?: Phaser.GameObjects.GameObject;
+    resumeJobBuilding?: Phaser.GameObjects.GameObject;
+    calmElapsedMs: number;
+}
 type VillagerFacing = 'north' | 'south' | 'east' | 'west';
 
 const VILLAGER_FACING_TEXTURES: Record<VillagerFacing, string> = {
@@ -156,6 +177,14 @@ export class VillagerSystem {
     private nextId: number = 0;
     private roadStampAccumulatorMs = 0;
     private motionClockMs = 0;
+    private threatScanAccumulatorMs = 0;
+
+    /** Pre-allocated scan buffer for active military units during throttled raid checks */
+    private readonly hostileUnits: HostileMilitaryPoint[] = [];
+    /** Transient raid-evasion & shelter state keyed by villager id */
+    private readonly shelterStates: Map<string, VillagerShelterState> = new Map();
+    /** Grace window (motionClockMs) where explicit player commands override auto-shelter */
+    private readonly manualCommandGraceUntil: Map<string, number> = new Map();
 
     /** Carry-bar rectangles keyed by villager id */
     private carryVisuals: Map<string, Phaser.GameObjects.Rectangle> = new Map();
@@ -233,6 +262,13 @@ export class VillagerSystem {
             this.roadStampAccumulatorMs %= VILLAGER_ROAD_STAMP_INTERVAL_MS;
         }
 
+        this.threatScanAccumulatorMs += clampedDelta;
+        if (this.threatScanAccumulatorMs >= VILLAGER_THREAT_SCAN_INTERVAL_MS) {
+            const scanElapsedMs = this.threatScanAccumulatorMs;
+            this.threatScanAccumulatorMs %= VILLAGER_THREAT_SCAN_INTERVAL_MS;
+            this.scanRaidThreats(scanElapsedMs);
+        }
+
         const season = this.context.state?.getSnapshot?.()?.currentSeason;
         const sunIntensity = (
             this.context.scene as MainScene & {
@@ -272,6 +308,12 @@ export class VillagerSystem {
                 villager.path = undefined;
                 villager.pathStep = 0;
 
+                const shelterState = this.shelterStates.get(villager.id);
+                if (shelterState?.status === 'fleeing') {
+                    this.onArrivedAtShelter(villager, shelterState);
+                    return;
+                }
+
                 switch (arrivedState) {
                     case UnitState.MOVING_TO_WORK:
                         this.startWorking(villager);
@@ -306,7 +348,9 @@ export class VillagerSystem {
                     season,
                     sunIntensity,
                 });
-                const moveSpeed = VILLAGER_SPEED * roadSpeedMult * cadence.moveSpeedMultiplier;
+                const isFleeing = this.shelterStates.get(villager.id)?.status === 'fleeing';
+                const fleeMult = isFleeing ? VILLAGER_FLEE_SPEED_MULTIPLIER : 1.0;
+                const moveSpeed = VILLAGER_SPEED * roadSpeedMult * cadence.moveSpeedMultiplier * fleeMult;
                 villager.x += Math.cos(angle) * moveSpeed * dt;
                 villager.y += Math.sin(angle) * moveSpeed * dt;
                 if (shouldStampRoad && dt > 0 && terrain?.emergentRoads?.recordTrafficAt) {
@@ -855,7 +899,240 @@ export class VillagerSystem {
         this.removeCarryVisual(villager);
     }
 
+    // ──────────────────────────────────────────────────────────────────────
+    //  RAID EVASION & SHELTER-SEEKING (EPIC #116 PHASE 6)
+    // ──────────────────────────────────────────────────────────────────────
+
+    private scanRaidThreats(elapsedMs: number): void {
+        if (this.villagers.length === 0) return;
+
+        this.hostileUnits.length = 0;
+        const unitsGroup = this.context.entities?.getUnits?.();
+        const children = unitsGroup?.getChildren?.();
+        if (children && children.length > 0) {
+            for (let i = 0; i < children.length; i++) {
+                const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
+                if (!u?.active) continue;
+                const hp = u.getData?.('hp') as number | undefined;
+                if (typeof hp === 'number' && hp <= 0) continue;
+                const owner = u.getData?.('owner') as number | undefined;
+                if (typeof owner !== 'number' || owner < 0) continue;
+                const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
+                if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
+                if (typeof u.x !== 'number' || typeof u.y !== 'number' || !Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
+                this.hostileUnits.push({ x: u.x, y: u.y, owner });
+            }
+        }
+
+        if (this.hostileUnits.length === 0 && this.shelterStates.size === 0) return;
+
+        for (let i = 0; i < this.villagers.length; i++) {
+            const villager = this.villagers[i];
+            const shelterState = this.shelterStates.get(villager.id);
+
+            if (shelterState) {
+                if (shelterState.status === 'fleeing') {
+                    // If the target shelter was destroyed mid-flight, re-route to another shelter.
+                    if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                        const threat = findNearestHostileThreat(
+                            villager.x,
+                            villager.y,
+                            villager.owner,
+                            this.hostileUnits,
+                            VILLAGER_ALL_CLEAR_RADIUS,
+                        );
+                        if (threat) {
+                            this.evacuateVillagerToShelter(villager, threat.x, threat.y);
+                        } else {
+                            this.resumeFromShelter(villager);
+                        }
+                    }
+                    continue;
+                }
+
+                // Sheltered: wait until threats clear beyond hysteresis radius for calm window.
+                const nearbyThreat = findNearestHostileThreat(
+                    villager.x,
+                    villager.y,
+                    villager.owner,
+                    this.hostileUnits,
+                    VILLAGER_ALL_CLEAR_RADIUS,
+                );
+                if (nearbyThreat) {
+                    shelterState.calmElapsedMs = 0;
+                    if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                        this.evacuateVillagerToShelter(villager, nearbyThreat.x, nearbyThreat.y);
+                    }
+                } else {
+                    shelterState.calmElapsedMs += elapsedMs;
+                    if (isShelterSafeToResume(villager.x, villager.y, villager.owner, this.hostileUnits, shelterState.calmElapsedMs)) {
+                        this.resumeFromShelter(villager);
+                    }
+                }
+                continue;
+            }
+
+            const graceUntil = this.manualCommandGraceUntil.get(villager.id) ?? 0;
+            if (this.motionClockMs < graceUntil) continue;
+
+            const threat = findNearestHostileThreat(
+                villager.x,
+                villager.y,
+                villager.owner,
+                this.hostileUnits,
+                VILLAGER_THREAT_RADIUS,
+            );
+            if (threat) {
+                this.evacuateVillagerToShelter(villager, threat.x, threat.y);
+            }
+        }
+    }
+
+    private evacuateVillagerToShelter(villager: VillagerData, threatX: number, threatY: number): void {
+        const existingState = this.shelterStates.get(villager.id);
+        const resumeJobBuilding = existingState?.resumeJobBuilding ?? villager.jobBuilding;
+
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
+        const candidates: ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] = [];
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image;
+            if (!b?.active || b.getData?.('owner') !== villager.owner) continue;
+            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+            if (!isVillagerShelterBuilding(def?.type)) continue;
+            if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+            candidates.push({ building: b, type: def!.type!, x: b.x, y: b.y });
+        }
+
+        const chosen = selectBestVillagerShelter(villager.x, villager.y, threatX, threatY, candidates);
+        const previousPath = villager.path;
+        const previousPathStep = villager.pathStep;
+        const previousState = villager.state;
+
+        let result: PathResult = 'unreachable';
+        let shelterBuilding: Phaser.GameObjects.GameObject | undefined;
+
+        if (chosen) {
+            result = this.pathToBuilding(villager, chosen.building);
+            if (result !== 'unreachable') {
+                shelterBuilding = chosen.building;
+            }
+        }
+
+        if (result === 'unreachable') {
+            const mapWidth = (this.context.scene as MainScene & { mapWidth?: number })?.mapWidth ?? 2048;
+            const mapHeight = (this.context.scene as MainScene & { mapHeight?: number })?.mapHeight ?? 2048;
+            const fallback = computeEmergencyFleePoint(villager.x, villager.y, threatX, threatY, mapWidth, mapHeight);
+            result = this.pathTo(villager, fallback.x, fallback.y);
+            shelterBuilding = undefined;
+        }
+
+        if (result === 'unreachable') {
+            villager.path = previousPath;
+            villager.pathStep = previousPathStep;
+            villager.state = previousState;
+            return;
+        }
+
+        const nextShelterState: VillagerShelterState = {
+            status: result === 'arrived' ? 'sheltered' : 'fleeing',
+            shelterBuilding,
+            resumeJobBuilding,
+            calmElapsedMs: 0,
+        };
+        this.shelterStates.set(villager.id, nextShelterState);
+        this.setPanicVisual(villager, true);
+
+        if (result === 'arrived') {
+            this.onArrivedAtShelter(villager, nextShelterState);
+        } else {
+            villager.state = UnitState.MOVING_TO_RALLY;
+        }
+    }
+
+    private onArrivedAtShelter(villager: VillagerData, shelterState: VillagerShelterState): void {
+        shelterState.status = 'sheltered';
+        shelterState.calmElapsedMs = 0;
+        villager.state = UnitState.IDLE;
+
+        // Deposit carried cargo safely if the villager reached a dropsite stronghold (Town Center / Castle).
+        const shelter = shelterState.shelterBuilding;
+        if (villager.carryAmount > 0 && villager.carryType && shelter?.active) {
+            const def = (shelter as Phaser.GameObjects.Image).getData?.('def') as { type?: BuildingType } | undefined;
+            if (isStorageDropsite(def?.type)) {
+                this.context.systems?.getEconomySystem?.()?.depositResource?.(
+                    villager.owner,
+                    villager.carryType,
+                    villager.carryAmount,
+                    shelter,
+                );
+                villager.carryAmount = 0;
+                villager.carryType = null;
+                villager.gatherTimer = 0;
+                this.removeCarryVisual(villager);
+            }
+        }
+    }
+
+    private resumeFromShelter(villager: VillagerData): void {
+        const shelterState = this.shelterStates.get(villager.id);
+        this.shelterStates.delete(villager.id);
+        this.setPanicVisual(villager, false);
+
+        const resumeBuilding = shelterState?.resumeJobBuilding;
+        if (resumeBuilding && resumeBuilding.active) {
+            this.assignJobInternal(villager, resumeBuilding, false);
+            return;
+        }
+
+        this.clearJobBuilding(villager);
+        villager.state = UnitState.IDLE;
+    }
+
+    private setPanicVisual(villager: VillagerData, panicked: boolean): void {
+        const visual = villager.visual;
+        if (!visual || typeof visual.getData !== 'function') return;
+        const sprite = visual.getData('villagerSprite') as
+            | (Phaser.GameObjects.Image & { setTint?: (tint: number) => void; clearTint?: () => void })
+            | undefined;
+        if (!sprite) return;
+        if (panicked) {
+            sprite.setTint?.(VILLAGER_PANIC_TINT);
+        } else {
+            sprite.clearTint?.();
+        }
+    }
+
+    public isVillagerSeekingShelter(villagerId: string): boolean {
+        return this.shelterStates.has(villagerId);
+    }
+
+    public getShelteredVillagerCount(owner?: number): number {
+        if (owner === undefined) return this.shelterStates.size;
+        let count = 0;
+        for (let i = 0; i < this.villagers.length; i++) {
+            const v = this.villagers[i];
+            if (v.owner === owner && this.shelterStates.has(v.id)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public assignJob(villager: VillagerData, building: Phaser.GameObjects.GameObject): void {
+        this.assignJobInternal(villager, building, true);
+    }
+
+    private assignJobInternal(
+        villager: VillagerData,
+        building: Phaser.GameObjects.GameObject,
+        isManualCommand: boolean,
+    ): void {
+        if (isManualCommand) {
+            this.shelterStates.delete(villager.id);
+            this.setPanicVisual(villager, false);
+            this.manualCommandGraceUntil.set(villager.id, this.motionClockMs + VILLAGER_MANUAL_COMMAND_GRACE_MS);
+        }
+
         this.clearJobBuilding(villager);
         villager.state = UnitState.MOVING_TO_WORK;
         villager.jobBuilding = building;
@@ -875,6 +1152,18 @@ export class VillagerSystem {
      * resets stale job/path state so the villager returns to the idle pool cleanly.
      */
     public releaseWorkerFromBuilding(villager: VillagerData): void {
+        const shelterState = this.shelterStates.get(villager.id);
+        if (shelterState) {
+            if (shelterState.resumeJobBuilding === villager.jobBuilding) {
+                shelterState.resumeJobBuilding = undefined;
+            }
+            if (shelterState.status === 'fleeing') {
+                // Keep active evacuation route intact so a destroyed workplace mid-raid never freezes fleeing workers.
+                villager.jobBuilding = undefined;
+                villager.targetResource = undefined;
+                return;
+            }
+        }
         villager.jobBuilding = undefined;
         villager.path = undefined;
         villager.pathStep = 0;
@@ -897,6 +1186,7 @@ export class VillagerSystem {
         return this.villagers.filter(v =>
             v.owner === owner &&
             !v.jobBuilding &&
+            !this.shelterStates.has(v.id) &&
             (v.state === UnitState.IDLE || v.state === UnitState.MOVING_TO_RALLY),
         );
     }
@@ -910,6 +1200,8 @@ export class VillagerSystem {
     }
 
     public destroyVillager(villager: VillagerData): void {
+        this.shelterStates.delete(villager.id);
+        this.manualCommandGraceUntil.delete(villager.id);
         this.clearJobBuilding(villager);
         this.removeCarryVisual(villager);
 
@@ -943,6 +1235,11 @@ export class VillagerSystem {
             villager.rallyPoint = previousRallyPoint;
             return;
         }
+
+        // Explicit player/AI movement command overrides auto-shelter with grace window.
+        this.shelterStates.delete(villager.id);
+        this.setPanicVisual(villager, false);
+        this.manualCommandGraceUntil.set(villager.id, this.motionClockMs + VILLAGER_MANUAL_COMMAND_GRACE_MS);
 
         // Only an accepted movement command supersedes productive work.
         this.clearJobBuilding(villager);
