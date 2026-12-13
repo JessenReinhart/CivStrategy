@@ -26,9 +26,9 @@ export const LOADING_TIPS: readonly LoadingTip[] = [
   },
   {
     id: 'attack-move',
-    keys: ['A', 'Left-click'],
+    keys: ['F', 'Left-click'],
     title: 'Attack-move',
-    body: 'Press A, then left-click a point: units march there and engage anything they meet on the way.',
+    body: 'Press F, then left-click a point: units march there and engage anything they meet on the way.',
   },
   {
     id: 'control-groups',
@@ -44,9 +44,9 @@ export const LOADING_TIPS: readonly LoadingTip[] = [
   },
   {
     id: 'workforce',
-    keys: ['W'],
+    keys: ['V'],
     title: 'Workforce',
-    body: 'W opens worker management: open or close slots in a workplace and workers fill them automatically.',
+    body: 'V opens worker management: open or close slots in a workplace and workers fill them automatically.',
   },
   {
     id: 'realm-districts',

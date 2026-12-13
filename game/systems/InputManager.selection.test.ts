@@ -413,7 +413,7 @@ describe('InputManager player command selection', () => {
             vi.stubGlobal('window', originalWindow);
         }
     });
-    it('attack-move: A then left-click issues an aggressive move order and resets the cursor', () => {
+    it('attack-move: F then left-click issues an aggressive move order and resets the cursor', () => {
         const commandAttackMove = vi.fn();
         const commandMove = vi.fn();
         const setDefaultCursor = vi.fn();
@@ -532,11 +532,18 @@ describe('InputManager player command selection', () => {
         keyboardHandlers.get('keydown-F1')?.();
         expect(manager.selectedUnits.length).toBe(2);
 
-        // S: commandStop
+        // WASD stays reserved for camera panning — A and S must not bind unit commands
+        expect(keyboardHandlers.has('keydown-W')).toBe(false);
+        expect(keyboardHandlers.has('keydown-A')).toBe(false);
+        expect(keyboardHandlers.has('keydown-S')).toBe(false);
+        expect(keyboardHandlers.has('keydown-D')).toBe(false);
+        expect(keyboardHandlers.has('keydown-F')).toBe(true);
+
+        // X: commandStop
         const commandStop = vi.fn();
         const commandHoldPosition = vi.fn();
         (scene as Record<string, unknown>).unitSystem = { commandStop, commandHoldPosition };
-        keyboardHandlers.get('keydown-S')?.();
+        keyboardHandlers.get('keydown-X')?.();
         expect(commandStop).toHaveBeenCalledWith(manager.selectedUnits);
 
         // H: commandHoldPosition

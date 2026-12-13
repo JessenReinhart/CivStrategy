@@ -34,8 +34,8 @@ export const CONTROL_SECTIONS: ControlSection[] = [
       { keys: 'Right-drag', action: 'Draw a movement path for the selected group' },
       { keys: 'Shift + right-click', action: 'Queue the order behind the current one' },
       { keys: 'Barracks + right-click', action: 'Set the rally point for newly trained units' },
-      { keys: 'A, then left-click', action: 'Attack-move: advance while engaging what you meet' },
-      { keys: 'S / H', action: 'Stop, or hold position and fight without chasing' },
+      { keys: 'F, then left-click', action: 'Attack-move: advance while engaging what you meet' },
+      { keys: 'X / H', action: 'Stop, or hold position and fight without chasing' },
       { keys: 'Castle + right-click', action: 'Garrison the selected units inside' },
       { keys: 'Q', action: 'Use the selected units\u2019 ability' },
       { keys: 'Delete', action: 'Demolish the selected building' },
@@ -44,7 +44,7 @@ export const CONTROL_SECTIONS: ControlSection[] = [
   {
     title: 'Living City & Realm',
     entries: [
-      { keys: 'W', action: 'Open or close Workforce management (workplace slots & rations)' },
+      { keys: 'V', action: 'Open or close Workforce management (workplace slots & rations)' },
       { keys: 'N', action: 'Open or close Realm & Districts (emergent districts, satellites & supply routes)' },
       { keys: 'B', action: 'Open or close the build menu' },
     ],
