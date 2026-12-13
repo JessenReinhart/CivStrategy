@@ -51,7 +51,7 @@ function makePreviewManager(
         setAlpha: vi.fn().mockReturnThis(),
         setFlipX: vi.fn().mockReturnThis(),
     };
-    const checkBuildValidity = vi.fn(() => isValid);
+    const checkBuildValidity = vi.fn((_x: number, _y: number, _type: BuildingType) => isValid);
     const manager = Object.create(SpriteGhostBuildingManager.prototype) as SpriteGhostBuildingManager;
     Object.assign(manager as unknown as Record<string, unknown>, {
         ghostScene: {
@@ -118,6 +118,30 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(checkBuildValidity).toHaveBeenCalledWith(144, 112, BuildingType.HOUSE);
         expect(updatePreview.mock.calls[0]).toEqual(tryBuild.mock.calls[0]);
         expect(ghost.setFlipX).toHaveBeenCalledWith(true);
+    });
+
+    it('falls back to the unsnapped cursor position when magnetic neighbor snap lands on an invalid tile', () => {
+        const existingHouse = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const { manager, checkBuildValidity, updatePreview, tryBuild } = makePreviewManager(true, {
+            buildings: [existingHouse],
+        });
+        // Snapped flush east slot (144, 112) is blocked (e.g., tree in way), while unsnapped cursor slot is valid.
+        checkBuildValidity.mockImplementation((x: number, y: number) => !(x === 144 && y === 112));
+
+        const cursorIso = toIso(154, 116);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        manager.tryBuild(cursorIso.x, cursorIso.y);
+
+        expect(updatePreview.mock.calls[0]).toEqual(tryBuild.mock.calls[0]);
+        expect(checkBuildValidity).toHaveBeenCalledWith(144, 112, BuildingType.HOUSE);
+        // Should fall back away from the blocked snapped coordinate (144, 112)
+        const calledCoords = checkBuildValidity.mock.calls.map(([x, y]) => `${x},${y}`);
+        expect(calledCoords.some((coord) => coord !== '144,112')).toBe(true);
     });
 
     it('uses the exact deterministic Roman house variant sprite in preview instead of the legacy house sprite', () => {
