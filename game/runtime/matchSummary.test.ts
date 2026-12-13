@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Age, VictoryType } from '../../types';
+import { Age, GameResult, VictoryType } from '../../types';
 import type { GameContext } from './GameContext';
 import {
+    MATCH_SUMMARY_CLEARED_EVENT,
     MATCH_SUMMARY_EVENT,
     buildMatchSummary,
+    clearMatchSummary,
+    describeMatchOutcome,
     publishMatchSummary,
     subscribeMatchSummary,
+    subscribeMatchSummaryCleared,
 } from './matchSummary';
 
 type TestEntity = { active?: boolean; unitType?: string; data: Record<string, unknown> };
@@ -30,6 +34,7 @@ function summaryContext(options: {
     buildings?: TestEntity[];
     victoryType?: VictoryType;
     playerTerritoryPercent?: number;
+    result?: GameResult;
 }): GameContext {
     return {
         state: {
@@ -38,6 +43,7 @@ function summaryContext(options: {
                 maxPopulation: 22,
                 currentAge: Age.TOWN,
                 gameTime: 754,
+                gameResult: options.result,
                 victoryType: options.victoryType,
                 playerTerritoryPercent: options.playerTerritoryPercent ?? 0,
             }),
@@ -88,15 +94,39 @@ describe('match summary', () => {
             army: 2,
             villagers: 2,
             territoryPercent: null,
+            result: null,
+            victoryType: VictoryType.CONQUEST,
         });
     });
 
     it('includes the held territory for a dominance win', () => {
         const summary = buildMatchSummary(
-            summaryContext({ victoryType: VictoryType.DOMINANCE, playerTerritoryPercent: 0.62 }),
+            summaryContext({
+                result: GameResult.WON,
+                victoryType: VictoryType.DOMINANCE,
+                playerTerritoryPercent: 0.62,
+            }),
         );
 
         expect(summary.territoryPercent).toBe(0.62);
+        expect(summary.result).toBe(GameResult.WON);
+    });
+
+    it('names the outcome the result screen shows', () => {
+        expect(describeMatchOutcome(GameResult.WON, VictoryType.DOMINANCE)).toEqual({
+            label: 'Victory',
+            detail: 'Territorial dominance achieved',
+        });
+        expect(describeMatchOutcome(GameResult.WON, VictoryType.CONQUEST)).toEqual({
+            label: 'Victory',
+            detail: 'The enemy civilization has fallen',
+        });
+        expect(describeMatchOutcome(GameResult.LOST, VictoryType.CONQUEST)).toEqual({
+            label: 'Defeat',
+            detail: 'Your civilization has been destroyed',
+        });
+        expect(describeMatchOutcome(GameResult.PLAYING, null)).toBeNull();
+        expect(describeMatchOutcome(null, null)).toBeNull();
     });
 
     it('publishes the summary on the window event that the HUD overlay listens to', () => {
@@ -130,6 +160,35 @@ describe('match summary', () => {
         unsubscribe();
 
         expect(received).toEqual([{ army: 3 }]);
+        expect(listeners).toHaveLength(0);
+    });
+
+    it('broadcasts a clear when the match session ends', () => {
+        const dispatchEvent = vi.fn();
+        vi.stubGlobal('window', { dispatchEvent });
+
+        clearMatchSummary();
+
+        expect(dispatchEvent).toHaveBeenCalledTimes(1);
+        expect((dispatchEvent.mock.calls[0][0] as CustomEvent).type).toBe(MATCH_SUMMARY_CLEARED_EVENT);
+    });
+
+    it('stops delivering clears after unsubscribe', () => {
+        const listeners: Array<() => void> = [];
+        vi.stubGlobal('window', {
+            addEventListener: (_: string, handler: () => void) => listeners.push(handler),
+            removeEventListener: (_: string, handler: () => void) => {
+                const index = listeners.indexOf(handler);
+                if (index >= 0) listeners.splice(index, 1);
+            },
+        });
+
+        let cleared = 0;
+        const unsubscribe = subscribeMatchSummaryCleared(() => { cleared++; });
+        listeners.slice().forEach((handler) => handler());
+        unsubscribe();
+
+        expect(cleared).toBe(1);
         expect(listeners).toHaveLength(0);
     });
 });

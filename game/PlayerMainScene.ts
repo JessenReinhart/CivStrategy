@@ -8,6 +8,7 @@ import {
   handlePlayerTrainingRequest,
 } from './playerTrainingRequest';
 import { treatyMinutesToMilliseconds } from './treatyDuration';
+import { installPauseControl } from './runtime/pauseState';
 
 export class PlayerMainScene extends MainScene {
   override init(data: Parameters<MainScene['init']>[0]): void {
@@ -26,6 +27,9 @@ export class PlayerMainScene extends MainScene {
 
     void bootstrapPlayerScene(this)
       .then(() => {
+        // Pause is a live-match state: only expose it once the world is playable,
+        // and let it leave with the scene so it never lingers on the menu.
+        installPauseControl(this);
         this.scene.setVisible(true);
       })
       .catch((error: unknown) => {

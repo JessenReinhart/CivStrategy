@@ -7,7 +7,9 @@ import { toIsoElev } from '../utils/iso';
 import {
     MAX_SEASONAL_MOTES,
     resolveDiurnalHearthCadence,
+    resolveProsperityHearthProfile,
     resolveSeasonalMoteProfile,
+    tintHearthSmokeColor,
     type SeasonalMoteMode,
 } from '../runtime/SeasonalAtmosphereModel';
 
@@ -727,8 +729,38 @@ export class AtmosphericSystem {
         return this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
     }
 
+    private getSettlementHappiness(): number | undefined {
+        const sceneHappiness = (this.context.scene as { happiness?: number } | undefined)?.happiness;
+        if (typeof sceneHappiness === 'number' && Number.isFinite(sceneHappiness)) {
+            return sceneHappiness;
+        }
+        return this.context.state?.getSnapshot?.().happiness;
+    }
+
+    private getUnderAttackDistrictCount(): number {
+        const livingScene = this.context.scene as unknown as {
+            emergentDistrictSystem?: { getDistricts?: () => readonly { status?: string }[] };
+            systems?: { emergentDistrictSystem?: { getDistricts?: () => readonly { status?: string }[] } };
+        } | undefined;
+        const districts =
+            this.context.systems?.getEmergentDistrictSystem?.()?.getDistricts?.()
+            ?? livingScene?.emergentDistrictSystem?.getDistricts?.()
+            ?? livingScene?.systems?.emergentDistrictSystem?.getDistricts?.();
+        if (!districts || districts.length === 0) return 0;
+        let count = 0;
+        for (let i = 0; i < districts.length; i++) {
+            if (districts[i]?.status === 'under_attack') count++;
+        }
+        return count;
+    }
+
     private getSeasonalHearthCadence(): { intervalMs: number; alphaMult: number } {
-        return resolveDiurnalHearthCadence(this.currentSeason, this.getCurrentHour());
+        return resolveDiurnalHearthCadence(
+            this.currentSeason,
+            this.getCurrentHour(),
+            this.getSettlementHappiness(),
+            this.getUnderAttackDistrictCount(),
+        );
     }
 
     private updateHearthSmoke(
@@ -740,7 +772,10 @@ export class AtmosphericSystem {
         viewW: number,
         viewH: number,
     ): void {
-        if (cam.zoom < HEARTH_MIN_ZOOM) {
+        if (
+            cam.zoom < HEARTH_MIN_ZOOM
+            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
+        ) {
             this.hideAllHearthSmoke();
             return;
         }
@@ -795,12 +830,17 @@ export class AtmosphericSystem {
         const spawnX = candidate.isoX + candidate.profile.offsetX + jitterX;
         const spawnY = candidate.isoY + candidate.profile.offsetY + jitterY;
 
+        const currentHour = this.getCurrentHour();
+        const happiness = this.getSettlementHappiness();
+        const prosperity = resolveProsperityHearthProfile(happiness);
+        const smokeTint = tintHearthSmokeColor(candidate.profile.tint, currentHour, happiness);
+
         puff.active = true;
         puff.age = 0;
         puff.lifespan = Phaser.Math.FloatBetween(2200, 3200);
         puff.baseAlpha = Phaser.Math.Clamp(candidate.profile.baseAlpha * alphaMult, 0.08, 0.65);
-        puff.scaleStart = candidate.profile.scaleStart;
-        puff.scaleEnd = candidate.profile.scaleEnd;
+        puff.scaleStart = candidate.profile.scaleStart * prosperity.scaleMult;
+        puff.scaleEnd = candidate.profile.scaleEnd * prosperity.scaleMult;
         puff.riseSpeed = candidate.profile.riseSpeed * Phaser.Math.FloatBetween(0.9, 1.12);
         puff.rotation = Phaser.Math.FloatBetween(-0.4, 0.4);
 
@@ -810,7 +850,7 @@ export class AtmosphericSystem {
         puff.sprite.setAlpha(0.01);
         puff.sprite.setScale(puff.scaleStart, puff.scaleStart * 0.85);
         puff.sprite.setRotation(puff.rotation);
-        puff.sprite.setTint?.(candidate.profile.tint);
+        puff.sprite.setTint?.(smokeTint);
         puff.sprite.setVisible(true);
     }
 

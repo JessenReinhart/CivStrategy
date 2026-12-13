@@ -2,7 +2,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { toIso } from '../utils/iso';
-import { BuildingDef, BuildingType, DamageType } from '../../types';
+import { BuildingDef, BuildingType, DamageType, Season } from '../../types';
 import {
     computeLivingCitySoundscape,
     detectCivicBellTransition,
@@ -1232,6 +1232,13 @@ export class ProceduralSoundSystem {
 
         const dayNightState = this.context.systems?.getDayNightSystem?.()?.getState?.();
         const hour = typeof dayNightState?.hour === 'number' ? dayNightState.hour : 12;
+        const season = (snapshot as { currentSeason?: Season } | undefined)?.currentSeason
+            ?? (this.scene as { currentSeason?: Season } | undefined)?.currentSeason;
+        const happiness = typeof snapshot?.happiness === 'number'
+            ? snapshot.happiness
+            : typeof (this.scene as { happiness?: number } | undefined)?.happiness === 'number'
+                ? (this.scene as { happiness?: number }).happiness
+                : undefined;
 
         const state = computeLivingCitySoundscape({
             cameraIsoX: cam.scrollX + cam.width / 2,
@@ -1243,6 +1250,8 @@ export class ProceduralSoundSystem {
             ambientCitizenCount,
             panicRatio,
             hour,
+            season,
+            happiness,
         });
         this.lastSoundscapeState = state;
 
@@ -1280,7 +1289,8 @@ export class ProceduralSoundSystem {
         // Periodic diegetic workshop / smithy cadence when zoomed into an active district
         if (state.workshopSource && state.workshopActivityGain > 0.12) {
             this.workshopCadenceElapsedMs += stepMs;
-            const targetCadenceMs = 3800 + (this.workshopCadenceStep % 3) * 800;
+            const baseCadenceMs = 3800 + (this.workshopCadenceStep % 3) * 800;
+            const targetCadenceMs = Math.round(baseCadenceMs / (state.workshopCadenceMultiplier || 1));
             if (this.workshopCadenceElapsedMs >= targetCadenceMs) {
                 this.workshopCadenceElapsedMs = 0;
                 this.workshopCadenceStep++;

@@ -232,4 +232,58 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     // Damaged Grand Bazaar (<75% HP) shows broken cover
     expect(markup).toContain('🛡 Cover broken (&lt;75% HP)');
   });
+
+  it('renders inline settlement rename controls and active edit form in RealmSettlementList', () => {
+    const realm = {
+      settlements: [
+        {
+          id: 'settlement_0_capital_1_1',
+          owner: 0,
+          role: 'capital' as const,
+          name: 'Roma',
+          defaultName: 'Capital',
+          isCustomNamed: true,
+          centroid: { x: 400, y: 400 },
+          anchor: { x: 400, y: 400 },
+          radius: 160,
+          buildingCount: 5,
+          militaryGarrison: 2,
+          status: 'connected' as const,
+        },
+        {
+          id: 'settlement_0_fort_5_2',
+          owner: 0,
+          role: 'fort' as const,
+          name: 'East Border Fort',
+          defaultName: 'East Border Fort',
+          isCustomNamed: false,
+          centroid: { x: 1300, y: 400 },
+          anchor: { x: 1300, y: 400 },
+          radius: 130,
+          buildingCount: 2,
+          militaryGarrison: 4,
+          status: 'connected' as const,
+        },
+      ],
+      regionalRoutes: [],
+      satelliteCount: 1,
+      connectedSatellites: 1,
+      raidedRoutes: 0,
+    };
+
+    const markup = renderToStaticMarkup(
+      <DistrictListContent
+        districts={sampleDistricts}
+        realm={realm}
+        editingSettlementId="settlement_0_fort_5_2"
+        settlementDraftName="Castra Orientis"
+        onStartEditSettlement={() => {}}
+      />,
+    );
+
+    expect(markup).toContain('title="Rename settlement"');
+    expect(markup).toContain('aria-label="Rename settlement"');
+    expect(markup).toContain('value="Castra Orientis"');
+    expect(markup).toContain('title="Save settlement name"');
+  });
 });

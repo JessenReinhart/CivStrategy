@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import './src/tailwind.css';
 import App from './App';
 import { MatchSummaryOverlay } from './components/MatchSummaryOverlay';
+import { PauseControl } from './components/PauseControl';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
@@ -16,5 +17,6 @@ root.render(
   <React.StrictMode>
     <App />
     <MatchSummaryOverlay />
+    <PauseControl />
   </React.StrictMode>
 );

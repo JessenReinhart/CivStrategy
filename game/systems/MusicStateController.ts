@@ -1,3 +1,5 @@
+import { Season } from '../../types';
+
 export type MusicMode = 'idle' | 'battle';
 
 export interface UrbanMusicSignals {
@@ -5,6 +7,9 @@ export interface UrbanMusicSignals {
   readonly panickingCitizenCount?: number;
   readonly disruptedSupplyRoutes?: number;
   readonly thrivingDistrictCount?: number;
+  readonly damagedDistrictCount?: number;
+  readonly activeSettlementCount?: number;
+  readonly season?: Season;
   readonly sunIntensity?: number;
 }
 
@@ -74,9 +79,10 @@ export function resolveBattleTrackVolume(baseVolume: number, engagedUnitCount: n
 }
 
 /**
- * Modulates peacetime soundtrack headroom for diurnal atmosphere and thriving
- * settlement prosperity. Preserves exact `baseVolume` when Living City signals
- * are absent so baseline tests and headless fixtures remain unchanged.
+ * Modulates peacetime soundtrack headroom for diurnal atmosphere, seasonal mood,
+ * damaged-district recovery, thriving prosperity, and multi-settlement realm scale.
+ * Preserves exact `baseVolume` when Living City signals are absent so baseline
+ * tests and headless fixtures remain unchanged.
  */
 export function resolveIdleTrackVolume(
   baseVolume: number,
@@ -93,10 +99,16 @@ export function resolveIdleTrackVolume(
     }
   }
 
+  const seasonalFactor = signals.season === Season.WINTER ? 0.92 : 1.0;
+  const damagedCount = Math.max(0, signals.damagedDistrictCount ?? 0);
   const thrivingCount = Math.max(0, signals.thrivingDistrictCount ?? 0);
-  const prosperityBoost = 1 + Math.min(0.08, thrivingCount * 0.04);
+  const extraSettlements = Math.max(0, (signals.activeSettlementCount ?? 1) - 1);
 
-  return Math.min(1, Math.max(0, baseVolume * diurnalFactor * prosperityBoost));
+  const prosperityFactor = damagedCount > 0
+    ? 1 - Math.min(0.06, damagedCount * 0.03)
+    : 1 + Math.min(0.08, thrivingCount * 0.04) + Math.min(0.04, extraSettlements * 0.02);
+
+  return Math.min(1, Math.max(0, baseVolume * diurnalFactor * seasonalFactor * prosperityFactor));
 }
 
 export type CombatThreatLevel = 'calm' | 'skirmish' | 'pitched-battle';
@@ -128,4 +140,28 @@ export function resolveAdaptiveCrossfadeMs(
   if (mode === 'idle') return 2_400;
   if (threatLevel === 'pitched-battle') return 850;
   return 1_400;
+}
+
+/**
+ * Returns a subtle clamped playback rate conveying seasonal stillness during
+ * peacetime and heightened rhythmic urgency during skirmishes and pitched sieges.
+ */
+export function resolveSeasonalPlaybackRate(
+  mode: MusicMode,
+  season?: Season,
+  threatLevel: CombatThreatLevel = 'calm',
+): number {
+  if (mode === 'battle') {
+    if (threatLevel === 'pitched-battle') {
+      return season === Season.WINTER ? 1.04 : 1.03;
+    }
+    if (threatLevel === 'skirmish') {
+      return 1.015;
+    }
+    return 1.0;
+  }
+
+  if (season === Season.WINTER) return 0.97;
+  if (season === Season.AUTUMN) return 0.99;
+  return 1.0;
 }

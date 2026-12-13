@@ -17,6 +17,14 @@ import {
     type HouseVariantKey,
 } from './HouseVariantResolver';
 import {
+    ensureMarketVariantTexture,
+    preloadMarketVariantTextures,
+    resolveMarketVariantKey,
+    TOWN_MARKET_VARIANTS,
+    VILLAGE_MARKET_VARIANTS,
+    type MarketVariantKey,
+} from './MarketVariantResolver';
+import {
     ROAD_FACING_BUILDING_TYPES,
     formatUrbanPlacementCue,
     resolveBuildingRoadOrientation,
@@ -27,6 +35,12 @@ import {
     type DenseSnapNeighbor,
 } from './buildingPlacementSnap';
 import { toIso } from '../utils/iso';
+import {
+    evaluateUrbanPlacementContext,
+    type PlacementContextRingTone,
+} from '../runtime/UrbanPlacementContextModel';
+import type { EmergentDistrict } from '../runtime/EmergentDistrictModel';
+import type { RealmOverview } from '../runtime/RealmSettlementModel';
 
 /**
  * Adds the same textured building visual used by placed structures to the
@@ -34,11 +48,13 @@ import { toIso } from '../utils/iso';
  * footprint/radius overlay and as the fallback for procedural-only buildings.
  */
 export class SpriteGhostBuildingManager extends BuildingManager {
+    private readonly ghostContext: GameContext<MainScene>;
     private readonly ghostScene: MainScene;
 
     constructor(scene: GameContext<MainScene> | MainScene) {
         super(scene);
-        this.ghostScene = normalizeGameContext(scene).scene;
+        this.ghostContext = normalizeGameContext(scene);
+        this.ghostScene = this.ghostContext.scene;
     }
 
     private collectSnapNeighbors(): DenseSnapNeighbor[] {
@@ -110,6 +126,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
     }
 
+    private resolveMarketGhostVariantKey(centerX: number, centerY: number): MarketVariantKey {
+        const mapSeed = typeof this.ghostScene?.mapSeed === 'number' ? this.ghostScene.mapSeed : 0;
+        const age = this.resolvePlayerAge();
+        return resolveMarketVariantKey({ mapSeed, x: centerX, y: centerY, owner: 0, age });
+    }
+
+    private syncMarketGhostTexture(
+        ghost: Phaser.GameObjects.Image,
+        variantKey: MarketVariantKey,
+        targetWidth: number,
+    ): void {
+        const textures = this.ghostScene?.textures;
+        if (!textures) return;
+        ghost.setData?.('marketVariantKey', variantKey);
+        const currentKey = (ghost.texture as { key?: string } | undefined)?.key;
+        if (currentKey === variantKey) return;
+
+        if (ensureMarketVariantTexture(textures, variantKey, () => {
+            if (ghost.active === false || ghost.getData?.('marketVariantKey') !== variantKey) return;
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        })) {
+            applyBuildingSpriteTexture(ghost, variantKey, targetWidth);
+        }
+    }
+
     private resolvePlacement(
         worldX: number,
         worldY: number,
@@ -150,6 +191,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const targetWidth = def.width * config.scaleMultiplier;
         let initialKey = config.key;
         let pendingHouseVariant: HouseVariantKey | null = null;
+        let pendingMarketVariant: MarketVariantKey | null = null;
 
         if (buildingType === BuildingType.HOUSE) {
             preloadHouseVariantTextures(this.ghostScene.textures);
@@ -160,6 +202,16 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 initialKey = defaultVariant;
             } else {
                 pendingHouseVariant = defaultVariant;
+            }
+        } else if (buildingType === BuildingType.MARKET) {
+            preloadMarketVariantTextures(this.ghostScene.textures);
+            const defaultVariant: MarketVariantKey = this.resolvePlayerAge() === Age.VILLAGE
+                ? VILLAGE_MARKET_VARIANTS[0]
+                : TOWN_MARKET_VARIANTS[0];
+            if (this.ghostScene.textures.exists(defaultVariant)) {
+                initialKey = defaultVariant;
+            } else {
+                pendingMarketVariant = defaultVariant;
             }
         }
 
@@ -174,6 +226,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         if (pendingHouseVariant) {
             this.syncHouseGhostTexture(sprite, pendingHouseVariant, targetWidth);
+        } else if (pendingMarketVariant) {
+            this.syncMarketGhostTexture(sprite, pendingMarketVariant, targetWidth);
         }
     }
 
@@ -205,6 +259,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 neighbors,
             );
             this.syncHouseGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
+        } else if (this.previewBuildingType === BuildingType.MARKET) {
+            const config = BUILDING_SPRITE_VISUALS[BuildingType.MARKET];
+            const variantKey = this.resolveMarketGhostVariantKey(
+                placement.centerX,
+                placement.centerY,
+            );
+            this.syncMarketGhostTexture(ghost, variantKey, def.width * config.scaleMultiplier);
         }
 
         let roadOrientation: BuildingRoadOrientation | null = null;
@@ -235,10 +296,31 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         ghost.setTint(isValid ? 0xffffff : 0xff5555);
         ghost.setAlpha(isValid ? 0.62 : 0.76);
 
+        const districtSystem = this.ghostContext?.systems?.getEmergentDistrictSystem?.()
+            ?? (this.ghostScene as {
+                emergentDistrictSystem?: {
+                    getDistricts?: () => readonly EmergentDistrict[];
+                    getRealmOverview?: () => RealmOverview;
+                };
+            } | undefined)?.emergentDistrictSystem;
+        const placementContext = evaluateUrbanPlacementContext({
+            x: placement.centerX,
+            y: placement.centerY,
+            buildingType: this.previewBuildingType,
+            districts: districtSystem?.getDistricts?.(),
+            settlements: districtSystem?.getRealmOverview?.()?.settlements,
+        });
+
         this.updateRoadFrontageMarker(
             isValid ? roadOrientation : null,
             placement.centerX,
             placement.centerY,
+        );
+
+        this.updateDistrictContextRing(
+            isValid ? placementContext.ringTone : 'none',
+            def.width,
+            def.height,
         );
 
         if (isValid && managerValidity.previewText && typeof managerValidity.previewText.setText === 'function') {
@@ -248,18 +330,79 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 adjacentRoadTier: roadOrientation?.adjacentRoadTier ?? 0,
                 buildingType: this.previewBuildingType,
             });
-            if (urbanCue) {
+            const cueParts: string[] = [];
+            if (placementContext.label) cueParts.push(placementContext.label);
+            if (urbanCue) cueParts.push(urbanCue);
+            const combinedCue = cueParts.join(' · ');
+
+            if (combinedCue) {
                 const baseText = typeof managerValidity.previewText.text === 'string'
                     ? managerValidity.previewText.text
                     : 'Click to place';
                 if (baseText.endsWith(' · Click to place')) {
                     const prefix = baseText.slice(0, -' · Click to place'.length);
-                    managerValidity.previewText.setText(`${prefix} · ${urbanCue} · Click to place`);
+                    managerValidity.previewText.setText(`${prefix} · ${combinedCue} · Click to place`);
                 } else if (baseText === 'Click to place' || baseText === '') {
-                    managerValidity.previewText.setText(`${urbanCue} · Click to place`);
+                    managerValidity.previewText.setText(`${combinedCue} · Click to place`);
                 }
             }
         }
+    }
+
+    private updateDistrictContextRing(
+        tone: PlacementContextRingTone,
+        width: number,
+        height: number,
+    ): void {
+        const preview = this.previewBuilding;
+        if (!preview) return;
+
+        let ring = preview.list.find((child) => {
+            const candidate = child as Phaser.GameObjects.Graphics;
+            return typeof candidate.getData === 'function' && candidate.getData('placementDistrictRing') === true;
+        }) as Phaser.GameObjects.Graphics | undefined;
+
+        if (tone === 'none') {
+            if (ring) {
+                ring.clear();
+                ring.setVisible(false);
+            }
+            return;
+        }
+
+        if (!ring) {
+            if (typeof this.ghostScene?.add?.graphics !== 'function') return;
+            ring = this.ghostScene.add.graphics();
+            ring.setData?.('placementDistrictRing', true);
+            preview.add?.(ring);
+        }
+
+        // Isometric diamond halo expanding slightly outside the building footprint.
+        const pad = 10;
+        const hw = width * 0.5 + pad;
+        const hh = height * 0.5 + pad;
+        const north = toIso(-hw, -hh);
+        const east = toIso(hw, -hh);
+        const south = toIso(hw, hh);
+        const west = toIso(-hw, hh);
+
+        const strokeColor = tone === 'danger'
+            ? 0xf87171
+            : tone === 'outpost'
+                ? 0x38bdf8
+                : 0xfbbf24;
+        const strokeAlpha = tone === 'danger' ? 0.88 : 0.78;
+
+        ring.clear();
+        ring.lineStyle(2, strokeColor, strokeAlpha);
+        ring.beginPath?.();
+        ring.moveTo?.(north.x, north.y);
+        ring.lineTo?.(east.x, east.y);
+        ring.lineTo?.(south.x, south.y);
+        ring.lineTo?.(west.x, west.y);
+        ring.closePath?.();
+        ring.strokePath?.();
+        ring.setVisible(true);
     }
 
     private updateRoadFrontageMarker(

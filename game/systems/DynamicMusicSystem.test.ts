@@ -7,6 +7,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
+import { Season } from '../../types';
 import { DynamicMusicSystem } from './DynamicMusicSystem';
 import { publishAudioSettings } from './audioSettings';
 
@@ -18,6 +19,7 @@ class FakeTrack {
   preload = '';
   volume = 0;
   currentTime = 0;
+  playbackRate = 1;
   play = vi.fn(() => Promise.resolve());
   pause = vi.fn();
   removeAttribute = vi.fn();
@@ -141,6 +143,26 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     );
   });
 
+  it('recognizes real ownerless EmergentDistrict objects for siege alerts while ignoring enemy districts', () => {
+    const enemyOnly = createSystem([], {
+      emergentDistrictSystem: {
+        getDistricts: () => [{ owner: 1, status: 'under_attack' }],
+      },
+    });
+    enemyOnly.internals.updateMusicState();
+    expect(enemyOnly.internals.currentMode).toBe('idle');
+
+    const playerDistrict = createSystem([], {
+      emergentDistrictSystem: {
+        getDistricts: () => [{ status: 'under_attack' }],
+      },
+      currentSeason: Season.WINTER,
+    });
+    playerDistrict.internals.updateMusicState();
+    expect(playerDistrict.internals.currentMode).toBe('battle');
+    expect(playerDistrict.internals.battleTrack.playbackRate).toBeGreaterThan(1.0);
+  });
+
   it('smoothly hushes idle volume during deep night and respects master volume', () => {
     let sunIntensity = 0.9;
     const { internals } = createSystem([], {
@@ -162,5 +184,28 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
 
     publishAudioSettings({ volume: 0.5, muted: false });
     expect(internals.idleTrack.volume).toBeCloseTo(nightVolume * 0.5);
+  });
+
+  it('adapts peacetime headroom and playback tempo when entering Winter', () => {
+    let currentSeason = Season.SUMMER;
+    const { internals } = createSystem([], {
+      gameState: {
+        getSnapshot: () => ({ currentSeason }),
+      },
+      dayNightSystem: {
+        getState: () => ({ sunIntensity: 0.9 }),
+      },
+    });
+
+    const summerVolume = internals.idleTrack.volume;
+    expect(internals.idleTrack.playbackRate).toBe(1);
+
+    currentSeason = Season.WINTER;
+    for (let i = 0; i < 4; i++) {
+      internals.updateMusicState();
+    }
+
+    expect(internals.idleTrack.volume).toBeLessThan(summerVolume);
+    expect(internals.idleTrack.playbackRate).toBe(0.97);
   });
 });
