@@ -598,7 +598,10 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
   };
 
   return (
-    <div className="pointer-events-none fixed bottom-6 right-[236px] z-[80] flex flex-col-reverse items-end gap-2 font-sans text-stone-100">
+    // The chip sits left of the Workforce chip. Below 1428px the centred
+    // command bar and the selected-building card reach under it, so the chip
+    // lifts above the card instead of covering the Demolish action.
+    <div className="pointer-events-none fixed bottom-6 right-[236px] z-[80] flex flex-col-reverse items-end gap-2 font-sans text-stone-100 max-[1427px]:bottom-40">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
