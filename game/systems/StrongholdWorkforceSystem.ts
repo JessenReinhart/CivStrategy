@@ -4,8 +4,10 @@ import type { MainScene } from '../MainScene';
 import { BuildingType, Season, UnitState, type VillagerData } from '../../types';
 import {
   evaluateWorkplacePriority,
+  isWorkforceFocusPolicy,
   matchWorkplaceDistrict,
   type WorkforceDistrictRef,
+  type WorkforceFocusPolicy,
   type WorkforcePriorityContext,
   type WorkforcePriorityTier,
   type WorkforceStaffingReason,
@@ -17,6 +19,7 @@ export const WORKFORCE_EVENTS = {
   SNAPSHOT: 'workforce-snapshot',
   REQUEST_SNAPSHOT: 'request-workforce-snapshot',
   SET_TARGET: 'set-workforce-target',
+  SET_FOCUS: 'set-workforce-focus',
   FOCUS_BUILDING: 'focus-workforce-building',
 } as const;
 
@@ -42,6 +45,7 @@ export interface WorkforceSnapshot {
   openSlots: number;
   enabledSlots: number;
   totalSlots: number;
+  workforceFocus?: WorkforceFocusPolicy;
   buildings: WorkforceBuildingSnapshot[];
 }
 
@@ -51,6 +55,7 @@ type WorkBuilding = Phaser.GameObjects.GameObject & {
 };
 
 type LivingCityWorkforceScene = MainScene & {
+  workforceSystem?: StrongholdWorkforceSystem;
   emergentDistrictSystem?: {
     getDistricts?: () => readonly WorkforceDistrictRef[];
   };
@@ -76,23 +81,54 @@ export class StrongholdWorkforceSystem {
   private readonly targets = new Map<WorkBuilding, number>();
   private nextBuildingId = 1;
   private lastSnapshotKey = '';
+  private workforceFocus: WorkforceFocusPolicy = 'balanced';
 
   constructor(private readonly scene: MainScene) {
+    (scene as LivingCityWorkforceScene).workforceSystem = this;
+
     // MainScene already calls economySystem.assignJobs() once per economy tick.
     // Replace that legacy one-villager-per-building allocator with the slot
     // controller while preserving the existing simulation cadence.
     scene.economySystem.assignJobs = () => this.reconcile();
 
     scene.game.events.on(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
+    scene.game.events.on(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
     scene.game.events.on(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
     scene.game.events.on(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
 
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       scene.game.events.off(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
+      scene.game.events.off(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
       scene.game.events.off(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
       scene.game.events.off(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
       this.targets.clear();
+      if ((scene as LivingCityWorkforceScene).workforceSystem === this) {
+        (scene as LivingCityWorkforceScene).workforceSystem = undefined;
+      }
     });
+  }
+
+  public getWorkforceFocus(): WorkforceFocusPolicy {
+    return this.workforceFocus;
+  }
+
+  public setWorkforceFocus(policy: WorkforceFocusPolicy): boolean {
+    if (!isWorkforceFocusPolicy(policy)) return false;
+    if (this.workforceFocus === policy) {
+      this.publishSnapshot(true);
+      return true;
+    }
+    this.workforceFocus = policy;
+    this.reconcile();
+    this.scene.economySystem.updateStats?.();
+    return true;
+  }
+
+  private handleSetFocus(payload: { policy?: WorkforceFocusPolicy } | WorkforceFocusPolicy): void {
+    const policy = typeof payload === 'string' ? payload : payload?.policy;
+    if (isWorkforceFocusPolicy(policy)) {
+      this.setWorkforceFocus(policy);
+    }
   }
 
   public reconcile(): void {
@@ -218,6 +254,7 @@ export class StrongholdWorkforceSystem {
       season,
       foodStockpile,
       populationCount,
+      focusPolicy: this.workforceFocus,
     };
   }
 
@@ -316,6 +353,7 @@ export class StrongholdWorkforceSystem {
       openSlots: Math.max(0, enabledSlots - filledSlots),
       enabledSlots,
       totalSlots,
+      workforceFocus: this.workforceFocus,
       buildings: orderedRows,
     };
   }
