@@ -20,7 +20,7 @@
  * FeedbackSystem owns presentation.
  */
 
-export type AttackAlertKind = 'building' | 'villager' | 'army';
+export type AttackAlertKind = 'building' | 'villager' | 'army' | 'convoy';
 
 export interface AttackReport {
   kind: AttackAlertKind;
@@ -171,6 +171,8 @@ export function attackAlertMessage(
     ? `${alert.label} is under attack${location}!`
     : alert.kind === 'villager'
       ? `Villagers are under attack${location}!`
-      : `Your army is under attack${location}!`;
+      : alert.kind === 'convoy'
+        ? `${alert.label ? `Supply convoy (${alert.label})` : 'Supply convoy'} is under attack${location}!`
+        : `Your army is under attack${location}!`;
   return `⚔️ ${subject} Press Backspace to view.`;
 }
