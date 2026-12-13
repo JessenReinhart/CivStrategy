@@ -1,0 +1,253 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Geom: {
+      Rectangle: class MockRectangle {
+        x = 0;
+        y = 0;
+        width = 0;
+        height = 0;
+        setTo(x: number, y: number, w: number, h: number) {
+          this.x = x;
+          this.y = y;
+          this.width = w;
+          this.height = h;
+          return this;
+        }
+        contains(px: number, py: number) {
+          return px >= this.x && px <= this.x + this.width && py >= this.y && py <= this.y + this.height;
+        }
+      },
+    },
+  },
+}));
+
+import { Season } from '../../types';
+import { resolveTreeSeasonalTint } from '../runtime/SeasonalFoliageModel';
+import { CullingSystem } from './CullingSystem';
+
+interface MockVisual {
+  x: number;
+  y: number;
+  visible: boolean;
+  active: boolean;
+  alpha: number;
+  tint: number;
+  rotation: number;
+  texture: string;
+  setPosition: ReturnType<typeof vi.fn>;
+  setDepth: ReturnType<typeof vi.fn>;
+  setTexture: ReturnType<typeof vi.fn>;
+  setScale: ReturnType<typeof vi.fn>;
+  setOrigin: ReturnType<typeof vi.fn>;
+  setTint: ReturnType<typeof vi.fn>;
+  setAlpha: ReturnType<typeof vi.fn>;
+  setVisible: ReturnType<typeof vi.fn>;
+  setActive: ReturnType<typeof vi.fn>;
+  setRotation: ReturnType<typeof vi.fn>;
+}
+
+function createMockVisual(): MockVisual {
+  const v: MockVisual = {
+    x: 0,
+    y: 0,
+    visible: false,
+    active: false,
+    alpha: 1,
+    tint: 0xffffff,
+    rotation: 0,
+    texture: 'tree',
+    setPosition: vi.fn((x: number, y: number) => {
+      v.x = x;
+      v.y = y;
+      return v;
+    }),
+    setDepth: vi.fn(() => v),
+    setTexture: vi.fn((tex: string) => {
+      v.texture = tex;
+      return v;
+    }),
+    setScale: vi.fn(() => v),
+    setOrigin: vi.fn(() => v),
+    setTint: vi.fn((tint: number) => {
+      v.tint = tint;
+      return v;
+    }),
+    setAlpha: vi.fn((alpha: number) => {
+      v.alpha = alpha;
+      return v;
+    }),
+    setVisible: vi.fn((visible: boolean) => {
+      v.visible = visible;
+      return v;
+    }),
+    setActive: vi.fn((active: boolean) => {
+      v.active = active;
+      return v;
+    }),
+    setRotation: vi.fn((rot: number) => {
+      v.rotation = rot;
+      return v;
+    }),
+  };
+  return v;
+}
+
+function createMockTreeEntity(
+  x: number,
+  y: number,
+  data: Record<string, unknown> = {},
+) {
+  const store = new Map<string, unknown>(Object.entries(data));
+  return {
+    x,
+    y,
+    visual: undefined as MockVisual | undefined,
+    getData: (key: string) => store.get(key),
+    setData: (key: string, val: unknown) => store.set(key, val),
+  };
+}
+
+function createMockScene(
+  initialSeason: Season,
+  trees: ReturnType<typeof createMockTreeEntity>[],
+) {
+  let currentSeason = initialSeason;
+  const pool: MockVisual[] = [];
+
+  const scene = {
+    currentSeason,
+    stressTestConfig: null,
+    cameras: {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        zoom: 1,
+        worldView: {
+          x: -2000,
+          y: -2000,
+          right: 2000,
+          bottom: 2000,
+          width: 4000,
+          height: 4000,
+        },
+      },
+    },
+    tweens: {
+      killTweensOf: vi.fn(),
+      add: vi.fn(() => ({ stop: vi.fn() })),
+    },
+    treeSpatialHash: {
+      query: vi.fn(() => trees),
+    },
+    treeVisuals: {
+      getFirstDead: vi.fn(() => pool.find(v => !v.active) ?? null),
+      create: vi.fn(() => {
+        const v = createMockVisual();
+        pool.push(v);
+        return v;
+      }),
+      killAndHide: vi.fn((v: MockVisual) => {
+        v.active = false;
+        v.visible = false;
+      }),
+    },
+    terrainSystem: {
+      getHeightAt: vi.fn(() => 0),
+    },
+    atmosphericSystem: {
+      getSeasonalWindMultiplier: vi.fn(() => 1.2),
+    },
+    units: {
+      getChildren: vi.fn(() => []),
+    },
+    uiCamera: { ignore: vi.fn() },
+    worldLayer: { add: vi.fn() },
+    gameState: {
+      getSnapshot: () => ({ currentSeason }),
+    },
+  };
+
+  return {
+    scene,
+    setSeason(next: Season) {
+      currentSeason = next;
+      scene.currentSeason = next;
+    },
+  };
+}
+
+describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
+  it('applies seasonal canopy tints on entry and re-tints live visible trees on season change while preserving mines and stumps', () => {
+    const livingTreeA = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const livingTreeB = createMockTreeEntity(220, 190, { visualTexture: 'tree' });
+    const stump = createMockTreeEntity(140, 140, { visualTexture: 'stump', isChopped: true });
+    const goldMine = createMockTreeEntity(180, 160, {
+      visualTexture: 'mine',
+      visualTint: 0xffd700,
+    });
+
+    const { scene, setSeason } = createMockScene(Season.SUMMER, [
+      livingTreeA,
+      livingTreeB,
+      stump,
+      goldMine,
+    ]);
+    const culling = new CullingSystem(scene as never);
+
+    // Trigger initial viewport cull
+    culling.update(1000, 250);
+
+    expect(livingTreeA.visual?.tint).toBe(
+      resolveTreeSeasonalTint({ season: Season.SUMMER, x: 100, y: 120 }),
+    );
+    expect(goldMine.visual?.tint).toBe(0xffd700);
+    expect(stump.visual?.tint).toBe(0xffffff);
+
+    // Transition to Autumn without moving camera and well inside 200ms cull timer
+    setSeason(Season.AUTUMN);
+    culling.update(1050, 16);
+
+    const autumnTintA = resolveTreeSeasonalTint({ season: Season.AUTUMN, x: 100, y: 120 });
+    expect(livingTreeA.visual?.tint).toBe(autumnTintA);
+    expect(goldMine.visual?.tint).toBe(0xffd700);
+    expect(stump.visual?.tint).toBe(0xffffff);
+
+    // Transition to Winter
+    setSeason(Season.WINTER);
+    culling.update(1100, 16);
+
+    const winterTintA = resolveTreeSeasonalTint({ season: Season.WINTER, x: 100, y: 120 });
+    expect(livingTreeA.visual?.tint).toBe(winterTintA);
+    expect(winterTintA).not.toBe(autumnTintA);
+    expect(goldMine.visual?.tint).toBe(0xffd700);
+  });
+
+  it('sways living trees out-of-phase in rolling gusts while keeping stumps and mines stationary', () => {
+    const treeA = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const treeB = createMockTreeEntity(260, 210, { visualTexture: 'tree' });
+    const stump = createMockTreeEntity(140, 140, { visualTexture: 'stump', isChopped: true });
+    const goldMine = createMockTreeEntity(180, 160, {
+      visualTexture: 'mine',
+      visualTint: 0xffd700,
+    });
+
+    const { scene } = createMockScene(Season.AUTUMN, [treeA, treeB, stump, goldMine]);
+    const culling = new CullingSystem(scene as never);
+
+    culling.update(1000, 250);
+    const rotA1 = treeA.visual!.rotation;
+    const rotB1 = treeB.visual!.rotation;
+
+    expect(rotA1).not.toBe(rotB1);
+    expect(stump.visual!.rotation).toBe(0);
+    expect(goldMine.visual!.rotation).toBe(0);
+
+    // Advance time and verify rolling phase progresses
+    culling.update(2500, 16);
+    expect(treeA.visual!.rotation).not.toBe(rotA1);
+    expect(stump.visual!.rotation).toBe(0);
+    expect(goldMine.visual!.rotation).toBe(0);
+  });
+});
