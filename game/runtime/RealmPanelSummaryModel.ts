@@ -46,6 +46,37 @@ export interface RouteMidpoint {
   readonly y: number;
 }
 
+export interface RealmConvoyAmbushAlert {
+  readonly routeId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly isRegional: boolean;
+  readonly remainingMs: number;
+}
+
+export interface RealmConvoySecuritySnapshot {
+  readonly activeConvoys: number;
+  readonly escortedConvoys: number;
+  readonly escortedRouteIds: readonly string[];
+  readonly activeAmbushes: readonly RealmConvoyAmbushAlert[];
+}
+
+export type RouteSecurityStatus = 'ambushed' | 'raided' | 'escorted' | 'unescorted';
+
+export interface RouteFocusTarget {
+  readonly x: number;
+  readonly y: number;
+  readonly isAmbush: boolean;
+}
+
+export interface ConvoyLogisticsSummary {
+  readonly activeConvoys: number;
+  readonly escortedConvoys: number;
+  readonly activeAmbushCount: number;
+  readonly label: string;
+  readonly tone: 'danger' | 'escorted' | 'neutral';
+}
+
 const CARGO_LABEL: Record<RegionalCargoType, string> = {
   food: 'Food',
   wood: 'Wood',
@@ -211,12 +242,90 @@ export function sortRegionalRoutesByUrgency(
 }
 
 /**
+ * Classifies an inter-settlement supply route's live security posture using
+ * active ambush markers, route disruption state, and live escort coverage.
+ */
+export function resolveRouteSecurityStatus(
+  route: Pick<InterSettlementRoute, 'id' | 'disrupted'>,
+  convoySecurity?: RealmConvoySecuritySnapshot,
+): RouteSecurityStatus {
+  if (convoySecurity?.activeAmbushes.some((site) => site.routeId === route.id)) {
+    return 'ambushed';
+  }
+  if (route.disrupted) {
+    return 'raided';
+  }
+  if (convoySecurity?.escortedRouteIds.includes(route.id)) {
+    return 'escorted';
+  }
+  return 'unescorted';
+}
+
+/**
+ * Resolves the best camera focus target for a regional supply route: jumps
+ * directly to an active ambush skirmish when present, otherwise pans to the
+ * route midpoint.
+ */
+export function resolveRouteFocusTarget(
+  route: Pick<InterSettlementRoute, 'id' | 'fromX' | 'fromY' | 'toX' | 'toY'>,
+  convoySecurity?: RealmConvoySecuritySnapshot,
+): RouteFocusTarget {
+  const ambush = convoySecurity?.activeAmbushes.find((site) => site.routeId === route.id);
+  if (ambush) {
+    return { x: ambush.x, y: ambush.y, isAmbush: true };
+  }
+  const midpoint = resolveRouteMidpoint(route);
+  return { x: midpoint.x, y: midpoint.y, isAmbush: false };
+}
+
+/**
+ * Summarizes live player convoy escort coverage and active ambushes into a
+ * compact security pill for the Realm Supply Routes section.
+ */
+export function buildConvoyLogisticsSummary(
+  convoySecurity?: RealmConvoySecuritySnapshot,
+): ConvoyLogisticsSummary | null {
+  if (!convoySecurity) return null;
+  const activeConvoys = Math.max(0, convoySecurity.activeConvoys);
+  const escortedConvoys = Math.max(0, Math.min(activeConvoys, convoySecurity.escortedConvoys));
+  const activeAmbushCount = convoySecurity.activeAmbushes.length;
+  if (activeConvoys === 0 && activeAmbushCount === 0) return null;
+
+  if (activeAmbushCount > 0) {
+    return {
+      activeConvoys,
+      escortedConvoys,
+      activeAmbushCount,
+      label: `${activeAmbushCount} ${activeAmbushCount === 1 ? 'Ambush' : 'Ambushes'}`,
+      tone: 'danger',
+    };
+  }
+  if (escortedConvoys > 0) {
+    return {
+      activeConvoys,
+      escortedConvoys,
+      activeAmbushCount: 0,
+      label: `${escortedConvoys}/${activeConvoys} Escorted`,
+      tone: 'escorted',
+    };
+  }
+  return {
+    activeConvoys,
+    escortedConvoys: 0,
+    activeAmbushCount: 0,
+    label: `${activeConvoys} Unescorted`,
+    tone: 'neutral',
+  };
+}
+
+/**
  * Resolves the compact alert badge for the collapsed `[N] Realm` HUD button,
  * distinguishing direct settlement/district attacks from raided supply routes.
  */
 export function resolveRealmAlertBadge(
   districts: readonly EmergentDistrict[],
   realm?: RealmOverview,
+  convoySecurity?: RealmConvoySecuritySnapshot,
 ): RealmAlertBadge {
   const underAttackDistricts = districts.filter((d) => d.status === 'under_attack').length;
   const underAttackSettlements = (realm?.settlements ?? []).filter(
@@ -244,6 +353,16 @@ export function resolveRealmAlertBadge(
       label: `${raidedRoutes} ROUTE`,
       title: `${raidedRoutes} regional supply ${raidedRoutes === 1 ? 'route is' : 'routes are'} raided`,
       count: raidedRoutes,
+    };
+  }
+
+  const ambushCount = convoySecurity?.activeAmbushes.length ?? 0;
+  if (ambushCount > 0) {
+    return {
+      kind: 'route_raid',
+      label: `${ambushCount} AMBUSH`,
+      title: `${ambushCount} active convoy ${ambushCount === 1 ? 'ambush' : 'ambushes'}`,
+      count: ambushCount,
     };
   }
 
