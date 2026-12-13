@@ -1,0 +1,219 @@
+import { describe, expect, it } from 'vitest';
+
+import type { DistrictBonusSummary, EmergentDistrict } from './EmergentDistrictModel';
+import type {
+  InterSettlementRoute,
+  RealmOverview,
+  RealmSatelliteBonuses,
+  RealmSettlement,
+} from './RealmSettlementModel';
+import {
+  buildCombinedRealmYieldSummary,
+  getRegionalCargoLabel,
+  resolveRealmAlertBadge,
+  resolveRouteMidpoint,
+  sortDistrictsByUrgency,
+  sortRegionalRoutesByUrgency,
+  sortSettlementsByUrgency,
+} from './RealmPanelSummaryModel';
+
+function makeDistrict(
+  id: string,
+  status: EmergentDistrict['status'],
+): EmergentDistrict {
+  return {
+    id,
+    archetype: 'civic',
+    defaultName: id,
+    name: id,
+    isCustomNamed: false,
+    centroid: { x: 400, y: 400 },
+    radius: 140,
+    buildingCount: 3,
+    avgHpRatio: status === 'damaged' ? 0.6 : 1,
+    prosperity: status === 'thriving' ? 88 : 55,
+    status,
+  };
+}
+
+function makeSettlement(
+  id: string,
+  role: RealmSettlement['role'],
+  status: RealmSettlement['status'],
+): RealmSettlement {
+  return {
+    id,
+    owner: 0,
+    role,
+    name: id,
+    centroid: { x: 400, y: 400 },
+    anchor: { x: 400, y: 400 },
+    radius: 160,
+    buildingCount: 3,
+    militaryGarrison: role === 'fort' ? 2 : 0,
+    status,
+  };
+}
+
+function makeRoute(id: string, disrupted: boolean): InterSettlementRoute {
+  return {
+    id,
+    owner: 0,
+    fromSettlementId: 'sat-1',
+    toSettlementId: 'cap',
+    fromName: 'North Farms',
+    toName: 'Capital',
+    cargo: 'food',
+    fromX: 200,
+    fromY: 100,
+    toX: 800,
+    toY: 500,
+    distance: 721,
+    disrupted,
+  };
+}
+
+describe('RealmPanelSummaryModel (Living City Phase 6 #629)', () => {
+  it('aggregates district and satellite yields into compact HUD chips and tracks disrupted bonuses', () => {
+    const districtBonuses: DistrictBonusSummary = {
+      thrivingCount: 2,
+      disruptedCount: 1,
+      foodBonusPerTick: 2,
+      woodBonusPerTick: 2,
+      goldBonusPerTick: 0,
+      happinessBonus: 1,
+      trainingSpeedMultiplier: 1.1,
+    };
+    const realmBonuses: RealmSatelliteBonuses = {
+      activeSatelliteCount: 2,
+      disruptedSatelliteCount: 1,
+      foodBonusPerTick: 2,
+      woodBonusPerTick: 1,
+      goldBonusPerTick: 2,
+      happinessBonus: 1,
+      trainingSpeedMultiplier: 1.1,
+      suppliedFortCount: 1,
+    };
+
+    const summary = buildCombinedRealmYieldSummary(districtBonuses, realmBonuses);
+
+    expect(summary.foodPerTick).toBe(4);
+    expect(summary.woodPerTick).toBe(3);
+    expect(summary.goldPerTick).toBe(2);
+    expect(summary.happinessBonus).toBe(2);
+    // 1.1 * 1.1 = 1.21 -> +21% Training
+    expect(summary.trainingSpeedBonusPct).toBe(21);
+    expect(summary.suppliedFortCount).toBe(1);
+    expect(summary.disruptedCount).toBe(2);
+    expect(summary.hasAnySignal).toBe(true);
+    expect(summary.chips.map((c) => c.label)).toEqual([
+      '+4 Food/s',
+      '+3 Wood/s',
+      '+2 Gold/s',
+      '+2 Happiness',
+      '+21% Training',
+      '1 Fort',
+    ]);
+  });
+
+  it('reports hasAnySignal=false when no active or disrupted bonuses exist', () => {
+    const summary = buildCombinedRealmYieldSummary(undefined, undefined);
+    expect(summary.hasAnySignal).toBe(false);
+    expect(summary.chips).toEqual([]);
+  });
+
+  it('sorts districts by urgency (under_attack -> damaged -> thriving -> stable) without mutating input', () => {
+    const input = [
+      makeDistrict('stable-1', 'stable'),
+      makeDistrict('thriving-1', 'thriving'),
+      makeDistrict('damaged-1', 'damaged'),
+      makeDistrict('attack-1', 'under_attack'),
+      makeDistrict('stable-2', 'stable'),
+    ];
+    const sorted = sortDistrictsByUrgency(input);
+
+    expect(sorted.map((d) => d.id)).toEqual([
+      'attack-1',
+      'damaged-1',
+      'thriving-1',
+      'stable-1',
+      'stable-2',
+    ]);
+    // Input array untouched
+    expect(input[0].id).toBe('stable-1');
+  });
+
+  it('anchors Capital above non-attacked satellites while surfacing attacked or raided satellites first', () => {
+    const settlements = [
+      makeSettlement('iso-1', 'satellite_village', 'isolated'),
+      makeSettlement('cap', 'capital', 'connected'),
+      makeSettlement('raided-1', 'farming_settlement', 'raided'),
+      makeSettlement('conn-1', 'mining_settlement', 'connected'),
+      makeSettlement('attacked-fort', 'fort', 'under_attack'),
+    ];
+    const sorted = sortSettlementsByUrgency(settlements);
+
+    expect(sorted.map((s) => s.id)).toEqual([
+      'attacked-fort',
+      'cap',
+      'raided-1',
+      'conn-1',
+      'iso-1',
+    ]);
+  });
+
+  it('orders raided regional routes ahead of active ones and computes midpoint coordinates', () => {
+    const routes = [
+      makeRoute('r-active-1', false),
+      makeRoute('r-raided-1', true),
+      makeRoute('r-active-2', false),
+      makeRoute('r-raided-2', true),
+    ];
+
+    const sorted = sortRegionalRoutesByUrgency(routes);
+    expect(sorted.map((r) => r.id)).toEqual([
+      'r-raided-1',
+      'r-raided-2',
+      'r-active-1',
+      'r-active-2',
+    ]);
+
+    expect(resolveRouteMidpoint(routes[0])).toEqual({ x: 500, y: 300 });
+    expect(getRegionalCargoLabel('food')).toBe('Food');
+    expect(getRegionalCargoLabel('military')).toBe('Military');
+  });
+
+  it('resolves collapsed HUD alert badges distinguishing direct raids from supply route raids', () => {
+    const calmRealm: RealmOverview = {
+      settlements: [makeSettlement('cap', 'capital', 'connected')],
+      regionalRoutes: [],
+      satelliteCount: 0,
+      connectedSatellites: 0,
+      raidedRoutes: 0,
+    };
+    expect(resolveRealmAlertBadge([makeDistrict('d1', 'thriving')], calmRealm).kind).toBe('none');
+
+    const routeRaidedRealm: RealmOverview = {
+      ...calmRealm,
+      raidedRoutes: 2,
+    };
+    const routeAlert = resolveRealmAlertBadge([makeDistrict('d1', 'thriving')], routeRaidedRealm);
+    expect(routeAlert.kind).toBe('route_raid');
+    expect(routeAlert.label).toBe('2 ROUTE');
+
+    const directRaidRealm: RealmOverview = {
+      settlements: [
+        makeSettlement('cap', 'capital', 'connected'),
+        makeSettlement('fort', 'fort', 'under_attack'),
+      ],
+      regionalRoutes: [],
+      satelliteCount: 1,
+      connectedSatellites: 0,
+      raidedRoutes: 1,
+    };
+    const raidAlert = resolveRealmAlertBadge([makeDistrict('d1', 'under_attack')], directRaidRealm);
+    expect(raidAlert.kind).toBe('raid');
+    expect(raidAlert.label).toBe('2 RAID');
+    expect(raidAlert.title).toContain('1 raided supply route');
+  });
+});

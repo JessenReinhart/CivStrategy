@@ -13,6 +13,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { BuildingType } from '../../types';
+import { toIsoElev } from '../utils/iso';
 import {
   DISTRICT_EVENTS,
   EmergentDistrictSystem,
@@ -505,5 +506,32 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     expect(overlay.clear.mock.calls.length).toBe(baseClears + 1);
 
     system.destroy();
+  });
+
+  it('pans camera to regional supply route midpoint via FOCUS_ROUTE and cleans up listener on destroy (#629)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1600, 800),
+    ];
+    const { scene, system } = makeHarness(buildings, 1000);
+    system.recompute();
+
+    const routes = system.getRealmOverview().regionalRoutes;
+    expect(routes.length).toBeGreaterThanOrEqual(1);
+    const route = routes[0];
+
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, route.id);
+
+    const midX = (route.fromX + route.toX) / 2;
+    const midY = (route.fromY + route.toY) / 2;
+    const expectedIso = toIsoElev(midX, midY, 0);
+    expect(scene.cameras.main.centerOn).toHaveBeenCalledWith(expectedIso.x, expectedIso.y);
+    expect(system.focusRoute('nonexistent-route')).toBe(false);
+
+    system.destroy();
+    scene.cameras.main.centerOn.mockClear();
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, route.id);
+    expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
   });
 });
