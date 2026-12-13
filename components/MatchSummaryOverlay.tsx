@@ -3,6 +3,7 @@ import {
     describeMatchOutcome,
     subscribeMatchSummary,
     subscribeMatchSummaryCleared,
+    type LivingCityMatchSummary,
     type MatchSummary,
 } from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
@@ -16,12 +17,37 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
     );
 }
 
+function formatDistrictsValue(lc: LivingCityMatchSummary): string {
+    return lc.thrivingDistricts > 0
+        ? `${lc.districts} (${lc.thrivingDistricts} thriving)`
+        : String(lc.districts);
+}
+
+function formatSatellitesValue(lc: LivingCityMatchSummary): string {
+    return `${lc.connectedSatellites} / ${lc.satellites} linked`;
+}
+
+function formatRoadsValue(lc: LivingCityMatchSummary): string {
+    return lc.pavedRoadTiles > 0
+        ? `${lc.roadTiles} (${lc.pavedRoadTiles} paved)`
+        : String(lc.roadTiles);
+}
+
+function formatConvoysValue(lc: LivingCityMatchSummary): string {
+    const parts = [`${lc.convoyDeliveries} delivered`];
+    if (lc.convoyRaids > 0) {
+        parts.push(`${lc.convoyRaids} raided`);
+    }
+    return parts.join(' · ');
+}
+
 export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () => void }> = ({ summary, onDismiss }) => {
     const outcome = describeMatchOutcome(summary.result, summary.victoryType);
+    const livingCity = summary.livingCity;
     return (
     <article
         aria-label="Match report"
-        className="pointer-events-auto w-[280px] rounded-xl border border-amber-500/40 p-5 shadow-[0_0_40px_rgba(0,0,0,0.55)]"
+        className="pointer-events-auto w-[300px] rounded-xl border border-amber-500/40 p-5 shadow-[0_0_40px_rgba(0,0,0,0.55)]"
         style={{
             background: 'linear-gradient(160deg, rgba(38,31,24,0.96) 0%, rgba(20,17,14,0.96) 100%)',
             backdropFilter: 'blur(10px)',
@@ -63,6 +89,37 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
                 <SummaryRow label="Territory" value={`${Math.round(summary.territoryPercent * 100)}%`} />
             )}
         </div>
+        {livingCity && (
+            <div data-testid="match-report-living-city" className="mt-3 pt-3 border-t border-amber-500/20">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-[0.22em] text-amber-300/90">
+                        Living City &amp; Realm
+                    </span>
+                    {livingCity.topDistrictName && (
+                        <span className="truncate text-[10px] font-semibold text-amber-200/85" title={livingCity.topDistrictName}>
+                            ✦ {livingCity.topDistrictName}
+                        </span>
+                    )}
+                </div>
+                <div className="flex flex-col">
+                    {livingCity.districts > 0 && (
+                        <SummaryRow label="Districts" value={formatDistrictsValue(livingCity)} />
+                    )}
+                    {livingCity.satellites > 0 && (
+                        <SummaryRow label="Satellites" value={formatSatellitesValue(livingCity)} />
+                    )}
+                    {livingCity.roadTiles > 0 && (
+                        <SummaryRow label="Road tiles" value={formatRoadsValue(livingCity)} />
+                    )}
+                    {(livingCity.convoyDeliveries > 0 || livingCity.convoyRaids > 0) && (
+                        <SummaryRow label="Convoys" value={formatConvoysValue(livingCity)} />
+                    )}
+                    {livingCity.escortSaves > 0 && (
+                        <SummaryRow label="Escort saves" value={String(livingCity.escortSaves)} />
+                    )}
+                </div>
+            </div>
+        )}
     </article>
     );
 };

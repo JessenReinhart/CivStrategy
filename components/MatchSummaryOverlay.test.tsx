@@ -36,6 +36,39 @@ describe('MatchSummaryCard', () => {
         expect(markup).toContain('>9<');
         expect(markup).toContain('>5<');
         expect(markup).not.toContain('Territory');
+        expect(markup).not.toContain('Living City &amp; Realm');
+    });
+
+    it('renders Living City & Realm accomplishments when present (#632)', () => {
+        const markup = renderToStaticMarkup(
+            <MatchSummaryCard
+                summary={{
+                    ...summary,
+                    livingCity: {
+                        districts: 3,
+                        thrivingDistricts: 2,
+                        topDistrictName: 'Grand Bazaar',
+                        satellites: 2,
+                        connectedSatellites: 2,
+                        roadTiles: 48,
+                        pavedRoadTiles: 12,
+                        convoyDeliveries: 28,
+                        convoyRaids: 1,
+                        escortSaves: 3,
+                    },
+                }}
+                onDismiss={vi.fn()}
+            />,
+        );
+
+        expect(markup).toContain('Living City &amp; Realm');
+        expect(markup).toContain('✦ Grand Bazaar');
+        expect(markup).toContain('3 (2 thriving)');
+        expect(markup).toContain('2 / 2 linked');
+        expect(markup).toContain('48 (12 paved)');
+        expect(markup).toContain('28 delivered · 1 raided');
+        expect(markup).toContain('Escort saves');
+        expect(markup).toContain('>3<');
     });
 
     it('states how the match ended so the player can read the result without the banner', () => {
