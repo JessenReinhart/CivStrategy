@@ -31,8 +31,33 @@ describe('ControlsHelp', () => {
   it('documents the commands a player otherwise cannot discover', () => {
     const keys = CONTROL_SECTIONS.flatMap((section) => section.entries.map((entry) => entry.keys));
 
-    for (const undiscoverable of ['A, then left-click', 'Shift + right-click', 'Right-drag', 'F4', 'Backspace']) {
+    for (const undiscoverable of [
+      'A, then left-click',
+      'Shift + right-click',
+      'Right-drag',
+      'F2',
+      'W',
+      'N',
+      'B',
+      'Ctrl+S',
+      'F4',
+      'Backspace',
+    ]) {
       expect(keys).toContain(undiscoverable);
     }
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('includes a dedicated Living City & Realm section with workforce and district hotkeys', () => {
+    const livingCitySection = CONTROL_SECTIONS.find((section) => section.title === 'Living City & Realm');
+    expect(livingCitySection).toBeDefined();
+
+    const livingCityKeys = livingCitySection!.entries.map((entry) => entry.keys);
+    expect(livingCityKeys).toEqual(expect.arrayContaining(['W', 'N', 'B']));
+
+    const html = renderToStaticMarkup(<ControlsHelpPanel onClose={() => {}} />);
+    expect(html).toContain('Living City &amp; Realm');
+    expect(html).toContain('Realm &amp; Districts');
+    expect(html).toContain('Workforce management');
   });
 });
