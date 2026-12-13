@@ -74,15 +74,23 @@ describe('LoadingScreen first-run command tips', () => {
     });
 
     it('only advertises keys the input layer binds', () => {
-        // Bindings registered in InputManager.setupInputs plus the pointer/zoom commands.
+        // Bindings registered in InputManager.setupInputs, Living City HUD panels, plus pointer/zoom commands.
         const boundKeys = new Set([
-            'A', 'S', 'H', 'Q', 'B', 'Space', 'Backspace', 'F1',
+            'A', 'S', 'H', 'Q', 'B', 'Space', 'Backspace', 'F1', 'F2',
             'Ctrl', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-            'Left-click', 'Right-click', 'W', 'Esc',
+            'Left-click', 'Right-click', 'W', 'N', 'Esc',
         ]);
         for (const tip of LOADING_TIPS) {
             for (const key of tip.keys) expect(boundKeys.has(key)).toBe(true);
             expect(tip.body.length).toBeGreaterThan(0);
         }
+    });
+
+    it('includes Living City (W, N) and Whole Army (F2) tips in the rotation', () => {
+        const byId = new Map(LOADING_TIPS.map((tip) => [tip.id, tip]));
+        expect(byId.get('workforce')?.keys).toEqual(['W']);
+        expect(byId.get('realm-districts')?.keys).toEqual(['N']);
+        expect(byId.get('realm-districts')?.body).toContain('emergent districts');
+        expect(byId.get('whole-army')?.keys).toEqual(['F2']);
     });
 });

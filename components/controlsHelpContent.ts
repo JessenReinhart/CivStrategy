@@ -10,8 +10,9 @@ export interface ControlSection {
 
 /**
  * The controls sheet is the only place a player can learn the hotkey set: every
- * command here is bound in InputManager / GameUI, so keep the wording in step
- * with those handlers instead of treating this list as documentation.
+ * command here is bound in InputManager / GameUI / Living City HUD panels, so
+ * keep the wording in step with those handlers instead of treating this list as
+ * static documentation.
  */
 export const CONTROL_SECTIONS: ControlSection[] = [
   {
@@ -21,6 +22,7 @@ export const CONTROL_SECTIONS: ControlSection[] = [
       { keys: 'Double-click a unit', action: 'Select every unit of that type you own' },
       { keys: 'Shift + click / drag', action: 'Add units to the selection, or remove an already selected unit' },
       { keys: 'F1', action: 'Select all your soldiers on screen' },
+      { keys: 'F2', action: 'Select your whole army (press again to jump the camera to it)' },
       { keys: '2', action: 'Find the next idle villager (until group 2 is bound)' },
       { keys: 'Esc', action: 'Clear the selection and cancel the current mode' },
     ],
@@ -40,6 +42,14 @@ export const CONTROL_SECTIONS: ControlSection[] = [
     ],
   },
   {
+    title: 'Living City & Realm',
+    entries: [
+      { keys: 'W', action: 'Open or close Workforce management (workplace slots & rations)' },
+      { keys: 'N', action: 'Open or close Realm & Districts (emergent districts, satellites & supply routes)' },
+      { keys: 'B', action: 'Open or close the build menu' },
+    ],
+  },
+  {
     title: 'Groups, camera & game',
     entries: [
       { keys: 'Ctrl + 1\u20139', action: 'Bind the selection to a control group' },
@@ -49,7 +59,7 @@ export const CONTROL_SECTIONS: ControlSection[] = [
       { keys: 'Backspace', action: 'Jump to the latest \u201cunder attack\u201d alert' },
       { keys: 'Space', action: 'Pause or resume' },
       { keys: '+ / \u2212', action: 'Change the game speed' },
-      { keys: 'B / Ctrl+S', action: 'Toggle the build menu, save the game' },
+      { keys: 'Ctrl+S', action: 'Save the game' },
       { keys: 'F4', action: 'Open or close this controls sheet' },
     ],
   },

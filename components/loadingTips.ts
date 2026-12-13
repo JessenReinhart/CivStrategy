@@ -1,8 +1,9 @@
 /**
  * First-run guidance shown while the realm is generating.
  *
- * Every key listed here mirrors a binding that `InputManager.setupInputs` actually registers —
- * if a binding is removed or re-keyed there, the matching tip must change in the same commit.
+ * Every key listed here mirrors a live binding registered in `InputManager.setupInputs`
+ * or the Living City HUD panels (`WorkerManagementPanel`, `DistrictPanel`) — if a binding
+ * is removed or re-keyed there, the matching tip must change in the same commit.
  * The load screen is the only place a brand-new player is guaranteed to look, so the text stays
  * one command per tip: what to press, and what it does to the world.
  */
@@ -36,10 +37,22 @@ export const LOADING_TIPS: readonly LoadingTip[] = [
     body: 'Ctrl+1 stores the selection as group 1. Tap 1 to recall it, tap 1 twice to jump the camera to it.',
   },
   {
+    id: 'whole-army',
+    keys: ['F2'],
+    title: 'Rally the whole army',
+    body: 'Press F2 to select every soldier you own; tap F2 again to snap the camera straight to your army.',
+  },
+  {
     id: 'workforce',
     keys: ['W'],
     title: 'Workforce',
     body: 'W opens worker management: open or close slots in a workplace and workers fill them automatically.',
+  },
+  {
+    id: 'realm-districts',
+    keys: ['N'],
+    title: 'Realm & Districts',
+    body: 'Press N to inspect emergent districts, satellite settlements, and regional supply routes across your realm.',
   },
   {
     id: 'pause',

@@ -38,7 +38,7 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }
         </button>
       </div>
 
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-5 sm:grid-cols-2">
         {CONTROL_SECTIONS.map((section) => (
           <section key={section.title} className="min-w-0">
             <h3 className="hud-kicker mb-2 text-stone-400">{section.title}</h3>
