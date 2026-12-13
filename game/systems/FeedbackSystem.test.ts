@@ -451,4 +451,40 @@ describe('FeedbackSystem - located attack alerts', () => {
         expect(texts[0]).toBe('Winter has arrived — farms lie fallow and hearths burn brighter.');
         expect(texts[1]).toBe('Spring has arrived — fields green and herds return.');
     });
+
+    it('attaches world coordinates to located notifications and focuses camera on elevated isometric coordinates', () => {
+        const { scene, centerOn } = makeAlertHarness();
+        scene.terrainSystem = {
+            getHeightInterpolated: vi.fn().mockReturnValue(0.6),
+        };
+        scene.systems = {
+            getTerrainSystem: () => scene.terrainSystem,
+        };
+        const feedback = new FeedbackSystem(scene);
+
+        feedback.notifyBuildingComplete('Market', 640, 820);
+        feedback.notifyBuildingRepaired('Farm', 700, 900);
+        feedback.notifyBuildingDamaged('Barracks', 0.3, 1200, 1400);
+        feedback.notifyBuildingDestroyed('House', 1300, 1500);
+        feedback.notifyUnitKilled('Legionary', true, 1600, 1700);
+        feedback.notifyConvoyRaided(2050, 2020, 'Grain');
+        const unlocatedId = feedback.addNotification('Winter has arrived', 'info', 4000);
+
+        const all = feedback.getNotifications();
+        expect(all[0]).toMatchObject({ x: 640, y: 820 });
+        expect(all[1]).toMatchObject({ x: 700, y: 900 });
+        expect(all[2]).toMatchObject({ x: 1200, y: 1400 });
+        expect(all[3]).toMatchObject({ x: 1300, y: 1500 });
+        expect(all[4]).toMatchObject({ x: 1600, y: 1700 });
+        expect(all[5]).toMatchObject({ x: 2050, y: 2020 });
+        expect(all[6].x).toBeUndefined();
+        expect(all[6].y).toBeUndefined();
+
+        expect(feedback.focusNotification(all[5].id)).toBe(true);
+        const expectedIso = toIsoElev(2050, 2020, 0.6);
+        expect(centerOn).toHaveBeenCalledWith(expectedIso.x, expectedIso.y);
+
+        expect(feedback.focusNotification(unlocatedId)).toBe(false);
+        expect(feedback.focusNotification(99999)).toBe(false);
+    });
 });
