@@ -81,7 +81,9 @@ function adaptTestContext(ctx: GameContext<MainScene>): GameContext<MainScene> {
         getAtmosphericSystem: () => rawScene?.atmosphericSystem,
         getUnitSystem: () => rawScene?.unitSystem,
         getInputManager: () => rawScene?.inputManager,
-        getLogisticsCartSystem: () => rawScene?.systems?.logisticsCartSystem,
+        getLogisticsCartSystem: () => rawScene?.systems?.logisticsCartSystem ?? rawScene?.logisticsCartSystem,
+        getEmergentDistrictSystem: () => rawScene?.systems?.emergentDistrictSystem ?? rawScene?.emergentDistrictSystem,
+        getTerrainSystem: () => rawScene?.systems?.terrainSystem ?? rawScene?.terrainSystem,
         getAmbientSystem: () => rawScene?.systems?.ambientSystem ?? rawScene?.ambientSystem,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any);
@@ -106,6 +108,11 @@ import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, Village
 import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 import { calculateSettlementStorage, getBuildingStorageContribution } from '../runtime/SettlementStorageModel';
+import {
+    findSettlementAt,
+    resolveSelectedBuildingContext,
+    sampleAdjacentRoadTier,
+} from '../runtime/SelectedBuildingContextModel';
 
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
@@ -984,7 +991,45 @@ export class EconomySystem {
             }
 
             const storage = getBuildingStorageContribution(def.type) ?? undefined;
-            stats.selectedBuildingInfo = { type: def.type, hasWorker, nearbyResources, resourceLabel, garrisonCount, production, storage, hp, maxHp, isRepairing, training };
+            const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+            const terrainSystem = this.context.systems.getTerrainSystem?.();
+            const logisticsSystem = this.context.systems.getLogisticsCartSystem?.();
+            const district = districtSystem?.getDistrictAt?.(selB.x, selB.y) ?? null;
+            const settlement = findSettlementAt(districtSystem?.getRealmOverview?.()?.settlements, selB.x, selB.y);
+            const roadTier = sampleAdjacentRoadTier(
+                selB.x,
+                selB.y,
+                terrainSystem?.getRoadTierAt ? (rx, ry) => terrainSystem.getRoadTierAt(rx, ry) : undefined,
+            );
+            const supplyRoutes = logisticsSystem?.getRouteSummaryNear?.(selB.x, selB.y, 0) ?? null;
+            const terrainYield = def.type === BuildingType.FARM
+                ? (selB.getData('terrainYield') as number | undefined)
+                : undefined;
+            const trainingSpeedMultiplier = stats.logistics?.productionChains?.trainingSpeedMultiplier;
+            const livingCityContext = resolveSelectedBuildingContext({
+                buildingType: def.type,
+                workerNeeds: Boolean(def.workerNeeds),
+                district,
+                settlement,
+                roadTier,
+                supplyRoutes,
+                terrainYield,
+                trainingSpeedMultiplier,
+            });
+            stats.selectedBuildingInfo = {
+                type: def.type,
+                hasWorker,
+                nearbyResources,
+                resourceLabel,
+                garrisonCount,
+                production,
+                storage,
+                hp,
+                maxHp,
+                isRepairing,
+                training,
+                ...livingCityContext,
+            };
         }
 
         // Reap production records for destroyed buildings to prevent map leaks.

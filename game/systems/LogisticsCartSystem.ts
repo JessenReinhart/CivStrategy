@@ -1371,6 +1371,43 @@ export class LogisticsCartSystem {
     }
   }
 
+  /**
+   * Read-only summary of active supply routes with an endpoint near (x, y) for
+   * the selected building inspector (O(active carts), zero per-frame work).
+   */
+  public getRouteSummaryNear(
+    x: number,
+    y: number,
+    owner: number,
+    radius = 96,
+    nowMs?: number,
+  ): { connected: number; raided: number; regional: number } {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return { connected: 0, raided: 0, regional: 0 };
+    }
+    const now = nowMs ?? this.getSimulationTimeMs();
+    const radiusSq = radius * radius;
+    let connected = 0;
+    let raided = 0;
+    let regional = 0;
+
+    for (let i = 0; i < this.carts.length; i++) {
+      const cart = this.carts[i];
+      if (!cart.active || cart.owner !== owner) continue;
+      const dxFrom = cart.fromX - x;
+      const dyFrom = cart.fromY - y;
+      const dxTo = cart.toX - x;
+      const dyTo = cart.toY - y;
+      if (dxFrom * dxFrom + dyFrom * dyFrom <= radiusSq || dxTo * dxTo + dyTo * dyTo <= radiusSq) {
+        connected++;
+        if (cart.isRegional) regional++;
+        if ((this.disruptedUntil.get(cart.routeId) ?? 0) > now) raided++;
+      }
+    }
+
+    return { connected, raided, regional };
+  }
+
   public getDisruptedRouteIds(nowMs?: number): ReadonlySet<string> {
     const now = nowMs ?? this.getSimulationTimeMs();
     const activeIds = new Set<string>();

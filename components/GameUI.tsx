@@ -9,6 +9,7 @@ import { useControlGroupSummaries } from './useControlGroupSummaries';
 import { GameStats, BuildingType, MapMode, UnitType, FormationType, UnitStance, Age, GameResult, VictoryType, TechId, type MarketTradeRequest } from '../types';
 import { BUILDINGS, AGE_CONFIGS, TECH_DEFS, UNIT_DAMAGE, UNIT_STATS, UNIT_ARMOR, DOMINANCE_HOLD_TIME_MS, UNIT_ABILITIES, ABILITY_CONFIG, BUILDING_UPKEEP, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../constants';
 import { getRepairShortfall } from '../game/buildingRepair';
+import { formatStorageSummary, ROAD_TIER_LABELS } from '../game/runtime/SelectedBuildingContextModel';
 import {
     Pickaxe, Wheat, Coins, User, Smile,
     Home, Hammer, Tent, Sword, Trash2,
@@ -642,25 +643,122 @@ export const GameUI: React.FC<GameUIProps> = ({
                                                 Enemy structure · inspection only
                                             </span>
                                         )}
-                                        {stats.selectedBuildingInfo && (
-                                            <div className="flex items-center gap-2 mt-1.5">
-                                                {stats.selectedBuildingInfo.hasWorker ? (
-                                                    <span className="text-[10px] font-bold text-emerald-400 bg-emerald-900/30 px-1.5 py-0.5 rounded">✓ Working</span>
-                                                ) : (
-                                                    <span className="text-[10px] font-bold text-amber-400 bg-amber-900/30 px-1.5 py-0.5 rounded">⚠ No Worker</span>
-                                                )}
-                                                {stats.selectedBuildingInfo.nearbyResources > 0 && (
-                                                    <span className="text-[10px] text-stone-300">
-                                                        {stats.selectedBuildingInfo.nearbyResources} {stats.selectedBuildingInfo.resourceLabel}
-                                                    </span>
-                                                )}
-                                                {stats.selectedBuildingInfo.production && (
-                                                    <span className="text-[10px] font-bold text-emerald-300 bg-emerald-950/40 border border-emerald-400/20 px-1.5 py-0.5 rounded tabular-nums">
-                                                        +{stats.selectedBuildingInfo.production.perTick} {stats.selectedBuildingInfo.production.resource}/tick
-                                                    </span>
-                                                )}
-                                            </div>
-                                        )}
+                                        {stats.selectedBuildingInfo && (() => {
+                                            const info = stats.selectedBuildingInfo;
+                                            const storageLabel = formatStorageSummary(info.storage);
+                                            const roadLabel = info.roadTier && info.roadTier > 0 ? ROAD_TIER_LABELS[info.roadTier] : null;
+                                            const showWorkerBadge = info.requiresWorker !== false;
+                                            const hasPrimaryRow =
+                                                showWorkerBadge
+                                                || info.nearbyResources > 0
+                                                || Boolean(info.production)
+                                                || info.terrainYieldPercent !== undefined
+                                                || Boolean(storageLabel)
+                                                || (info.armamentsBonusPercent !== undefined && info.armamentsBonusPercent > 0);
+                                            const hasLivingCityRow =
+                                                Boolean(info.district)
+                                                || Boolean(info.settlement)
+                                                || Boolean(roadLabel)
+                                                || Boolean(info.supplyRoutes && info.supplyRoutes.connected > 0);
+                                            const districtBadgeClass = info.district?.status === 'under_attack'
+                                                ? 'text-red-300 bg-red-950/50 border-red-500/30'
+                                                : info.district?.status === 'damaged'
+                                                    ? 'text-orange-300 bg-orange-950/45 border-orange-500/30'
+                                                    : info.district?.status === 'thriving'
+                                                        ? 'text-amber-200 bg-amber-950/40 border-amber-400/30'
+                                                        : 'text-stone-200 bg-stone-800/70 border-stone-500/30';
+                                            const settlementBadgeClass = info.settlement?.status === 'under_attack'
+                                                ? 'text-red-300 bg-red-950/50 border-red-500/30'
+                                                : info.settlement?.status === 'raided'
+                                                    ? 'text-orange-300 bg-orange-950/45 border-orange-500/30'
+                                                    : info.settlement?.status === 'isolated'
+                                                        ? 'text-slate-300 bg-slate-900/60 border-slate-500/30'
+                                                        : 'text-sky-200 bg-sky-950/40 border-sky-400/30';
+                                            const yieldBadgeClass = (info.terrainYieldPercent ?? 100) >= 110
+                                                ? 'text-emerald-300 bg-emerald-950/40 border-emerald-400/25'
+                                                : (info.terrainYieldPercent ?? 100) < 95
+                                                    ? 'text-amber-300 bg-amber-950/40 border-amber-400/25'
+                                                    : 'text-stone-300 bg-stone-800/60 border-stone-600/30';
+
+                                            return (
+                                                <div className="flex flex-col gap-1 mt-1.5">
+                                                    {hasPrimaryRow && (
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            {showWorkerBadge && (
+                                                                info.hasWorker ? (
+                                                                    <span className="text-[10px] font-bold text-emerald-400 bg-emerald-900/30 px-1.5 py-0.5 rounded">✓ Working</span>
+                                                                ) : (
+                                                                    <span className="text-[10px] font-bold text-amber-400 bg-amber-900/30 px-1.5 py-0.5 rounded">⚠ No Worker</span>
+                                                                )
+                                                            )}
+                                                            {info.nearbyResources > 0 && (
+                                                                <span className="text-[10px] text-stone-300">
+                                                                    {info.nearbyResources} {info.resourceLabel}
+                                                                </span>
+                                                            )}
+                                                            {info.terrainYieldPercent !== undefined && (
+                                                                <span className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded tabular-nums ${yieldBadgeClass}`}>
+                                                                    Soil {info.terrainYieldPercent}%
+                                                                </span>
+                                                            )}
+                                                            {info.production && (
+                                                                <span className="text-[10px] font-bold text-emerald-300 bg-emerald-950/40 border border-emerald-400/20 px-1.5 py-0.5 rounded tabular-nums">
+                                                                    +{info.production.perTick} {info.production.resource}/tick
+                                                                </span>
+                                                            )}
+                                                            {storageLabel && (
+                                                                <span className="text-[10px] font-semibold text-amber-200 bg-amber-950/35 border border-amber-500/25 px-1.5 py-0.5 rounded tabular-nums">
+                                                                    Storage {storageLabel}
+                                                                </span>
+                                                            )}
+                                                            {info.armamentsBonusPercent !== undefined && info.armamentsBonusPercent > 0 && (
+                                                                <span className="text-[10px] font-semibold text-cyan-200 bg-cyan-950/40 border border-cyan-400/25 px-1.5 py-0.5 rounded tabular-nums">
+                                                                    Armaments +{info.armamentsBonusPercent}% train
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                    {hasLivingCityRow && (
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            {info.district && (
+                                                                <span className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded ${districtBadgeClass}`}>
+                                                                    {info.district.status === 'under_attack' ? '⚔ ' : info.district.status === 'damaged' ? '⚠ ' : ''}
+                                                                    {info.district.name}
+                                                                    {info.district.effectLabel ? ` · ${info.district.effectLabel}` : ''}
+                                                                </span>
+                                                            )}
+                                                            {info.settlement && (
+                                                                <span className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded ${settlementBadgeClass}`}>
+                                                                    {info.settlement.name}
+                                                                    {info.settlement.status === 'under_attack'
+                                                                        ? ' · Under Attack'
+                                                                        : info.settlement.status === 'raided'
+                                                                            ? ' · Raided'
+                                                                            : info.settlement.status === 'isolated'
+                                                                                ? ' · Isolated'
+                                                                                : ''}
+                                                                </span>
+                                                            )}
+                                                            {roadLabel && (
+                                                                <span className="text-[10px] font-medium text-stone-200 bg-stone-800/70 border border-stone-500/30 px-1.5 py-0.5 rounded">
+                                                                    {roadLabel}
+                                                                </span>
+                                                            )}
+                                                            {info.supplyRoutes && info.supplyRoutes.connected > 0 && (
+                                                                <span className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded tabular-nums ${
+                                                                    info.supplyRoutes.raided > 0
+                                                                        ? 'text-orange-200 bg-orange-950/50 border-orange-500/35'
+                                                                        : 'text-emerald-200 bg-emerald-950/35 border-emerald-500/25'
+                                                                }`}>
+                                                                    {info.supplyRoutes.connected} {info.supplyRoutes.connected === 1 ? 'Convoy' : 'Convoys'}
+                                                                    {info.supplyRoutes.raided > 0 ? ` · ${info.supplyRoutes.raided} Raided` : ''}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </>
                                 ) : (
                                     <div className="flex flex-col gap-1 w-full">
