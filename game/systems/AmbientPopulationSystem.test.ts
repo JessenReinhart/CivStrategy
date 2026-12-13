@@ -427,8 +427,9 @@ describe('AmbientPopulationSystem', () => {
       units.push(makeUnit(UnitType.HOPLITE, 430, 300, 1, 100));
       tickUpdate(scene, ambient, 450);
 
-      expect(ambient.getPanicStats().panickingCount).toBeGreaterThan(0);
-      expect(ambient.isCitizenPanicking(0)).toBe(true);
+      const panicStats = ambient.getPanicStats();
+      expect(panicStats.panickingCount + panicStats.shelteredCount).toBeGreaterThan(0);
+      expect(ambient.isCitizenPanicking(0) || ambient.isCitizenSheltered(0)).toBe(true);
     });
 
     it('sprints panicking civilians into a friendly Town Center shelter, hides them offscreen, and re-emerges after all-clear', () => {

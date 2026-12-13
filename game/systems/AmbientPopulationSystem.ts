@@ -8,6 +8,15 @@ import { toIso, toIsoElev } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
+import {
+  AMBIENT_CALM_STRIDE_RATE,
+  AMBIENT_PANIC_STRIDE_RATE,
+  resolveCitizenIsoFacingFlip,
+  resolveCitizenStrideRotation,
+  resolveCitizenStrideScaleY,
+  resolveProsperityAnchorMultiplier,
+  resolveProsperityCrowdProfile,
+} from '../runtime/AmbientCitizenVisualModel';
 
 const MAX_CITIZENS = 220;
 const MIN_CITIZENS = 8;
@@ -78,6 +87,11 @@ interface AmbientCitizen {
   panicking: boolean;
   shelteredUntil: number;
   shelterAnchorIndex: number;
+  walkPhase: number;
+  facingLeft: boolean;
+  isMoving: boolean;
+  lastStrideRot: number;
+  lastStrideScaleY: number;
 }
 
 interface AnchorConfig {
@@ -185,6 +199,7 @@ export function computeContextualAnchorWeight(
   baseWeight: number,
   sunIntensity: number,
   season?: Season,
+  happiness?: number,
 ): number {
   if (!Number.isFinite(baseWeight) || baseWeight <= 0) return 0;
 
@@ -311,7 +326,8 @@ export function computeContextualAnchorWeight(
   }
 
   const diurnalMult = Math.max(0.15, 1 + nightFactor * diurnalDelta);
-  return Math.max(0.1, baseWeight * diurnalMult * seasonMult);
+  const prosperityMult = resolveProsperityAnchorMultiplier(type, happiness);
+  return Math.max(0.1, baseWeight * diurnalMult * seasonMult * prosperityMult);
 }
 
 /**
@@ -468,6 +484,17 @@ export class AmbientPopulationSystem {
    */
   public getCitizenTier(i: number): number {
     return this.citizens[i]?.tier ?? 0;
+  }
+
+  /** Read-only: directional facing and stride state for deterministic tests. */
+  public getCitizenVisualState(i: number): { facingLeft: boolean; walkPhase: number; isMoving: boolean } | null {
+    const citizen = this.citizens[i];
+    if (!citizen) return null;
+    return {
+      facingLeft: citizen.facingLeft,
+      walkPhase: citizen.walkPhase,
+      isMoving: citizen.isMoving,
+    };
   }
 
   /** Read-only: whether the citizen at index i is currently fleeing combat. */
@@ -665,6 +692,7 @@ export class AmbientPopulationSystem {
         ).dayNightSystem?.getState?.().sunIntensity
       : undefined;
     const seasonalSpeedMult = getSeasonalActivityTempo(this.scene.currentSeason).speedMultiplier;
+    const prosperityProfile = resolveProsperityCrowdProfile(this.scene.happiness);
     const terrain = this.scene.terrainSystem;
     const hasRoadTierProbe = typeof terrain?.getRoadTierAt === 'function';
     const hasRoadSpeedProbe = typeof terrain?.getRoadSpeedMultiplierAt === 'function';
@@ -753,6 +781,7 @@ export class AmbientPopulationSystem {
           if (shelterStillStanding) {
             citizen.shelteredUntil = now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
             citizen.panicking = false;
+            citizen.isMoving = false;
             citizen.sprite.setVisible(false);
             continue;
           }
@@ -764,13 +793,14 @@ export class AmbientPopulationSystem {
             this.assignTarget(citizen, now);
           }
         } else if (!citizen.panicking && (distSq < 16 || now >= citizen.retargetAt)) {
+          citizen.isMoving = false;
           this.assignTarget(citizen, now);
         } else if (dtSeconds > 0 && distSq > 0.0001) {
           const baseSpeedMult = citizen.panicking
             ? PANIC_SPEED_MULTIPLIER
             : (typeof rawSun === 'number'
               ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
-              : 1.0) * seasonalSpeedMult;
+              : 1.0) * seasonalSpeedMult * prosperityProfile.speedMultiplier;
           const rawRoadMult = hasRoadSpeedProbe ? terrain.getRoadSpeedMultiplierAt(citizen.x, citizen.y) : 1.0;
           const roadSpeedMult = Number.isFinite(rawRoadMult) && rawRoadMult > 0 ? rawRoadMult : 1.0;
           const distance = Math.sqrt(distSq);
@@ -791,9 +821,21 @@ export class AmbientPopulationSystem {
           const step = Math.min(distance, citizen.speed * baseSpeedMult * roadSpeedMult * dtSeconds);
           citizen.x += moveDirX * step;
           citizen.y += moveDirY * step;
+          citizen.isMoving = step > 0.001;
+          if (citizen.isMoving && tier <= 1) {
+            const strideRate = citizen.panicking ? AMBIENT_PANIC_STRIDE_RATE : AMBIENT_CALM_STRIDE_RATE;
+            citizen.walkPhase = (citizen.walkPhase + step * strideRate) % (Math.PI * 2);
+            const nextFlip = resolveCitizenIsoFacingFlip(moveDirX, moveDirY);
+            if (nextFlip !== null && nextFlip !== citizen.facingLeft) {
+              citizen.facingLeft = nextFlip;
+              citizen.sprite.setFlipX?.(nextFlip);
+            }
+          }
           if (shouldStampFootTraffic && !citizen.panicking && tier <= 1) {
             terrain.emergentRoads.recordTrafficAt(citizen.x, citizen.y, AMBIENT_FOOT_TRAFFIC_HEAT);
           }
+        } else {
+          citizen.isMoving = false;
         }
       }
 
@@ -806,6 +848,16 @@ export class AmbientPopulationSystem {
       const iso = toIsoElev(citizen.x, citizen.y, height);
       citizen.sprite.setPosition(iso.x, iso.y);
       citizen.sprite.setDepth(iso.y);
+      const strideRot = resolveCitizenStrideRotation(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
+      const strideScaleY = resolveCitizenStrideScaleY(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
+      if (Math.abs(strideRot - citizen.lastStrideRot) > 0.0005) {
+        citizen.lastStrideRot = strideRot;
+        citizen.sprite.setRotation?.(strideRot);
+      }
+      if (Math.abs(strideScaleY - citizen.lastStrideScaleY) > 0.0005) {
+        citizen.lastStrideScaleY = strideScaleY;
+        citizen.sprite.setScale?.(1, strideScaleY);
+      }
       if (!citizen.sprite.visible) {
         citizen.sprite.setVisible(true);
       }
@@ -862,9 +914,10 @@ export class AmbientPopulationSystem {
 
     const anchorCapacity = anchors.reduce((sum, anchor) => sum + anchor.weight, 0);
     const populationRatio = this.scene.population / Math.max(1, this.scene.maxPopulation);
+    const prosperity = resolveProsperityCrowdProfile(this.scene.happiness);
     const fromPopulation = Math.min(
       MAX_CITIZENS,
-      Math.max(0, Math.floor(MAX_CITIZENS * populationRatio * DENSITY_FACTOR)),
+      Math.max(0, Math.floor(MAX_CITIZENS * populationRatio * DENSITY_FACTOR * prosperity.densityMultiplier)),
     );
     let target = Math.min(fromPopulation, anchorCapacity);
     if (this.scene.population <= 0) {
@@ -896,6 +949,11 @@ export class AmbientPopulationSystem {
         panicking: false,
         shelteredUntil: 0,
         shelterAnchorIndex: -1,
+        walkPhase: Math.random() * Math.PI * 2,
+        facingLeft: false,
+        isMoving: false,
+        lastStrideRot: 0,
+        lastStrideScaleY: 1,
       };
       this.citizens.push(citizen);
     }
@@ -911,6 +969,19 @@ export class AmbientPopulationSystem {
         citizen.panicking = false;
         citizen.shelteredUntil = 0;
         citizen.shelterAnchorIndex = -1;
+        citizen.isMoving = false;
+        if (citizen.facingLeft) {
+          citizen.facingLeft = false;
+          citizen.sprite.setFlipX?.(false);
+        }
+        if (citizen.lastStrideRot !== 0) {
+          citizen.lastStrideRot = 0;
+          citizen.sprite.setRotation?.(0);
+        }
+        if (citizen.lastStrideScaleY !== 1) {
+          citizen.lastStrideScaleY = 1;
+          citizen.sprite.setScale?.(1, 1);
+        }
         citizen.sprite.setVisible(false);
       }
     }
@@ -926,6 +997,20 @@ export class AmbientPopulationSystem {
     citizen.panicking = false;
     citizen.shelteredUntil = 0;
     citizen.shelterAnchorIndex = -1;
+    citizen.isMoving = false;
+    if (citizen.facingLeft) {
+      citizen.facingLeft = false;
+      citizen.sprite.setFlipX?.(false);
+    }
+    if (citizen.lastStrideRot !== 0) {
+      citizen.lastStrideRot = 0;
+      citizen.sprite.setRotation?.(0);
+    }
+    if (citizen.lastStrideScaleY !== 1) {
+      citizen.lastStrideScaleY = 1;
+      citizen.sprite.setScale?.(1, 1);
+    }
+    citizen.walkPhase = Math.random() * Math.PI * 2;
     citizen.speed = 13 + Math.random() * 13;
     citizen.role = this.roleForAnchor(anchor.type);
     this.applyTextureForTier(citizen);
@@ -962,8 +1047,9 @@ export class AmbientPopulationSystem {
       ? this.getDaylightActivityTempo(rawSun, citizen.role).pauseBonus
       : 0;
     const seasonalPause = getSeasonalActivityTempo(this.scene.currentSeason).pauseBonus;
+    const prosperityPause = resolveProsperityCrowdProfile(this.scene.happiness).pauseBonus;
     const pauseChance = profile
-      ? Math.max(0, Math.min(0.85, profile.pauseChance + daylightPause + seasonalPause))
+      ? Math.max(0, Math.min(0.85, profile.pauseChance + daylightPause + seasonalPause + prosperityPause))
       : 0;
 
     if (profile && Math.random() < pauseChance) {
@@ -1120,7 +1206,7 @@ export class AmbientPopulationSystem {
       const dx = candidate.x - current.x;
       const dy = candidate.y - current.y;
       if (dx * dx + dy * dy > maxDistSq) continue;
-      const weight = computeContextualAnchorWeight(candidate.type, candidate.weight, sun, season);
+      const weight = computeContextualAnchorWeight(candidate.type, candidate.weight, sun, season, this.scene.happiness);
       if (weight <= 0) continue;
       this.nearbyIndexScratch.push(candidateIndex);
       this.nearbyWeightScratch.push(weight);
@@ -1147,14 +1233,14 @@ export class AmbientPopulationSystem {
     let total = 0;
     for (let i = 0; i < this.anchors.length; i++) {
       const anchor = this.anchors[i];
-      total += computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season);
+      total += computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season, this.scene.happiness);
     }
     if (total <= 0) return 0;
 
     let roll = Math.random() * total;
     for (let i = 0; i < this.anchors.length; i++) {
       const anchor = this.anchors[i];
-      roll -= computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season);
+      roll -= computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season, this.scene.happiness);
       if (roll <= 0) return i;
     }
     return this.anchors.length - 1;
