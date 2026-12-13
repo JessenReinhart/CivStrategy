@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Phaser from 'phaser';
-import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, Minus, Plus, Shield, Users, X } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
 import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
@@ -9,6 +9,7 @@ import {
   type WorkforceBuildingSnapshot,
   type WorkforceSnapshot,
 } from '../game/systems/StrongholdWorkforceSystem';
+import type { WorkforcePriorityTier, WorkforceStaffingReason } from '../game/runtime/WorkforcePriorityModel';
 
 interface WorkerManagementPanelProps {
   gameInstance: Phaser.Game;
@@ -229,6 +230,147 @@ function WorkerSlots({ workplace }: { workplace: WorkforceBuildingSnapshot }) {
   );
 }
 
+interface WorkplacePriorityBadge {
+  label: string;
+  title: string;
+  badgeClass: string;
+  rowClass: string;
+}
+
+function describeWorkplacePriority(
+  tier?: WorkforcePriorityTier,
+  reason?: WorkforceStaffingReason,
+): WorkplacePriorityBadge | null {
+  if (tier === 'deferred' || reason === 'under_attack') {
+    return {
+      label: 'Raid paused',
+      title: 'Hiring paused while workplace or district is under raid',
+      badgeClass: 'bg-red-950/85 text-red-200 ring-1 ring-red-500/45',
+      rowClass: 'border-red-500/40 bg-red-950/20',
+    };
+  }
+  if (tier === 'critical' || reason === 'food_crisis') {
+    return {
+      label: 'Food crisis',
+      title: 'Top staffing priority while settlement food reserves are critical',
+      badgeClass: 'bg-amber-950/85 text-amber-200 ring-1 ring-amber-500/40',
+      rowClass: 'border-amber-500/35 bg-amber-950/15',
+    };
+  }
+  if (tier === 'high' || reason === 'winter_food') {
+    return {
+      label: 'Winter priority',
+      title: 'Elevated Winter staffing priority for food and fuel',
+      badgeClass: 'bg-sky-950/80 text-sky-200 ring-1 ring-sky-500/35',
+      rowClass: 'border-stone-700/55 bg-stone-900/45',
+    };
+  }
+  return null;
+}
+
+export function WorkplaceRow({
+  workplace,
+  onSetTarget,
+  onFocusBuilding,
+}: {
+  workplace: WorkforceBuildingSnapshot;
+  onSetTarget: (buildingId: string, target: number) => void;
+  onFocusBuilding?: (buildingId: string) => void;
+}) {
+  const priorityBadge = describeWorkplacePriority(workplace.priorityTier, workplace.staffingReason);
+
+  return (
+    <div
+      className={`mb-1.5 rounded border px-3 py-2.5 last:mb-0 ${
+        priorityBadge?.rowClass ?? 'border-stone-700/55 bg-stone-900/45'
+      }`}
+    >
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onFocusBuilding?.(workplace.id)}
+              title={`Focus camera on ${workplace.name}`}
+              className="truncate text-left text-xs font-bold text-stone-200 transition hover:text-amber-200"
+            >
+              {workplace.name}
+            </button>
+            {typeof workplace.efficiencyPct === 'number' && (
+              <span
+                className={[
+                  'rounded px-1.5 py-0.2 text-[9px] font-bold tabular-nums',
+                  workplace.efficiencyPct >= 100
+                    ? 'bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-500/30'
+                    : workplace.efficiencyPct > 0
+                      ? 'bg-amber-950/70 text-amber-300 ring-1 ring-amber-500/30'
+                      : 'bg-stone-800/80 text-stone-400',
+                ].join(' ')}
+              >
+                {workplace.efficiencyPct}%
+              </span>
+            )}
+            {priorityBadge && (
+              <span
+                title={priorityBadge.title}
+                className={`rounded px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider ${priorityBadge.badgeClass}`}
+              >
+                {priorityBadge.label}
+              </span>
+            )}
+          </div>
+          {workplace.districtName && (
+            <button
+              type="button"
+              onClick={() => onFocusBuilding?.(workplace.id)}
+              title={`Focus camera on ${workplace.name} in ${workplace.districtName}`}
+              className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-[10px] text-stone-400 transition hover:text-amber-200"
+            >
+              <MapPin size={10} className="shrink-0 text-stone-500" />
+              <span className="truncate">{workplace.districtName}</span>
+            </button>
+          )}
+          <div className="mt-1.5 flex items-center gap-2">
+            <WorkerSlots workplace={workplace} />
+            <span className="text-[10px] tabular-nums text-stone-500">
+              {workplace.filled}/{workplace.capacity}
+            </span>
+            {workplace.acceptedResources && workplace.acceptedResources.length > 0 && (
+              <span className="truncate text-[9px] uppercase tracking-wider text-stone-500">
+                • {workplace.acceptedResources.join('/')}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center overflow-hidden rounded border border-stone-600/60 bg-stone-950/70">
+          <button
+            type="button"
+            title="Close one worker slot"
+            disabled={workplace.target <= 0}
+            onClick={() => onSetTarget(workplace.id, workplace.target - 1)}
+            className="flex h-7 w-7 items-center justify-center text-stone-300 transition hover:bg-red-950/60 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-25"
+          >
+            <Minus size={13} />
+          </button>
+          <span className="min-w-8 border-x border-stone-700/60 px-1 text-center text-[11px] font-bold tabular-nums text-amber-200">
+            {workplace.target}
+          </span>
+          <button
+            type="button"
+            title="Open one worker slot"
+            disabled={workplace.target >= workplace.capacity}
+            onClick={() => onSetTarget(workplace.id, workplace.target + 1)}
+            className="flex h-7 w-7 items-center justify-center text-stone-300 transition hover:bg-emerald-950/60 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-25"
+          >
+            <Plus size={13} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ gameInstance }) => {
   const [snapshot, setSnapshot] = useState<WorkforceSnapshot>(EMPTY_SNAPSHOT);
   const [society, setSociety] = useState<WorkforceStats | null>(null);
@@ -270,6 +412,18 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
     gameInstance.events.emit(WORKFORCE_EVENTS.SET_TARGET, { buildingId, target });
   };
 
+  const focusBuilding = (buildingId: string) => {
+    gameInstance.events.emit(WORKFORCE_EVENTS.FOCUS_BUILDING, { buildingId });
+  };
+
+  const raidPausedCount = useMemo(
+    () =>
+      snapshot.buildings.filter(
+        (b) => b.priorityTier === 'deferred' || b.staffingReason === 'under_attack',
+      ).length,
+    [snapshot.buildings],
+  );
+
   const utilizationPct = snapshot.totalVillagers > 0
     ? Math.round((snapshot.assignedVillagers / snapshot.totalVillagers) * 100)
     : 0;
@@ -294,11 +448,18 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
             <span className="text-xs text-stone-400">{snapshot.idleVillagers} idle</span>
           </div>
         </div>
-        {snapshot.openSlots > 0 && (
+        {raidPausedCount > 0 ? (
+          <span
+            title={`${raidPausedCount} ${raidPausedCount === 1 ? 'workplace has' : 'workplaces have'} hiring paused by raid`}
+            className="rounded bg-red-950/85 px-1.5 py-0.5 text-[10px] font-bold text-red-200 ring-1 ring-red-500/45"
+          >
+            {raidPausedCount} RAID
+          </span>
+        ) : snapshot.openSlots > 0 ? (
           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 ring-1 ring-amber-400/20">
             {snapshot.openSlots} OPEN
           </span>
-        )}
+        ) : null}
       </button>
 
       {open && (
@@ -355,74 +516,24 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
                   </div>
                 ) : (
                   snapshot.buildings.map((workplace) => (
-                    <div
+                    <WorkplaceRow
                       key={workplace.id}
-                      className="mb-1.5 rounded border border-stone-700/55 bg-stone-900/45 px-3 py-2.5 last:mb-0"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <div className="truncate text-xs font-bold text-stone-200">{workplace.name}</div>
-                            {typeof workplace.efficiencyPct === 'number' && (
-                              <span
-                                className={[
-                                  'rounded px-1.5 py-0.2 text-[9px] font-bold tabular-nums',
-                                  workplace.efficiencyPct >= 100
-                                    ? 'bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-500/30'
-                                    : workplace.efficiencyPct > 0
-                                      ? 'bg-amber-950/70 text-amber-300 ring-1 ring-amber-500/30'
-                                      : 'bg-stone-800/80 text-stone-400',
-                                ].join(' ')}
-                              >
-                                {workplace.efficiencyPct}%
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-2">
-                            <WorkerSlots workplace={workplace} />
-                            <span className="text-[10px] tabular-nums text-stone-500">
-                              {workplace.filled}/{workplace.capacity}
-                            </span>
-                            {workplace.acceptedResources && workplace.acceptedResources.length > 0 && (
-                              <span className="truncate text-[9px] uppercase tracking-wider text-stone-500">
-                                • {workplace.acceptedResources.join('/')}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center overflow-hidden rounded border border-stone-600/60 bg-stone-950/70">
-                          <button
-                            type="button"
-                            title="Close one worker slot"
-                            disabled={workplace.target <= 0}
-                            onClick={() => setTarget(workplace.id, workplace.target - 1)}
-                            className="flex h-7 w-7 items-center justify-center text-stone-300 transition hover:bg-red-950/60 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-25"
-                          >
-                            <Minus size={13} />
-                          </button>
-                          <span className="min-w-8 border-x border-stone-700/60 px-1 text-center text-[11px] font-bold tabular-nums text-amber-200">
-                            {workplace.target}
-                          </span>
-                          <button
-                            type="button"
-                            title="Open one worker slot"
-                            disabled={workplace.target >= workplace.capacity}
-                            onClick={() => setTarget(workplace.id, workplace.target + 1)}
-                            className="flex h-7 w-7 items-center justify-center text-stone-300 transition hover:bg-emerald-950/60 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-25"
-                          >
-                            <Plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
+                      workplace={workplace}
+                      onSetTarget={setTarget}
+                      onFocusBuilding={focusBuilding}
+                    />
                   ))
                 )}
               </div>
 
               <footer className="flex items-center justify-between border-t border-stone-700/60 bg-stone-950/45 px-3 py-2 text-[10px] text-stone-500">
                 <span>{snapshot.enabledSlots}/{snapshot.totalSlots} slots enabled ({utilizationPct}% active)</span>
-                <span>{snapshot.idleVillagers} available workers</span>
+                <span>
+                  {raidPausedCount > 0 ? (
+                    <span className="font-semibold text-red-300">{raidPausedCount} raid-paused · </span>
+                  ) : null}
+                  {snapshot.idleVillagers} available workers
+                </span>
               </footer>
             </>
           )}

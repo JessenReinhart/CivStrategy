@@ -21,6 +21,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { BuildingType, Season, UnitState, type VillagerData } from '../../types';
+import { toIsoElev } from '../utils/iso';
 import {
   StrongholdWorkforceSystem,
   WORKFORCE_EVENTS,
@@ -132,6 +133,14 @@ function createMockScene(opts: {
         emit,
       },
     },
+    cameras: {
+      main: {
+        centerOn: vi.fn(),
+      },
+    },
+    terrainSystem: {
+      getHeightAt: vi.fn(() => 0.42),
+    },
     events: {
       once: vi.fn(),
       off: vi.fn(),
@@ -229,5 +238,64 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
     expect(getLastSnapshot()?.filledSlots).toBe(1);
     expect(getLastSnapshot()?.idleVillagers).toBe(1);
     expect(scene.villagerSystem.sendToRallyPoint).toHaveBeenCalledTimes(1);
+  });
+
+  it('orders snapshot workplaces by operational urgency (raid-paused -> critical -> high -> normal)', () => {
+    const market = createBuilding(100, 100, BuildingType.MARKET, { workerNeeds: 2 });
+    const lumber = createBuilding(150, 150, BuildingType.LUMBER_CAMP, { workerNeeds: 2 });
+    const farm = createBuilding(220, 220, BuildingType.FARM, { workerNeeds: 2 });
+    const raidedLodge = createBuilding(500, 500, BuildingType.HUNTERS_LODGE, {
+      workerNeeds: 2,
+      underAttack: true,
+    });
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [market, lumber, farm, raidedLodge],
+      villagers: [],
+      season: Season.WINTER,
+      food: 20,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    const rows = getLastSnapshot()?.buildings ?? [];
+    expect(rows.map((r) => r.type)).toEqual([
+      BuildingType.HUNTERS_LODGE,
+      BuildingType.FARM,
+      BuildingType.LUMBER_CAMP,
+      BuildingType.MARKET,
+    ]);
+    expect(rows.map((r) => r.priorityTier)).toEqual(['deferred', 'critical', 'high', 'normal']);
+  });
+
+  it('centers the camera on a workplace via FOCUS_BUILDING and cleans up listeners on SHUTDOWN', () => {
+    const farm = createBuilding(320, 240, BuildingType.FARM, { workerNeeds: 2 });
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [farm],
+      villagers: [],
+      season: Season.SPRING,
+      food: 250,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    const buildingId = getLastSnapshot()!.buildings[0].id;
+    scene.game.events.emit(WORKFORCE_EVENTS.FOCUS_BUILDING, { buildingId });
+
+    const expectedIso = toIsoElev(320, 240, 0.42);
+    expect(scene.cameras.main.centerOn).toHaveBeenCalledWith(expectedIso.x, expectedIso.y);
+    expect(system.focusBuilding('nonexistent-id')).toBe(false);
+
+    // Trigger SHUTDOWN handler and verify FOCUS_BUILDING listener is removed
+    const shutdownCall = scene.events.once.mock.calls.find(([evt]) => evt === 'shutdown');
+    expect(shutdownCall).toBeDefined();
+    (shutdownCall![1] as () => void)();
+    expect(scene.game.events.off).toHaveBeenCalledWith(
+      WORKFORCE_EVENTS.FOCUS_BUILDING,
+      expect.any(Function),
+      system,
+    );
   });
 });

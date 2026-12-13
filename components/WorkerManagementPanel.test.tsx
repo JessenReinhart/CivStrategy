@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('phaser', () => ({ default: {} }));
 
 import { Occupation, type WorkforceStats } from '../types';
-import { SocietySummarySection } from './WorkerManagementPanel';
+import {
+  SocietySummarySection,
+  WorkplaceRow,
+} from './WorkerManagementPanel';
 
 const baseWorkforce: WorkforceStats = {
   households: 6,
@@ -147,5 +150,93 @@ describe('WorkerManagementPanel society summary', () => {
 
     expect(markup).toContain('Raid panic (4 fleeing, 6 sheltering)');
     expect(markup).toContain('Commerce 85%');
+  });
+});
+
+describe('WorkerManagementPanel workplace rows', () => {
+  it('renders district attribution, raid-paused badge, and camera focus button', () => {
+    const markup = renderToStaticMarkup(
+      <WorkplaceRow
+        workplace={{
+          id: 'b-1',
+          type: 'Farm',
+          name: 'Farm',
+          capacity: 2,
+          target: 2,
+          filled: 0,
+          efficiencyPct: 0,
+          acceptedResources: ['food'],
+          districtName: 'South Farmlands',
+          priorityTier: 'deferred',
+          staffingReason: 'under_attack',
+        }}
+        onSetTarget={() => undefined}
+        onFocusBuilding={() => undefined}
+      />,
+    );
+
+    expect(markup).toContain('South Farmlands');
+    expect(markup).toContain('Raid paused');
+    expect(markup).toContain('Focus camera on Farm');
+    expect(markup).toContain('Focus camera on Farm in South Farmlands');
+  });
+
+  it('surfaces Food crisis and Winter priority badges while keeping normal rows quiet', () => {
+    const crisisMarkup = renderToStaticMarkup(
+      <WorkplaceRow
+        workplace={{
+          id: 'b-2',
+          type: 'Farm',
+          name: 'Farm',
+          capacity: 2,
+          target: 2,
+          filled: 2,
+          efficiencyPct: 100,
+          districtName: 'North Farmlands',
+          priorityTier: 'critical',
+          staffingReason: 'food_crisis',
+        }}
+        onSetTarget={() => undefined}
+      />,
+    );
+    expect(crisisMarkup).toContain('Food crisis');
+
+    const winterMarkup = renderToStaticMarkup(
+      <WorkplaceRow
+        workplace={{
+          id: 'b-3',
+          type: 'Lumber Camp',
+          name: 'Lumber Camp',
+          capacity: 2,
+          target: 2,
+          filled: 1,
+          efficiencyPct: 50,
+          priorityTier: 'high',
+          staffingReason: 'winter_food',
+        }}
+        onSetTarget={() => undefined}
+      />,
+    );
+    expect(winterMarkup).toContain('Winter priority');
+
+    const normalMarkup = renderToStaticMarkup(
+      <WorkplaceRow
+        workplace={{
+          id: 'b-4',
+          type: 'Market',
+          name: 'Market',
+          capacity: 2,
+          target: 2,
+          filled: 2,
+          efficiencyPct: 100,
+          priorityTier: 'normal',
+          staffingReason: 'essential_chain',
+        }}
+        onSetTarget={() => undefined}
+      />,
+    );
+    expect(normalMarkup).not.toContain('Raid paused');
+    expect(normalMarkup).not.toContain('Food crisis');
+    expect(normalMarkup).not.toContain('Winter priority');
   });
 });
