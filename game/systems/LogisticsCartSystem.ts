@@ -14,6 +14,12 @@ import {
   resolveCaravanDustIntervalMs,
   resolveCaravanSpeedMultiplier,
 } from '../runtime/CaravanConditionsModel';
+import {
+  CONVOY_AMBUSH_SMOKE_INTERVAL_MS,
+  resolveConvoyAmbushMarkerStyle,
+  resolveConvoyEscortAuraStyle,
+  resolveConvoyTacticalPosture,
+} from '../runtime/ConvoyStatusVisualModel';
 import { getCartStackSpec, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
 import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import {
@@ -56,6 +62,25 @@ export interface LogisticsStats {
   readonly productionChains: ProductionChainSummary;
 }
 
+export interface ConvoyAmbushSiteSnapshot {
+  readonly routeId: string;
+  readonly owner: number;
+  readonly x: number;
+  readonly y: number;
+  readonly isRegional: boolean;
+  readonly remainingMs: number;
+}
+
+interface ConvoyAmbushSite {
+  routeId: string;
+  owner: number;
+  x: number;
+  y: number;
+  isRegional: boolean;
+  untilMs: number;
+  smokeAccumulatorMs: number;
+}
+
 interface CartAgent {
   routeId: string;
   owner: number;
@@ -75,6 +100,8 @@ interface CartAgent {
   active: boolean;
   frameKey: string;
   dustAccumulatorMs: number;
+  escortCount: number;
+  nearbyRaiderCount: number;
   bob: Phaser.GameObjects.Bob;
   stack: SpriteStackInstance | null;
 }
@@ -529,8 +556,10 @@ export function deriveSupplyRoutes(
 export class LogisticsCartSystem {
   private readonly context: GameContext<MainScene>;
   private readonly blitter: Phaser.GameObjects.Blitter | null;
+  private readonly tacticalOverlay: Phaser.GameObjects.Graphics | null;
   private readonly carts: CartAgent[] = [];
   private readonly disruptedUntil = new Map<string, number>();
+  private readonly ambushSites = new Map<string, ConvoyAmbushSite>();
   private readonly lastDeliveryFeedbackByDest = new Map<string, number>();
   private readonly lastEscortFeedbackByRoute = new Map<string, number>();
   private readonly dustPuffs: CartDustPuff[] = [];
@@ -555,6 +584,13 @@ export class LogisticsCartSystem {
       scene.worldLayer?.add(this.blitter);
     } else {
       this.blitter = null;
+    }
+    if (scene?.add?.graphics) {
+      this.tacticalOverlay = scene.add.graphics();
+      this.tacticalOverlay.setDepth(-9998);
+      scene.worldLayer?.add(this.tacticalOverlay);
+    } else {
+      this.tacticalOverlay = null;
     }
 
     scene?.events?.on?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
@@ -634,6 +670,8 @@ export class LogisticsCartSystem {
     y: number;
     progress: number;
     returning: boolean;
+    escorted: boolean;
+    escortCount: number;
   }> {
     const now = this.getSimulationTimeMs();
     const out: Array<{
@@ -644,6 +682,8 @@ export class LogisticsCartSystem {
       y: number;
       progress: number;
       returning: boolean;
+      escorted: boolean;
+      escortCount: number;
     }> = [];
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
@@ -657,6 +697,26 @@ export class LogisticsCartSystem {
         y: c.y,
         progress: c.progress,
         returning: c.returning,
+        escorted: c.escortCount > 0,
+        escortCount: c.escortCount,
+      });
+    }
+    return out;
+  }
+
+  public getActiveAmbushSites(nowMs?: number): ReadonlyArray<ConvoyAmbushSiteSnapshot> {
+    const now = nowMs ?? this.getSimulationTimeMs();
+    const out: ConvoyAmbushSiteSnapshot[] = [];
+    for (const site of this.ambushSites.values()) {
+      const remainingMs = site.untilMs - now;
+      if (remainingMs <= 0) continue;
+      out.push({
+        routeId: site.routeId,
+        owner: site.owner,
+        x: site.x,
+        y: site.y,
+        isRegional: site.isRegional,
+        remainingMs,
       });
     }
     return out;
@@ -931,6 +991,8 @@ export class LogisticsCartSystem {
           active: true,
           frameKey: initialFrame,
           dustAccumulatorMs: 0,
+          escortCount: 0,
+          nearbyRaiderCount: 0,
           bob,
           stack: this.shouldUseSpriteStacks()
             ? createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
@@ -956,6 +1018,8 @@ export class LogisticsCartSystem {
         slot.lateralRoadOffset = 0;
         slot.active = true;
         slot.dustAccumulatorMs = 0;
+        slot.escortCount = 0;
+        slot.nearbyRaiderCount = 0;
         slot.frameKey = resolveCartFrame(
           route.cargo,
           false,
@@ -1147,30 +1211,44 @@ export class LogisticsCartSystem {
     this.lastRaidScanMs = nowMs;
     const unitsGroup = this.context.entities?.getUnits?.();
     const children = unitsGroup?.getChildren?.();
-    if (!children || children.length === 0) return;
 
     this.raiders.length = 0;
-    for (let i = 0; i < children.length; i++) {
-      const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
-      if (!u?.active) continue;
-      const hp = u.getData?.('hp') as number | undefined;
-      if (typeof hp === 'number' && hp <= 0) continue;
-      const owner = u.getData?.('owner') as number | undefined;
-      if (typeof owner !== 'number' || owner < 0) continue;
-      const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
-      if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
-      if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
-      this.raiders.push({ x: u.x, y: u.y, owner });
+    if (children && children.length > 0) {
+      for (let i = 0; i < children.length; i++) {
+        const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
+        if (!u?.active) continue;
+        const hp = u.getData?.('hp') as number | undefined;
+        if (typeof hp === 'number' && hp <= 0) continue;
+        const owner = u.getData?.('owner') as number | undefined;
+        if (typeof owner !== 'number' || owner < 0) continue;
+        const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
+        if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
+        if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
+        this.raiders.push({ x: u.x, y: u.y, owner });
+      }
     }
 
-    if (this.raiders.length === 0) return;
+    if (this.raiders.length === 0) {
+      for (let i = 0; i < this.carts.length; i++) {
+        this.carts[i].escortCount = 0;
+        this.carts[i].nearbyRaiderCount = 0;
+      }
+      return;
+    }
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
-      if (!cart.active || cart.returning) continue;
-      if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) continue;
+      if (!cart.active || (this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) {
+        cart.escortCount = 0;
+        cart.nearbyRaiderCount = 0;
+        continue;
+      }
 
       const outcome = evaluateConvoyRaidOutcome(cart.x, cart.y, cart.owner, this.raiders);
+      cart.escortCount = outcome.escortCount;
+      cart.nearbyRaiderCount = outcome.raiderCount;
+
+      if (cart.returning) continue;
       if (outcome.raided && outcome.raiderOwner !== null) {
         this.handleRaid(cart, outcome.raiderOwner, nowMs);
       } else if (outcome.escortRepelled) {
@@ -1198,10 +1276,22 @@ export class LogisticsCartSystem {
 
   private handleRaid(cart: CartAgent, raiderOwner: number, nowMs: number): void {
     this.totalRaids++;
-    this.disruptedUntil.set(cart.routeId, nowMs + ROUTE_DISRUPTION_MS);
+    const disruptedUntilMs = nowMs + ROUTE_DISRUPTION_MS;
+    this.disruptedUntil.set(cart.routeId, disruptedUntilMs);
+    this.ambushSites.set(cart.routeId, {
+      routeId: cart.routeId,
+      owner: cart.owner,
+      x: cart.x,
+      y: cart.y,
+      isRegional: cart.isRegional,
+      untilMs: disruptedUntilMs,
+      smokeAccumulatorMs: 0,
+    });
     cart.progress = 0;
     cart.returning = false;
     cart.lateralRoadOffset = 0;
+    cart.escortCount = 0;
+    cart.nearbyRaiderCount = 0;
     cart.bob.x = OFFSCREEN_POS;
     cart.bob.y = OFFSCREEN_POS;
     cart.stack?.setVisible(false);
@@ -1264,6 +1354,7 @@ export class LogisticsCartSystem {
     const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
     const currentSeason = this.context.state?.getSnapshot?.().currentSeason;
     const currentHour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
+    this.tacticalOverlay?.clear();
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
@@ -1349,6 +1440,17 @@ export class LogisticsCartSystem {
         cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
       }
 
+      if (!useFarLod && this.tacticalOverlay && cart.owner === 0 && cart.escortCount > 0) {
+        const posture = resolveConvoyTacticalPosture(cart.escortCount, cart.nearbyRaiderCount, false);
+        const aura = resolveConvoyEscortAuraStyle(cart.owner, posture, cart.isRegional);
+        if (aura.visible) {
+          this.tacticalOverlay.fillStyle(aura.fillColor, aura.fillAlpha);
+          this.tacticalOverlay.fillEllipse(iso.x, iso.y + 2, aura.radiusX * 2, aura.radiusY * 2);
+          this.tacticalOverlay.lineStyle(aura.lineWidth, aura.ringColor, aura.ringAlpha);
+          this.tacticalOverlay.strokeEllipse(iso.x, iso.y + 2, aura.radiusX * 2, aura.radiusY * 2);
+        }
+      }
+
       const dustAlpha = !useFarLod && deltaMs > 0
         ? resolveCaravanDustAlpha(currentSeason, currentHour, roadMult, cart.returning)
         : 0;
@@ -1364,10 +1466,70 @@ export class LogisticsCartSystem {
       }
     }
 
+    this.updateAmbushSites(deltaMs, nowMs, view, useFarLod, terrain);
     this.updateDustPuffs(deltaMs, useFarLod);
 
     if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
       this.scanForRaids(nowMs);
+    }
+  }
+
+  private updateAmbushSites(
+    deltaMs: number,
+    nowMs: number,
+    view: Phaser.Geom.Rectangle | undefined,
+    useFarLod: boolean,
+    terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
+  ): void {
+    if (this.ambushSites.size === 0) return;
+
+    for (const [routeId, site] of this.ambushSites) {
+      const remainingMs = site.untilMs - nowMs;
+      if (remainingMs <= 0) {
+        this.ambushSites.delete(routeId);
+        continue;
+      }
+      if (useFarLod) continue;
+
+      const elev = terrain?.getHeightAt?.(site.x, site.y) ?? 0;
+      const iso = toIsoElev(site.x, site.y, Number.isFinite(elev) ? elev : 0);
+      if (
+        view
+        && (iso.x < view.x - VIEW_PADDING
+          || iso.x > view.x + view.width + VIEW_PADDING
+          || iso.y < view.y - VIEW_PADDING
+          || iso.y > view.y + view.height + VIEW_PADDING)
+      ) {
+        continue;
+      }
+
+      const marker = resolveConvoyAmbushMarkerStyle(
+        remainingMs,
+        ROUTE_DISRUPTION_MS,
+        nowMs,
+        site.isRegional,
+      );
+      if (!marker.visible) continue;
+
+      if (this.tacticalOverlay) {
+        this.tacticalOverlay.fillStyle(marker.fillColor, marker.fillAlpha);
+        this.tacticalOverlay.fillEllipse(iso.x, iso.y + 2, marker.radiusX * 2, marker.radiusY * 2);
+        this.tacticalOverlay.lineStyle(1.75, marker.ringColor, marker.ringAlpha);
+        this.tacticalOverlay.strokeEllipse(
+          iso.x,
+          iso.y + 2,
+          (marker.radiusX + marker.pulseRadiusAdd) * 2,
+          (marker.radiusY + marker.pulseRadiusAdd * 0.55) * 2,
+        );
+      }
+
+      if (deltaMs > 0) {
+        site.smokeAccumulatorMs += deltaMs;
+        if (site.smokeAccumulatorMs >= CONVOY_AMBUSH_SMOKE_INTERVAL_MS) {
+          site.smokeAccumulatorMs %= CONVOY_AMBUSH_SMOKE_INTERVAL_MS;
+          this.emitDustPuff(iso.x, iso.y - 3, false, marker.smokeAlpha);
+        }
+      }
     }
   }
 
@@ -1438,6 +1600,8 @@ export class LogisticsCartSystem {
   public restoreState(state: SerializedLogisticsState | undefined, nowMs?: number): void {
     const now = nowMs ?? this.getSimulationTimeMs();
     this.disruptedUntil.clear();
+    this.ambushSites.clear();
+    this.tacticalOverlay?.clear();
     this.lastDeliveryFeedbackByDest.clear();
     this.lastEscortFeedbackByRoute.clear();
     this.totalEscortSaves = 0;
@@ -1487,9 +1651,11 @@ export class LogisticsCartSystem {
       this.carts[i].stack?.destroy();
     }
     this.blitter?.destroy();
+    this.tacticalOverlay?.destroy();
     this.carts.length = 0;
     this.dustPuffs.length = 0;
     this.disruptedUntil.clear();
+    this.ambushSites.clear();
     this.lastDeliveryFeedbackByDest.clear();
     this.lastEscortFeedbackByRoute.clear();
   }
