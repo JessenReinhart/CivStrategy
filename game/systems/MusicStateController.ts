@@ -9,6 +9,10 @@ export interface UrbanMusicSignals {
   readonly thrivingDistrictCount?: number;
   readonly damagedDistrictCount?: number;
   readonly activeSettlementCount?: number;
+  readonly underAttackSettlementCount?: number;
+  readonly raidedSettlementCount?: number;
+  readonly townBellActive?: boolean;
+  readonly repairingBuildingCount?: number;
   readonly season?: Season;
   readonly sunIntensity?: number;
 }
@@ -19,26 +23,38 @@ export function isPlayerEnemyEngagement(attackerOwner: unknown, targetOwner: unk
 }
 
 /**
- * Returns true when Living City telemetry indicates an active raid or panic
- * inside player settlements, even before friendly military units reach melee.
+ * Returns true when Living City telemetry indicates an active raid, Town Bell
+ * shelter alarm, attacked satellite settlement, or panic inside player
+ * settlements, even before friendly military units reach melee.
  */
 export function hasUrbanSiegeAlert(signals: UrbanMusicSignals | undefined): boolean {
   if (!signals) return false;
   return (signals.underAttackDistrictCount ?? 0) > 0
-    || (signals.panickingCitizenCount ?? 0) >= 2;
+    || (signals.underAttackSettlementCount ?? 0) > 0
+    || (signals.panickingCitizenCount ?? 0) >= 2
+    || signals.townBellActive === true;
 }
 
 /**
- * Translates settlement raid pressure (attacked districts, fleeing civilians,
- * disrupted supply lines) into equivalent engagement weight for battle track
- * headroom and threat escalation.
+ * Translates settlement raid pressure (attacked districts, attacked/raided
+ * satellite settlements, active Town Bell alarm, fleeing civilians, disrupted
+ * supply lines) into equivalent engagement weight for battle track headroom
+ * and threat escalation.
  */
 export function resolveUrbanBattleWeight(signals: UrbanMusicSignals | undefined): number {
   if (!signals) return 0;
   const districtWeight = Math.max(0, signals.underAttackDistrictCount ?? 0) * 4;
+  const settlementAttackWeight = Math.max(0, signals.underAttackSettlementCount ?? 0) * 4;
+  const raidedSettlementWeight = Math.min(4, Math.max(0, signals.raidedSettlementCount ?? 0) * 2);
+  const townBellWeight = signals.townBellActive === true ? 4 : 0;
   const panicWeight = Math.min(4, Math.floor(Math.max(0, signals.panickingCitizenCount ?? 0) / 2));
   const supplyWeight = Math.min(2, Math.max(0, signals.disruptedSupplyRoutes ?? 0));
-  return districtWeight + panicWeight + supplyWeight;
+  return districtWeight
+    + settlementAttackWeight
+    + raidedSettlementWeight
+    + townBellWeight
+    + panicWeight
+    + supplyWeight;
 }
 
 /**
@@ -80,9 +96,9 @@ export function resolveBattleTrackVolume(baseVolume: number, engagedUnitCount: n
 
 /**
  * Modulates peacetime soundtrack headroom for diurnal atmosphere, seasonal mood,
- * damaged-district recovery, thriving prosperity, and multi-settlement realm scale.
- * Preserves exact `baseVolume` when Living City signals are absent so baseline
- * tests and headless fixtures remain unchanged.
+ * damaged/raided settlement recovery (with active reconstruction lift), thriving
+ * prosperity, and multi-settlement realm scale. Preserves exact `baseVolume` when
+ * Living City signals are absent so baseline tests and headless fixtures remain unchanged.
  */
 export function resolveIdleTrackVolume(
   baseVolume: number,
@@ -100,13 +116,20 @@ export function resolveIdleTrackVolume(
   }
 
   const seasonalFactor = signals.season === Season.WINTER ? 0.92 : 1.0;
-  const damagedCount = Math.max(0, signals.damagedDistrictCount ?? 0);
+  const damagedCount = Math.max(0, signals.damagedDistrictCount ?? 0)
+    + Math.max(0, signals.raidedSettlementCount ?? 0);
+  const repairingCount = Math.max(0, signals.repairingBuildingCount ?? 0);
   const thrivingCount = Math.max(0, signals.thrivingDistrictCount ?? 0);
   const extraSettlements = Math.max(0, (signals.activeSettlementCount ?? 1) - 1);
 
-  const prosperityFactor = damagedCount > 0
-    ? 1 - Math.min(0.06, damagedCount * 0.03)
-    : 1 + Math.min(0.08, thrivingCount * 0.04) + Math.min(0.04, extraSettlements * 0.02);
+  let prosperityFactor: number;
+  if (damagedCount > 0) {
+    const damagePenalty = Math.min(0.06, damagedCount * 0.03);
+    const reconstructionLift = Math.min(damagePenalty * 0.5, repairingCount * 0.015);
+    prosperityFactor = 1 - damagePenalty + reconstructionLift;
+  } else {
+    prosperityFactor = 1 + Math.min(0.08, thrivingCount * 0.04) + Math.min(0.04, extraSettlements * 0.02);
+  }
 
   return Math.min(1, Math.max(0, baseVolume * diurnalFactor * seasonalFactor * prosperityFactor));
 }

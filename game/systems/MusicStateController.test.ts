@@ -147,4 +147,37 @@ describe('Living City urban soundtrack dynamics', () => {
     expect(resolveSeasonalPlaybackRate('battle', Season.SUMMER, 'pitched-battle')).toBe(1.03);
     expect(resolveSeasonalPlaybackRate('battle', Season.WINTER, 'pitched-battle')).toBe(1.04);
   });
+
+  it('triggers urban siege alert and battle weight for Town Bell alarm and attacked satellite settlements (#691)', () => {
+    expect(hasUrbanSiegeAlert({ townBellActive: true })).toBe(true);
+    expect(hasUrbanSiegeAlert({ underAttackSettlementCount: 1 })).toBe(true);
+    expect(hasUrbanSiegeAlert({ raidedSettlementCount: 1 })).toBe(false);
+
+    expect(resolveUrbanBattleWeight({ townBellActive: true })).toBe(4);
+    expect(resolveCombatThreatLevel(0, 0, { townBellActive: true })).toBe('skirmish');
+    expect(resolveCombatThreatLevel(0, 0, { townBellActive: true, panickingCitizenCount: 4 })).toBe('pitched-battle');
+    expect(resolveCombatThreatLevel(0, 0, { underAttackSettlementCount: 1, disruptedSupplyRoutes: 2 })).toBe('pitched-battle');
+  });
+
+  it('lifts subdued damaged/raided peacetime volume when active urban reconstruction is underway (#691)', () => {
+    const baseline = resolveIdleTrackVolume(0.34, { season: Season.SPRING, sunIntensity: 0.9 });
+    const raidedIdle = resolveIdleTrackVolume(0.34, {
+      season: Season.SPRING,
+      sunIntensity: 0.9,
+      damagedDistrictCount: 1,
+      raidedSettlementCount: 1,
+      repairingBuildingCount: 0,
+    });
+    const rebuilding = resolveIdleTrackVolume(0.34, {
+      season: Season.SPRING,
+      sunIntensity: 0.9,
+      damagedDistrictCount: 1,
+      raidedSettlementCount: 1,
+      repairingBuildingCount: 2,
+    });
+
+    expect(raidedIdle).toBeLessThan(baseline);
+    expect(rebuilding).toBeGreaterThan(raidedIdle);
+    expect(rebuilding).toBeLessThan(baseline);
+  });
 });
