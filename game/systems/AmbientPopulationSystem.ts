@@ -17,6 +17,12 @@ import {
   resolveProsperityAnchorMultiplier,
   resolveProsperityCrowdProfile,
 } from '../runtime/AmbientCitizenVisualModel';
+import {
+  AMBIENT_BELL_RETARGET_INTERVAL_MS,
+  AMBIENT_BELL_SHELTER_DURATION_MS,
+  evaluateAmbientTownBellAction,
+  selectBellShelterAnchorIndex,
+} from '../runtime/TownBellCivicResponseModel';
 
 const MAX_CITIZENS = 220;
 const MIN_CITIZENS = 8;
@@ -374,6 +380,7 @@ export class AmbientPopulationSystem {
   private lastFootTrafficStamp = -Infinity;
   private readonly threats: ThreatPoint[] = [];
   private threatCount = 0;
+  private wasPlayerTownBellActive = false;
   private frameCounter = 0;
   private destroyed = false;
   private readonly steerDir = { x: 0, y: 0 };
@@ -704,13 +711,30 @@ export class AmbientPopulationSystem {
       this.lastFootTrafficStamp = now;
     }
 
+    const playerTownBellActive = this.isTownBellActive(0);
+    const prevPlayerTownBellActive = this.wasPlayerTownBellActive;
+    this.wasPlayerTownBellActive = playerTownBellActive;
+
     for (let i = 0; i < this.desiredCitizenCount; i++) {
       const citizen = this.citizens[i];
       if (!citizen.active) continue;
 
+      const townBellActive = citizen.owner === 0 ? playerTownBellActive : this.isTownBellActive(citizen.owner);
+      const wasTownBellActive = citizen.owner === 0 ? prevPlayerTownBellActive : false;
+
       if (citizen.shelteredUntil > 0) {
         citizen.sprite.setVisible(false);
-        if (now >= citizen.shelteredUntil && !this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ)) {
+        const hasLocalThreat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ) !== null;
+        const bellAction = evaluateAmbientTownBellAction({
+          townBellActive,
+          wasTownBellActive,
+          isSheltered: true,
+          hasLocalThreat,
+        });
+        if (bellAction === 'hold_shelter') {
+          continue;
+        }
+        if (bellAction === 'emerge_all_clear' || (now >= citizen.shelteredUntil && !hasLocalThreat)) {
           citizen.shelteredUntil = 0;
           citizen.panicking = false;
           citizen.shelterAnchorIndex = -1;
@@ -719,7 +743,30 @@ export class AmbientPopulationSystem {
         continue;
       }
 
-      if (this.threatCount > 0 || citizen.panicking) {
+      const unshelteredBellAction = evaluateAmbientTownBellAction({
+        townBellActive,
+        wasTownBellActive,
+        isSheltered: false,
+        hasLocalThreat: false,
+      });
+
+      if (unshelteredBellAction === 'seek_shelter') {
+        const threat = this.threatCount > 0
+          ? this.findNearestThreat(
+            citizen.x,
+            citizen.y,
+            citizen.owner,
+            citizen.panicking ? ALL_CLEAR_RADIUS_SQ : THREAT_RADIUS_SQ,
+          )
+          : null;
+        if (threat) {
+          if (!citizen.panicking || now >= citizen.retargetAt) {
+            this.assignPanicTarget(citizen, threat, now);
+          }
+        } else if (!citizen.panicking || citizen.shelterAnchorIndex < 0 || now >= citizen.retargetAt) {
+          this.assignBellShelterTarget(citizen, now);
+        }
+      } else if (this.threatCount > 0 || citizen.panicking) {
         const threat = this.findNearestThreat(
           citizen.x,
           citizen.y,
@@ -779,7 +826,9 @@ export class AmbientPopulationSystem {
             && Math.abs(shelter.y - citizen.targetY) < 1,
           );
           if (shelterStillStanding) {
-            citizen.shelteredUntil = now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
+            citizen.shelteredUntil = townBellActive
+              ? now + AMBIENT_BELL_SHELTER_DURATION_MS
+              : now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
             citizen.panicking = false;
             citizen.isMoving = false;
             citizen.sprite.setVisible(false);
@@ -788,6 +837,8 @@ export class AmbientPopulationSystem {
           const threat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ);
           if (threat) {
             this.assignPanicTarget(citizen, threat, now);
+          } else if (townBellActive) {
+            this.assignBellShelterTarget(citizen, now);
           } else {
             citizen.panicking = false;
             this.assignTarget(citizen, now);
@@ -1179,6 +1230,37 @@ export class AmbientPopulationSystem {
     }
     citizen.targetX = targetX;
     citizen.targetY = targetY;
+  }
+
+  private isTownBellActive(owner: number): boolean {
+    const villagerSystem = (
+      this.scene as MainScene & {
+        villagerSystem?: { isTownBellActive?: (owner?: number) => boolean };
+      }
+    ).villagerSystem;
+    return villagerSystem?.isTownBellActive?.(owner) === true;
+  }
+
+  private assignBellShelterTarget(citizen: AmbientCitizen, now: number): void {
+    citizen.panicking = true;
+    citizen.retargetAt = now + AMBIENT_BELL_RETARGET_INTERVAL_MS;
+
+    const chosenIndex = selectBellShelterAnchorIndex(
+      citizen.x,
+      citizen.y,
+      citizen.owner,
+      this.anchors,
+    );
+    if (chosenIndex >= 0) {
+      const shelter = this.anchors[chosenIndex];
+      citizen.shelterAnchorIndex = chosenIndex;
+      citizen.anchorIndex = chosenIndex;
+      citizen.targetX = shelter.x;
+      citizen.targetY = shelter.y;
+      return;
+    }
+
+    citizen.shelterAnchorIndex = -1;
   }
 
   private getContextualSunIntensity(): number {
