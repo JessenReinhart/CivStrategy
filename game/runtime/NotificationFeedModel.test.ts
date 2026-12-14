@@ -29,6 +29,10 @@ describe('NotificationFeedModel', () => {
       id: 'district',
       label: 'District',
     });
+    expect(classifyNotificationCategory({ text: 'Paved Plaza formed in Civic Quarter — bustling streets now shine with Roman cobblestones.' })).toEqual({
+      id: 'district',
+      label: 'District',
+    });
     expect(classifyNotificationCategory({ text: 'New settlement founded: River Outpost' })).toEqual({
       id: 'realm',
       label: 'Realm',
@@ -46,6 +50,18 @@ describe('NotificationFeedModel', () => {
       label: 'Logistics',
     });
     expect(classifyNotificationCategory({ text: 'Provisions supply chain restored' })).toEqual({
+      id: 'logistics',
+      label: 'Logistics',
+    });
+    expect(classifyNotificationCategory({ text: 'Busy foot traffic has worn your first Dirt Road — carts and troops move faster along streets.' })).toEqual({
+      id: 'logistics',
+      label: 'Logistics',
+    });
+    expect(classifyNotificationCategory({ text: 'Cobblestone Avenue paved — paved roads boost trade chain yields and military march speed!' })).toEqual({
+      id: 'logistics',
+      label: 'Logistics',
+    });
+    expect(classifyNotificationCategory({ text: 'Settlement streets now form a connected urban road network.' })).toEqual({
       id: 'logistics',
       label: 'Logistics',
     });

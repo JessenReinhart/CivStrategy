@@ -77,10 +77,19 @@ export function classifyNotificationCategory(
     || text.includes('supply route')
     || text.includes('supply chain')
     || text.includes('caravan')
+    || text.includes('dirt road')
+    || text.includes('cobblestone avenue')
+    || text.includes('paved avenue')
+    || text.includes('road network')
   ) {
     return { id: 'logistics', label: 'Logistics' };
   }
-  if (text.includes('district formed') || text.includes('is thriving') || text.includes('district')) {
+  if (
+    text.includes('district formed')
+    || text.includes('is thriving')
+    || text.includes('paved plaza')
+    || text.includes('district')
+  ) {
     return { id: 'district', label: 'District' };
   }
   if (text.includes('settlement founded') || text.includes('dominance')) {
