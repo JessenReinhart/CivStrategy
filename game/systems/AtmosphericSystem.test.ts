@@ -119,7 +119,7 @@ describe('AtmosphericSystem - Tilt-shift effect', () => {
         };
 
         mockPostFX = {
-            addBloom: vi.fn().mockReturnValue({ destroy: vi.fn(), strength: 0.04 }),
+            addBloom: vi.fn().mockReturnValue({ destroy: vi.fn(), active: true, strength: 1.18, blurStrength: 1.0, offsetX: 1.25, offsetY: 1.25 }),
             addVignette: vi.fn().mockReturnValue({ destroy: vi.fn() }),
             addColorMatrix: vi.fn().mockReturnValue({
                 saturate: vi.fn(),
@@ -180,7 +180,7 @@ describe('AtmosphericSystem - Tilt-shift effect', () => {
         atmosphericSystem.setTiltShiftEnabled(true);
 
         expect(mockPostFX.addTiltShift).toHaveBeenCalledTimes(1);
-        expect(mockPostFX.addTiltShift).toHaveBeenCalledWith(0.5, 1, 1.0, 1, 1, 1);
+        expect(mockPostFX.addTiltShift).toHaveBeenCalledWith(0.5, 1, 0, 1, 1, 1);
     });
 
     it('2. isTiltShiftEnabled() reflects current toggle state', () => {
