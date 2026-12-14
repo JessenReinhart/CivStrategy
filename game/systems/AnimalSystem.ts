@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { AnimalData, AnimalSpecies, UnitState, GameUnit } from '../../types';
+import { AnimalData, AnimalSpecies, Season, UnitState, GameUnit } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { MAP_WIDTH, MAP_HEIGHT, ANIMAL_SPECIES_STATS, SEASON_CONFIG } from '../../constants';
 import {
@@ -29,7 +29,10 @@ const HUNT_RADIUS = 200;
 const RESPAWN_CHECK_MS = 30_000;          // check every 30 seconds
 const RESPAWN_THRESHOLD = 3;              // respawn when species drops below this
 const RESPAWN_URBAN_AVOID_ATTEMPTS = 8;   // bounded retries to keep respawns in wildlands
+const VISUAL_CULL_MARGIN = 120;
 const DEAD = 'dead' as UnitState;
+
+const ALL_SPECIES: readonly AnimalSpecies[] = Object.values(AnimalSpecies);
 
 const IS_WOLF_PREY: Record<AnimalSpecies, boolean> = {
   [AnimalSpecies.DEER]: true,
@@ -56,6 +59,25 @@ const SPECIES_WEIGHTS: { species: AnimalSpecies; weight: number }[] = [
 
 type UnitFilter = 'player' | 'nonNeutral';
 
+interface VisualSyncState {
+  x: number;
+  y: number;
+  isoX: number;
+  isoY: number;
+  alpha: number;
+  visible: boolean;
+  positionDirty: boolean;
+}
+
+interface ViewportBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+}
+
 export class AnimalSystem {
   private readonly context: GameContext<MainScene>;
   private animals: AnimalData[] = [];
@@ -63,6 +85,7 @@ export class AnimalSystem {
   private herdCounter = 0;
   private updateOffset = 0;
   private respawnTimer = 0;
+  private destroyed = false;
   private rng: Phaser.Math.RandomDataGenerator;
   /**
    * Per-animal attack cooldown, kept out of `wanderDest` so a wander target's
@@ -70,6 +93,12 @@ export class AnimalSystem {
    * by up to a full map height).
    */
   private readonly attackCooldowns = new WeakMap<AnimalData, number>();
+  private readonly visualSyncState = new WeakMap<AnimalData, VisualSyncState>();
+
+  // ── Cached per-species ecology modifiers (recomputed only when season/hour changes) ──
+  private cachedEcologySeason: Season | null = null;
+  private cachedEcologyHour: number | undefined = undefined;
+  private readonly ecologyCache: Partial<Record<AnimalSpecies, WildlifeEcologyModifiers>> = {};
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
@@ -118,12 +147,14 @@ export class AnimalSystem {
 
   public update(_time: number, delta: number): void {
     // Stress test: animals are pure decoration over thousands of units — strip AI/breeding entirely.
-    if (this.context.scene.stressTestConfig) return;
+    if (this.destroyed || this.context.scene.stressTestConfig) return;
     const len = this.animals.length;
+    const season = this.context.state.getSnapshot().currentSeason;
+    const breedRate = SEASON_CONFIG[season].breedRate;
 
     if (len > 0) {
-      const season = this.context.state.getSnapshot().currentSeason;
       const hour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
+      const view = this.context.scene.cameras?.main?.worldView as ViewportBounds | undefined;
       const count = Math.min(len, MAX_PER_FRAME);
       for (let i = 0; i < count; i++) {
         const idx = (this.updateOffset + i) % len;
@@ -131,11 +162,11 @@ export class AnimalSystem {
         // A death inside this batch can shrink the list below the captured length.
         if (!animal || animal.state === DEAD) continue;
 
-        const ecology = resolveWildlifeEcology(animal.species, season, hour);
+        const ecology = this.getCachedEcology(animal.species, season, hour);
         if (animal.state === UnitState.WANDERING) {
           this.updateWandering(animal, delta, ecology);
         } else {
-          this.tickBreeding(animal, delta);
+          this.tickBreeding(animal, delta, breedRate);
           const species = animal.species;
           if (species === AnimalSpecies.WOLF) {
             this.updateWolf(animal, delta, ecology);
@@ -146,7 +177,7 @@ export class AnimalSystem {
           }
         }
 
-        this.syncVisual(animal);
+        this.syncVisual(animal, view);
       }
       this.updateOffset = (this.updateOffset + count) % Math.max(len, 1);
     }
@@ -155,7 +186,7 @@ export class AnimalSystem {
     this.respawnTimer += delta;
     if (this.respawnTimer >= RESPAWN_CHECK_MS) {
       this.respawnTimer = 0;
-      this.tickRespawn();
+      this.tickRespawn(breedRate);
     }
   }
 
@@ -183,11 +214,47 @@ export class AnimalSystem {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     for (let i = 0; i < this.animals.length; i++) {
       this.animals[i].visual?.destroy?.();
       this.animals[i].visual = undefined;
     }
     this.animals = [];
+  }
+
+  // ─── Internal helpers ────────────────────────────────────────────────
+
+  private getCachedEcology(species: AnimalSpecies, season: Season, hour: number | undefined): WildlifeEcologyModifiers {
+    if (season !== this.cachedEcologySeason || hour !== this.cachedEcologyHour) {
+      this.cachedEcologySeason = season;
+      this.cachedEcologyHour = hour;
+      for (let i = 0; i < ALL_SPECIES.length; i++) {
+        delete this.ecologyCache[ALL_SPECIES[i]];
+      }
+    }
+    let modifiers = this.ecologyCache[species];
+    if (!modifiers) {
+      modifiers = resolveWildlifeEcology(species, season, hour);
+      this.ecologyCache[species] = modifiers;
+    }
+    return modifiers;
+  }
+
+  private countAliveBySpecies(species: AnimalSpecies): number {
+    let count = 0;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.species === species && a.hp > 0) count++;
+    }
+    return count;
+  }
+
+  private setWanderDest(animal: AnimalData, tx: number, ty: number): void {
+    if (animal.wanderDest && typeof animal.wanderDest.set === 'function') {
+      animal.wanderDest.set(tx, ty);
+    } else {
+      animal.wanderDest = new Phaser.Math.Vector2(tx, ty);
+    }
   }
 
   // ─── Prey (Deer / Rabbit) ────────────────────────────────────────────
@@ -224,7 +291,8 @@ export class AnimalSystem {
     const dy = animal.y - threatY;
     const dist = Math.sqrt(dx * dx + dy * dy) || 1;
 
-    animal.wanderDest = new Phaser.Math.Vector2(
+    this.setWanderDest(
+      animal,
       Phaser.Math.Clamp(animal.x + (dx / dist) * WANDER_RADIUS * 1.5, 0, MAP_WIDTH),
       Phaser.Math.Clamp(animal.y + (dy / dist) * WANDER_RADIUS * 1.5, 0, MAP_HEIGHT),
     );
@@ -372,7 +440,8 @@ export class AnimalSystem {
       dy = Math.sin(angle) * dist;
     }
 
-    animal.wanderDest = new Phaser.Math.Vector2(
+    this.setWanderDest(
+      animal,
       Phaser.Math.Clamp(animal.x + dx, 0, MAP_WIDTH),
       Phaser.Math.Clamp(animal.y + dy, 0, MAP_HEIGHT),
     );
@@ -468,16 +537,14 @@ export class AnimalSystem {
 
   // ─── Breeding ────────────────────────────────────────────────────────
 
-  private tickBreeding(animal: AnimalData, delta: number): void {
+  private tickBreeding(animal: AnimalData, delta: number, breedRate: number): void {
     if (animal.hp <= 0) return;
-
-    const breedRate = SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].breedRate;
     if (breedRate <= 0) return; // Winter: no breeding
 
     animal.breedCooldown -= delta * breedRate;
     if (animal.breedCooldown > 0) return;
 
-    const speciesCount = this.animals.filter(a => a.species === animal.species && a.hp > 0).length;
+    const speciesCount = this.countAliveBySpecies(animal.species);
     if (speciesCount >= MAX_POPULATION[animal.species]) {
       animal.breedCooldown = ANIMAL_SPECIES_STATS[animal.species].breedCooldownMs * 0.5;
       return;
@@ -501,14 +568,14 @@ export class AnimalSystem {
   // ─── Respawn ──────────────────────────────────────────────────────
 
   /** Periodic safety net: if a species is below RESPAWN_THRESHOLD, spawn one in the wildlands outside urban districts. */
-  private tickRespawn(): void {
-    const breedRate = SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].breedRate;
+  private tickRespawn(breedRate: number): void {
     if (breedRate <= 0) return; // Winter: no respawn
 
     const districts = this.getUrbanDistricts();
 
-    for (const species of Object.values(AnimalSpecies)) {
-      const count = this.animals.filter(a => a.species === species && a.hp > 0).length;
+    for (let i = 0; i < ALL_SPECIES.length; i++) {
+      const species = ALL_SPECIES[i];
+      const count = this.countAliveBySpecies(species);
       if (count >= RESPAWN_THRESHOLD) continue;
       if (count >= MAX_POPULATION[species]) continue;
 
@@ -554,11 +621,11 @@ export class AnimalSystem {
     }
 
     this.context.scene.time.delayedCall(DEATH_FADE_MS, () => {
+      if (this.destroyed) return;
       animal.visual?.setAlpha(0);
       this.destroyAnimal(animal);
       // Notify if this species is at respawn threshold
-      const sameSpecies = this.animals.filter(a => a.species === animal.species && a.hp > 0);
-      if (sameSpecies.length < RESPAWN_THRESHOLD) {
+      if (this.countAliveBySpecies(animal.species) < RESPAWN_THRESHOLD) {
         this.context.systems.getFeedbackSystem()?.notifyAnimalDepleted(animal.species);
       }
     });
@@ -601,14 +668,67 @@ export class AnimalSystem {
     visual.setData('data', animal);
     visual.setData('unitType', 'Animal');
 
+    this.visualSyncState.set(animal, {
+      x: animal.x,
+      y: animal.y,
+      isoX: iso.x,
+      isoY: iso.y,
+      alpha: 1,
+      visible: true,
+      positionDirty: false,
+    });
+
     return visual;
   }
 
-  private syncVisual(animal: AnimalData): void {
+  private syncVisual(animal: AnimalData, view?: ViewportBounds): void {
     if (!animal.visual) return;
-    const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
-    const iso = toIsoElev(animal.x, animal.y, h);
-    animal.visual.setPosition(iso.x, iso.y).setDepth(iso.y);
-    animal.visual.setAlpha(animal.state === UnitState.CHASING && animal.fearRange > 0 ? 0.85 : 1);
+
+    let state = this.visualSyncState.get(animal);
+    if (!state) {
+      const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
+      const iso = toIsoElev(animal.x, animal.y, h);
+      state = {
+        x: animal.x,
+        y: animal.y,
+        isoX: iso.x,
+        isoY: iso.y,
+        alpha: 1,
+        visible: true,
+        positionDirty: true,
+      };
+      this.visualSyncState.set(animal, state);
+    } else if (animal.x !== state.x || animal.y !== state.y) {
+      const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
+      const iso = toIsoElev(animal.x, animal.y, h);
+      state.x = animal.x;
+      state.y = animal.y;
+      state.isoX = iso.x;
+      state.isoY = iso.y;
+      state.positionDirty = true;
+    }
+
+    const visible = !view || view.width <= 0 || view.height <= 0
+      || (state.isoX >= view.x - VISUAL_CULL_MARGIN
+        && state.isoX <= view.right + VISUAL_CULL_MARGIN
+        && state.isoY >= view.y - VISUAL_CULL_MARGIN
+        && state.isoY <= view.bottom + VISUAL_CULL_MARGIN);
+
+    if (visible !== state.visible) {
+      animal.visual.setVisible?.(visible);
+      state.visible = visible;
+    }
+    if (!visible) return;
+
+    if (state.positionDirty) {
+      animal.visual.setPosition(state.isoX, state.isoY).setDepth(state.isoY);
+      state.positionDirty = false;
+    }
+
+    const targetAlpha = animal.state === UnitState.CHASING && animal.fearRange > 0 ? 0.85 : 1;
+    if (targetAlpha !== state.alpha) {
+      animal.visual.setAlpha(targetAlpha);
+      state.alpha = targetAlpha;
+    }
   }
 }
