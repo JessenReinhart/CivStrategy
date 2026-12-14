@@ -572,4 +572,135 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     roads.destroy();
     restored.destroy();
   });
+  it('caches per-cell terrain walkability and short-circuits saturated paved cells (#712)', () => {
+    const getHeightAt = vi.fn((wx: number) => (wx < 100 ? 0.1 : 0.45));
+    const getSlopeAt = vi.fn(() => ({ slope: 0.02, isBuildable: true }));
+    const terrain = makeFlatTerrain({ getHeightAt, getSlopeAt });
+
+    const ctx = makeMockContext({ age: Age.TOWN, withCanvasLayer: true });
+    const roads = new EmergentRoadSystem(ctx, terrain, 512, 512);
+
+    // Repeated traffic on a blocked water cell should probe terrain only once
+    for (let i = 0; i < 10; i++) {
+      roads.recordTrafficAt(40, 120, 2.0, Age.TOWN);
+    }
+    expect(roads.getRoadHeatAt(40, 120)).toBe(0);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+    expect(getSlopeAt).toHaveBeenCalledTimes(0);
+
+    // Repeated traffic on a walkable cell probes walkability only once and saturates to PAVED_ROAD
+    getHeightAt.mockClear();
+    getSlopeAt.mockClear();
+    for (let i = 0; i < 40; i++) {
+      roads.recordTrafficAt(200, 120, 2.0, Age.TOWN);
+    }
+    expect(roads.getRoadTierAt(200, 120)).toBe(RoadTier.PAVED_ROAD);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+    expect(getSlopeAt).toHaveBeenCalledTimes(1);
+
+    // Trigger one rebuild to clear dirty state, then verify saturated paved traffic is a no-op
+    roads.update(ROAD_SAMPLE_INTERVAL_MS);
+    const rebuildsAfterSaturate = roads.getStats().rebuildCount;
+    for (let i = 0; i < 20; i++) {
+      roads.recordTrafficAt(200, 120, 1.5, Age.TOWN);
+    }
+    roads.update(ROAD_SAMPLE_INTERVAL_MS * 2);
+    expect(roads.getStats().rebuildCount).toBe(rebuildsAfterSaturate);
+
+    roads.destroy();
+  });
+
+  it('keeps O(1) tier counters, sparse activeCells, forEachActiveRoadCell, and serializeState exact across promotions, decay to 0, and restore (#712)', () => {
+    const ctx = makeMockContext({ age: Age.TOWN });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 512, 512);
+
+    // Populate three cells in reverse spatial order to verify deterministic serializeState sorting
+    roads.recordTrafficAt(320, 320, ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN + 1, Age.TOWN); // PAVED
+    roads.recordTrafficAt(200, 200, ROAD_HEAT_THRESHOLDS.DIRT_ROAD + 0.5, Age.TOWN);     // DIRT
+    roads.recordTrafficAt(120, 120, ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 0.05, Age.TOWN);   // WORN
+
+    expect(roads.getStats()).toMatchObject({
+      wornCells: 1,
+      dirtCells: 1,
+      pavedCells: 1,
+      totalActiveCells: 3,
+    });
+
+    // forEachActiveRoadCell respects minTier via sparse active-cell iteration
+    const wornAndUp: RoadTier[] = [];
+    roads.forEachActiveRoadCell((_wx, _wy, tier) => wornAndUp.push(tier), RoadTier.WORN_TRAIL);
+    expect(wornAndUp).toHaveLength(3);
+
+    const pavedOnly: RoadTier[] = [];
+    roads.forEachActiveRoadCell((_wx, _wy, tier) => pavedOnly.push(tier), RoadTier.PAVED_ROAD);
+    expect(pavedOnly).toEqual([RoadTier.PAVED_ROAD]);
+
+    // serializeState is sorted deterministically by ascending cell index
+    const saved = roads.serializeState();
+    expect(saved.cells).toHaveLength(3);
+    expect(saved.cells[0][0]).toBeLessThan(saved.cells[1][0]);
+    expect(saved.cells[1][0]).toBeLessThan(saved.cells[2][0]);
+
+    // Decay repeatedly until the WORN_TRAIL cell drops all the way to 0 heat and is removed from activeCells
+    for (let i = 0; i < 40; i++) {
+      roads.runDecayAndAgeRefresh(Age.TOWN, Season.SUMMER);
+    }
+    expect(roads.getRoadHeatAt(120, 120)).toBe(0);
+    expect(roads.getRoadTierAt(120, 120)).toBe(RoadTier.NONE);
+    // Paved cell decays much slower and stays active
+    expect(roads.getRoadTierAt(320, 320)).toBe(RoadTier.PAVED_ROAD);
+    const afterDecayStats = roads.getStats();
+    expect(afterDecayStats.wornCells).toBe(0);
+    expect(afterDecayStats.pavedCells).toBe(1);
+    expect(afterDecayStats.totalActiveCells).toBe(afterDecayStats.wornCells + afterDecayStats.dirtCells + afterDecayStats.pavedCells);
+
+    // Restore saved snapshot and verify O(1) counters match restored state
+    const restored = new EmergentRoadSystem(makeMockContext({ age: Age.TOWN }), makeFlatTerrain(), 512, 512);
+    expect(restored.restoreState(saved, Age.TOWN)).toBe(true);
+    expect(restored.getStats()).toMatchObject({
+      wornCells: 1,
+      dirtCells: 1,
+      pavedCells: 1,
+      totalActiveCells: 3,
+    });
+
+    roads.destroy();
+    restored.destroy();
+  });
+
+  it('reuses cached per-cell isometric projections across visual rebuilds and skips empty higher-tier passes (#712)', () => {
+    const getHeightAt = vi.fn(() => 0.45);
+    const terrain = makeFlatTerrain({ getHeightAt });
+    const ctx = makeMockContext({ age: Age.TOWN, season: Season.SUMMER, withCanvasLayer: true });
+    const roads = new EmergentRoadSystem(ctx, terrain, 512, 512);
+
+    // Add two adjacent WORN_TRAIL cells so a connected segment is stroked (no dirt or paved cells)
+    roads.recordTrafficAt(200, 200, ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 0.5, Age.TOWN);
+    roads.recordTrafficAt(200 + ROAD_CELL_SIZE, 200, ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 0.5, Age.TOWN);
+    roads.update(ROAD_SAMPLE_INTERVAL_MS);
+    const heightCallsAfterFirstRebuild = getHeightAt.mock.calls.length;
+    expect(roads.getStats().rebuildCount).toBe(1);
+
+    // Trigger a season-change rebuild on the same cell — cached projection should avoid re-querying terrain height
+    ctx.scene.currentSeason = Season.WINTER;
+    roads.update(ROAD_SAMPLE_INTERVAL_MS * 2);
+    expect(roads.getStats().rebuildCount).toBe(2);
+    expect(getHeightAt.mock.calls.length).toBe(heightCallsAfterFirstRebuild);
+
+    // Canvas stroke was invoked for worn trail only (verge + core = 2 strokes per rebuild; dirt/paved skipped)
+    const canvasTex = ctx.scene.textures.get(ROAD_LAYER_TEXTURE_KEY);
+    expect(canvasTex.context.stroke).toHaveBeenCalledTimes(4);
+
+    roads.destroy();
+  });
+
+  it('guards update loop cleanly after destroy() (#712)', () => {
+    const ctx = makeMockContext({ age: Age.VILLAGE, withCanvasLayer: true });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 512, 512);
+    roads.recordTrafficAt(160, 160, ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 1, Age.VILLAGE);
+    roads.destroy();
+
+    expect(() => roads.update(ROAD_SAMPLE_INTERVAL_MS * 2)).not.toThrow();
+    expect(roads.getStats().rebuildCount).toBe(0);
+  });
 });
