@@ -17,6 +17,13 @@ import {
 import { getResourceShortfall } from './resourceShortfall';
 import { drainTrainQueueRefund, type TrainJob } from './TrainingQueue';
 import { computeRepairTick, getRepairShortfall, REPAIR_DURATION_MS, REPAIR_STALL_FEEDBACK_INTERVAL_MS } from '../buildingRepair';
+import {
+    evaluateReconstructionPace,
+    formatReconstructionCue,
+    hasActiveCraftedGoodsChain,
+    type ReconstructionPace,
+} from '../runtime/CivicReconstructionModel';
+import { sampleAdjacentRoadTier } from '../runtime/SelectedBuildingContextModel';
 import { syncHealthBar } from '../healthBar';
 import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 
@@ -1057,6 +1064,20 @@ export class BuildingManager {
 
         building.setData('repairing', true);
         building.setData('repairLastTick', this.context.state.getSnapshot().gameTime);
+
+        const pace = this.resolveReconstructionPace(building);
+        const cue = formatReconstructionCue(pace);
+        const pos = building as Phaser.GameObjects.Rectangle;
+        if (
+            cue &&
+            typeof pos.x === 'number' &&
+            Number.isFinite(pos.x) &&
+            typeof pos.y === 'number' &&
+            Number.isFinite(pos.y)
+        ) {
+            this.context.systems.getFeedbackSystem?.()?.showFloatingText?.(pos.x, pos.y - 34, cue.text, cue.color);
+        }
+
         // Publish now so the command button flips to "Repairing…" on click
         // instead of on the next one-second economy tick (or never while paused).
         this.context.systems.getEconomySystem?.()?.updateStats?.();
@@ -1066,7 +1087,49 @@ export class BuildingManager {
         building.setData('repairing', false);
     }
 
+    private resolveReconstructionPace(
+        building: Phaser.GameObjects.GameObject,
+        craftedGoodsActiveOverride?: boolean,
+    ): ReconstructionPace {
+        const pos = building as Phaser.GameObjects.Rectangle;
+        const hasCoords =
+            typeof pos.x === 'number' &&
+            Number.isFinite(pos.x) &&
+            typeof pos.y === 'number' &&
+            Number.isFinite(pos.y);
+
+        const district = hasCoords
+            ? (this.context.systems.getEmergentDistrictSystem?.()?.getDistrictAt?.(pos.x, pos.y) ?? null)
+            : null;
+
+        const terrainSystem = this.context.systems.getTerrainSystem?.();
+        const getRoadTierAt = terrainSystem?.getRoadTierAt
+            ? (rx: number, ry: number) => terrainSystem.getRoadTierAt(rx, ry)
+            : terrainSystem?.emergentRoads?.getRoadTierAt
+                ? (rx: number, ry: number) => terrainSystem.emergentRoads.getRoadTierAt(rx, ry)
+                : undefined;
+        const roadTier = hasCoords ? sampleAdjacentRoadTier(pos.x, pos.y, getRoadTierAt) : 0;
+
+        const craftedGoodsActive =
+            craftedGoodsActiveOverride ??
+            hasActiveCraftedGoodsChain(
+                this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
+            );
+
+        return evaluateReconstructionPace({
+            districtArchetype: district?.archetype,
+            districtStatus: district?.status,
+            districtName: district?.name,
+            roadTier,
+            craftedGoodsActive,
+            isUnderAttack: building.getData('underAttack') === true,
+            baseDurationMs: REPAIR_DURATION_MS,
+        });
+    }
+
     private updateRepairs(): void {
+        let craftedGoodsActive: boolean | undefined;
+
         for (const building of this.context.entities.getBuildings().getChildren()) {
             if (building.active === false) continue;
             if (!building.getData('repairing')) continue;
@@ -1078,10 +1141,16 @@ export class BuildingManager {
             building.setData('repairLastTick', this.context.state.getSnapshot().gameTime);
             if (deltaMs <= 0) continue;
 
+            if (craftedGoodsActive === undefined) {
+                craftedGoodsActive = hasActiveCraftedGoodsChain(
+                    this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
+                );
+            }
+            const pace = this.resolveReconstructionPace(building, craftedGoodsActive);
             const def = building.getData('def') as BuildingDef;
             const result = computeRepairTick({
                 hp, maxHp, cost: def.cost, resources: this.context.state.getSnapshot().resources,
-                deltaMs, durationMs: REPAIR_DURATION_MS,
+                deltaMs, durationMs: pace.effectiveDurationMs,
             });
 
             if (result.hpDelta > 0) {
