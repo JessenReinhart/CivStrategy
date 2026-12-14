@@ -760,4 +760,97 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
         peacefulSys.destroy();
         raidedSys.destroy();
     });
+
+    it('collects hearth and damage smoke candidates in a single buildings.getChildren() pass per frame', () => {
+        const getChildrenSpy = vi.fn(() => buildings);
+        mockScene.buildings = { getChildren: getChildrenSpy };
+        buildings.push(
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 300, isoY: 260, hp: 100, maxHp: 100 }),
+            createMockBuilding({ type: BuildingType.BARRACKS, isoX: 440, isoY: 300, hp: 20, maxHp: 100 }),
+        );
+
+        const system = new AtmosphericSystem(mockScene);
+        system.applySeasonalTint(Season.WINTER); // hearth interval = 170ms; damage = 160ms; ember = 140ms
+
+        // Single 200ms step triggers hearth smoke, damage smoke, AND ember spark emission in one frame
+        system.update(200, 200);
+
+        expect(getChildrenSpy).toHaveBeenCalledTimes(1);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+        expect(system.getActiveDamageSmokeCount()).toBe(1);
+        expect(system.getActiveEmberSparkCount()).toBe(1);
+
+        // Next short frame below all emission thresholds does not scan buildings at all
+        system.update(216, 16);
+        expect(getChildrenSpy).toHaveBeenCalledTimes(1);
+
+        system.destroy();
+    });
+
+    it('suppresses damage smoke and ember sparks under stressTestConfig without redundant hide churn', () => {
+        buildings.push(
+            createMockBuilding({ type: BuildingType.BARRACKS, isoX: 400, isoY: 280, hp: 15, maxHp: 100 }),
+        );
+
+        const system = new AtmosphericSystem(mockScene);
+        system.update(200, 200);
+        expect(system.getActiveDamageSmokeCount()).toBe(1);
+        expect(system.getActiveEmberSparkCount()).toBe(1);
+
+        // Enabling stressTestConfig hides both damage smoke and ember sparks immediately
+        mockScene.stressTestConfig = { enabled: true };
+        system.update(400, 200);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+        expect(system.getActiveEmberSparkCount()).toBe(0);
+
+        for (const s of spawnedSprites) {
+            s.setVisible.mockClear();
+        }
+        // Subsequent stress-test frames must not re-toggle sprite visibility
+        system.update(600, 200);
+        system.update(800, 200);
+        for (const s of spawnedSprites) {
+            expect(s.setVisible).not.toHaveBeenCalled();
+        }
+
+        system.destroy();
+    });
+
+    it('destroy() detaches bloom/vignette/colorGrade from worldLayer.postFX and tiltShift from camera.postFX', () => {
+        const mockTiltShift = { blurX: 1, blurY: 1, radius: 0.2, destroy: vi.fn() };
+        const worldPostFX = {
+            addBloom: vi.fn().mockReturnValue({ destroy: vi.fn(), active: true, strength: 1.1 }),
+            addVignette: vi.fn().mockReturnValue({ destroy: vi.fn() }),
+            addColorMatrix: vi.fn().mockReturnValue({
+                saturate: vi.fn(),
+                brightness: vi.fn(),
+                multiply: vi.fn(),
+                destroy: vi.fn(),
+            }),
+            remove: vi.fn(),
+        };
+        const cameraPostFX = {
+            addTiltShift: vi.fn().mockReturnValue(mockTiltShift),
+            remove: vi.fn(),
+        };
+        const seasonalGraphics = {
+            setDepth: vi.fn(),
+            clear: vi.fn(),
+            fillStyle: vi.fn(),
+            fillRect: vi.fn(),
+            destroy: vi.fn(),
+        };
+        mockScene.worldLayer.postFX = worldPostFX;
+        mockScene.cameras.main.postFX = cameraPostFX;
+        mockScene.add.graphics = vi.fn().mockReturnValue(seasonalGraphics);
+
+        const system = new AtmosphericSystem(mockScene);
+        system.setTiltShiftEnabled(true);
+        system.destroy();
+
+        expect(worldPostFX.remove).toHaveBeenCalledTimes(3);
+        expect(cameraPostFX.remove).toHaveBeenCalledWith(mockTiltShift);
+        expect(mockTiltShift.destroy).toHaveBeenCalledTimes(1);
+        expect(seasonalGraphics.destroy).toHaveBeenCalledTimes(1);
+    });
 });
