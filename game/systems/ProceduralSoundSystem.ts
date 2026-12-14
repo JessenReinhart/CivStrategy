@@ -1220,6 +1220,7 @@ export class ProceduralSoundSystem {
                 hp,
                 maxHp,
                 underConstruction: b.getData?.('constructionComplete') === false,
+                repairing: b.getData?.('repairing') === true,
             });
         }
 
@@ -1240,6 +1241,10 @@ export class ProceduralSoundSystem {
                 ? (this.scene as { happiness?: number }).happiness
                 : undefined;
 
+        const villagerSystem = this.context.systems?.getVillagerSystem?.()
+            ?? (this.scene as { villagerSystem?: { isTownBellActive?: (owner?: number) => boolean } } | undefined)?.villagerSystem;
+        const townBellActive = villagerSystem?.isTownBellActive?.(0) === true;
+
         const state = computeLivingCitySoundscape({
             cameraIsoX: cam.scrollX + cam.width / 2,
             cameraIsoY: cam.scrollY + cam.height / 2,
@@ -1252,6 +1257,7 @@ export class ProceduralSoundSystem {
             hour,
             season,
             happiness,
+            townBellActive,
         });
         this.lastSoundscapeState = state;
 
@@ -1277,6 +1283,7 @@ export class ProceduralSoundSystem {
             hasCivicAnchor: state.civicAnchor !== null,
             lastAlarmAtMs: this.lastAlarmBellAtMs,
             nowMs: this.ambienceClockMs,
+            townBellActive,
         });
         this.lastDayNightHour = hour;
         if (bellMode && state.civicAnchor) {
