@@ -105,7 +105,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingType, BuildingDef, UnitState, GameStats, ResourceRates, VillagerData, AnimalData, BuildingProduction, WorkforceStats, StorageStats, SelectedBuildingInfo, type MarketTradeRequest, type ProductionChainStatus, type ProductionChainSummary } from '../../types';
-import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, MARKET_TRADE_AMOUNT, MARKET_BUY_PRICES, MARKET_SELL_PRICES } from '../../constants';
+import { EVENTS, VILLAGER_BUILDING_UPKEEP, POPULATION_FOOD_COST, GOLD_MINE_SEARCH_RADIUS, TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, FACTION_BONUSES, MARKET_TRADE_AMOUNT } from '../../constants';
 import { HouseholdWorkforceModel } from '../runtime/HouseholdWorkforceModel';
 import { calculateSettlementStorage, getBuildingStorageContribution } from '../runtime/SettlementStorageModel';
 import {
@@ -113,6 +113,12 @@ import {
     resolveSelectedBuildingContext,
     sampleAdjacentRoadTier,
 } from '../runtime/SelectedBuildingContextModel';
+import {
+    evaluateMarketExchangeQuote,
+    formatMarketExchangeCue,
+    type MarketExchangeQuote,
+    type MarketExchangeResource,
+} from '../runtime/MarketExchangeModel';
 
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
@@ -1043,6 +1049,64 @@ export class EconomySystem {
         this.context.scene.game.events.emit(EVENTS.UPDATE_STATS, stats);
     }
 
+    private resolveBestMarketExchange(
+        resource: MarketExchangeResource,
+        amount: number,
+    ): { market: Phaser.GameObjects.Image & { x: number; y: number }; quote: MarketExchangeQuote } | null {
+        const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        const markets: Array<Phaser.GameObjects.Image & { x: number; y: number }> = [];
+        for (let i = 0; i < buildings.length; i++) {
+            const img = buildings[i] as Phaser.GameObjects.Image & { active?: boolean; x: number; y: number };
+            const def = img.getData?.('def') as BuildingDef | undefined;
+            const hp = (img.getData?.('hp') as number | undefined) ?? 1;
+            if (img.active !== false && hp > 0 && img.getData?.('owner') === 0 && def?.type === BuildingType.MARKET) {
+                markets.push(img);
+            }
+        }
+        if (markets.length === 0) return null;
+
+        const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+        const realm = districtSystem?.getRealmOverview?.();
+        const terrainSystem = this.context.systems.getTerrainSystem?.();
+        const getRoadTierAt = terrainSystem?.getRoadTierAt
+            ? (rx: number, ry: number) => terrainSystem.getRoadTierAt(rx, ry)
+            : terrainSystem?.emergentRoads?.getRoadTierAt
+                ? (rx: number, ry: number) => terrainSystem.emergentRoads.getRoadTierAt(rx, ry)
+                : undefined;
+
+        let best: { market: Phaser.GameObjects.Image & { x: number; y: number }; quote: MarketExchangeQuote } | null = null;
+        for (let i = 0; i < markets.length; i++) {
+            const market = markets[i];
+            const hasCoords = typeof market.x === 'number' && Number.isFinite(market.x) && typeof market.y === 'number' && Number.isFinite(market.y);
+            const district = hasCoords ? (districtSystem?.getDistrictAt?.(market.x, market.y) ?? null) : null;
+            const roadTier = hasCoords ? sampleAdjacentRoadTier(market.x, market.y, getRoadTierAt) : 0;
+            const quote = evaluateMarketExchangeQuote(resource, amount, {
+                districtArchetype: district?.archetype,
+                districtStatus: district?.status,
+                districtName: district?.name,
+                roadTier,
+                connectedSatellites: realm?.connectedSatellites,
+                raidedRoutes: realm?.raidedRoutes,
+            });
+            if (!best || quote.rateAdvantage > best.quote.rateAdvantage) {
+                best = { market, quote };
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Returns the current Living City Market Exchange quote across the player's
+     * active Markets, or `null` when the player owns no active Market.
+     */
+    public getMarketExchangeQuote(
+        resource: MarketExchangeResource,
+        amount: number = MARKET_TRADE_AMOUNT,
+    ): MarketExchangeQuote | null {
+        const safeAmount = Math.max(1, Math.round(amount));
+        return this.resolveBestMarketExchange(resource, safeAmount)?.quote ?? null;
+    }
+
     /**
      * Executes a player Market resource exchange (buy Wood/Food with Gold, or sell Wood/Food for Gold).
      * Requires at least one active player-owned Market building.
@@ -1051,23 +1115,17 @@ export class EconomySystem {
         if (!req || (req.action !== 'buy' && req.action !== 'sell')) return false;
         if (req.resource !== 'wood' && req.resource !== 'food') return false;
 
-        const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
-        const market = buildings.find((b) => {
-            const img = b as Phaser.GameObjects.Image & { active?: boolean };
-            const def = img.getData?.('def') as BuildingDef | undefined;
-            const hp = (img.getData?.('hp') as number | undefined) ?? 1;
-            return img.active !== false && hp > 0 && img.getData?.('owner') === 0 && def?.type === BuildingType.MARKET;
-        }) as (Phaser.GameObjects.Image & { x: number; y: number }) | undefined;
-
-        if (!market) return false;
-
         const amount = Math.max(1, Math.round(req.amount ?? MARKET_TRADE_AMOUNT));
-        const unitRatio = amount / MARKET_TRADE_AMOUNT;
+        const resolved = this.resolveBestMarketExchange(req.resource, amount);
+        if (!resolved) return false;
+
+        const { market, quote } = resolved;
         const resources = this.context.state.getSnapshot().resources;
         const feedback = this.context.systems.getFeedbackSystem?.();
+        const cue = formatMarketExchangeCue(quote);
 
         if (req.action === 'buy') {
-            const goldCost = Math.max(1, Math.round(MARKET_BUY_PRICES[req.resource] * unitRatio));
+            const goldCost = quote.buyPrice;
             if (resources.gold < goldCost) {
                 feedback?.showFloatingText?.(market.x, market.y - 30, 'Need more Gold', '#ef4444');
                 return false;
@@ -1076,11 +1134,14 @@ export class EconomySystem {
             this.context.state.addResources({ [req.resource]: amount });
             const label = req.resource === 'wood' ? 'Wood' : 'Food';
             feedback?.showFloatingResource?.(market.x, market.y, amount, label);
+            if (cue) {
+                feedback?.showFloatingText?.(market.x, market.y - 34, cue.text, cue.color);
+            }
             this.updateStats();
             return true;
         }
 
-        const goldGain = Math.max(1, Math.round(MARKET_SELL_PRICES[req.resource] * unitRatio));
+        const goldGain = quote.sellPrice;
         if (resources[req.resource] < amount) {
             const label = req.resource === 'wood' ? 'Wood' : 'Food';
             feedback?.showFloatingText?.(market.x, market.y - 30, `Need more ${label}`, '#ef4444');
@@ -1089,6 +1150,9 @@ export class EconomySystem {
         this.context.state.spendResources({ [req.resource]: amount });
         this.context.state.addResources({ gold: goldGain });
         feedback?.showFloatingResource?.(market.x, market.y, goldGain, 'Gold');
+        if (cue) {
+            feedback?.showFloatingText?.(market.x, market.y - 34, cue.text, cue.color);
+        }
         this.updateStats();
         return true;
     }
