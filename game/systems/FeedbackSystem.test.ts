@@ -488,3 +488,170 @@ describe('FeedbackSystem - located attack alerts', () => {
         expect(feedback.focusNotification(99999)).toBe(false);
     });
 });
+
+describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front alert cycling', () => {
+    function makeSceneWithCamera() {
+        const addedTexts: any[] = [];
+        const addedArcs: any[] = [];
+        const addedTweens: any[] = [];
+        const centerOn = vi.fn();
+
+        const scene: any = {
+            events: { on: vi.fn(), off: vi.fn() },
+            time: { now: 0 },
+            cameras: {
+                main: {
+                    worldView: { x: -720, y: -450, width: 1440, height: 900, right: 720, bottom: 450 },
+                    centerOn,
+                },
+            },
+            add: {
+                text: vi.fn().mockImplementation(() => {
+                    const obj: any = {
+                        setText: vi.fn().mockReturnThis(),
+                        setColor: vi.fn().mockReturnThis(),
+                        setPosition: vi.fn().mockReturnThis(),
+                        setOrigin: vi.fn().mockReturnThis(),
+                        setDepth: vi.fn().mockReturnThis(),
+                        setActive: vi.fn().mockReturnThis(),
+                        setVisible: vi.fn().mockReturnThis(),
+                        setAlpha: vi.fn().mockReturnThis(),
+                        setScale: vi.fn().mockReturnThis(),
+                        destroy: vi.fn(),
+                    };
+                    addedTexts.push(obj);
+                    return obj;
+                }),
+                circle: vi.fn().mockImplementation(() => {
+                    const obj: any = {
+                        setFillStyle: vi.fn().mockReturnThis(),
+                        setRadius: vi.fn().mockReturnThis(),
+                        setPosition: vi.fn().mockReturnThis(),
+                        setScale: vi.fn().mockReturnThis(),
+                        setDepth: vi.fn().mockReturnThis(),
+                        setActive: vi.fn().mockReturnThis(),
+                        setVisible: vi.fn().mockReturnThis(),
+                        setAlpha: vi.fn().mockReturnThis(),
+                        destroy: vi.fn(),
+                    };
+                    addedArcs.push(obj);
+                    return obj;
+                }),
+            },
+            tweens: {
+                add: vi.fn().mockImplementation((cfg: any) => {
+                    addedTweens.push(cfg);
+                    return cfg;
+                }),
+            },
+            terrainSystem: {
+                getHeightInterpolated: vi.fn().mockReturnValue(0.75),
+            },
+            systems: {
+                getTerrainSystem: () => scene.terrainSystem,
+            },
+            proceduralSound: { playAttackAlert: vi.fn() },
+            economySystem: { updateStats: vi.fn() },
+        };
+
+        return { scene, feedback: new FeedbackSystem(scene), addedTexts, addedArcs, addedTweens, centerOn };
+    }
+
+    it('culls off-screen combat and floating VFX without acquiring pooled objects or spawning tweens', () => {
+        const { scene, feedback, addedTexts, addedArcs, addedTweens } = makeSceneWithCamera();
+
+        // Far off-screen coordinates (iso ~(0, 2000) well outside y in [-450, 450])
+        feedback.showDamageNumber(2000, 2000, 35, 'Hack');
+        feedback.showHitSpark(2000, 2000, 'Pierce');
+        feedback.showHitFlash(2000, 2000);
+        feedback.showFloatingText(2000, 2000, 'Blocked');
+        feedback.showFloatingResource(2000, 2000, 10, 'Wood');
+        feedback.showDeathEffect(2000, 2000);
+
+        expect(addedTexts).toHaveLength(0);
+        expect(addedArcs).toHaveLength(0);
+        expect(addedTweens).toHaveLength(0);
+        expect(scene.terrainSystem.getHeightInterpolated).not.toHaveBeenCalled();
+
+        // On-screen coordinates (0, 0) render normally and acquire pooled objects
+        feedback.showDamageNumber(0, 0, 25, 'Crush');
+        feedback.showHitSpark(0, 0, 'Hack');
+        feedback.showHitFlash(0, 0);
+        feedback.showFloatingResource(0, 0, 15, 'Gold');
+        feedback.showDeathEffect(0, 0);
+
+        expect(addedTexts).toHaveLength(2);
+        expect(addedArcs).toHaveLength(6); // 3 sparks + 1 hit flash + 1 death ring + 1 death flash
+        expect(addedTweens).toHaveLength(8);
+        expect(scene.terrainSystem.getHeightInterpolated).toHaveBeenCalled();
+    });
+
+    it('prunes notifications in place without reallocating the backing array on 60Hz updates', () => {
+        const { feedback } = makeSceneWithCamera();
+        const originalRef = feedback.getNotifications();
+
+        // Empty fast path preserves the same array instance
+        feedback.update(16, 16);
+        expect(feedback.getNotifications()).toBe(originalRef);
+
+        const nowSpy = vi.spyOn(Date, 'now');
+        try {
+            nowSpy.mockReturnValue(10_000);
+            const firstId = feedback.addNotification('Short', 'info', 1000);
+            const secondId = feedback.addNotification('Long', 'warning', 5000);
+
+            // Nothing expired -> same array reference, both preserved
+            nowSpy.mockReturnValue(10_500);
+            feedback.update(500, 16);
+            expect(feedback.getNotifications()).toBe(originalRef);
+            expect(feedback.getNotifications().map((n) => n.id)).toEqual([firstId, secondId]);
+
+            // First expired -> compacted in place without replacing array reference
+            nowSpy.mockReturnValue(11_500);
+            feedback.update(1500, 16);
+            expect(feedback.getNotifications()).toBe(originalRef);
+            expect(feedback.getNotifications().map((n) => n.id)).toEqual([secondId]);
+
+            // Dismissing also mutates in place
+            feedback.dismissNotification(secondId);
+            expect(feedback.getNotifications()).toBe(originalRef);
+            expect(feedback.getNotifications()).toHaveLength(0);
+        } finally {
+            nowSpy.mockRestore();
+        }
+    });
+
+    it('jumps to terrain-elevated coordinates and cycles across active multi-front alerts on rapid Backspace presses', () => {
+        const { scene, feedback, centerOn } = makeSceneWithCamera();
+
+        // Front 1 raided at t = 0
+        scene.time.now = 0;
+        expect(feedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm')).not.toBeNull();
+        // Front 2 raided after global gap (t = 4_500)
+        scene.time.now = 4_500;
+        expect(feedback.reportPlayerUnderAttack('building', -2000, 3000, 'Mill')).not.toBeNull();
+
+        const farmIso = toIsoElev(2000, 2000, 0.75);
+        const millIso = toIsoElev(-2000, 3000, 0.75);
+
+        // First press at t = 5_000 -> newest alert (Mill) with terrain elevation
+        scene.time.now = 5_000;
+        expect(feedback.jumpToLatestAttackAlert()).toBe(true);
+        expect(centerOn).toHaveBeenLastCalledWith(millIso.x, millIso.y);
+
+        // Rapid second press within 2.5s window -> cycles to Farm
+        scene.time.now = 5_600;
+        expect(feedback.jumpToLatestAttackAlert()).toBe(true);
+        expect(centerOn).toHaveBeenLastCalledWith(farmIso.x, farmIso.y);
+
+        // Rapid third press wraps back to Mill
+        scene.time.now = 6_200;
+        expect(feedback.jumpToLatestAttackAlert()).toBe(true);
+        expect(centerOn).toHaveBeenLastCalledWith(millIso.x, millIso.y);
+
+        // After active pings expire (t = 20_000), Backspace still falls back to latest known alert (Mill)
+        scene.time.now = 20_000;
+        expect(feedback.jumpToLatestAttackAlert()).toBe(true);
+        expect(centerOn).toHaveBeenLastCalledWith(millIso.x, millIso.y);
+    });
+});

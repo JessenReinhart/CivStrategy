@@ -29,6 +29,26 @@ export class FeedbackSystem {
     private destroyed = false;
     private readonly attackAlerts = new AttackAlertLog();
     private static readonly NO_ATTACK_PINGS: Array<AttackAlert & { age: number }> = [];
+    private static readonly VFX_CULL_MARGIN = 160;
+    private static readonly ALERT_CYCLE_WINDOW_MS = 2_500;
+    private lastAlertJumpAt = Number.NEGATIVE_INFINITY;
+    private lastAlertJumpId: number | null = null;
+
+    private static readonly DAMAGE_COLOR_MAP: Readonly<Record<string, string>> = {
+        Hack: '#ef4444',
+        Pierce: '#f97316',
+        Crush: '#fbbf24',
+    };
+    private static readonly SPARK_COLOR_MAP: Readonly<Record<string, number>> = {
+        Hack: 0xff4444,
+        Pierce: 0xff8800,
+        Crush: 0xffcc00,
+    };
+    private static readonly RESOURCE_COLOR_MAP: Readonly<Record<string, string>> = {
+        Wood: '#4ade80',
+        Food: '#facc15',
+        Gold: '#fbbf24',
+    };
 
     // ── Object pools for ephemeral damage/spark/text/impact effects ─────
     private textPool: Phaser.GameObjects.Text[] = [];
@@ -113,12 +133,26 @@ export class FeedbackSystem {
     }
 
     dismissNotification(id: number): void {
-        this.notifications = this.notifications.filter(n => n.id !== id);
+        const idx = this.notifications.findIndex(n => n.id === id);
+        if (idx !== -1) this.notifications.splice(idx, 1);
     }
 
     update(_time: number, _delta: number): void {
+        const list = this.notifications;
+        const len = list.length;
+        if (len === 0) return;
         const now = Date.now();
-        this.notifications = this.notifications.filter(n => now - n.timestamp < n.duration);
+        let write = 0;
+        for (let read = 0; read < len; read++) {
+            const item = list[read];
+            if (now - item.timestamp < item.duration) {
+                if (write !== read) list[write] = item;
+                write++;
+            }
+        }
+        if (write !== len) {
+            list.length = write;
+        }
     }
 
     // ── Notification helpers ─────────────────────────────────────────────
@@ -194,6 +228,8 @@ export class FeedbackSystem {
         const now = scene.time?.now ?? Date.now();
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
         if (!alert) return null;
+        // Reset cycle cursor so the next Backspace press jumps immediately to the newly raised threat.
+        this.lastAlertJumpId = null;
         const locationName = this.resolveUrbanLocation(x, y);
         this.addNotification(attackAlertMessage(alert, locationName), 'danger', 6000, undefined, undefined, normalizeNotificationLocation(x, y));
         try {
@@ -244,14 +280,39 @@ export class FeedbackSystem {
         return this.focusLocation(notification.x, notification.y);
     }
 
-    /** Center the main camera on the most recent attack alert. Returns false when there is none. */
+    /**
+     * Center the main camera on the most recent attack alert (accounting for terrain elevation).
+     * When multiple fronts have active raid alerts, pressing Backspace repeatedly within a short
+     * window cycles newest-first through active alerts and wraps around.
+     */
     jumpToLatestAttackAlert(): boolean {
-        const alert = this.attackAlerts.latest();
         const cam = this.context.scene.cameras?.main;
-        if (!alert || !cam) return false;
-        const iso = toIso(alert.x, alert.y);
-        cam.centerOn(iso.x, iso.y);
-        return true;
+        if (!cam) return false;
+        const now = this.context.scene.time?.now ?? Date.now();
+        const active = this.attackAlerts.activePings(now);
+
+        let target: AttackAlert | null;
+        if (active.length === 0) {
+            target = this.attackAlerts.latest();
+            if (!target) return false;
+        } else {
+            let targetIdx = active.length - 1;
+            if (
+                active.length > 1
+                && now - this.lastAlertJumpAt <= FeedbackSystem.ALERT_CYCLE_WINDOW_MS
+                && this.lastAlertJumpId !== null
+            ) {
+                const prevIdx = active.findIndex((a) => a.id === this.lastAlertJumpId);
+                if (prevIdx !== -1) {
+                    targetIdx = (prevIdx - 1 + active.length) % active.length;
+                }
+            }
+            target = active[targetIdx];
+        }
+
+        this.lastAlertJumpId = target.id;
+        this.lastAlertJumpAt = now;
+        return this.focusLocation(target.x, target.y);
     }
 
     private isOnScreen(x: number, y: number): boolean {
@@ -264,6 +325,19 @@ export class FeedbackSystem {
         const marginY = view.height * 0.1;
         return iso.x >= view.x + marginX && iso.x <= view.right - marginX
             && iso.y >= view.y + marginY && iso.y <= view.bottom - marginY;
+    }
+
+    /**
+     * Conservative frustum check for ephemeral combat/resource VFX. Returns true when
+     * no camera worldView is mounted (e.g., headless tests) so callers remain deterministic.
+     */
+    private isWorldPointNearView(x: number, y: number): boolean {
+        const view = this.context.scene.cameras?.main?.worldView;
+        if (!view || view.width <= 0 || view.height <= 0) return true;
+        const iso = toIso(x, y);
+        const m = FeedbackSystem.VFX_CULL_MARGIN;
+        return iso.x >= view.x - m && iso.x <= view.right + m
+            && iso.y >= view.y - m && iso.y <= view.bottom + m;
     }
 
     /** Notify the player of an AI taunt with personality context. */
@@ -309,21 +383,21 @@ export class FeedbackSystem {
     // ── Damage feedback ──────────────────────────────────────────────────
 
     showDamageNumber(x: number, y: number, damage: number, damageType?: string): void {
+        if (!this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
-        const colorMap: Record<string, string> = { Hack: '#ef4444', Pierce: '#f97316', Crush: '#fbbf24' };
         const text = this.acquireText();
         if (!text) return;
-        text.setText(`-${damage}`).setColor(damageType ? (colorMap[damageType] || '#ef4444') : '#ef4444');
+        text.setText(`-${damage}`).setColor(damageType ? (FeedbackSystem.DAMAGE_COLOR_MAP[damageType] || '#ef4444') : '#ef4444');
         text.setPosition(iso.x + Phaser.Math.Between(-15, 15), iso.y - 30).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 80, alpha: 0, duration: 1200, onComplete: () => this.releaseText(text) });
     }
 
     showHitSpark(x: number, y: number, damageType?: string): void {
+        if (!this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
-        const colorMap: Record<string, number> = { Hack: 0xff4444, Pierce: 0xff8800, Crush: 0xffcc00 };
-        const color = damageType ? (colorMap[damageType] ?? 0xff4444) : 0xffffff;
+        const color = damageType ? (FeedbackSystem.SPARK_COLOR_MAP[damageType] ?? 0xff4444) : 0xffffff;
         for (let i = 0; i < 3; i++) {
             const spark = this.acquireSpark();
             if (!spark) break;
@@ -337,6 +411,7 @@ export class FeedbackSystem {
      * every damaging hit tactically legible at game zoom. Pool-backed; no-op at capacity.
      */
     showHitFlash(x: number, y: number): void {
+        if (!this.isWorldPointNearView(x, y)) return;
         const ring = this.acquireDeathFlash();
         if (!ring) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
@@ -349,6 +424,7 @@ export class FeedbackSystem {
     // ── Floating text ────────────────────────────────────────────────────
 
     showFloatingText(x: number, y: number, message: string, color: string = '#ffffff'): void {
+        if (!this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const text = this.acquireFloatingText();
@@ -357,9 +433,12 @@ export class FeedbackSystem {
         text.setPosition(iso.x, iso.y - 50).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
     }
-    showFloatingResource(x: number, y: number, amount: number, type: string): void { const colorMap: Record<string, string> = { Wood: '#4ade80', Food: '#facc15', Gold: '#fbbf24' }; this.showFloatingText(x, y, `+${amount} ${type}`, colorMap[type] || '#ffffff'); }
+    showFloatingResource(x: number, y: number, amount: number, type: string): void {
+        this.showFloatingText(x, y, `+${amount} ${type}`, FeedbackSystem.RESOURCE_COLOR_MAP[type] || '#ffffff');
+    }
 
     showDeathEffect(x: number, y: number, color: number = 0xff4444): void {
+        if (!this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const ring = this.acquireDeathRing();
