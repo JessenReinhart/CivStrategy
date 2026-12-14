@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { Season, UnitState, UnitType, type GameUnit } from '../../types';
-import type { DistrictCombatModifiers } from '../runtime/EmergentDistrictModel';
+import { BuildingType, Season, UnitState, UnitType, type GameUnit } from '../../types';
+import type { DistrictCombatModifiers, EmergentDistrict } from '../runtime/EmergentDistrictModel';
 import {
+  MAX_CIVIC_BUILDING_CUES,
   MAX_URBAN_TACTICAL_CUES,
   PAVED_ROAD_CUE_TIER,
   URBAN_TACTICAL_MIN_ZOOM,
@@ -16,6 +17,7 @@ interface MockGraphics {
   setDepth: ReturnType<typeof vi.fn>;
   fillStyle: ReturnType<typeof vi.fn>;
   fillEllipse: ReturnType<typeof vi.fn>;
+  fillRect: ReturnType<typeof vi.fn>;
   lineStyle: ReturnType<typeof vi.fn>;
   strokeEllipse: ReturnType<typeof vi.fn>;
   beginPath: ReturnType<typeof vi.fn>;
@@ -31,6 +33,7 @@ function makeMockGraphics(): MockGraphics {
     setDepth: vi.fn(),
     fillStyle: vi.fn(),
     fillEllipse: vi.fn(),
+    fillRect: vi.fn(),
     lineStyle: vi.fn(),
     strokeEllipse: vi.fn(),
     beginPath: vi.fn(),
@@ -67,10 +70,43 @@ function makeUnit(overrides: Partial<{
   } as unknown as GameUnit;
 }
 
+function makeBuilding(overrides: Partial<{
+  x: number;
+  y: number;
+  owner: number;
+  type: BuildingType;
+  active: boolean;
+  constructionComplete: boolean;
+  repairing: boolean;
+  hp: number;
+  maxHp: number;
+  underAttack: boolean;
+}> = {}) {
+  const data: Record<string, unknown> = {
+    owner: overrides.owner ?? 0,
+    type: overrides.type ?? BuildingType.HOUSE,
+    constructionComplete: overrides.constructionComplete ?? true,
+    repairing: overrides.repairing ?? false,
+    hp: overrides.hp ?? 200,
+    maxHp: overrides.maxHp ?? 200,
+    underAttack: overrides.underAttack ?? false,
+  };
+  return {
+    x: overrides.x ?? 100,
+    y: overrides.y ?? 100,
+    active: overrides.active ?? true,
+    getData: (key: string) => data[key],
+  };
+}
+
 function createHarness(options: {
   units: GameUnit[];
+  buildings?: ReturnType<typeof makeBuilding>[];
   districtMods?: (x: number, y: number, owner: number) => DistrictCombatModifiers;
+  districtAt?: (x: number, y: number) => Partial<EmergentDistrict> | null;
   roadTierAt?: (x: number, y: number) => number;
+  townBellActive?: boolean;
+  craftedGoodsActive?: boolean;
   zoom?: number;
   worldView?: { left: number; right: number; top: number; bottom: number };
   season?: Season;
@@ -95,6 +131,13 @@ function createHarness(options: {
     units: {
       getChildren: () => options.units,
     },
+    ...(options.buildings
+      ? {
+        buildings: {
+          getChildren: () => options.buildings,
+        },
+      }
+      : {}),
     terrainSystem: {
       getHeightAt: () => 0,
       getRoadTierAt: options.roadTierAt ?? (() => 0),
@@ -107,6 +150,17 @@ function createHarness(options: {
         archetype: null,
         label: null,
       })),
+      getDistrictAt: options.districtAt ?? (() => null),
+    },
+    villagerSystem: {
+      isTownBellActive: (owner = 0) => owner === 0 && Boolean(options.townBellActive),
+    },
+    logisticsCartSystem: {
+      getProductionChains: () => ({
+        chains: options.craftedGoodsActive
+          ? [{ id: 'crafted_goods', status: 'active' }]
+          : [],
+      }),
     },
   } as unknown as MainScene;
 
@@ -193,8 +247,112 @@ describe('UrbanWarfareOverlaySystem', () => {
     expect(g.strokePath).toHaveBeenCalledTimes(1);
   });
 
-  it('respects camera zoom LOD, frustum culling, and peaceful stress mode bypass', () => {
+  it('renders Town Bell civic alarm beacons only on active player Town Centers and Castles', () => {
+    const playerTc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER });
+    const playerCastle = makeBuilding({ x: 240, y: 120, owner: 0, type: BuildingType.CASTLE });
+    const playerHouse = makeBuilding({ x: 160, y: 160, owner: 0, type: BuildingType.HOUSE });
+    const enemyTc = makeBuilding({ x: 300, y: 100, owner: 1, type: BuildingType.TOWN_CENTER });
+
+    const inactive = createHarness({
+      units: [],
+      buildings: [playerTc, playerCastle, playerHouse, enemyTc],
+      townBellActive: false,
+    });
+    inactive.system.update(900);
+    expect(inactive.system.getLastCivicCueCount()).toBe(0);
+    expect(inactive.getGraphics()?.strokeEllipse).not.toHaveBeenCalled();
+
+    const active = createHarness({
+      units: [],
+      buildings: [playerTc, playerCastle, playerHouse, enemyTc],
+      townBellActive: true,
+    });
+    active.system.update(900);
+    const g = active.getGraphics()!;
+    expect(active.system.getLastCivicCueCount()).toBe(2);
+    // 2 strongholds * (inner anchor ellipse + expanding wave ellipse)
+    expect(g.strokeEllipse).toHaveBeenCalledTimes(4);
+    expect(g.strokePath).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders urban reconstruction rings and progress bars colored by live pace even with zero military units', () => {
+    const acceleratedHouse = makeBuilding({
+      x: 100,
+      y: 100,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 100,
+      maxHp: 200,
+    });
+    const slowedBarracks = makeBuilding({
+      x: 350,
+      y: 120,
+      owner: 0,
+      type: BuildingType.BARRACKS,
+      repairing: true,
+      hp: 80,
+      maxHp: 400,
+      underAttack: true,
+    });
+    const undamagedHouse = makeBuilding({
+      x: 140,
+      y: 140,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 200,
+      maxHp: 200,
+    });
+    const enemyRepairing = makeBuilding({
+      x: 180,
+      y: 140,
+      owner: 1,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 50,
+      maxHp: 200,
+    });
+    const underConstruction = makeBuilding({
+      x: 220,
+      y: 140,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      constructionComplete: false,
+      repairing: true,
+      hp: 50,
+      maxHp: 200,
+    });
+
+    const { system, getGraphics } = createHarness({
+      units: [],
+      buildings: [acceleratedHouse, slowedBarracks, undamagedHouse, enemyRepairing, underConstruction],
+      roadTierAt: (x) => (x < 200 ? PAVED_ROAD_CUE_TIER : 0),
+      districtAt: (x) =>
+        x < 200
+          ? { archetype: 'craftsmen', status: 'thriving', name: 'Craftsmen Quarter' }
+          : null,
+      craftedGoodsActive: true,
+    });
+
+    system.update(1200);
+    const g = getGraphics()!;
+
+    expect(system.getLastCueCount()).toBe(0);
+    expect(system.getLastCivicCueCount()).toBe(2);
+    // Accelerated house draws double ring (2) + slowed barracks draws single ring (1) = 3 ellipses
+    expect(g.strokeEllipse).toHaveBeenCalledTimes(3);
+    // Each repairing building draws track + progress fill = 4 fillRect calls
+    expect(g.fillRect).toHaveBeenCalledTimes(4);
+    // Verify emerald accelerated ring color and red slowed ring color were both used
+    const lineColors = g.lineStyle.mock.calls.map((call) => call[1]);
+    expect(lineColors).toContain(0x34d399);
+    expect(lineColors).toContain(0xf87171);
+  });
+
+  it('respects camera zoom LOD, frustum culling, and peaceful stress mode bypass for both unit and civic cues', () => {
     const unit = makeUnit({ x: 100, y: 100, owner: 0, unitType: UnitType.LEGION });
+    const tc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER, repairing: true, hp: 100, maxHp: 500 });
     const civicMods = (): DistrictCombatModifiers => ({
       defenseBonus: 0.15,
       districtId: 'd_civic',
@@ -205,34 +363,43 @@ describe('UrbanWarfareOverlaySystem', () => {
 
     const zoomedOut = createHarness({
       units: [unit],
+      buildings: [tc],
+      townBellActive: true,
       zoom: URBAN_TACTICAL_MIN_ZOOM - 0.05,
       districtMods: civicMods,
     });
     zoomedOut.system.update(500);
     expect(zoomedOut.system.getLastCueCount()).toBe(0);
+    expect(zoomedOut.system.getLastCivicCueCount()).toBe(0);
     expect(zoomedOut.getGraphics()?.strokeEllipse).not.toHaveBeenCalled();
 
     const offscreen = createHarness({
       units: [unit],
+      buildings: [tc],
+      townBellActive: true,
       zoom: 1.0,
       worldView: { left: 5000, right: 6000, top: 5000, bottom: 6000 },
       districtMods: civicMods,
     });
     offscreen.system.update(500);
     expect(offscreen.system.getLastCueCount()).toBe(0);
+    expect(offscreen.system.getLastCivicCueCount()).toBe(0);
     expect(offscreen.getGraphics()?.strokeEllipse).not.toHaveBeenCalled();
 
     const peaceful = createHarness({
       units: [unit],
+      buildings: [tc],
+      townBellActive: true,
       peacefulStress: true,
       districtMods: civicMods,
     });
     peaceful.system.update(500);
     expect(peaceful.system.getLastCueCount()).toBe(0);
+    expect(peaceful.system.getLastCivicCueCount()).toBe(0);
     expect(peaceful.getGraphics()).toBeUndefined();
   });
 
-  it('caps rendered cues at MAX_URBAN_TACTICAL_CUES and cleans up on destroy', () => {
+  it('caps rendered unit cues at MAX_URBAN_TACTICAL_CUES, civic cues at MAX_CIVIC_BUILDING_CUES, and cleans up on destroy', () => {
     const units: GameUnit[] = [];
     for (let i = 0; i < MAX_URBAN_TACTICAL_CUES + 30; i++) {
       units.push(
@@ -246,8 +413,24 @@ describe('UrbanWarfareOverlaySystem', () => {
       );
     }
 
+    const buildings = [];
+    for (let i = 0; i < MAX_CIVIC_BUILDING_CUES + 12; i++) {
+      buildings.push(
+        makeBuilding({
+          x: 100 + (i % 8) * 32,
+          y: 100 + Math.floor(i / 8) * 32,
+          owner: 0,
+          type: BuildingType.HOUSE,
+          repairing: true,
+          hp: 100,
+          maxHp: 200,
+        }),
+      );
+    }
+
     const { system, getGraphics } = createHarness({
       units,
+      buildings,
       districtMods: () => ({
         defenseBonus: 0.1,
         districtId: 'd_market',
@@ -260,10 +443,12 @@ describe('UrbanWarfareOverlaySystem', () => {
     system.update(3000);
     const g = getGraphics()!;
     expect(system.getLastCueCount()).toBe(MAX_URBAN_TACTICAL_CUES);
-    expect(g.strokeEllipse).toHaveBeenCalledTimes(MAX_URBAN_TACTICAL_CUES);
+    expect(system.getLastCivicCueCount()).toBe(MAX_CIVIC_BUILDING_CUES);
+    expect(g.strokeEllipse).toHaveBeenCalledTimes(MAX_URBAN_TACTICAL_CUES + MAX_CIVIC_BUILDING_CUES);
 
     system.destroy();
     expect(g.destroy).toHaveBeenCalledTimes(1);
     expect(system.getLastCueCount()).toBe(0);
+    expect(system.getLastCivicCueCount()).toBe(0);
   });
 });
