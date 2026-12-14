@@ -61,6 +61,56 @@ export function isoToMaskPixel(
 }
 
 /**
+ * Mark all mask texels covered by a vision disk as explored (1).
+ * Returns true only when at least one previously unexplored texel transitions
+ * from 0 to 1, allowing FogOfWarSystem to skip redundant Canvas2D stamps and
+ * WebGL texImage2D uploads for stationary entities or already-scouted terrain.
+ */
+export function markExploredDisk(
+    explored: Uint8Array,
+    layout: ExploredMaskLayout,
+    isoX: number,
+    isoY: number,
+    worldRadius: number,
+): boolean {
+    if (layout.scale <= 0 || layout.width <= 0 || layout.height <= 0) return false;
+    if (explored.length < layout.width * layout.height) return false;
+    if (!Number.isFinite(isoX) || !Number.isFinite(isoY) || !Number.isFinite(worldRadius) || worldRadius <= 0) {
+        return false;
+    }
+
+    const px = (isoX - layout.isoMinX) * layout.scale;
+    const py = (isoY - layout.isoMinY) * layout.scale;
+    const radius = Math.max(0.5, worldRadius * layout.scale);
+
+    const minX = Math.max(0, Math.floor(px - radius));
+    const maxX = Math.min(layout.width - 1, Math.floor(px + radius));
+    const minY = Math.max(0, Math.floor(py - radius));
+    const maxY = Math.min(layout.height - 1, Math.floor(py + radius));
+    if (minX > maxX || minY > maxY) return false;
+
+    const rSq = Math.max(radius * radius, 0.5);
+    const width = layout.width;
+    let newlyRevealed = false;
+
+    for (let y = minY; y <= maxY; y++) {
+        const dy = y + 0.5 - py;
+        const dySq = dy * dy;
+        if (dySq > rSq) continue;
+        const row = y * width;
+        for (let x = minX; x <= maxX; x++) {
+            const dx = x + 0.5 - px;
+            if (dx * dx + dySq <= rSq && explored[row + x] === 0) {
+                explored[row + x] = 1;
+                newlyRevealed = true;
+            }
+        }
+    }
+
+    return newlyRevealed;
+}
+
+/**
  * Transform that places the explored mask in the fog render target: the mask
  * spans the world, and the fog spans the camera view, so the draw position and
  * scale must use the same top-left offset and global scale as the vision stamps.
