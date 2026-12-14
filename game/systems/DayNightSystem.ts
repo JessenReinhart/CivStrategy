@@ -144,14 +144,39 @@ export class DayNightSystem {
   private lastStampedUnitProjections = 0;
   private shadowBufferWidth = 2;
   private shadowBufferHeight = 2;
+  private visualsVisible = true;
+  private lastStateGameTimeMs = Number.NaN;
+  private lastAmbientX = Number.NaN;
+  private lastAmbientY = Number.NaN;
+  private lastAmbientWidth = Number.NaN;
+  private lastAmbientHeight = Number.NaN;
+  private lastAmbientColor = -1;
+  private lastAmbientAlpha = Number.NaN;
+  private readonly shadowBufferLayout: ShadowBufferLayout = {
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    pixelsPerWorld: 1,
+  };
+  private readonly buildingShadowBase: BuildingShadowBase = {
+    startA: { x: 0, y: 0 },
+    startB: { x: 0, y: 0 },
+    centerX: 0,
+    centerY: 0,
+    contactWidth: 0,
+    contactHeight: 0,
+  };
   private contactShadowSource: HTMLImageElement | HTMLCanvasElement | null = null;
   private destroyed = false;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
     this.lastAppliedSeason = this.getActiveSeason();
+    const initialGameTimeMs = this.context.state.getSnapshot().gameTime;
+    this.lastStateGameTimeMs = initialGameTimeMs;
     this.currentState = this.createStateSnapshot(
-      this.context.state.getSnapshot().gameTime,
+      initialGameTimeMs,
       this.lastAppliedSeason,
     );
     this.createContactShadowTexture();
@@ -173,6 +198,7 @@ export class DayNightSystem {
     this.context.scene.worldLayer.add(this.ambientOverlay);
 
     const enabled = !this.context.scene.stressTestConfig;
+    this.visualsVisible = enabled;
     firstBuffer.image.setVisible(enabled);
     secondBuffer.image.setVisible(enabled);
     this.ambientOverlay.setVisible(enabled);
@@ -183,7 +209,7 @@ export class DayNightSystem {
   }
 
   public getState(): Readonly<DayNightState> {
-    return Object.freeze({ ...this.currentState });
+    return this.currentState;
   }
 
   public getDiagnostics(): Readonly<DayNightDiagnostics> {
@@ -245,7 +271,10 @@ export class DayNightSystem {
     const activeSeason = this.getActiveSeason();
     const seasonChanged = activeSeason !== this.lastAppliedSeason;
     this.lastAppliedSeason = activeSeason;
-    this.currentState = this.createStateSnapshot(gameTimeMs, activeSeason);
+    if (seasonChanged || gameTimeMs !== this.lastStateGameTimeMs) {
+      this.lastStateGameTimeMs = gameTimeMs;
+      this.currentState = this.createStateSnapshot(gameTimeMs, activeSeason);
+    }
     this.updateAmbientOverlay(this.currentState);
     this.updateShadowCrossfade(sceneTimeMs);
 
@@ -276,9 +305,9 @@ export class DayNightSystem {
     gameTimeMs: number,
     season: Season | undefined = this.getActiveSeason(),
   ): Readonly<DayNightState> {
-    return Object.freeze({
-      ...calculateDayNightState(gameTimeMs, undefined, undefined, season),
-    });
+    return Object.freeze(
+      calculateDayNightState(gameTimeMs, undefined, undefined, season),
+    );
   }
 
   private emitterCacheKey(config: BuildingSpriteVisualConfig, textureKey: string = config.key): string {
@@ -401,6 +430,8 @@ export class DayNightSystem {
   }
 
   private setVisualsVisible(visible: boolean): void {
+    if (this.visualsVisible === visible) return;
+    this.visualsVisible = visible;
     this.ambientOverlay.setVisible(visible);
     this.shadowBuffers[0].image.setVisible(visible);
     this.shadowBuffers[1].image.setVisible(visible);
@@ -411,11 +442,31 @@ export class DayNightSystem {
     const zoom = Math.max(0.01, camera.zoom);
     const padding = 4 / zoom;
     const worldView = camera.worldView;
+    const x = worldView.left - padding;
+    const y = worldView.top - padding;
+    const width = worldView.width + padding * 2;
+    const height = worldView.height + padding * 2;
 
-    this.ambientOverlay
-      .setPosition(worldView.left - padding, worldView.top - padding)
-      .setDisplaySize(worldView.width + padding * 2, worldView.height + padding * 2)
-      .setFillStyle(state.ambientColor, state.ambientAlpha);
+    if (x !== this.lastAmbientX || y !== this.lastAmbientY) {
+      this.ambientOverlay.setPosition(x, y);
+      this.lastAmbientX = x;
+      this.lastAmbientY = y;
+    }
+
+    if (width !== this.lastAmbientWidth || height !== this.lastAmbientHeight) {
+      this.ambientOverlay.setDisplaySize(width, height);
+      this.lastAmbientWidth = width;
+      this.lastAmbientHeight = height;
+    }
+
+    if (
+      state.ambientColor !== this.lastAmbientColor
+      || state.ambientAlpha !== this.lastAmbientAlpha
+    ) {
+      this.ambientOverlay.setFillStyle(state.ambientColor, state.ambientAlpha);
+      this.lastAmbientColor = state.ambientColor;
+      this.lastAmbientAlpha = state.ambientAlpha;
+    }
   }
 
   private updateShadowCrossfade(sceneTimeMs: number): void {
@@ -519,13 +570,13 @@ export class DayNightSystem {
     this.shadowBufferWidth = width;
     this.shadowBufferHeight = height;
 
-    return {
-      left,
-      top,
-      right: left + worldWidth,
-      bottom: top + worldHeight,
-      pixelsPerWorld: zoom * SHADOW_BUFFER_RESOLUTION,
-    };
+    const layout = this.shadowBufferLayout;
+    layout.left = left;
+    layout.top = top;
+    layout.right = left + worldWidth;
+    layout.bottom = top + worldHeight;
+    layout.pixelsPerWorld = zoom * SHADOW_BUFFER_RESOLUTION;
+    return layout;
   }
 
   private drawBuildingShadows(
@@ -618,19 +669,18 @@ export class DayNightSystem {
     const emitterY = visual.y + localTop + profile.yNorm * displayHeight;
     const startAX = visual.x + localLeft + leftNorm * displayWidth;
     const startBX = visual.x + localLeft + rightNorm * displayWidth;
-    const startA = { x: Math.min(startAX, startBX), y: emitterY };
-    const startB = { x: Math.max(startAX, startBX), y: emitterY };
-    const centerX = (startA.x + startB.x) * 0.5;
-    const width = Math.max(8, startB.x - startA.x);
-
-    return {
-      startA,
-      startB,
-      centerX,
-      centerY: emitterY,
-      contactWidth: width,
-      contactHeight: Math.max(5, displayHeight * 0.055),
-    };
+    const minX = Math.min(startAX, startBX);
+    const maxX = Math.max(startAX, startBX);
+    const base = this.buildingShadowBase;
+    base.startA.x = minX;
+    base.startA.y = emitterY;
+    base.startB.x = maxX;
+    base.startB.y = emitterY;
+    base.centerX = (minX + maxX) * 0.5;
+    base.centerY = emitterY;
+    base.contactWidth = Math.max(8, maxX - minX);
+    base.contactHeight = Math.max(5, displayHeight * 0.055);
+    return base;
   }
 
   private drawTreeShadows(
@@ -691,51 +741,42 @@ export class DayNightSystem {
   ): void {
     if (projection.length <= 0 || alpha <= 0) return;
 
-    const base = { x: visual.x, y: visual.y + 2 };
+    const baseX = visual.x;
+    const baseY = visual.y + 2;
     const displayWidth = Math.abs(visual.displayWidth);
     const trunkHalfWidth = Math.max(1.5, displayWidth * 0.027);
     const trunkEndHalfWidth = Math.max(2.5, displayWidth * 0.055);
-    const trunkEnd = {
-      x: base.x + projection.directionX * projection.length * 0.68,
-      y: base.y + projection.directionY * projection.length * 0.68,
-    };
+    const trunkEndX = baseX + projection.directionX * projection.length * 0.68;
+    const trunkEndY = baseY + projection.directionY * projection.length * 0.68;
+    const basePerpX = projection.perpendicularX * trunkHalfWidth;
+    const basePerpY = projection.perpendicularY * trunkHalfWidth;
+    const endPerpX = projection.perpendicularX * trunkEndHalfWidth;
+    const endPerpY = projection.perpendicularY * trunkEndHalfWidth;
 
-    this.fillFlatGroundPolygon(
+    this.fillFlatGroundQuad(
       buffer,
       layout,
-      [
-        {
-          x: base.x - projection.perpendicularX * trunkHalfWidth,
-          y: base.y - projection.perpendicularY * trunkHalfWidth,
-        },
-        {
-          x: base.x + projection.perpendicularX * trunkHalfWidth,
-          y: base.y + projection.perpendicularY * trunkHalfWidth,
-        },
-        {
-          x: trunkEnd.x + projection.perpendicularX * trunkEndHalfWidth,
-          y: trunkEnd.y + projection.perpendicularY * trunkEndHalfWidth,
-        },
-        {
-          x: trunkEnd.x - projection.perpendicularX * trunkEndHalfWidth,
-          y: trunkEnd.y - projection.perpendicularY * trunkEndHalfWidth,
-        },
-      ],
+      baseX - basePerpX,
+      baseY - basePerpY,
+      baseX + basePerpX,
+      baseY + basePerpY,
+      trunkEndX + endPerpX,
+      trunkEndY + endPerpY,
+      trunkEndX - endPerpX,
+      trunkEndY - endPerpY,
       alpha * 0.78,
     );
 
-    const canopyCenter = {
-      x: base.x + projection.directionX * projection.length * 0.77,
-      y: base.y + projection.directionY * projection.length * 0.77,
-    };
+    const canopyCenterX = baseX + projection.directionX * projection.length * 0.77;
+    const canopyCenterY = baseY + projection.directionY * projection.length * 0.77;
     const canopyWidth = Math.max(18, displayWidth * 0.76);
     const canopyLength = Math.max(canopyWidth * 0.38, projection.length * 0.42);
 
     this.stampProjectedBlob(
       buffer,
       layout,
-      canopyCenter.x,
-      canopyCenter.y,
+      canopyCenterX,
+      canopyCenterY,
       canopyWidth,
       canopyLength,
       projection.rotation,
@@ -744,8 +785,8 @@ export class DayNightSystem {
     this.stampProjectedBlob(
       buffer,
       layout,
-      canopyCenter.x - projection.directionX * canopyLength * 0.08,
-      canopyCenter.y - projection.directionY * canopyLength * 0.08,
+      canopyCenterX - projection.directionX * canopyLength * 0.08,
+      canopyCenterY - projection.directionY * canopyLength * 0.08,
       canopyWidth * 0.72,
       canopyLength * 0.72,
       projection.rotation,
@@ -869,27 +910,21 @@ export class DayNightSystem {
     const endY = rootY + projection.directionY * projection.length;
     const rootHalfWidth = rootWidth * 0.52;
     const endHalfWidth = rootWidth * 0.34;
-    this.fillFlatGroundPolygon(
+    const rootPerpX = projection.perpendicularX * rootHalfWidth;
+    const rootPerpY = projection.perpendicularY * rootHalfWidth;
+    const endPerpX = projection.perpendicularX * endHalfWidth;
+    const endPerpY = projection.perpendicularY * endHalfWidth;
+    this.fillFlatGroundQuad(
       buffer,
       layout,
-      [
-        {
-          x: rootX - projection.perpendicularX * rootHalfWidth,
-          y: rootY - projection.perpendicularY * rootHalfWidth,
-        },
-        {
-          x: rootX + projection.perpendicularX * rootHalfWidth,
-          y: rootY + projection.perpendicularY * rootHalfWidth,
-        },
-        {
-          x: endX + projection.perpendicularX * endHalfWidth,
-          y: endY + projection.perpendicularY * endHalfWidth,
-        },
-        {
-          x: endX - projection.perpendicularX * endHalfWidth,
-          y: endY - projection.perpendicularY * endHalfWidth,
-        },
-      ],
+      rootX - rootPerpX,
+      rootY - rootPerpY,
+      rootX + rootPerpX,
+      rootY + rootPerpY,
+      endX + endPerpX,
+      endY + endPerpY,
+      endX - endPerpX,
+      endY - endPerpY,
       alpha,
     );
     this.stampProjectedBlob(
@@ -921,32 +956,30 @@ export class DayNightSystem {
     const edgeDy = shadowBase.startB.y - shadowBase.startA.y;
     const endHalfDx = edgeDx * 0.5 * endWidthScale;
     const endHalfDy = edgeDy * 0.5 * endWidthScale;
-    const endA = { x: endCenterX - endHalfDx, y: endCenterY - endHalfDy };
-    const endB = { x: endCenterX + endHalfDx, y: endCenterY + endHalfDy };
+    const endAX = endCenterX - endHalfDx;
+    const endAY = endCenterY - endHalfDy;
+    const endBX = endCenterX + endHalfDx;
+    const endBY = endCenterY + endHalfDy;
     const penumbraSpread = Math.max(2, shadowBase.contactHeight * 0.65);
+    const softEndHalfDx = endHalfDx * 1.16;
+    const softEndHalfDy = endHalfDy * 1.16;
 
-    for (const side of [-1, 1]) {
+    for (let side = -1; side <= 1; side += 2) {
       const rootOffsetX = projection.perpendicularX * penumbraSpread * side * 0.18;
       const rootOffsetY = projection.perpendicularY * penumbraSpread * side * 0.18;
       const endOffsetX = projection.perpendicularX * penumbraSpread * side;
       const endOffsetY = projection.perpendicularY * penumbraSpread * side;
-      const softEndHalfDx = endHalfDx * 1.16;
-      const softEndHalfDy = endHalfDy * 1.16;
-      this.fillFlatGroundPolygon(
+      this.fillFlatGroundQuad(
         buffer,
         layout,
-        [
-          { x: shadowBase.startA.x + rootOffsetX, y: shadowBase.startA.y + rootOffsetY },
-          { x: shadowBase.startB.x + rootOffsetX, y: shadowBase.startB.y + rootOffsetY },
-          {
-            x: endCenterX + softEndHalfDx + endOffsetX,
-            y: endCenterY + softEndHalfDy + endOffsetY,
-          },
-          {
-            x: endCenterX - softEndHalfDx + endOffsetX,
-            y: endCenterY - softEndHalfDy + endOffsetY,
-          },
-        ],
+        shadowBase.startA.x + rootOffsetX,
+        shadowBase.startA.y + rootOffsetY,
+        shadowBase.startB.x + rootOffsetX,
+        shadowBase.startB.y + rootOffsetY,
+        endCenterX + softEndHalfDx + endOffsetX,
+        endCenterY + softEndHalfDy + endOffsetY,
+        endCenterX - softEndHalfDx + endOffsetX,
+        endCenterY - softEndHalfDy + endOffsetY,
         alpha * 0.08,
       );
     }
@@ -962,23 +995,39 @@ export class DayNightSystem {
       alpha * 0.18,
     );
 
-    this.fillGradientGroundPolygon(
+    this.fillGradientGroundQuad(
       buffer,
       layout,
-      [shadowBase.startA, shadowBase.startB, endB, endA],
-      { x: shadowBase.centerX, y: shadowBase.centerY },
-      { x: endCenterX, y: endCenterY },
+      shadowBase.startA.x,
+      shadowBase.startA.y,
+      shadowBase.startB.x,
+      shadowBase.startB.y,
+      endBX,
+      endBY,
+      endAX,
+      endAY,
+      shadowBase.centerX,
+      shadowBase.centerY,
+      endCenterX,
+      endCenterY,
       alpha,
     );
   }
 
-  private fillFlatGroundPolygon(
+  private fillFlatGroundQuad(
     buffer: ShadowBuffer,
     layout: ShadowBufferLayout,
-    points: readonly ShadowPoint[],
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    x3: number,
+    y3: number,
     alpha: number,
   ): void {
-    if (alpha <= 0 || points.length < 3) return;
+    if (alpha <= 0) return;
 
     const ctx = buffer.texture.context;
     const scale = layout.pixelsPerWorld;
@@ -989,32 +1038,41 @@ export class DayNightSystem {
     ctx.globalAlpha = 1;
     ctx.fillStyle = `rgba(${SHADOW_RGB}, ${fillAlpha})`;
     ctx.beginPath();
-    ctx.moveTo((points[0].x - left) * scale, (points[0].y - top) * scale);
-    for (let index = 1; index < points.length; index++) {
-      ctx.lineTo((points[index].x - left) * scale, (points[index].y - top) * scale);
-    }
+    ctx.moveTo((x0 - left) * scale, (y0 - top) * scale);
+    ctx.lineTo((x1 - left) * scale, (y1 - top) * scale);
+    ctx.lineTo((x2 - left) * scale, (y2 - top) * scale);
+    ctx.lineTo((x3 - left) * scale, (y3 - top) * scale);
     ctx.closePath();
     ctx.fill();
   }
 
-  private fillGradientGroundPolygon(
+  private fillGradientGroundQuad(
     buffer: ShadowBuffer,
     layout: ShadowBufferLayout,
-    points: readonly ShadowPoint[],
-    gradientStart: ShadowPoint,
-    gradientEnd: ShadowPoint,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    x3: number,
+    y3: number,
+    gradStartX: number,
+    gradStartY: number,
+    gradEndX: number,
+    gradEndY: number,
     alpha: number,
   ): void {
-    if (alpha <= 0 || points.length < 3) return;
+    if (alpha <= 0) return;
 
     const ctx = buffer.texture.context;
     const scale = layout.pixelsPerWorld;
     const left = layout.left;
     const top = layout.top;
-    const startX = (gradientStart.x - left) * scale;
-    const startY = (gradientStart.y - top) * scale;
-    const endX = (gradientEnd.x - left) * scale;
-    const endY = (gradientEnd.y - top) * scale;
+    const startX = (gradStartX - left) * scale;
+    const startY = (gradStartY - top) * scale;
+    const endX = (gradEndX - left) * scale;
+    const endY = (gradEndY - top) * scale;
     const rootAlpha = Phaser.Math.Clamp(alpha * 1.45, 0, 0.72);
     const dx = endX - startX;
     const dy = endY - startY;
@@ -1033,10 +1091,10 @@ export class DayNightSystem {
     }
 
     ctx.beginPath();
-    ctx.moveTo((points[0].x - left) * scale, (points[0].y - top) * scale);
-    for (let index = 1; index < points.length; index++) {
-      ctx.lineTo((points[index].x - left) * scale, (points[index].y - top) * scale);
-    }
+    ctx.moveTo((x0 - left) * scale, (y0 - top) * scale);
+    ctx.lineTo((x1 - left) * scale, (y1 - top) * scale);
+    ctx.lineTo((x2 - left) * scale, (y2 - top) * scale);
+    ctx.lineTo((x3 - left) * scale, (y3 - top) * scale);
     ctx.closePath();
     ctx.fill();
   }

@@ -13,7 +13,9 @@ import {
     resolveCaravanMinimapStyle,
     resolveDistrictMinimapStyle,
     resolveMinimapSeasonPalette,
+    resolveMoveOrderPingStyle,
     resolveSettlementPulseStyle,
+    resolveTownBellPulseStyle,
 } from '../runtime/MinimapVisualModel';
 
 export class MinimapSystem {
@@ -42,6 +44,17 @@ export class MinimapSystem {
     private lastScrollY = 0;
     private scaleX = 0;
     private scaleY = 0;
+    // Cached per-frame projection parameters to avoid redundant getSnapshot()/toCartesian() calls inside worldToMini()
+    private cachedMapMode: MapMode = MapMode.FIXED;
+    private cachedMapWidth = 4096;
+    private cachedMapHeight = 4096;
+    private cachedInfiniteCenterX = 0;
+    private cachedInfiniteCenterY = 0;
+    // Reusable zero-allocation 16x16 territory influence buffers
+    private readonly playerTerritoryCounts = new Int16Array(16 * 16);
+    private readonly aiTerritoryCounts = new Int16Array(16 * 16);
+    // Live tactical confirmation ring for minimap right-click move orders
+    private activeMovePing: { x: number; y: number; startedAt: number; queued: boolean } | null = null;
     // Layout caching: only recompute when zoom or viewport size changes
     private cachedZoom = -1;
     private cachedWidth = -1;
@@ -151,8 +164,7 @@ export class MinimapSystem {
         this.maskGraphics.fillCircle(this.mapSize / 2, this.mapSize / 2, this.mapSize / 2);
     }
 
-        private drawStaticLayer(scalar: number) {
-        const season = this.context.state.getSnapshot().currentSeason ?? Season.SPRING;
+    private drawStaticLayer(scalar: number, season: Season) {
         const palette = resolveMinimapSeasonPalette(season);
         this.lastSeason = season;
 
@@ -206,10 +218,16 @@ export class MinimapSystem {
         // Screen-space placement and camera viewport must follow the camera every frame.
         // Only the expensive minimap content redraw remains throttled below.
         this.updateLayout();
-        const scalar = this.getMapScalar();
+        const snapshot = this.syncProjectionCache();
+        const scalar = this.scaleX;
         this.drawViewport(scalar);
 
-        // R10: Automatically trigger refreshStaticLayer on tree chop or infinite scroll
+        this.frameCount++;
+        if (this.frameCount < this.updateInterval) return;
+        this.frameCount = 0;
+
+        // R10: Automatically trigger refreshStaticLayer on tree chop, season change, or infinite scroll.
+        // Checked on the throttled content-refresh cadence so dense forests are not scanned at 60 FPS.
         let chopped = 0;
         const trees = this.context.entities.getTrees().getChildren();
         for (let i = 0; i < trees.length; i++) {
@@ -221,12 +239,12 @@ export class MinimapSystem {
             this.dirtyStatic = true;
         }
 
-        const currentSeason = this.context.state.getSnapshot().currentSeason ?? Season.SPRING;
+        const currentSeason = snapshot.currentSeason ?? Season.SPRING;
         if (this.lastSeason !== undefined && currentSeason !== this.lastSeason) {
             this.dirtyStatic = true;
         }
 
-        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
+        if (this.cachedMapMode === MapMode.INFINITE) {
             const cam = this.context.scene.cameras.main;
             if (Math.abs(cam.scrollX - this.lastScrollX) > 60 || Math.abs(cam.scrollY - this.lastScrollY) > 60) {
                 this.lastScrollX = cam.scrollX;
@@ -235,13 +253,9 @@ export class MinimapSystem {
             }
         }
 
-        this.frameCount++;
-        if (this.frameCount < this.updateInterval) return;
-        this.frameCount = 0;
-
         // 1. Update Static Layer if needed
         if (this.dirtyStatic) {
-            this.drawStaticLayer(scalar);
+            this.drawStaticLayer(scalar, currentSeason);
             this.dirtyStatic = false;
         }
 
@@ -303,18 +317,20 @@ export class MinimapSystem {
         this.renderTexture.draw(this.unitDot, 0, 0);
 
         // 5. Update Fog of War
-        this.updateFog(scalar);
+        this.updateFog(scalar, snapshot.isFowEnabled);
     }
 
     private drawTerritory(scalar: number) {
         const buildings = this.context.entities.getBuildings().getChildren();
         const GRID_CELLS = 16;
-        const cellWorldX = (this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapWidth : 4096) / GRID_CELLS;
-        const cellWorldY = (this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapHeight : 4096) / GRID_CELLS;
+        const cellWorldX = this.cachedMapWidth / GRID_CELLS;
+        const cellWorldY = this.cachedMapHeight / GRID_CELLS;
 
-        // R8: One-pass 256-cell territory grid assignment O(buildings + 256) instead of O(256 * buildings)
-        const playerCounts = new Int16Array(GRID_CELLS * GRID_CELLS);
-        const aiCounts = new Int16Array(GRID_CELLS * GRID_CELLS);
+        // R8: One-pass 256-cell territory grid assignment O(buildings + 256) with reusable buffers
+        const playerCounts = this.playerTerritoryCounts;
+        const aiCounts = this.aiTerritoryCounts;
+        playerCounts.fill(0);
+        aiCounts.fill(0);
 
         for (let i = 0; i < buildings.length; i++) {
             const build = buildings[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -523,8 +539,8 @@ export class MinimapSystem {
         }
     }
 
-    private updateFog(scalar: number) {
-        if (!this.context.state.getSnapshot().isFowEnabled) {
+    private updateFog(scalar: number, isFowEnabled: boolean) {
+        if (!isFowEnabled) {
             this.fogRT.setVisible(false);
             return;
         }
@@ -599,6 +615,78 @@ export class MinimapSystem {
         this.drawAttackPings(scalar);
         this.drawDistrictSiegePulses(scalar);
         this.drawRealmAlertPulses(scalar);
+        this.drawTownBellPulse(scalar);
+        this.drawMoveOrderPing(scalar);
+    }
+
+    private drawTownBellPulse(scalar: number) {
+        const isTownBellActive = Boolean(this.context.scene.villagerSystem?.isTownBellActive?.(0));
+        const style = resolveTownBellPulseStyle(isTownBellActive);
+        if (!style.pulseAlert) return;
+
+        let anchorX: number | null = null;
+        let anchorY: number | null = null;
+
+        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
+        const settlements = realm?.settlements;
+        if (settlements) {
+            for (let i = 0; i < settlements.length; i++) {
+                const settlement = settlements[i];
+                if (settlement.owner === 0 && settlement.role === 'capital') {
+                    anchorX = settlement.anchor.x;
+                    anchorY = settlement.anchor.y;
+                    break;
+                }
+            }
+        }
+
+        if (anchorX === null || anchorY === null) {
+            const buildings = this.context.entities.getBuildings().getChildren();
+            for (let i = 0; i < buildings.length; i++) {
+                const build = buildings[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+                if (build?.getData?.('owner') !== 0) continue;
+                const def = build.getData('def');
+                if (def?.type === 'TownCenter' || def?.name === 'Town Center') {
+                    anchorX = build.x;
+                    anchorY = build.y;
+                    break;
+                }
+            }
+        }
+
+        if (anchorX === null || anchorY === null) return;
+        const pos = this.worldToMini(anchorX, anchorY, scalar);
+        if (!this.isInBounds(pos)) return;
+
+        const now = this.context.scene.time?.now ?? 0;
+        const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
+        this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
+        this.viewportGraphics.strokeCircle(pos.x, pos.y, style.baseRadius + phase * style.expandRadius);
+    }
+
+    private drawMoveOrderPing(scalar: number) {
+        const ping = this.activeMovePing;
+        if (!ping) return;
+
+        const style = resolveMoveOrderPingStyle(ping.queued);
+        const now = this.context.scene.time?.now ?? 0;
+        const elapsed = now - ping.startedAt;
+        if (elapsed < 0 || elapsed >= style.durationMs) {
+            this.activeMovePing = null;
+            return;
+        }
+
+        const pos = this.worldToMini(ping.x, ping.y, scalar);
+        if (!this.isInBounds(pos)) return;
+
+        const progress = elapsed / style.durationMs;
+        const alpha = (1 - progress * progress) * style.maxAlpha;
+        const radius = style.startRadius + (style.endRadius - style.startRadius) * progress;
+
+        this.viewportGraphics.lineStyle(style.lineWidth, style.color, alpha);
+        this.viewportGraphics.strokeCircle(pos.x, pos.y, radius);
+        this.viewportGraphics.fillStyle(style.innerColor, alpha * 0.85);
+        this.viewportGraphics.fillCircle(pos.x, pos.y, 1.8);
     }
 
     private drawRealmAlertPulses(scalar: number) {
@@ -684,41 +772,42 @@ export class MinimapSystem {
     }
 
     public getWorldFromMinimap(miniX: number, miniY: number): { x: number, y: number } {
-        this.updateScale();
-        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
-            const cam = this.context.scene.cameras.main;
-            const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
+        this.syncProjectionCache();
+        if (this.cachedMapMode === MapMode.INFINITE) {
             const dx = miniX - this.mapSize / 2;
             const dy = miniY - this.mapSize / 2;
-            return { x: center.x + dx / this.scaleX, y: center.y + dy / this.scaleY };
+            return { x: this.cachedInfiniteCenterX + dx / this.scaleX, y: this.cachedInfiniteCenterY + dy / this.scaleY };
         } else {
             return { x: miniX / this.scaleX, y: miniY / this.scaleY };
         }
     }
 
-    private updateScale(): void {
+    private syncProjectionCache() {
         // R11: independent X/Y scaling so non-square maps keep their aspect ratio.
-        const worldW = this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapWidth : 4096;
-        const worldH = this.context.state.getSnapshot().mapMode === MapMode.FIXED ? this.context.state.getSnapshot().mapHeight : 4096;
-        this.scaleX = this.mapSize / Math.max(1, worldW);
-        this.scaleY = this.mapSize / Math.max(1, worldH);
-    }
-
-    private getMapScalar(): number {
-        this.updateScale();
-        return this.scaleX;
+        // Cache map mode, dimensions, scale, and infinite center once per frame so worldToMini()
+        // performs pure arithmetic with zero per-entity getSnapshot() or toCartesian() calls.
+        const snapshot = this.context.state.getSnapshot();
+        this.cachedMapMode = snapshot.mapMode;
+        this.cachedMapWidth = snapshot.mapMode === MapMode.FIXED ? snapshot.mapWidth : 4096;
+        this.cachedMapHeight = snapshot.mapMode === MapMode.FIXED ? snapshot.mapHeight : 4096;
+        this.scaleX = this.mapSize / Math.max(1, this.cachedMapWidth);
+        this.scaleY = this.mapSize / Math.max(1, this.cachedMapHeight);
+        if (this.cachedMapMode === MapMode.INFINITE) {
+            const cam = this.context.scene.cameras.main;
+            const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
+            this.cachedInfiniteCenterX = center.x;
+            this.cachedInfiniteCenterY = center.y;
+        }
+        return snapshot;
     }
 
     private worldToMini(x: number, y: number, scalar?: number) {
-        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
-            const cam = this.context.scene.cameras.main;
-            const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
-            const dx = x - center.x;
-            const dy = y - center.y;
+        if (this.cachedMapMode === MapMode.INFINITE) {
+            const dx = x - this.cachedInfiniteCenterX;
+            const dy = y - this.cachedInfiniteCenterY;
             const s = scalar !== undefined ? scalar : this.scaleX;
             return { x: dx * s + this.mapSize / 2, y: dy * s + this.mapSize / 2 };
         } else {
-            this.updateScale();
             return { x: x * this.scaleX, y: y * this.scaleY };
         }
     }
@@ -823,6 +912,12 @@ export class MinimapSystem {
         // keeps the real Phaser runtime out of this otherwise headless system.
         const target = { x: worldPos.x, y: worldPos.y } as Phaser.Math.Vector2;
         unitSystem.commandMove(units, target, queue);
+        this.activeMovePing = {
+            x: worldPos.x,
+            y: worldPos.y,
+            startedAt: this.context.scene.time?.now ?? 0,
+            queued: queue,
+        };
     }
 
     private onPointerMove(pointer: Phaser.Input.Pointer) {
@@ -846,6 +941,7 @@ export class MinimapSystem {
     }
 
     public destroy() {
+        this.activeMovePing = null;
         this.context.scene.input.off('pointerdown', this.onPointerDown, this);
         this.context.scene.input.off('pointermove', this.onPointerMove, this);
         this.context.scene.input.off('pointerup', this.onPointerUp, this);
