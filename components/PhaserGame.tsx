@@ -7,6 +7,7 @@ import { EVENTS } from '../constants';
 import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
+import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
 
 interface PhaserGameProps {
   faction: FactionType;
@@ -62,6 +63,11 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
       ? attachPhaserGameProbe(window, game)
       : () => undefined;
     gameRef.current = game;
+
+    // `B` is a HUD shortcut, not a scene command: the keyboard plugin in the
+    // scene dispatches `toggle-build-menu`, and the mounted HUD answers it. The
+    // subscription belongs to this match, so it is removed with the game.
+    const removeBuildMenuHotkey = installBuildMenuHotkey();
 
     // Speed shortcuts belong to the running-game bridge rather than HUD mount timing.
     // Capture them before HUD-level key listeners so exactly one owner advances the
@@ -124,6 +130,7 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
 
     return () => {
       clearMatchSummary();
+      removeBuildMenuHotkey();
       window.removeEventListener('keydown', handleSpeedKeyDown, true);
       removeReadyHandler();
       removeGameProbe();
