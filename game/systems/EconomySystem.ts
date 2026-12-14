@@ -119,6 +119,10 @@ import {
     type MarketExchangeQuote,
     type MarketExchangeResource,
 } from '../runtime/MarketExchangeModel';
+import {
+    evaluateReconstructionPace,
+    hasActiveCraftedGoodsChain,
+} from '../runtime/CivicReconstructionModel';
 
 const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
@@ -1012,6 +1016,25 @@ export class EconomySystem {
                 ? (selB.getData('terrainYield') as number | undefined)
                 : undefined;
             const trainingSpeedMultiplier = stats.logistics?.productionChains?.trainingSpeedMultiplier;
+            const isPlayerSelected = selB.getData('owner') === 0;
+            let marketExchangeQuotes: { wood: MarketExchangeQuote; food: MarketExchangeQuote } | null = null;
+            if (isPlayerSelected && def.type === BuildingType.MARKET) {
+                const woodQuote = this.getMarketExchangeQuote('wood', MARKET_TRADE_AMOUNT);
+                const foodQuote = this.getMarketExchangeQuote('food', MARKET_TRADE_AMOUNT);
+                if (woodQuote && foodQuote) {
+                    marketExchangeQuotes = { wood: woodQuote, food: foodQuote };
+                }
+            }
+            const isDamaged = isPlayerSelected && hp < maxHp;
+            const reconstructionPace = isDamaged
+                ? evaluateReconstructionPace({
+                    districtArchetype: district?.archetype,
+                    districtStatus: district?.status,
+                    districtName: district?.name,
+                    roadTier,
+                    craftedGoodsActive: hasActiveCraftedGoodsChain(stats.logistics?.productionChains),
+                })
+                : null;
             const livingCityContext = resolveSelectedBuildingContext({
                 buildingType: def.type,
                 workerNeeds: Boolean(def.workerNeeds),
@@ -1021,6 +1044,9 @@ export class EconomySystem {
                 supplyRoutes,
                 terrainYield,
                 trainingSpeedMultiplier,
+                marketExchangeQuotes,
+                isDamaged,
+                reconstructionPace,
             });
             stats.selectedBuildingInfo = {
                 type: def.type,

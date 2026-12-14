@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { GameUI } from './GameUI';
 import {
   Age,
+  BuildingType,
   FormationType,
   GameResult,
   type GameStats,
@@ -150,5 +151,160 @@ describe('GameUI Living City top-ribbon telemetry', () => {
     expect(html).toContain('2 Chains · 3 Carts');
     expect(html).toContain('4 households');
     expect(html).toContain('Migration: Growing');
+  });
+});
+
+describe('GameUI selected-building Market Exchange & Urban Reconstruction HUD', () => {
+  it('renders live discounted Market Exchange prices, enables buy at dynamic price, and shows factor badge', () => {
+    const html = renderToStaticMarkup(
+      <GameUI
+        stats={{
+          ...baseStats,
+          resources: { wood: 150, food: 150, gold: 55 },
+          selectedBuildingOwner: 0,
+          selectedBuildingInfo: {
+            type: BuildingType.MARKET,
+            hasWorker: false,
+            requiresWorker: false,
+            nearbyResources: 0,
+            resourceLabel: '',
+            garrisonCount: 0,
+            hp: 400,
+            maxHp: 400,
+            isRepairing: false,
+            marketExchange: {
+              amount: 100,
+              woodBuyPrice: 49,
+              woodSellPrice: 47,
+              foodBuyPrice: 49,
+              foodSellPrice: 47,
+              percentDelta: 18,
+              isFavorable: true,
+              isDisrupted: false,
+              factorLabels: ['Market District', 'Paved Road'],
+            },
+          },
+        }}
+        onBuild={() => undefined}
+        onSpawnUnit={() => undefined}
+        onToggleDemolish={() => undefined}
+        onRegrowForest={() => undefined}
+        onQuit={() => undefined}
+        selectedCount={0}
+        selectedBuildingType={BuildingType.MARKET}
+        onDemolishSelected={() => undefined}
+        onMarketTrade={() => undefined}
+        currentAge={baseStats.currentAge}
+        ageProgress={0}
+        nextAge={null}
+        onAdvanceAge={() => undefined}
+      />,
+    );
+
+    expect(html).toContain('data-testid="market-exchange-rate-badge"');
+    expect(html).toContain('+18% · Market District · Paved Road');
+    expect(html).toContain('(49g)');
+    expect(html).toContain('+47g');
+    // 55 gold is below baseline 60g but above dynamic 49g, so buy-wood must NOT be disabled.
+    const buyWoodMatch = html.match(/<button[^>]*data-testid="market-buy-wood"[^>]*>/);
+    expect(buyWoodMatch).not.toBeNull();
+    expect(buyWoodMatch![0]).not.toContain('disabled=""');
+  });
+
+  it('disables Market buy button when raid tariff pushes dynamic price above current gold', () => {
+    const html = renderToStaticMarkup(
+      <GameUI
+        stats={{
+          ...baseStats,
+          resources: { wood: 150, food: 150, gold: 65 },
+          selectedBuildingOwner: 0,
+          selectedBuildingInfo: {
+            type: BuildingType.MARKET,
+            hasWorker: false,
+            requiresWorker: false,
+            nearbyResources: 0,
+            resourceLabel: '',
+            garrisonCount: 0,
+            hp: 400,
+            maxHp: 400,
+            isRepairing: false,
+            marketExchange: {
+              amount: 100,
+              woodBuyPrice: 69,
+              woodSellPrice: 34,
+              foodBuyPrice: 69,
+              foodSellPrice: 34,
+              percentDelta: -15,
+              isFavorable: false,
+              isDisrupted: true,
+              factorLabels: ['Raid Tariff'],
+            },
+          },
+        }}
+        onBuild={() => undefined}
+        onSpawnUnit={() => undefined}
+        onToggleDemolish={() => undefined}
+        onRegrowForest={() => undefined}
+        onQuit={() => undefined}
+        selectedCount={0}
+        selectedBuildingType={BuildingType.MARKET}
+        onDemolishSelected={() => undefined}
+        onMarketTrade={() => undefined}
+        currentAge={baseStats.currentAge}
+        ageProgress={0}
+        nextAge={null}
+        onAdvanceAge={() => undefined}
+      />,
+    );
+
+    expect(html).toContain('-15% · Raid Tariff');
+    expect(html).toContain('(69g)');
+    const buyWoodMatch = html.match(/<button[^>]*data-testid="market-buy-wood"[^>]*>/);
+    expect(buyWoodMatch).not.toBeNull();
+    expect(buyWoodMatch![0]).toContain('disabled=""');
+  });
+
+  it('renders urban reconstruction pace badge on damaged player buildings and omits it at full HP', () => {
+    const damagedHtml = renderToStaticMarkup(
+      <GameUI
+        stats={{
+          ...baseStats,
+          selectedBuildingOwner: 0,
+          selectedBuildingInfo: {
+            type: BuildingType.HOUSE,
+            hasWorker: false,
+            requiresWorker: false,
+            nearbyResources: 0,
+            resourceLabel: '',
+            garrisonCount: 0,
+            hp: 120,
+            maxHp: 300,
+            isRepairing: false,
+            reconstruction: {
+              percentDelta: 60,
+              isAccelerated: true,
+              isSlowed: false,
+              factorLabels: ['Craftsmen Quarter', 'Paved Road'],
+            },
+          },
+        }}
+        onBuild={() => undefined}
+        onSpawnUnit={() => undefined}
+        onToggleDemolish={() => undefined}
+        onRegrowForest={() => undefined}
+        onQuit={() => undefined}
+        selectedCount={0}
+        selectedBuildingType={BuildingType.HOUSE}
+        onDemolishSelected={() => undefined}
+        onRequestRepair={() => undefined}
+        currentAge={baseStats.currentAge}
+        ageProgress={0}
+        nextAge={null}
+        onAdvanceAge={() => undefined}
+      />,
+    );
+
+    expect(damagedHtml).toContain('data-testid="reconstruction-pace-badge"');
+    expect(damagedHtml).toContain('Repair +60% · Craftsmen Quarter · Paved Road');
   });
 });
