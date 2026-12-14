@@ -8,6 +8,12 @@ import {
   resolveRoadSeasonPalette,
   resolveSeasonalTrailDecay,
 } from '../runtime/RoadAppearanceModel';
+import {
+  computeInitialUnlockedMilestones,
+  evaluateRoadMilestones,
+  formatDistrictPlazaMilestone,
+  type RoadMilestoneId,
+} from '../runtime/RoadMilestoneModel';
 import { toIso, toIsoElev } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
 import { EMERGENT_ROAD_ATLAS_DATA_URI } from '../../assets/textures/generated/emergentRoadAtlasData';
@@ -274,6 +280,12 @@ export class EmergentRoadSystem {
   private paintedAtlasLoaded = false;
   private atlasRequested = false;
   private destroyed = false;
+  private readonly unlockedMilestones = new Set<RoadMilestoneId>();
+  private readonly promotedPlazaDistrictIds = new Set<string>();
+  private suppressMilestones = false;
+  private pendingMilestoneCheck = false;
+  private lastDirtPromotionPos: { x: number; y: number } | null = null;
+  private lastPavedPromotionPos: { x: number; y: number } | null = null;
 
   private roadCanvasTex: Phaser.Textures.CanvasTexture | null = null;
   private roadSprite: Phaser.GameObjects.Sprite | null = null;
@@ -379,6 +391,9 @@ export class EmergentRoadSystem {
     if (nextTier !== prevTier) {
       this.tierGrid[idx] = nextTier;
       this.dirtyVisuals = true;
+      if (nextTier > prevTier) {
+        this.noteCellPromotion(cx, cy, nextTier);
+      }
       return true;
     }
     return false;
@@ -399,7 +414,10 @@ export class EmergentRoadSystem {
     const sorted = [...buildings].sort((a, b) => (a.owner - b.owner) || (a.x - b.x) || (a.y - b.y));
     const maxDistSq = SEED_MAX_LINK_DIST * SEED_MAX_LINK_DIST;
     let linksSeeded = 0;
+    const prevSuppress = this.suppressMilestones;
+    this.suppressMilestones = true;
 
+    try {
     for (let i = 0; i < sorted.length && linksSeeded < SEED_MAX_LINKS; i++) {
       const a = sorted[i];
       // Connect each building to up to 2 nearest same-owner neighbors with higher index
@@ -431,6 +449,10 @@ export class EmergentRoadSystem {
         }
         linksSeeded++;
       }
+    }
+    } finally {
+      this.suppressMilestones = prevSuppress;
+      this.syncInitialMilestonesFromGrid();
     }
 
     return linksSeeded;
@@ -496,7 +518,10 @@ export class EmergentRoadSystem {
       this.runDecayAndAgeRefresh(age, season);
     }
 
-    // 4. Repaint terrain-aligned road canvas only when at least one cell changed tier or season shifted
+    // 4. Emit any newly unlocked road network milestones (at most once per milestone)
+    this.flushRoadMilestones();
+
+    // 5. Repaint terrain-aligned road canvas only when at least one cell changed tier or season shifted
     if (this.dirtyVisuals) {
       this.rebuildVisualLayers(season);
       this.dirtyVisuals = false;
@@ -544,10 +569,20 @@ export class EmergentRoadSystem {
       if (nextTier !== prevTier) {
         this.tierGrid[i] = nextTier;
         this.dirtyVisuals = true;
+        if (nextTier > prevTier) {
+          const gx = i % this.cols;
+          const gy = (i - gx) / this.cols;
+          this.noteCellPromotion(
+            gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5,
+            gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5,
+            nextTier,
+          );
+        }
       }
     }
 
     this.applyThrivingDistrictPlazaPaving(age);
+    this.flushRoadMilestones();
   }
 
   private applyThrivingDistrictPlazaPaving(age: Age): void {
@@ -573,6 +608,8 @@ export class EmergentRoadSystem {
 
       const cx = district.centroid.x;
       const cy = district.centroid.y;
+      const centerIdx = this.getCellIndex(cx, cy);
+      const prevCenterTier = centerIdx >= 0 ? (this.tierGrid[centerIdx] as RoadTier) : RoadTier.NONE;
       promoteCell(cx, cy, promo.heatPerCycle);
 
       if (promo.includeCardinalNeighbors) {
@@ -580,6 +617,28 @@ export class EmergentRoadSystem {
         promoteCell(cx - ROAD_CELL_SIZE, cy, promo.heatPerCycle);
         promoteCell(cx, cy + ROAD_CELL_SIZE, promo.heatPerCycle);
         promoteCell(cx, cy - ROAD_CELL_SIZE, promo.heatPerCycle);
+      }
+
+      if (
+        centerIdx >= 0
+        && prevCenterTier < RoadTier.PAVED_ROAD
+        && (this.tierGrid[centerIdx] as RoadTier) === RoadTier.PAVED_ROAD
+        && !this.promotedPlazaDistrictIds.has(district.id)
+      ) {
+        this.promotedPlazaDistrictIds.add(district.id);
+        if (!this.suppressMilestones) {
+          const plazaNotice = formatDistrictPlazaMilestone(
+            (district as { name?: string }).name,
+          );
+          this.emitRoadFeedback(
+            plazaNotice.message,
+            plazaNotice.floatingText,
+            plazaNotice.floatingColor,
+            plazaNotice.severity,
+            plazaNotice.playBell,
+            { x: cx, y: cy },
+          );
+        }
       }
     }
   }
@@ -615,6 +674,11 @@ export class EmergentRoadSystem {
     this.lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
     this.lastDecayTimeMs = 0;
     this.dirtyVisuals = false;
+    this.unlockedMilestones.clear();
+    this.promotedPlazaDistrictIds.clear();
+    this.pendingMilestoneCheck = false;
+    this.lastDirtPromotionPos = null;
+    this.lastPavedPromotionPos = null;
 
     const validShape = Boolean(
       state
@@ -656,6 +720,7 @@ export class EmergentRoadSystem {
     }
 
     this.seededFromBuildings = restoredAny;
+    this.syncInitialMilestonesFromGrid();
     this.rebuildVisualLayers();
     return restoredAny;
   }
@@ -677,6 +742,102 @@ export class EmergentRoadSystem {
       totalActiveCells: wornCells + dirtCells + pavedCells,
       rebuildCount: this.rebuildCount,
     };
+  }
+
+  public getUnlockedRoadMilestones(): readonly RoadMilestoneId[] {
+    return [...this.unlockedMilestones];
+  }
+
+  private noteCellPromotion(cx: number, cy: number, nextTier: RoadTier): void {
+    if (this.suppressMilestones) return;
+    if (nextTier === RoadTier.DIRT_ROAD) {
+      this.lastDirtPromotionPos = { x: cx, y: cy };
+      this.pendingMilestoneCheck = true;
+    } else if (nextTier === RoadTier.PAVED_ROAD) {
+      this.lastPavedPromotionPos = { x: cx, y: cy };
+      this.pendingMilestoneCheck = true;
+    }
+  }
+
+  private syncInitialMilestonesFromGrid(): void {
+    const seeded = computeInitialUnlockedMilestones(this.getStats());
+    for (const id of seeded) {
+      this.unlockedMilestones.add(id);
+    }
+    const districts = this.context.systems?.getEmergentDistrictSystem?.()?.getDistricts?.();
+    if (districts && districts.length > 0) {
+      for (let i = 0; i < districts.length; i++) {
+        const d = districts[i];
+        const idx = this.getCellIndex(d.centroid.x, d.centroid.y);
+        if (idx >= 0 && (this.tierGrid[idx] as RoadTier) === RoadTier.PAVED_ROAD) {
+          this.promotedPlazaDistrictIds.add(d.id);
+        }
+      }
+    }
+    this.pendingMilestoneCheck = false;
+  }
+
+  private flushRoadMilestones(): void {
+    if (!this.pendingMilestoneCheck || this.suppressMilestones) return;
+    this.pendingMilestoneCheck = false;
+
+    const newlyUnlocked = evaluateRoadMilestones(this.getStats(), this.unlockedMilestones);
+    if (newlyUnlocked.length === 0) return;
+
+    for (let i = 0; i < newlyUnlocked.length; i++) {
+      const milestone = newlyUnlocked[i];
+      this.unlockedMilestones.add(milestone.id);
+      const location = milestone.prefersPavedAnchor
+        ? (this.lastPavedPromotionPos ?? this.lastDirtPromotionPos ?? undefined)
+        : (this.lastDirtPromotionPos ?? this.lastPavedPromotionPos ?? undefined);
+
+      this.emitRoadFeedback(
+        milestone.message,
+        milestone.floatingText,
+        milestone.floatingColor,
+        milestone.severity,
+        milestone.playBell,
+        location,
+      );
+    }
+  }
+
+  private emitRoadFeedback(
+    message: string,
+    floatingText: string,
+    floatingColor: string,
+    severity: 'info' | 'success',
+    playBell: boolean,
+    location?: { x: number; y: number },
+  ): void {
+    const feedback = this.context.systems?.getFeedbackSystem?.()
+      ?? (this.context.scene as {
+        feedbackSystem?: {
+          addNotification?: (
+            text: string,
+            severity?: 'info' | 'warning' | 'danger' | 'success',
+            duration?: number,
+            personality?: string,
+            senderName?: string,
+            location?: { x: number; y: number },
+          ) => void;
+          showFloatingText?: (x: number, y: number, text: string, color?: string) => void;
+        };
+      } | undefined)?.feedbackSystem;
+
+    feedback?.addNotification?.(message, severity, 4800, undefined, undefined, location);
+    if (location) {
+      feedback?.showFloatingText?.(location.x, location.y - 36, floatingText, floatingColor);
+    }
+
+    if (playBell && location) {
+      const sound = (this.context.scene as {
+        soundSystem?: {
+          playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void;
+        };
+      } | undefined)?.soundSystem;
+      sound?.playCivicBell?.(location.x, location.y, 'dawn');
+    }
   }
 
   /**
