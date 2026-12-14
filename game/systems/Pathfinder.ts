@@ -1,23 +1,29 @@
-    /**
-     * Create Pathfinder with actual map dimensions (dynamic size supported).
-     * Pass mapWidth/mapHeight from MainScene to enable correct coordinate handling on LARGE maps.
-     */
+/**
+ * Create Pathfinder with actual map dimensions (dynamic size supported).
+ * Pass mapWidth/mapHeight from MainScene to enable correct coordinate handling on LARGE maps.
+ */
 import Phaser from 'phaser';
 import { MAP_WIDTH, MAP_HEIGHT, BIOME_PATH_COSTS, SEASON_CONFIG, TERRAIN_CONFIG } from '../../constants';
 import { Season } from '../../types';
 
 /**
  * Pathfinder optimized for Annihilation-scale games (thousands+ units).
- * 
+ *
  * Architecture:
- * - JPS (Jump Point Search) for long-range pathfinding (10-100x faster than naive A*)
- * - Flow Field for mass unit movement to a single destination
- * - Heuristic: Octile distance (diagonal movement on grid)
- * - Bucket-based scheduling: path requests are queued and processed in batches
+ * - Direct Line-of-Sight (LOS) fast path before graph search
+ * - Grid-versioned LRU path cache for repeated squad/villager routes
+ * - Zero-allocation iterative JPS (Jump Point Search) with flat typed-array heap
+ * - Cache-friendly Int8Array Flow Field with reused scratch integration buffer
+ * - O(1) head-indexed path request queue with strict wall-clock frame-time budgeting
  */
 
 const CELL = 32; // Must match MapGenerationSystem's tree collision grid
 export const PATHFINDER_COST_SCALE = 20;
+
+const MAX_FLOW_FIELD_CACHE = 24;
+const MAX_PATH_CACHE = 512;
+const DEFAULT_QUEUE_TIME_BUDGET_MS = 2.5;
+const INF_COST = 1e30;
 
 /**
  * Converts an emergent road speed multiplier (>= 1.0) into a traversal-cost
@@ -29,57 +35,82 @@ export function computeRoadCostFactor(roadSpeedMult: number): number {
     return Math.max(0.55, 1 / Math.pow(roadSpeedMult, 1.5));
 }
 
-// ─── Priority Queue (Min-Heap) ────────────────────────────────────────────
-class MinHeap<T> {
-    private items: { key: number; value: T }[] = [];
-    
-    get size(): number { return this.items.length; }
-    
-    push(key: number, value: T): void {
-        this.items.push({ key, value });
-        this.siftUp(this.items.length - 1);
+// ─── Zero-Allocation Primitive Min-Heap ───────────────────────────────────
+class NumberMinHeap {
+    private keys: Float64Array;
+    private values: Int32Array;
+    private length = 0;
+    public lastPoppedKey = 0;
+
+    constructor(initialCapacity = 512) {
+        this.keys = new Float64Array(initialCapacity);
+        this.values = new Int32Array(initialCapacity);
     }
-    
-    pop(): T | null {
-        if (this.items.length === 0) return null;
-        const top = this.items[0].value;
-        const last = this.items.pop()!;
-        if (this.items.length > 0) {
-            this.items[0] = last;
-            this.siftDown(0);
+
+    get size(): number { return this.length; }
+
+    clear(): void { this.length = 0; }
+
+    push(key: number, value: number): void {
+        if (this.length === this.keys.length) {
+            const nextCap = this.keys.length << 1;
+            const nextKeys = new Float64Array(nextCap);
+            const nextVals = new Int32Array(nextCap);
+            nextKeys.set(this.keys);
+            nextVals.set(this.values);
+            this.keys = nextKeys;
+            this.values = nextVals;
         }
-        return top;
-    }
-    
-    private siftUp(idx: number): void {
+        let idx = this.length++;
+        const keys = this.keys;
+        const values = this.values;
         while (idx > 0) {
-            const parentIdx = (idx - 1) >> 1;
-            if (this.items[idx].key >= this.items[parentIdx].key) break;
-            [this.items[idx], this.items[parentIdx]] = [this.items[parentIdx], this.items[idx]];
-            idx = parentIdx;
+            const parent = (idx - 1) >> 1;
+            if (key >= keys[parent]) break;
+            keys[idx] = keys[parent];
+            values[idx] = values[parent];
+            idx = parent;
         }
+        keys[idx] = key;
+        values[idx] = value;
     }
-    
-    private siftDown(idx: number): void {
-        const size = this.items.length;
-        while (true) {
-            let smallest = idx;
-            const left = (idx << 1) + 1;
-            const right = left + 1;
-            if (left < size && this.items[left].key < this.items[smallest].key) smallest = left;
-            if (right < size && this.items[right].key < this.items[smallest].key) smallest = right;
-            if (smallest === idx) break;
-            [this.items[idx], this.items[smallest]] = [this.items[smallest], this.items[idx]];
-            idx = smallest;
+
+    pop(): number {
+        if (this.length === 0) return -1;
+        const keys = this.keys;
+        const values = this.values;
+        const topVal = values[0];
+        this.lastPoppedKey = keys[0];
+        const lastIdx = --this.length;
+        if (lastIdx > 0) {
+            const lastKey = keys[lastIdx];
+            const lastVal = values[lastIdx];
+            let idx = 0;
+            const half = lastIdx >> 1;
+            while (idx < half) {
+                let child = (idx << 1) + 1;
+                const right = child + 1;
+                if (right < lastIdx && keys[right] < keys[child]) {
+                    child = right;
+                }
+                if (lastKey <= keys[child]) break;
+                keys[idx] = keys[child];
+                values[idx] = values[child];
+                idx = child;
+            }
+            keys[idx] = lastKey;
+            values[idx] = lastVal;
         }
+        return topVal;
     }
 }
 
 // ─── Math Helpers ─────────────────────────────────────────────────────────
+const OCTILE_DIAG = Math.SQRT2 - 2;
 const octileDistance = (ax: number, ay: number, bx: number, by: number): number => {
     const dx = Math.abs(ax - bx);
     const dy = Math.abs(ay - by);
-    return (dx + dy) + (Math.SQRT2 - 2) * Math.min(dx, dy);
+    return (dx + dy) + OCTILE_DIAG * (dx < dy ? dx : dy);
 };
 
 // ─── Path Request Queue ───────────────────────────────────────────────────
@@ -88,11 +119,14 @@ interface PathRequest {
     start: Phaser.Math.Vector2;
     end: Phaser.Math.Vector2;
     callback: (path: Phaser.Math.Vector2[] | null) => void;
+    cancelled: boolean;
 }
 
-interface FlowField {
-    dirX: Float64Array;
-    dirY: Float64Array;
+export type FlowDirectionArray = Int8Array | Float32Array | Float64Array;
+
+export interface FlowField {
+    dirX: FlowDirectionArray;
+    dirY: FlowDirectionArray;
     cols: number;
     rows: number;
     targetX: number;
@@ -107,38 +141,54 @@ export class Pathfinder {
     private blocked: Uint8Array;
     // Permanent terrain water mask — never cleared by markGrid(false)
     private waterBlocked: Uint8Array;
+    // Combined passability mask (1 = walkable, 0 = building or water blocked) for single-load hot loops
+    private walkable: Uint8Array;
     private gridCols: number;
     private mapWidth: number;
     private mapHeight: number;
     private gridRows: number;
+    private totalCells: number;
 
     // Fixed-point terrain cost maps (PATHFINDER_COST_SCALE = 20 for flat grass)
     private baseTerrainCosts: Uint8Array;
     private costs: Uint8Array;
 
-    // A* node tracking (recycled to avoid GC)
+    // A* / JPS node tracking (recycled to avoid GC)
     private nodeG: Float64Array;
-    private nodeParent: Int32Array; // packed: (px << 16) | py
+    private nodeParent: Int32Array;
     private nodeOpen: Uint8Array;   // 0=unvisited, 1=open, 2=closed
     private nodeVersion: Uint16Array; // Version stamp for clearing
     private currentVersion: number = 0;
 
+    // Reusable scratch buffers for zero-allocation JPS & Flow Field
+    private jpsHeap = new NumberMinHeap(512);
+    private flowHeap = new NumberMinHeap(2048);
+    private flowIntegration: Float64Array;
+    private successorX = new Int32Array(8);
+    private successorY = new Int32Array(8);
+
     // Direction vectors for 8-directional movement
     private static readonly DX = [1, 1, 0, -1, -1, -1, 0, 1];
     private static readonly DY = [0, 1, 1, 1, 0, -1, -1, -1];
+    private static readonly D_COST = [1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2];
 
-    // Path request queue
+    // O(1) head-indexed path request queue
     private requestQueue: PathRequest[] = [];
+    private requestQueueHead: number = 0;
+    private activeQueueCount: number = 0;
     private nextRequestId: number = 0;
     private maxPathsPerFrame: number = 20; // Budget: paths to compute per frame
 
     // Flow field cache (version-stamped: rejected if gridVersion changed)
-    private flowFieldCache: Map<string, FlowField> = new Map();
+    private flowFieldCache: Map<number, FlowField> = new Map();
 
-    // Flow field versioning: bumped on navigation-field changes so active shared refs refresh
+    // Grid-versioned LRU path cache: integer key -> intermediate pruned world coords (Float32Array) or null if unreachable
+    private pathCache: Map<number, Float32Array | null> = new Map();
+
+    // Navigation versioning: bumped on navigation-field changes so caches & active shared refs refresh
     private gridVersion = 0;
 
-    // Queue depth cap: drop oldest beyond this to prevent unbounded growth under load
+    // Queue depth cap: drop newest beyond this to prevent unbounded growth under load
     private maxQueueDepth = 500;
     private droppedRequests = 0;
 
@@ -157,24 +207,29 @@ export class Pathfinder {
         this.gridCols = Math.ceil(mapWidth / CELL);
         this.gridRows = Math.ceil(mapHeight / CELL);
         const total = this.gridCols * this.gridRows;
-        
+        this.totalCells = total;
+
         this.blocked = new Uint8Array(total);
         this.waterBlocked = new Uint8Array(total);
+        this.walkable = new Uint8Array(total);
+        this.walkable.fill(1);
         this.baseTerrainCosts = new Uint8Array(total);
         this.baseTerrainCosts.fill(PATHFINDER_COST_SCALE);
         this.costs = new Uint8Array(total);
         this.costs.fill(PATHFINDER_COST_SCALE); // Flat grass baseline
-        
-        // Recycled A* arrays
+
+        // Recycled A* / JPS & Flow Field arrays
         this.nodeG = new Float64Array(total);
         this.nodeParent = new Int32Array(total);
         this.nodeOpen = new Uint8Array(total);
         this.nodeVersion = new Uint16Array(total);
+        this.flowIntegration = new Float64Array(total);
     }
 
     private invalidateFlowFields(): void {
         this.gridVersion++;
         this.flowFieldCache.clear();
+        this.pathCache.clear();
     }
 
     // ─── Terrain Cost Layer ─────────────────────────────────────────────────
@@ -257,13 +312,6 @@ export class Pathfinder {
         return gy * this.gridCols + gx;
     }
 
-    private coord(idx: number): { gx: number; gy: number } {
-        return {
-            gx: idx % this.gridCols,
-            gy: Math.floor(idx / this.gridCols)
-        };
-    }
-
     private isValid(gx: number, gy: number): boolean {
         return gx >= 0 && gx < this.gridCols && gy >= 0 && gy < this.gridRows;
     }
@@ -287,11 +335,13 @@ export class Pathfinder {
                 const i = this.idx(gx, gy);
                 if (this.blocked[i] === nextValue) continue;
                 this.blocked[i] = nextValue;
+                this.walkable[i] = (nextValue === 0 && this.waterBlocked[i] === 0) ? 1 : 0;
                 changed = true;
             }
         }
         if (changed) this.invalidateFlowFields();
     }
+
     /** True if building or water blocks this world position. */
     public isBlocked(x: number, y: number): boolean {
         const gx = this.gridX(x);
@@ -307,7 +357,9 @@ export class Pathfinder {
                 const wx = gx * CELL + CELL / 2;
                 const wy = gy * CELL + CELL / 2;
                 const i = this.idx(gx, gy);
-                this.waterBlocked[i] = getHeight(wx, wy) < waterLevel ? 1 : 0;
+                const wb = getHeight(wx, wy) < waterLevel ? 1 : 0;
+                this.waterBlocked[i] = wb;
+                this.walkable[i] = (wb === 0 && this.blocked[i] === 0) ? 1 : 0;
             }
         }
         this.invalidateFlowFields();
@@ -315,85 +367,180 @@ export class Pathfinder {
 
     // ─── JPS Pathfinding (Jump Point Search) ──────────────────────────────
     /**
-     * Find a path using Jump Point Search - optimal for uniform-cost grids.
+     * Find a path using LOS fast-path + LRU cache + iterative Jump Point Search.
      * Returns array of waypoints from start to end (inclusive).
      */
     public findPath(start: Phaser.Math.Vector2, end: Phaser.Math.Vector2): Phaser.Math.Vector2[] {
         const _pfT0 = performance.now();
-        const sx = this.gridX(Phaser.Math.Clamp(start.x, 0, this.mapWidth));
-        const sy = this.gridY(Phaser.Math.Clamp(start.y, 0, this.mapHeight));
-        const ex = this.gridX(Phaser.Math.Clamp(end.x, 0, this.mapWidth));
-        const ey = this.gridY(Phaser.Math.Clamp(end.y, 0, this.mapHeight));
+        const clampedStartX = Phaser.Math.Clamp(start.x, 0, this.mapWidth - 1);
+        const clampedStartY = Phaser.Math.Clamp(start.y, 0, this.mapHeight - 1);
+        const clampedEndX = Phaser.Math.Clamp(end.x, 0, this.mapWidth - 1);
+        const clampedEndY = Phaser.Math.Clamp(end.y, 0, this.mapHeight - 1);
+
+        let sx = this.gridX(clampedStartX);
+        let sy = this.gridY(clampedStartY);
+        let ex = this.gridX(clampedEndX);
+        let ey = this.gridY(clampedEndY);
+
+        let effStartX = start.x;
+        let effStartY = start.y;
+        let effEndX = end.x;
+        let effEndY = end.y;
+
+        // If end is blocked (building or water), resolve to nearest unblocked cell
+        if (this.isCellBlocked(this.idx(ex, ey))) {
+            const nearest = this.findNearestUnblockedGrid(ex, ey);
+            if (!nearest) {
+                const _ms = performance.now() - _pfT0;
+                this.frameStats.pathMs += _ms;
+                this.totals.pathMs += _ms;
+                return [new Phaser.Math.Vector2(start.x, start.y)];
+            }
+            ex = nearest.gx;
+            ey = nearest.gy;
+            effEndX = ex * CELL + CELL / 2;
+            effEndY = ey * CELL + CELL / 2;
+        }
+
+        // If start is blocked (building or water), resolve to nearest unblocked cell
+        if (this.isCellBlocked(this.idx(sx, sy))) {
+            const nearest = this.findNearestUnblockedGrid(sx, sy);
+            if (!nearest) {
+                const _ms = performance.now() - _pfT0;
+                this.frameStats.pathMs += _ms;
+                this.totals.pathMs += _ms;
+                return [new Phaser.Math.Vector2(start.x, start.y)];
+            }
+            sx = nearest.gx;
+            sy = nearest.gy;
+            effStartX = sx * CELL + CELL / 2;
+            effStartY = sy * CELL + CELL / 2;
+        }
 
         // Same cell
         if (sx === ex && sy === ey) {
-            const _ms = performance.now() - _pfT0; this.frameStats.pathMs += _ms; this.totals.pathMs += _ms;
-            return [new Phaser.Math.Vector2(end.x, end.y)];
+            const _ms = performance.now() - _pfT0;
+            this.frameStats.pathMs += _ms;
+            this.totals.pathMs += _ms;
+            return [new Phaser.Math.Vector2(effEndX, effEndY)];
         }
 
-        // If end is blocked (building or water), find nearest unblocked
-        if (this.isCellBlocked(this.idx(ex, ey))) {
-            const nearest = this.findNearestUnblockedGrid(ex, ey);
-            if (!nearest) { const _ms = performance.now() - _pfT0; this.frameStats.pathMs += _ms; this.totals.pathMs += _ms; return [new Phaser.Math.Vector2(start.x, start.y)]; }
-            return this.findPath(start, new Phaser.Math.Vector2(
-                nearest.gx * CELL + CELL / 2,
-                nearest.gy * CELL + CELL / 2
-            ));
+        // Fast path 1: direct unobstructed Line-of-Sight skips JPS & pruning entirely
+        if (this.hasLineOfSightCoords(effStartX, effStartY, effEndX, effEndY)) {
+            this.pathsComputed++;
+            const _ms = performance.now() - _pfT0;
+            this.frameStats.pathMs += _ms;
+            this.totals.pathMs += _ms;
+            return [
+                new Phaser.Math.Vector2(effStartX, effStartY),
+                new Phaser.Math.Vector2(effEndX, effEndY),
+            ];
         }
 
-        // If start is blocked (building or water), find nearest unblocked
-        if (this.isCellBlocked(this.idx(sx, sy))) {
-            const nearest = this.findNearestUnblockedGrid(sx, sy);
-            if (!nearest) { const _ms = performance.now() - _pfT0; this.frameStats.pathMs += _ms; this.totals.pathMs += _ms; return [new Phaser.Math.Vector2(start.x, start.y)]; }
-            const newStart = new Phaser.Math.Vector2(
-                nearest.gx * CELL + CELL / 2,
-                nearest.gy * CELL + CELL / 2
-            );
-            return this.findPath(newStart, end);
+        // Fast path 2: grid-versioned LRU path cache keyed by (startCell, endCell)
+        const cacheKey = this.idx(sx, sy) * this.totalCells + this.idx(ex, ey);
+        const cached = this.pathCache.get(cacheKey);
+        if (cached !== undefined) {
+            // Promote to most-recently-used
+            this.pathCache.delete(cacheKey);
+            this.pathCache.set(cacheKey, cached);
+            const _ms = performance.now() - _pfT0;
+            this.frameStats.pathMs += _ms;
+            this.totals.pathMs += _ms;
+            if (cached === null) {
+                return [new Phaser.Math.Vector2(effStartX, effStartY)];
+            }
+            this.pathsComputed++;
+            const midCount = cached.length >> 1;
+            const result = new Array<Phaser.Math.Vector2>(midCount + 2);
+            result[0] = new Phaser.Math.Vector2(effStartX, effStartY);
+            for (let i = 0; i < midCount; i++) {
+                result[i + 1] = new Phaser.Math.Vector2(cached[i * 2], cached[i * 2 + 1]);
+            }
+            result[midCount + 1] = new Phaser.Math.Vector2(effEndX, effEndY);
+            return result;
         }
 
-        // Run JPS
+        // Run zero-allocation iterative JPS
         this.frameStats.jpsCalls++;
         this.totals.jpsCalls++;
-        const path = this.jps(sx, sy, ex, ey);
+        const packedPath = this.jps(sx, sy, ex, ey);
 
-        if (!path || path.length === 0) {
-            const _ms = performance.now() - _pfT0; this.frameStats.pathMs += _ms; this.totals.pathMs += _ms;
-            return [new Phaser.Math.Vector2(start.x, start.y)];
+        if (!packedPath || packedPath.length === 0) {
+            this.storePathCache(cacheKey, null);
+            const _ms = performance.now() - _pfT0;
+            this.frameStats.pathMs += _ms;
+            this.totals.pathMs += _ms;
+            return [new Phaser.Math.Vector2(effStartX, effStartY)];
         }
 
         this.pathsComputed++;
 
-        // Convert grid coords to world coords, preserving exact start/end pixel
-        // positions so formation offsets aren't snapped to cell centers.
-        const waypoints = path.map((p, i) => {
-            if (i === 0) return new Phaser.Math.Vector2(start.x, start.y);
-            if (i === path.length - 1) return new Phaser.Math.Vector2(end.x, end.y);
-            return new Phaser.Math.Vector2(
-                p.gx * CELL + CELL / 2,
-                p.gy * CELL + CELL / 2
-            );
-        });
+        // Convert packed grid indices to world coords, preserving exact start/end pixels
+        const cols = this.gridCols;
+        const len = packedPath.length;
+        const waypoints = new Array<Phaser.Math.Vector2>(len);
+        for (let i = 0; i < len; i++) {
+            if (i === 0) {
+                waypoints[i] = new Phaser.Math.Vector2(effStartX, effStartY);
+            } else if (i === len - 1) {
+                waypoints[i] = new Phaser.Math.Vector2(effEndX, effEndY);
+            } else {
+                const cellIdx = packedPath[i];
+                const gx = cellIdx % cols;
+                const gy = (cellIdx / cols) | 0;
+                waypoints[i] = new Phaser.Math.Vector2(
+                    gx * CELL + CELL / 2,
+                    gy * CELL + CELL / 2
+                );
+            }
+        }
 
         // String-pull: remove intermediate waypoints that have a clear line of sight
-        // to eliminate jagged 45°/90° zig-zags across open terrain.
         const pruned = this.prunePath(waypoints);
 
-        const _ms = performance.now() - _pfT0; this.frameStats.pathMs += _ms; this.totals.pathMs += _ms;
+        // Cache intermediate pruned waypoints so squads & villagers reuse routes in O(1)
+        const midLen = Math.max(0, pruned.length - 2);
+        const cachedIntermediates = new Float32Array(midLen * 2);
+        for (let i = 0; i < midLen; i++) {
+            cachedIntermediates[i * 2] = pruned[i + 1].x;
+            cachedIntermediates[i * 2 + 1] = pruned[i + 1].y;
+        }
+        this.storePathCache(cacheKey, cachedIntermediates);
+
+        const _ms = performance.now() - _pfT0;
+        this.frameStats.pathMs += _ms;
+        this.totals.pathMs += _ms;
         return pruned;
     }
 
-    /**
-     * Jump Point Search implementation.
-     */
-    private jps(sx: number, sy: number, ex: number, ey: number): { gx: number; gy: number }[] | null {
-        // Bump version to clear stale state
-        this.currentVersion = (this.currentVersion + 1) & 0xFFFF;
-        const v = this.currentVersion;
+    private storePathCache(key: number, value: Float32Array | null): void {
+        if (this.pathCache.size >= MAX_PATH_CACHE) {
+            const oldestKey = this.pathCache.keys().next().value;
+            if (oldestKey !== undefined) this.pathCache.delete(oldestKey);
+        }
+        this.pathCache.set(key, value);
+    }
 
-        const open = new MinHeap<number>();
-        const startIdx = this.idx(sx, sy);
-        const endIdx = this.idx(ex, ey);
+    /**
+     * Zero-allocation iterative Jump Point Search.
+     * Returns array of packed cell indices from start to end, or null if unreachable.
+     */
+    private jps(sx: number, sy: number, ex: number, ey: number): number[] | null {
+        // Bump version to clear stale state (wrap safely past 0)
+        this.currentVersion = (this.currentVersion + 1) & 0xFFFF;
+        if (this.currentVersion === 0) {
+            this.nodeVersion.fill(0);
+            this.currentVersion = 1;
+        }
+        const v = this.currentVersion;
+        const cols = this.gridCols;
+
+        const open = this.jpsHeap;
+        open.clear();
+
+        const startIdx = sy * cols + sx;
+        const endIdx = ey * cols + ex;
 
         this.nodeG[startIdx] = 0;
         this.nodeParent[startIdx] = -1;
@@ -402,50 +549,51 @@ export class Pathfinder {
 
         open.push(octileDistance(sx, sy, ex, ey), startIdx);
 
+        const succX = this.successorX;
+        const succY = this.successorY;
+
         while (open.size > 0) {
-            const currentIdx = open.pop()!;
-            
+            const currentIdx = open.pop();
             if (currentIdx === endIdx) {
                 return this.reconstructPath(currentIdx, v);
             }
-
+            // Skip stale duplicate heap entries
+            if (this.nodeVersion[currentIdx] === v && this.nodeOpen[currentIdx] === 2) {
+                continue;
+            }
             this.nodeOpen[currentIdx] = 2; // Closed
 
-            const { gx, gy } = this.coord(currentIdx);
+            const gx = currentIdx % cols;
+            const gy = (currentIdx / cols) | 0;
 
-            // Identify successors using JPS pruning
             const parentIdx = this.nodeParent[currentIdx];
-            let px = -1, py = -1;
-            if (parentIdx >= 0) {
-                const p = this.coord(parentIdx);
-                px = p.gx; py = p.gy;
-            }
+            const px = parentIdx >= 0 ? (parentIdx % cols) : -1;
+            const py = parentIdx >= 0 ? ((parentIdx / cols) | 0) : -1;
 
-            const neighbors = this.getSuccessors(gx, gy, px, py);
+            const count = this.fillSuccessors(gx, gy, px, py);
+            const baseG = this.nodeG[currentIdx];
 
-            for (const [nx, ny] of neighbors) {
-                // Jump to find the next significant node
-                const jumpPoint = this.jump(nx, ny, gx, gy, ex, ey);
-                if (!jumpPoint) continue;
-
-                const nIdx = this.idx(jumpPoint.gx, jumpPoint.gy);
+            for (let i = 0; i < count; i++) {
+                const nx = succX[i];
+                const ny = succY[i];
+                const nIdx = this.jump(nx, ny, nx - gx, ny - gy, ex, ey);
+                if (nIdx < 0) continue;
                 if (this.nodeVersion[nIdx] === v && this.nodeOpen[nIdx] === 2) continue;
 
-                const dist = octileDistance(gx, gy, jumpPoint.gx, jumpPoint.gy);
-                const tentG = this.nodeG[currentIdx] + dist;
+                const jx = nIdx % cols;
+                const jy = (nIdx / cols) | 0;
+                const tentG = baseG + octileDistance(gx, gy, jx, jy);
 
                 if (this.nodeVersion[nIdx] !== v || this.nodeOpen[nIdx] === 0) {
                     this.nodeVersion[nIdx] = v;
                     this.nodeG[nIdx] = tentG;
                     this.nodeParent[nIdx] = currentIdx;
                     this.nodeOpen[nIdx] = 1;
-                    const f = tentG + octileDistance(jumpPoint.gx, jumpPoint.gy, ex, ey);
-                    open.push(f, nIdx);
+                    open.push(tentG + octileDistance(jx, jy, ex, ey), nIdx);
                 } else if (tentG < this.nodeG[nIdx]) {
                     this.nodeG[nIdx] = tentG;
                     this.nodeParent[nIdx] = currentIdx;
-                    const f = tentG + octileDistance(jumpPoint.gx, jumpPoint.gy, ex, ey);
-                    open.push(f, nIdx);
+                    open.push(tentG + octileDistance(jx, jy, ex, ey), nIdx);
                 }
             }
         }
@@ -454,137 +602,156 @@ export class Pathfinder {
     }
 
     /**
-     * Get pruned neighbor set based on direction from parent.
-     * Uses JPS natural + forced neighbor pruning rules.
+     * Fill pruned neighbor set into pre-allocated successorX/successorY buffers.
+     * Returns number of valid successors written (0..8).
      */
-    private getSuccessors(gx: number, gy: number, px: number, py: number): [number, number][] {
-        const neighbors: [number, number][] = [];
+    private fillSuccessors(gx: number, gy: number, px: number, py: number): number {
+        const sx = this.successorX;
+        const sy = this.successorY;
+        let count = 0;
 
         if (px < 0 && py < 0) {
             // No parent: explore all 8 directions
             for (let d = 0; d < 8; d++) {
                 const nx = gx + Pathfinder.DX[d];
                 const ny = gy + Pathfinder.DY[d];
-                if (this.isValid(nx, ny) && !this.isCellBlocked(this.idx(nx, ny))) {
-                    neighbors.push([nx, ny]);
+                if (this.isWalkable(nx, ny)) {
+                    sx[count] = nx;
+                    sy[count] = ny;
+                    count++;
                 }
             }
-            return neighbors;
+            return count;
         }
 
-        // Direction from parent to current
-        const dx = Math.sign(gx - px);
-        const dy = Math.sign(gy - py);
-        // Normalize to diagonal axis
-        const dxx = Math.abs(dx);
-        const dyy = Math.abs(dy);
+        const dx = gx > px ? 1 : (gx < px ? -1 : 0);
+        const dy = gy > py ? 1 : (gy < py ? -1 : 0);
 
-        if (dxx === 1 && dyy === 1) {
+        if (dx !== 0 && dy !== 0) {
             // Diagonal movement
-            // Natural: the diagonal neighbor
-            if (this.isWalkable(gx + dx, gy + dy)) neighbors.push([gx + dx, gy + dy]);
-            // Natural: the cardinal neighbors in the direction
-            if (this.isWalkable(gx + dx, gy)) neighbors.push([gx + dx, gy]);
-            if (this.isWalkable(gx, gy + dy)) neighbors.push([gx, gy + dy]);
-            // Forced neighbors for diagonal pruning (E5): when both orthogonal
-            // walk constraints collapse, the two diagonal-facing cardinal cells
-            // are forced onto the open list.
+            if (this.isWalkable(gx + dx, gy + dy)) { sx[count] = gx + dx; sy[count] = gy + dy; count++; }
+            if (this.isWalkable(gx + dx, gy)) { sx[count] = gx + dx; sy[count] = gy; count++; }
+            if (this.isWalkable(gx, gy + dy)) { sx[count] = gx; sy[count] = gy + dy; count++; }
             if (!this.isWalkable(gx - dx, gy) && this.isWalkable(gx - dx, gy + dy)) {
-                neighbors.push([gx - dx, gy + dy]);
+                sx[count] = gx - dx; sy[count] = gy + dy; count++;
             }
             if (!this.isWalkable(gx, gy - dy) && this.isWalkable(gx + dx, gy - dy)) {
-                neighbors.push([gx + dx, gy - dy]);
+                sx[count] = gx + dx; sy[count] = gy - dy; count++;
             }
-        } else if (dxx === 1) {
+        } else if (dx !== 0) {
             // Horizontal movement (dy = 0)
-            if (this.isWalkable(gx + dx, gy)) neighbors.push([gx + dx, gy]);
-            // Forced neighbors
-            if (!this.isWalkable(gx, gy - 1) && this.isWalkable(gx + dx, gy - 1))
-                neighbors.push([gx + dx, gy - 1]);
-            if (!this.isWalkable(gx, gy + 1) && this.isWalkable(gx + dx, gy + 1))
-                neighbors.push([gx + dx, gy + 1]);
+            if (this.isWalkable(gx + dx, gy)) { sx[count] = gx + dx; sy[count] = gy; count++; }
+            if (!this.isWalkable(gx, gy - 1) && this.isWalkable(gx + dx, gy - 1)) {
+                sx[count] = gx + dx; sy[count] = gy - 1; count++;
+            }
+            if (!this.isWalkable(gx, gy + 1) && this.isWalkable(gx + dx, gy + 1)) {
+                sx[count] = gx + dx; sy[count] = gy + 1; count++;
+            }
         } else {
             // Vertical movement (dx = 0, dy = 1 or -1)
-            if (this.isWalkable(gx, gy + dy)) neighbors.push([gx, gy + dy]);
-            // Forced neighbors
-            if (!this.isWalkable(gx - 1, gy) && this.isWalkable(gx - 1, gy + dy))
-                neighbors.push([gx - 1, gy + dy]);
-            if (!this.isWalkable(gx + 1, gy) && this.isWalkable(gx + 1, gy + dy))
-                neighbors.push([gx + 1, gy + dy]);
+            if (this.isWalkable(gx, gy + dy)) { sx[count] = gx; sy[count] = gy + dy; count++; }
+            if (!this.isWalkable(gx - 1, gy) && this.isWalkable(gx - 1, gy + dy)) {
+                sx[count] = gx - 1; sy[count] = gy + dy; count++;
+            }
+            if (!this.isWalkable(gx + 1, gy) && this.isWalkable(gx + 1, gy + dy)) {
+                sx[count] = gx + 1; sy[count] = gy + dy; count++;
+            }
         }
 
-        return neighbors;
+        return count;
     }
 
     /**
-     * Jump function: traverse until hitting a "jump point".
+     * Iterative cardinal jump helper returning packed cell index or -1.
      */
-    private jump(gx: number, gy: number, px: number, py: number, ex: number, ey: number): { gx: number; gy: number } | null {
-        if (!this.isWalkable(gx, gy)) return null;
-        if (gx === ex && gy === ey) return { gx, gy };
+    private jumpCardinal(gx: number, gy: number, dx: number, dy: number, ex: number, ey: number): number {
+        const cols = this.gridCols;
+        const rows = this.gridRows;
+        const walk = this.walkable;
+        if (dx !== 0) {
+            // Horizontal scan with direct flat-index stepping
+            if (gy < 0 || gy >= rows) return -1;
+            const rowOffset = gy * cols;
+            const hasUp = gy > 0;
+            const hasDown = gy + 1 < rows;
+            while (gx >= 0 && gx < cols) {
+                const idx = rowOffset + gx;
+                if (walk[idx] === 0) return -1;
+                if (gx === ex && gy === ey) return idx;
+                const nx = gx + dx;
+                if (nx >= 0 && nx < cols) {
+                    if (hasUp && walk[idx - cols] === 0 && walk[idx - cols + dx] === 1) return idx;
+                    if (hasDown && walk[idx + cols] === 0 && walk[idx + cols + dx] === 1) return idx;
+                }
+                gx = nx;
+            }
+            return -1;
+        }
+        // Vertical scan with direct flat-index stepping
+        if (gx < 0 || gx >= cols) return -1;
+        const hasLeft = gx > 0;
+        const hasRight = gx + 1 < cols;
+        const stepIdx = dy * cols;
+        while (gy >= 0 && gy < rows) {
+            const idx = gy * cols + gx;
+            if (walk[idx] === 0) return -1;
+            if (gx === ex && gy === ey) return idx;
+            const ny = gy + dy;
+            if (ny >= 0 && ny < rows) {
+                if (hasLeft && walk[idx - 1] === 0 && walk[idx - 1 + stepIdx] === 1) return idx;
+                if (hasRight && walk[idx + 1] === 0 && walk[idx + 1 + stepIdx] === 1) return idx;
+            }
+            gy = ny;
+        }
+        return -1;
+    }
 
-        const dx = gx - px;
-        const dy = gy - py;
-        const dxx = Math.abs(dx);
-        const dyy = Math.abs(dy);
-
-        // Check for forced neighbors
-        if (dxx === 1 && dyy === 1) {
-            // Diagonal: check if there's a forced neighbor
+    /**
+     * Iterative jump function returning packed cell index (`>= 0`) or `-1`.
+     * Eliminates recursion stack frames and `{ gx, gy }` object allocations.
+     */
+    private jump(gx: number, gy: number, dx: number, dy: number, ex: number, ey: number): number {
+        if (dx === 0 || dy === 0) {
+            return this.jumpCardinal(gx, gy, dx, dy, ex, ey);
+        }
+        const cols = this.gridCols;
+        while (this.isWalkable(gx, gy)) {
+            if (gx === ex && gy === ey) return gy * cols + gx;
+            // Forced neighbors for diagonal movement
             if ((!this.isWalkable(gx - dx, gy) && this.isWalkable(gx - dx, gy + dy)) ||
                 (!this.isWalkable(gx, gy - dy) && this.isWalkable(gx + dx, gy - dy))) {
-                return { gx, gy };
+                return gy * cols + gx;
             }
-            // Recursively jump in cardinal directions first
-            if (this.jump(gx + dx, gy, gx, gy, ex, ey) || this.jump(gx, gy + dy, gx, gy, ex, ey)) {
-                return { gx, gy };
+            // Sub-scan orthogonal axes iteratively
+            if (this.jumpCardinal(gx + dx, gy, dx, 0, ex, ey) >= 0 ||
+                this.jumpCardinal(gx, gy + dy, 0, dy, ex, ey) >= 0) {
+                return gy * cols + gx;
             }
-            // Continue diagonal jump
-            if (this.isWalkable(gx + dx, gy + dy)) {
-                return this.jump(gx + dx, gy + dy, gx, gy, ex, ey);
-            }
-        } else if (dxx === 1) {
-            // Horizontal
-            if ((!this.isWalkable(gx, gy - 1) && this.isWalkable(gx + dx, gy - 1)) ||
-                (!this.isWalkable(gx, gy + 1) && this.isWalkable(gx + dx, gy + 1))) {
-                return { gx, gy };
-            }
-            if (this.isWalkable(gx + dx, gy)) {
-                return this.jump(gx + dx, gy, gx, gy, ex, ey);
-            }
-        } else {
-            // Vertical
-            if ((!this.isWalkable(gx - 1, gy) && this.isWalkable(gx - 1, gy + dy)) ||
-                (!this.isWalkable(gx + 1, gy) && this.isWalkable(gx + 1, gy + dy))) {
-                return { gx, gy };
-            }
-            if (this.isWalkable(gx, gy + dy)) {
-                return this.jump(gx, gy + dy, gx, gy, ex, ey);
-            }
+            gx += dx;
+            gy += dy;
         }
-
-        return null;
+        return -1;
     }
 
     private isCellBlocked(i: number): boolean {
-        return this.blocked[i] === 1 || this.waterBlocked[i] === 1;
+        return this.walkable[i] === 0;
     }
 
     private isWalkable(gx: number, gy: number): boolean {
-        if (!this.isValid(gx, gy)) return false;
-        return !this.isCellBlocked(this.idx(gx, gy));
+        if (gx < 0 || gx >= this.gridCols || gy < 0 || gy >= this.gridRows) return false;
+        return this.walkable[gy * this.gridCols + gx] === 1;
     }
 
-    private reconstructPath(endIdx: number, version: number): { gx: number; gy: number }[] {
-        const path: { gx: number; gy: number }[] = [];
+    private reconstructPath(endIdx: number, version: number): number[] {
+        const path: number[] = [];
         let current = endIdx;
         while (current >= 0 && this.nodeVersion[current] === version) {
-            const c = this.coord(current);
-            path.unshift(c);
+            path.push(current);
             const parent = this.nodeParent[current];
             if (parent < 0) break;
             current = parent;
         }
+        path.reverse();
         return path;
     }
 
@@ -594,28 +761,31 @@ export class Pathfinder {
      * and does not cut corners diagonally across blocked cells.
      */
     public hasLineOfSight(from: Phaser.Math.Vector2, to: Phaser.Math.Vector2): boolean {
-        let gx = this.gridX(from.x);
-        let gy = this.gridY(from.y);
-        const endGx = this.gridX(to.x);
-        const endGy = this.gridY(to.y);
+        return this.hasLineOfSightCoords(from.x, from.y, to.x, to.y);
+    }
 
-        if (!this.isValid(gx, gy) || !this.isValid(endGx, endGy)) return false;
+    private hasLineOfSightCoords(fromX: number, fromY: number, toX: number, toY: number): boolean {
+        let gx = this.gridX(fromX);
+        let gy = this.gridY(fromY);
+        const endGx = this.gridX(toX);
+        const endGy = this.gridY(toY);
+
         if (!this.isWalkable(gx, gy) || !this.isWalkable(endGx, endGy)) return false;
         if (gx === endGx && gy === endGy) return true;
 
-        const dx = to.x - from.x;
-        const dy = to.y - from.y;
+        const dx = toX - fromX;
+        const dy = toY - fromY;
 
         const stepX = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
         const stepY = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
 
         let tMaxX = stepX > 0
-            ? ((gx + 1) * CELL - from.x) / dx
-            : (stepX < 0 ? (gx * CELL - from.x) / dx : Infinity);
+            ? ((gx + 1) * CELL - fromX) / dx
+            : (stepX < 0 ? (gx * CELL - fromX) / dx : Infinity);
 
         let tMaxY = stepY > 0
-            ? ((gy + 1) * CELL - from.y) / dy
-            : (stepY < 0 ? (gy * CELL - from.y) / dy : Infinity);
+            ? ((gy + 1) * CELL - fromY) / dy
+            : (stepY < 0 ? (gy * CELL - fromY) / dy : Infinity);
 
         const tDeltaX = stepX !== 0 ? (stepX * CELL) / dx : Infinity;
         const tDeltaY = stepY !== 0 ? (stepY * CELL) / dy : Infinity;
@@ -658,8 +828,10 @@ export class Pathfinder {
 
         while (current < waypoints.length - 1) {
             let furthest = current + 1;
+            const curPt = waypoints[current];
             for (let test = waypoints.length - 1; test > current; test--) {
-                if (this.hasLineOfSight(waypoints[current], waypoints[test])) {
+                const testPt = waypoints[test];
+                if (this.hasLineOfSightCoords(curPt.x, curPt.y, testPt.x, testPt.y)) {
                     furthest = test;
                     break;
                 }
@@ -675,84 +847,94 @@ export class Pathfinder {
     /**
      * Generate a flow field for mass unit movement.
      * All units moving to the same destination share one flow field.
-     * Returns a lookup function that gives direction vectors.
      */
     public generateFlowField(targetX: number, targetY: number): FlowField {
-        const tgx = this.gridX(targetX);
-        const tgy = this.gridY(targetY);
-        const key = `${tgx},${tgy}`;
+        const tgx = Math.max(0, Math.min(this.gridCols - 1, this.gridX(targetX)));
+        const tgy = Math.max(0, Math.min(this.gridRows - 1, this.gridY(targetY)));
+        const cols = this.gridCols;
+        const rows = this.gridRows;
+        const targetIdx = tgy * cols + tgx;
 
-        const cached = this.flowFieldCache.get(key);
-        if (cached) return cached;
+        const cached = this.flowFieldCache.get(targetIdx);
+        if (cached) {
+            // Refresh LRU recency on hit
+            this.flowFieldCache.delete(targetIdx);
+            this.flowFieldCache.set(targetIdx, cached);
+            return cached;
+        }
 
         const genT0 = performance.now();
-        const total = this.gridCols * this.gridRows;
-        const integration = new Float64Array(total);
-        const dirX = new Float64Array(total);
-        const dirY = new Float64Array(total);
-        integration.fill(Number.MAX_VALUE);
+        const total = this.totalCells;
+        const integration = this.flowIntegration;
+        integration.fill(INF_COST);
 
-        // Priority queue (MinHeap) Dijkstra propagation from target outward (E3)
-        const queue = new MinHeap<number>();
-        const targetIdx = this.idx(tgx, tgy);
-        
-        if (!this.isCellBlocked(targetIdx)) {
+        // Direction vectors only store {-1, 0, 1} — Int8Array cuts memory 8x vs Float64Array
+        const dirX = new Int8Array(total);
+        const dirY = new Int8Array(total);
+
+        const queue = this.flowHeap;
+        queue.clear();
+
+        const walk = this.walkable;
+        const costs = this.costs;
+        const DX = Pathfinder.DX;
+        const DY = Pathfinder.DY;
+        const D_COST = Pathfinder.D_COST;
+
+        if (walk[targetIdx] === 1) {
             integration[targetIdx] = 0;
-            dirX[targetIdx] = 0;
-            dirY[targetIdx] = 0;
             queue.push(0, targetIdx);
         } else {
-            // Target blocked: seed from neighbors
+            // Target blocked: seed from walkable neighbors
             for (let d = 0; d < 8; d++) {
-                const nx = tgx + Pathfinder.DX[d];
-                const ny = tgy + Pathfinder.DY[d];
-                if (this.isWalkable(nx, ny)) {
-                    const nIdx = this.idx(nx, ny);
-                    const seedCost = this.costs[nIdx];
-                    integration[nIdx] = seedCost;
-                    dirX[nIdx] = -Pathfinder.DX[d];
-                    dirY[nIdx] = -Pathfinder.DY[d];
-                    queue.push(seedCost, nIdx);
-                }
+                const nx = tgx + DX[d];
+                const ny = tgy + DY[d];
+                if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+                const nIdx = ny * cols + nx;
+                if (walk[nIdx] === 0) continue;
+                const seedCost = costs[nIdx];
+                integration[nIdx] = seedCost;
+                dirX[nIdx] = -DX[d];
+                dirY[nIdx] = -DY[d];
+                queue.push(seedCost, nIdx);
             }
         }
 
-        // Dijkstra propagation: lower integration costs expand first
+        // Zero-allocation Dijkstra propagation with stale-entry skip
         while (queue.size > 0) {
             const currentIdx = queue.pop();
-            if (currentIdx === null) break;
-            const cur = this.coord(currentIdx);
+            const poppedCost = queue.lastPoppedKey;
             const baseCost = integration[currentIdx];
+            if (poppedCost > baseCost) continue; // Stale heap entry
+
+            const cx = currentIdx % cols;
+            const cy = (currentIdx / cols) | 0;
 
             for (let d = 0; d < 8; d++) {
-                const nx = cur.gx + Pathfinder.DX[d];
-                const ny = cur.gy + Pathfinder.DY[d];
-                if (!this.isWalkable(nx, ny)) continue;
+                const nx = cx + DX[d];
+                const ny = cy + DY[d];
+                if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+                const nIdx = ny * cols + nx;
+                if (walk[nIdx] === 0) continue;
 
-                const nIdx = this.idx(nx, ny);
-                // Diagonal movement costs more
-                const moveCost = (Pathfinder.DX[d] !== 0 && Pathfinder.DY[d] !== 0) ? Math.SQRT2 : 1;
-                const newCost = baseCost + moveCost * this.costs[nIdx];
-
+                const newCost = baseCost + D_COST[d] * costs[nIdx];
                 if (newCost < integration[nIdx]) {
                     integration[nIdx] = newCost;
-                    dirX[nIdx] = -Pathfinder.DX[d];
-                    dirY[nIdx] = -Pathfinder.DY[d];
+                    dirX[nIdx] = -DX[d];
+                    dirY[nIdx] = -DY[d];
                     queue.push(newCost, nIdx);
                 }
             }
         }
 
         this.flowFieldsGenerated++;
-        const result: FlowField = { dirX, dirY, cols: this.gridCols, rows: this.gridRows, targetX, targetY, version: this.gridVersion };
-        
-        // Cache (invalidate when blocks change)
-        if (this.flowFieldCache.size > 10) {
-            // LRU: delete oldest
+        const result: FlowField = { dirX, dirY, cols, rows, targetX, targetY, version: this.gridVersion };
+
+        if (this.flowFieldCache.size >= MAX_FLOW_FIELD_CACHE) {
             const firstKey = this.flowFieldCache.keys().next().value;
             if (firstKey !== undefined) this.flowFieldCache.delete(firstKey);
         }
-        this.flowFieldCache.set(key, result);
+        this.flowFieldCache.set(targetIdx, result);
 
         const genMs = performance.now() - genT0;
         this.frameStats.flowFieldMs += genMs;
@@ -848,51 +1030,77 @@ export class Pathfinder {
         end: Phaser.Math.Vector2,
         callback: (path: Phaser.Math.Vector2[] | null) => void
     ): number {
-        if (this.requestQueue.length >= (this.maxQueueDepth ?? 500)) {
+        if (this.activeQueueCount >= (this.maxQueueDepth ?? 500)) {
+            this.droppedRequests++;
             this.frameStats.queueDropped++;
             this.totals.queueDropped++;
             return -1;
         }
         const id = this.nextRequestId++;
-        this.requestQueue.push({ id, start, end, callback });
+        this.requestQueue.push({ id, start, end, callback, cancelled: false });
+        this.activeQueueCount++;
         return id;
     }
 
     /**
-     * Cancel a queued path request.
+     * Cancel a queued path request in-place (zero array reallocation).
      */
     public cancelRequest(id: number): void {
-        this.requestQueue = this.requestQueue.filter(r => r.id !== id);
+        for (let i = this.requestQueueHead, len = this.requestQueue.length; i < len; i++) {
+            const req = this.requestQueue[i];
+            if (req.id === id && !req.cancelled) {
+                req.cancelled = true;
+                this.activeQueueCount = Math.max(0, this.activeQueueCount - 1);
+                return;
+            }
+        }
+    }
+
+    private compactQueueIfNeeded(): void {
+        if (this.requestQueueHead >= this.requestQueue.length) {
+            this.requestQueue.length = 0;
+            this.requestQueueHead = 0;
+            this.activeQueueCount = 0;
+        } else if (this.requestQueueHead >= 64 && this.requestQueueHead * 2 >= this.requestQueue.length) {
+            this.requestQueue = this.requestQueue.slice(this.requestQueueHead);
+            this.requestQueueHead = 0;
+        }
     }
 
     /**
      * Process queued path requests (call once per frame).
-     * Computes up to maxPathsPerFrame paths.
+     * Computes up to maxPathsPerFrame paths within a wall-clock frame-time budget.
      */
-    public processQueue(): void {
-        let processed = 0;
-        while (this.requestQueue.length > 0 && processed < this.maxPathsPerFrame) {
-            const req = this.requestQueue.shift()!;
-            const path = this.findPath(req.start, req.end);
-            req.callback(path);
-            processed++;
-        }
-        this.frameStats.queueProcessed += processed;
-        this.totals.queueProcessed += processed;
+    public processQueue(maxMs: number = DEFAULT_QUEUE_TIME_BUDGET_MS): void {
+        this.processQueueBudgeted(this.maxPathsPerFrame, maxMs);
     }
 
     /**
      * Budgeted queue processing for large unit counts.
-     * Only processes up to `budget` items per call, preserving rest for next frame.
+     * Processes up to `budget` items per call and stops early if `maxMs` is exceeded
+     * (always processing at least 1 non-cancelled request so the queue never starves).
      */
-    public processQueueBudgeted(budget: number): void {
+    public processQueueBudgeted(budget: number, maxMs: number = DEFAULT_QUEUE_TIME_BUDGET_MS): void {
+        if (this.requestQueueHead >= this.requestQueue.length || budget <= 0) return;
+
+        const t0 = performance.now();
         let processed = 0;
-        while (this.requestQueue.length > 0 && processed < budget) {
-            const req = this.requestQueue.shift()!;
+
+        while (this.requestQueueHead < this.requestQueue.length && processed < budget) {
+            const req = this.requestQueue[this.requestQueueHead++];
+            if (req.cancelled) continue;
+            this.activeQueueCount = Math.max(0, this.activeQueueCount - 1);
+
             const path = this.findPath(req.start, req.end);
             req.callback(path);
             processed++;
+
+            if (maxMs > 0 && processed >= 1 && (performance.now() - t0) >= maxMs) {
+                break;
+            }
         }
+
+        this.compactQueueIfNeeded();
         this.frameStats.queueProcessed += processed;
         this.totals.queueProcessed += processed;
     }
@@ -927,14 +1135,15 @@ export class Pathfinder {
     }
 
     /** Get diagnostics snapshot including per-frame averages. */
-    public getCacheStats(): { flowFieldCaches: number; queueSize: number; pathsComputed: number; flowFieldsGenerated: number; gridVersion: number; queueDepth: number; droppedRequests: number } {
+    public getCacheStats(): { flowFieldCaches: number; pathCaches: number; queueSize: number; pathsComputed: number; flowFieldsGenerated: number; gridVersion: number; queueDepth: number; droppedRequests: number } {
         return {
             flowFieldCaches: this.flowFieldCache.size,
-            queueSize: this.requestQueue.length,
+            pathCaches: this.pathCache.size,
+            queueSize: this.activeQueueCount,
             pathsComputed: this.pathsComputed,
             flowFieldsGenerated: this.flowFieldsGenerated,
             gridVersion: this.gridVersion,
-            queueDepth: this.requestQueue.length,
+            queueDepth: this.activeQueueCount,
             droppedRequests: this.droppedRequests,
         };
     }

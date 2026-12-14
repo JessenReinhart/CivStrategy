@@ -278,6 +278,44 @@ describe('UnitSystem command override transitions', () => {
         expect(unit.path?.length).toBeGreaterThanOrEqual(2);
     });
 
+    it('uses a single shared flow field for mass attack-move (>= 12 units) and resumes after combat', () => {
+        const findPath = vi.fn((from: { x: number; y: number }, to: { x: number; y: number }) => [from, to]);
+        const flowField = { dirX: new Int8Array(4), dirY: new Int8Array(4), cols: 2, rows: 2 };
+        const generateFlowField = vi.fn(() => flowField);
+
+        const { unitSys } = makeUnitSystemHarness();
+        const sysContext = (unitSys as unknown as { context: { systems: { getPathfinder: () => unknown } } }).context;
+        sysContext.systems.getPathfinder = () => ({ findPath, generateFlowField });
+
+        const army = Array.from({ length: 14 }, (_, i) => makeMockUnit(i));
+        unitSys.commandAttackMove(army as never, { x: 750, y: 750 } as never);
+
+        // Must compute 1 shared flow field instead of 14 synchronous JPS findPath calls
+        expect(generateFlowField).toHaveBeenCalledTimes(1);
+        expect(findPath).not.toHaveBeenCalled();
+
+        for (const u of army) {
+            expect(u.state).toBe(UnitState.ATTACK_MOVE);
+            expect(u.getData('attackMove')).toBe(true);
+            expect(u.flowTarget).toBeDefined();
+            expect(u.getData('attackMoveFlowTarget')).toEqual(u.flowTarget);
+            expect(u.getData('attackMoveFlowField')).toBe(flowField);
+        }
+
+        // Simulate engaging a target mid-march, then resuming flow-field attack-move after kill
+        const u0 = army[0];
+        u0.state = UnitState.CHASING;
+        u0.flowTarget = undefined;
+        u0.setData('_flowField', undefined);
+        u0.setData('attackMoveEngaging', true);
+
+        (unitSys as unknown as { resumeAttackMove(u: unknown): void }).resumeAttackMove(u0);
+        expect(u0.state).toBe(UnitState.ATTACK_MOVE);
+        expect(u0.flowTarget).toEqual(u0.getData('attackMoveFlowTarget'));
+        expect(u0.getData('_flowField')).toBe(flowField);
+        expect(u0.getData('attackMoveEngaging')).toBe(false);
+    });
+
     it('applies setFormation immediately to active selected combat units and skips inactive or non-combat units', () => {
         const applyFormation = vi.fn();
         const activeSoldier = makeMockUnit(0);

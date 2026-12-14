@@ -125,3 +125,69 @@ describe('Pathfinder flow-field generation', () => {
         expect(dir!.y).toBeLessThan(0);
     });
 });
+
+describe('Pathfinder LOS fast-path, LRU cache, iterative JPS, and budgeted queue', () => {
+    it('takes the direct LOS fast-path without invoking JPS when unobstructed', () => {
+        const pathfinder = new Pathfinder(640, 640);
+        pathfinder.beginFrame();
+
+        const start = { x: 42, y: 58 } as never;
+        const end = { x: 518, y: 492 } as never;
+        const path = pathfinder.findPath(start, end);
+
+        expect(path).toHaveLength(2);
+        expect(path[0]).toEqual({ x: 42, y: 58 });
+        expect(path[1]).toEqual({ x: 518, y: 492 });
+        expect(pathfinder.frameStats.jpsCalls).toBe(0);
+    });
+
+    it('routes around obstacles with iterative JPS, caches the route, and invalidates on markGrid', () => {
+        const pathfinder = new Pathfinder(640, 640);
+        // Vertical wall at x=320 leaving a gap at the bottom
+        for (let y = 32; y <= 448; y += 32) {
+            pathfinder.markGrid(320, y, 32, 32, true);
+        }
+
+        pathfinder.beginFrame();
+        const p1 = pathfinder.findPath({ x: 80, y: 120 } as never, { x: 520, y: 120 } as never);
+        expect(p1.length).toBeGreaterThan(2);
+        expect(p1[0]).toEqual({ x: 80, y: 120 });
+        expect(p1[p1.length - 1]).toEqual({ x: 520, y: 120 });
+        expect(pathfinder.frameStats.jpsCalls).toBe(1);
+        expect(pathfinder.getCacheStats().pathCaches).toBe(1);
+
+        // Second query in the same start/end cells with different sub-cell pixel offsets hits cache
+        const p2 = pathfinder.findPath({ x: 86, y: 124 } as never, { x: 516, y: 118 } as never);
+        expect(p2.length).toBe(p1.length);
+        expect(p2[0]).toEqual({ x: 86, y: 124 });
+        expect(p2[p2.length - 1]).toEqual({ x: 516, y: 118 });
+        expect(pathfinder.frameStats.jpsCalls).toBe(1);
+
+        // Mutating the grid clears the path cache
+        pathfinder.markGrid(320, 128, 32, 32, false);
+        expect(pathfinder.getCacheStats().pathCaches).toBe(0);
+    });
+
+    it('supports O(1) queue processing, in-place cancellation, and budget caps', () => {
+        const pathfinder = new Pathfinder(640, 640);
+        const results: number[] = [];
+
+        const id1 = pathfinder.requestPath({ x: 40, y: 40 } as never, { x: 300, y: 40 } as never, () => results.push(1));
+        const id2 = pathfinder.requestPath({ x: 40, y: 80 } as never, { x: 300, y: 80 } as never, () => results.push(2));
+        pathfinder.requestPath({ x: 40, y: 120 } as never, { x: 300, y: 120 } as never, () => results.push(3));
+
+        expect(id1).toBeGreaterThanOrEqual(0);
+        expect(pathfinder.getCacheStats().queueSize).toBe(3);
+
+        pathfinder.cancelRequest(id2);
+        expect(pathfinder.getCacheStats().queueSize).toBe(2);
+
+        pathfinder.processQueueBudgeted(1, 50);
+        expect(results).toEqual([1]);
+        expect(pathfinder.getCacheStats().queueSize).toBe(1);
+
+        pathfinder.processQueueBudgeted(5, 50);
+        expect(results).toEqual([1, 3]);
+        expect(pathfinder.getCacheStats().queueSize).toBe(0);
+    });
+});
