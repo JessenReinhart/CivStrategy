@@ -31,6 +31,7 @@ vi.mock('../utils/iso', () => ({
   toIsoElev: (wx: number, wy: number) => ({ x: wx, y: wy }),
 }));
 
+import Phaser from 'phaser';
 import { BuildingType, Season } from '../../types';
 import { RoadTier } from './EmergentRoadSystem';
 import { LightingEffectsSystem } from './LightingEffectsSystem';
@@ -60,6 +61,18 @@ function createMockImage() {
   return img;
 }
 
+function createMockBonfireSprite() {
+  const sprite = Object.assign(new (Phaser.GameObjects.Image as any)(), {
+    active: true,
+    x: 4,
+    y: -6,
+    displayWidth: 80,
+    displayHeight: 90,
+    texture: { key: 'bonfire' },
+  });
+  return sprite;
+}
+
 function createMockBuilding(opts: {
   type: BuildingType;
   x: number;
@@ -70,6 +83,7 @@ function createMockBuilding(opts: {
   constructionComplete?: boolean;
   visualVisible?: boolean;
   visualAlpha?: number;
+  visualList?: any[];
 }) {
   const maxHp = opts.maxHp ?? 100;
   const hp = opts.hp ?? maxHp;
@@ -85,7 +99,7 @@ function createMockBuilding(opts: {
     active: true,
     visible: opts.visualVisible ?? true,
     alpha: opts.visualAlpha ?? 1,
-    list: [],
+    list: opts.visualList ?? [],
   };
   return {
     active: opts.active ?? true,
@@ -166,7 +180,7 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
         getState: () => dayNightState,
       },
       buildings: {
-        getChildren: () => buildings,
+        getChildren: vi.fn(() => buildings),
       },
       terrainSystem: {
         getHeightAt: () => 0,
@@ -452,6 +466,135 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
     // Raided road brazier preserves its fixed crimson-ember raid tint
     expect(raidedBrazier.tint).toBe(raidTintBefore);
     expect(raidedBrazier.alpha).toBeLessThan(peacefulBrazier.alpha * 0.4);
+
+    system.destroy();
+  });
+
+  it('syncs bonfires, settlement lights, and raid firelights in a single buildings.getChildren() pass', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.BONFIRE, x: 200, y: 200, visualList: [createMockBonfireSprite()] }),
+      createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 300, y: 260 }),
+      createMockBuilding({ type: BuildingType.HOUSE, x: 420, y: 310, hp: 25, maxHp: 100 }),
+    );
+    const system = new LightingEffectsSystem(mockScene);
+
+    updateCallback?.(1000);
+
+    expect(mockScene.buildings.getChildren).toHaveBeenCalledTimes(1);
+    expect(system.getActiveSettlementLightCount()).toBe(1);
+    expect(system.getActiveRaidFirelightCount()).toBe(1);
+
+    // Next frame within sync interval does not re-scan buildings
+    updateCallback?.(1050);
+    expect(mockScene.buildings.getChildren).toHaveBeenCalledTimes(1);
+
+    // Next sync interval performs exactly 1 more scan
+    updateCallback?.(1300);
+    expect(mockScene.buildings.getChildren).toHaveBeenCalledTimes(2);
+
+    system.destroy();
+  });
+
+  it('frustum-culls off-screen bonfires without setVisible(true) thrashing and caches bonfire sprite lookup', () => {
+    const onScreenSprite = createMockBonfireSprite();
+    const offScreenSprite = createMockBonfireSprite();
+    const onScreenBonfire = createMockBuilding({
+      type: BuildingType.BONFIRE,
+      x: 240,
+      y: 220,
+      visualList: [onScreenSprite],
+    });
+    const offScreenBonfire = createMockBuilding({
+      type: BuildingType.BONFIRE,
+      x: 2400,
+      y: 2400,
+      visualList: [offScreenSprite],
+    });
+    buildings.push(onScreenBonfire, offScreenBonfire);
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    // Images 0..4 are directionalShade, directionalLight, 2 sunRays, sunFlare; 5 & 6 are bonfire lights
+    const onScreenLight = createdImages[5];
+    const offScreenLight = createdImages[6];
+
+    expect(onScreenLight.visible).toBe(true);
+    expect(offScreenLight.visible).toBe(false);
+
+    onScreenLight.setVisible.mockClear();
+    offScreenLight.setVisible.mockClear();
+    offScreenLight.setPosition.mockClear();
+
+    // Mutate visual.list to prove cached sprite is reused without linear re-scan while sprite remains active
+    onScreenBonfire.visual.list = [];
+    updateCallback?.(1016);
+    updateCallback?.(1032);
+
+    expect(onScreenLight.visible).toBe(true);
+    expect(offScreenLight.visible).toBe(false);
+    // Off-screen bonfire light must never be toggled visible or repositioned on steady-state frames
+    expect(offScreenLight.setVisible).not.toHaveBeenCalled();
+    expect(offScreenLight.setPosition).not.toHaveBeenCalled();
+
+    system.destroy();
+  });
+
+  it('avoids redundant setVisible(false) pool churn across repeated daytime frames', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 300, y: 260 }),
+      createMockBuilding({ type: BuildingType.HOUSE, x: 420, y: 310, hp: 20, maxHp: 100 }),
+    );
+    roadCells.push({ wx: 120, wy: 120, tier: RoadTier.PAVED_ROAD });
+    cartSnapshots.push({
+      routeId: 'route-day-churn',
+      owner: 0,
+      cargo: 'goods',
+      x: 150,
+      y: 200,
+      progress: 0.5,
+      returning: false,
+    });
+
+    const system = new LightingEffectsSystem(mockScene);
+
+    // Night: allocate all 4 pools
+    updateCallback?.(1000);
+    expect(system.getActiveSettlementLightCount()).toBe(1);
+    expect(system.getActiveRaidFirelightCount()).toBe(1);
+    expect(system.getActiveRoadBrazierCount()).toBe(1);
+    expect(system.getActiveCaravanLanternCount()).toBe(1);
+
+    const pooledImages = createdImages.slice(5);
+    expect(pooledImages.length).toBe(4);
+
+    // Dawn: transition hides each pool once
+    dayNightState = { hour: 12, sunIntensity: 1, sunElevation: 1, sunAzimuthRad: 0, ambientAlpha: 0.05 };
+    updateCallback?.(1300);
+    expect(system.getActiveSettlementLightCount()).toBe(0);
+    expect(system.getActiveRaidFirelightCount()).toBe(0);
+    expect(system.getActiveRoadBrazierCount()).toBe(0);
+    expect(system.getActiveCaravanLanternCount()).toBe(0);
+
+    for (const img of pooledImages) {
+      img.setVisible.mockClear();
+    }
+    const baseImages = createdImages.slice(0, 5);
+    for (const img of baseImages) {
+      img.setVisible.mockClear();
+    }
+
+    // Repeated daytime frames must perform zero redundant setVisible() calls on base or pooled images
+    updateCallback?.(1316);
+    updateCallback?.(1332);
+    updateCallback?.(1348);
+
+    for (const img of pooledImages) {
+      expect(img.setVisible).not.toHaveBeenCalled();
+    }
+    for (const img of baseImages) {
+      expect(img.setVisible).not.toHaveBeenCalled();
+    }
 
     system.destroy();
   });

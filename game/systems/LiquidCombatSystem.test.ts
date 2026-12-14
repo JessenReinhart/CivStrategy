@@ -516,3 +516,54 @@ describe('LiquidCombatSystem', () => {
         });
     });
 });
+
+describe('LiquidCombatSystem - single-pass pooling, (-1,-1) cell fix, and spatial contact bucketing', () => {
+    it('computes pressure and contact lines accurately in cell (-1,-1) where packed key equals -1', () => {
+        const units: GameUnit[] = [];
+        for (let i = 0; i < 6; i++) {
+            units.push(makeUnit({ unitType: UnitType.LEGION, x: -100, y: -100, owner: 0, spatialKey: '-1,-1' }));
+        }
+        units.push(makeUnit({ unitType: UnitType.LEGION, x: -60, y: -100, owner: 1, spatialKey: '-1,-1' }));
+
+        const system = new LiquidCombatSystem(makeScene({ units }));
+        system.precompute();
+
+        const pressure = system.getPressure('-1,-1');
+        expect(pressure).not.toBeNull();
+        expect(pressure!.density).toBe(7);
+        expect(pressure!.force).toBeGreaterThan(0);
+
+        expect(system.contactLineCount).toBeGreaterThan(0);
+        const playerForce = system.getContactForce(-100, -100, 0);
+        expect(playerForce.bx).toBeLessThan(0);
+    });
+
+    it('isolates multi-front contact forces via spatial bucketing and stays consistent across repeated frames', () => {
+        // Front A around (50, 50) in cell (0,0); Front B far away around (1550, 1550) in cell (10,10).
+        const units: GameUnit[] = [
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 50, y: 50, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 95, y: 50, owner: 1, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.AXEMAN, x: 1550, y: 1550, owner: 0, spatialKey: '10,10' }),
+            makeUnit({ unitType: UnitType.AXEMAN, x: 1550, y: 1595, owner: 1, spatialKey: '10,10' }),
+        ];
+        const system = new LiquidCombatSystem(makeScene({ units }));
+
+        system.precompute();
+        const frontAFrame1 = system.getContactForce(50, 50, 0);
+        const frontBFrame1 = system.getContactForce(1550, 1550, 0);
+        const distantEmpty = system.getContactForce(800, 800, 0);
+
+        expect(frontAFrame1.bx).toBeLessThan(0);
+        expect(frontAFrame1.by).toBeCloseTo(0, 5);
+        expect(frontBFrame1.by).toBeLessThan(0);
+        expect(frontBFrame1.bx).toBeCloseTo(0, 5);
+        expect(distantEmpty).toEqual({ bx: 0, by: 0, lx: 0, ly: 0 });
+
+        // Second precompute reuses pooled entries without stale carryover
+        system.precompute();
+        const frontAFrame2 = system.getContactForce(50, 50, 0);
+        const frontBFrame2 = system.getContactForce(1550, 1550, 0);
+        expect(frontAFrame2).toEqual(frontAFrame1);
+        expect(frontBFrame2).toEqual(frontBFrame1);
+    });
+});

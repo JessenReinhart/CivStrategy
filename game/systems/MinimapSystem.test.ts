@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MinimapSystem } from './MinimapSystem';
 import { RoadTier } from './EmergentRoadSystem';
-import { MapMode, Season } from '../../types';
+import { MapMode, Season, UnitType } from '../../types';
 import type { EmergentDistrict } from '../runtime/EmergentDistrictModel';
 import type { RealmOverview } from '../runtime/RealmSettlementModel';
 
@@ -122,6 +122,9 @@ function makeMockMinimapContext(options?: {
   disruptedRouteIds?: ReadonlySet<string>;
   getSeason?: () => Season | undefined;
   trees?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
+  buildings?: Array<{ x: number; y: number; getData: (key: string) => unknown }>;
+  units?: Array<{ x: number; y: number; unitType?: UnitType; getData: (key: string) => unknown }>;
+  isTownBellActive?: (owner?: number) => boolean;
   omitOptionalSystems?: boolean;
   selectedUnits?: Array<{ active?: boolean }>;
   unitSystem?: { commandMove: ReturnType<typeof vi.fn> };
@@ -133,6 +136,9 @@ function makeMockMinimapContext(options?: {
 
   const scene = {
     fertileZones: [],
+    villagerSystem: options?.isTownBellActive
+      ? { isTownBellActive: options.isTownBellActive }
+      : undefined,
     game: {
       canvas: {
         width: 1280,
@@ -224,21 +230,23 @@ function makeMockMinimapContext(options?: {
         getActiveAmbushSites: () => options?.ambushSites ?? [],
       };
 
+  const getSnapshotSpy = vi.fn(() => ({
+    mapMode: MapMode.FIXED,
+    mapWidth: 2048,
+    mapHeight: 2048,
+    isFowEnabled: false,
+    currentSeason: options?.getSeason?.(),
+  }));
+
   const ctx = {
     scene,
     state: {
-      getSnapshot: () => ({
-        mapMode: MapMode.FIXED,
-        mapWidth: 2048,
-        mapHeight: 2048,
-        isFowEnabled: false,
-        currentSeason: options?.getSeason?.(),
-      }),
+      getSnapshot: getSnapshotSpy,
     },
     entities: {
       getTrees: () => ({ getChildren: () => options?.trees ?? [] }),
-      getBuildings: () => ({ getChildren: () => [] }),
-      getUnits: () => ({ getChildren: () => [] }),
+      getBuildings: () => ({ getChildren: () => options?.buildings ?? [] }),
+      getUnits: () => ({ getChildren: () => options?.units ?? [] }),
     },
     systems: {
       getTerrainSystem: () => terrainSystem,
@@ -250,7 +258,7 @@ function makeMockMinimapContext(options?: {
     },
   };
 
-  return { ctx, createdGraphics, createdRTs, documentListeners };
+  return { ctx, createdGraphics, createdRTs, documentListeners, getSnapshotSpy };
 }
 
 function advanceToContentRefresh(minimap: MinimapSystem) {
@@ -753,6 +761,106 @@ describe('MinimapSystem army command', () => {
     expect(amberPulses).toHaveLength(1);
     // 1 local player ambush = 1 orange pulse
     expect(orangePulses).toHaveLength(1);
+
+    minimap.destroy();
+  });
+
+  it('throttles chopped-tree scans to the 45-frame content cadence and avoids per-entity getSnapshot() churn (#693)', () => {
+    const treeGetData = vi.fn(() => false);
+    const trees = Array.from({ length: 50 }, (_, i) => ({
+      x: 100 + (i % 10) * 80,
+      y: 100 + Math.floor(i / 10) * 80,
+      getData: treeGetData,
+    }));
+    const buildings = Array.from({ length: 10 }, (_, i) => ({
+      x: 300 + i * 60,
+      y: 400,
+      getData: (key: string) => (key === 'owner' ? 0 : { width: 48 }),
+    }));
+    const units = Array.from({ length: 10 }, (_, i) => ({
+      x: 350 + i * 50,
+      y: 500,
+      unitType: UnitType.VILLAGER,
+      getData: () => 0,
+    }));
+
+    const { ctx, getSnapshotSpy } = makeMockMinimapContext({ trees, buildings, units });
+    const minimap = new MinimapSystem(ctx as never);
+
+    // Frames 1..44: zero tree scans and strictly 1 getSnapshot() per frame
+    for (let i = 0; i < 44; i++) {
+      minimap.update();
+    }
+    expect(treeGetData).toHaveBeenCalledTimes(0);
+    expect(getSnapshotSpy).toHaveBeenCalledTimes(44);
+
+    // Frame 45: content refresh projects 50 trees + 10 buildings + 10 units + territory grid
+    // while calling getSnapshot() only ONCE for the entire frame.
+    minimap.update();
+    expect(treeGetData.mock.calls.length).toBeGreaterThan(0);
+    expect(getSnapshotSpy).toHaveBeenCalledTimes(45);
+
+    minimap.destroy();
+  });
+
+  it('pulses Town Bell shelter alarm live at the player capital or Town Center fallback (#693)', () => {
+    let bellActive = false;
+    const { ctx, createdGraphics } = makeMockMinimapContext({
+      isTownBellActive: () => bellActive,
+      buildings: [
+        {
+          x: 600,
+          y: 600,
+          getData: (key: string) => (key === 'owner' ? 0 : { type: 'TownCenter', name: 'Town Center', width: 64 }),
+        },
+      ],
+    });
+    const minimap = new MinimapSystem(ctx as never);
+    const viewportGraphics = createdGraphics[2];
+
+    // Inactive bell produces no amber-gold Town Bell pulse
+    minimap.update();
+    expect(viewportGraphics._log.lineStyles.filter((s) => s.color === 0xfbbf24)).toHaveLength(0);
+
+    // Activating Town Bell immediately pulses at the Town Center on the live overlay
+    bellActive = true;
+    minimap.update();
+    expect(viewportGraphics._log.lineStyles.filter((s) => s.color === 0xfbbf24)).toHaveLength(1);
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(1);
+
+    minimap.destroy();
+  });
+
+  it('renders a decaying emerald move-order confirmation ring (gold when Shift-queued) on minimap right-click (#693)', () => {
+    const commandMove = vi.fn();
+    const { ctx, createdGraphics, documentListeners } = makeMockMinimapContext({
+      selectedUnits: [{ active: true }],
+      unitSystem: { commandMove },
+    });
+    const minimap = new MinimapSystem(ctx as never);
+    const viewportGraphics = createdGraphics[2];
+
+    // Standard right-click move order emits an emerald confirmation ring
+    documentListeners.get('contextmenu')!(contextMenuEvent(false));
+    minimap.update();
+    expect(viewportGraphics._log.lineStyles.filter((s) => s.color === 0x4ade80)).toHaveLength(1);
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(1);
+
+    // Advance past 700ms duration -> ping expires and no longer renders
+    ctx.scene.time.now = 1800;
+    viewportGraphics._log.lineStyles.length = 0;
+    viewportGraphics._log.strokeCircles.length = 0;
+    minimap.update();
+    expect(viewportGraphics._log.lineStyles.filter((s) => s.color === 0x4ade80)).toHaveLength(0);
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(0);
+
+    // Shift+right-click queued move order emits a distinct gold confirmation ring
+    documentListeners.get('contextmenu')!(contextMenuEvent(true));
+    ctx.scene.time.now = 1950;
+    minimap.update();
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(1);
+    const goldRings = viewportGraphics._log.lineStyles.filter((s) => s.color === 0xfacc15 && s.width === 1.75);
+    expect(goldRings).toHaveLength(1);
 
     minimap.destroy();
   });

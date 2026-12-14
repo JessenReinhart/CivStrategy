@@ -31,6 +31,13 @@ const LIGHT_GLOW_KEY = 'day-night-light-glow';
 const BONFIRE_SYNC_INTERVAL_MS = 250;
 const SUN_SHADE_COLOR = 0x343a31;
 
+const SUN_RAY_OFFSETS = [-0.018, 0.035] as const;
+const SUN_RAY_CENTER_SCALES = [0.43, 0.50] as const;
+const SUN_RAY_LENGTH_SCALES = [1, 1.18] as const;
+const SUN_RAY_THICKNESS_SCALES = [0.09, 0.20] as const;
+const SUN_RAY_ANGLE_OFFSETS = [0, -0.035] as const;
+const SUN_RAY_PRIMARY_TINT = 0xffdda6;
+
 const MAX_SETTLEMENT_LIGHTS = 40;
 const MAX_RAID_FIRELIGHTS = 16;
 const MAX_ROAD_BRAZIERS = 24;
@@ -62,6 +69,7 @@ type BuildingWithVisual = Phaser.GameObjects.GameObject & {
 interface BonfireLight {
   readonly image: Phaser.GameObjects.Image;
   readonly seed: number;
+  sprite: Phaser.GameObjects.Image | null;
 }
 
 interface SettlementLightProfile {
@@ -221,6 +229,7 @@ export class LightingEffectsSystem {
   private readonly sunFlare: Phaser.GameObjects.Image;
   private readonly sunRays: readonly Phaser.GameObjects.Image[];
   private readonly bonfireLights = new Map<Phaser.GameObjects.GameObject, BonfireLight>();
+  private readonly scratchActiveBonfires = new Set<Phaser.GameObjects.GameObject>();
   private readonly settlementLightPool: Phaser.GameObjects.Image[] = [];
   private readonly visibleSettlementTargets: SettlementLightTarget[] = [];
   private activeSettlementLightCount = 0;
@@ -234,6 +243,7 @@ export class LightingEffectsSystem {
   private activeCaravanLanternCount = 0;
   private readonly generatedTextureKeys: string[] = [];
   private lastBonfireSync = Number.NEGATIVE_INFINITY;
+  private masterVisible = true;
   private destroyed = false;
 
   constructor(scene: MainScene) {
@@ -348,18 +358,13 @@ export class LightingEffectsSystem {
 
     if (shouldSync) {
       this.lastBonfireSync = timeMs;
-      this.syncBonfireLights();
-      if (settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA) {
-        this.syncSettlementLights();
+      const needSettlements = settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA;
+      const needRaidFire = state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT;
+      this.syncBuildingLights(needSettlements, needRaidFire);
+      if (needSettlements) {
         this.syncRoadBraziers();
       } else {
-        this.visibleSettlementTargets.length = 0;
         this.visibleRoadBraziers.length = 0;
-      }
-      if (state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT) {
-        this.syncRaidFirelights();
-      } else {
-        this.visibleRaidFireTargets.length = 0;
       }
     }
 
@@ -427,8 +432,10 @@ export class LightingEffectsSystem {
     timeMs = 0,
   ): void {
     if (state.sunIntensity <= 0.001) {
-      this.sunFlare.setAlpha(0);
-      for (const ray of this.sunRays) ray.setAlpha(0);
+      if (this.sunFlare.alpha !== 0) this.sunFlare.setAlpha(0);
+      for (const ray of this.sunRays) {
+        if (ray.alpha !== 0) ray.setAlpha(0);
+      }
       return;
     }
 
@@ -451,38 +458,32 @@ export class LightingEffectsSystem {
       .setTint(0xffd39a)
       .setAlpha(flareAlpha);
 
-    const rayOffsets = [-0.018, 0.035] as const;
-    const rayCenterScales = [0.43, 0.50] as const;
-    const rayLengthScales = [1, 1.18] as const;
-    const rayThicknessScales = [0.09, 0.20] as const;
-    const rayAngleOffsets = [0, -0.035] as const;
     const waterShimmer = calculateWaterSpecularShimmer(
       state.hour,
       state.sunIntensity,
       state.sunElevation,
       timeMs,
     );
-    const rayAlphas = [
-      Math.min(0.075, horizonEnergy * 0.24),
-      Math.min(0.045, horizonEnergy * 0.11 + waterShimmer.shimmerAlpha * 0.12),
-    ] as const;
-    const rayTints = [0xffdda6, waterShimmer.shimmerColor] as const;
+    const primaryRayAlpha = Math.min(0.075, horizonEnergy * 0.24);
+    const secondaryRayAlpha = Math.min(0.045, horizonEnergy * 0.11 + waterShimmer.shimmerAlpha * 0.12);
 
     for (let index = 0; index < this.sunRays.length; index++) {
-      const offset = diagonal * rayOffsets[index];
-      const centerDistance = diagonal * rayCenterScales[index];
+      const offset = diagonal * SUN_RAY_OFFSETS[index];
+      const centerDistance = diagonal * SUN_RAY_CENTER_SCALES[index];
+      const rayAlpha = index === 0 ? primaryRayAlpha : secondaryRayAlpha;
+      const rayTint = index === 0 ? SUN_RAY_PRIMARY_TINT : waterShimmer.shimmerColor;
       this.sunRays[index]
         .setPosition(
           flareX + inwardX * centerDistance + perpendicularX * offset,
           flareY + inwardY * centerDistance + perpendicularY * offset,
         )
         .setDisplaySize(
-          diagonal * rayLengthScales[index],
-          diagonal * rayThicknessScales[index],
+          diagonal * SUN_RAY_LENGTH_SCALES[index],
+          diagonal * SUN_RAY_THICKNESS_SCALES[index],
         )
-        .setRotation(inwardAngle + rayAngleOffsets[index])
-        .setTint(rayTints[index])
-        .setAlpha(rayAlphas[index]);
+        .setRotation(inwardAngle + SUN_RAY_ANGLE_OFFSETS[index])
+        .setTint(rayTint)
+        .setAlpha(rayAlpha);
     }
   }
 
@@ -493,78 +494,107 @@ export class LightingEffectsSystem {
       ?? (building.getData?.('visual') as Phaser.GameObjects.Container | undefined);
   }
 
-  private syncBonfireLights(): void {
-    const activeBonfires = new Set<Phaser.GameObjects.GameObject>();
+  private syncBuildingLights(needSettlements: boolean, needRaidFire: boolean): void {
+    this.scratchActiveBonfires.clear();
+    this.visibleSettlementTargets.length = 0;
+    this.visibleRaidFireTargets.length = 0;
 
-    for (const building of this.scene.buildings.getChildren()) {
-      if (!building.active || building.getData('hp') <= 0) continue;
-      const def = building.getData('def') as { type?: BuildingType } | undefined;
-      if (def?.type !== BuildingType.BONFIRE) continue;
+    const buildings = this.scene.buildings?.getChildren?.();
+    if (buildings && buildings.length > 0) {
+      const view = this.scene.cameras.main.worldView;
+      const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+      const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+      const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+      const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
 
-      activeBonfires.add(building);
-      if (this.bonfireLights.has(building)) continue;
+      for (let i = 0; i < buildings.length; i++) {
+        const building = buildings[i];
+        if (!building || !building.active) continue;
 
-      const visual = this.getBuildingVisual(building);
-      const seed = visual ? visual.x * 0.017 + visual.y * 0.011 : this.bonfireLights.size * 1.73;
-      const image = this.scene.add
-        .image(0, 0, LIGHT_GLOW_KEY)
-        .setBlendMode(Phaser.BlendModes.ADD)
-        .setDepth(LOCAL_LIGHT_DEPTH)
-        .setTint(0xff9b4d)
-        .setAlpha(0);
+        const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
+        const maxHp = (building.getData('maxHp') as number | undefined) ?? def?.maxHp ?? 100;
+        const hp = (building.getData('hp') as number | undefined) ?? maxHp;
+        if (hp <= 0) continue;
 
-      this.scene.worldLayer.add(image);
-      this.bonfireLights.set(building, { image, seed });
+        if (def?.type === BuildingType.BONFIRE) {
+          this.scratchActiveBonfires.add(building);
+          if (!this.bonfireLights.has(building)) {
+            const visual = this.getBuildingVisual(building);
+            const seed = visual ? visual.x * 0.017 + visual.y * 0.011 : this.bonfireLights.size * 1.73;
+            const image = this.scene.add
+              .image(0, 0, LIGHT_GLOW_KEY)
+              .setBlendMode(Phaser.BlendModes.ADD)
+              .setDepth(LOCAL_LIGHT_DEPTH)
+              .setTint(0xff9b4d)
+              .setAlpha(0)
+              .setVisible(false);
+
+            this.scene.worldLayer.add(image);
+            this.bonfireLights.set(building, {
+              image,
+              seed,
+              sprite: visual ? this.findBonfireSprite(visual) : null,
+            });
+          }
+        }
+
+        if (!needSettlements && !needRaidFire) continue;
+        if (building.getData('constructionComplete') === false) continue;
+        if (!def?.type) continue;
+
+        const visual = this.getBuildingVisual(building);
+        if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+        if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
+
+        const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
+        if (needSettlements && profile && (maxHp <= 0 || hp / maxHp > SETTLEMENT_LIGHT_DAMAGE_THRESHOLD)) {
+          this.visibleSettlementTargets.push({
+            building,
+            visual,
+            profile,
+            seed: visual.x * 0.013 + visual.y * 0.019,
+          });
+        }
+
+        if (needRaidFire && def.type !== BuildingType.SMALL_PARK && maxHp > 0) {
+          const hpRatio = hp / maxHp;
+          if (hpRatio <= RAID_FIRELIGHT_HP_RATIO) {
+            const critical = hpRatio <= RAID_FIRELIGHT_CRITICAL_RATIO;
+            const baseWidth = profile?.width ?? 145;
+            const baseHeight = profile?.height ?? 90;
+            const scaleBoost = critical ? 1.15 : 0.92;
+
+            this.visibleRaidFireTargets.push({
+              building,
+              visual,
+              hpRatio,
+              critical,
+              width: baseWidth * scaleBoost,
+              height: baseHeight * scaleBoost,
+              offsetY: (profile?.offsetY ?? -14) - (critical ? 4 : 0),
+              seed: visual.x * 0.023 + visual.y * 0.017,
+            });
+          }
+        }
+      }
     }
 
     for (const [building, light] of this.bonfireLights) {
-      if (activeBonfires.has(building)) continue;
+      if (this.scratchActiveBonfires.has(building)) continue;
       light.image.destroy();
       this.bonfireLights.delete(building);
     }
-  }
-
-  private syncSettlementLights(): void {
-    this.visibleSettlementTargets.length = 0;
-    const buildings = this.scene.buildings?.getChildren?.();
-    if (!buildings || buildings.length === 0) return;
-
-    const view = this.scene.cameras.main.worldView;
-    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
-    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
-    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
-    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
-
-    for (let i = 0; i < buildings.length; i++) {
-      const building = buildings[i];
-      if (!building || !building.active) continue;
-      if (building.getData('constructionComplete') === false) continue;
-
-      const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
-      if (!def?.type) continue;
-      const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
-      if (!profile) continue;
-
-      const maxHp = (building.getData('maxHp') as number | undefined) ?? def.maxHp ?? 100;
-      const hp = (building.getData('hp') as number | undefined) ?? maxHp;
-      if (hp <= 0 || (maxHp > 0 && hp / maxHp <= SETTLEMENT_LIGHT_DAMAGE_THRESHOLD)) continue;
-
-      const visual = this.getBuildingVisual(building);
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
-
-      if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
-
-      this.visibleSettlementTargets.push({
-        building,
-        visual,
-        profile,
-        seed: visual.x * 0.013 + visual.y * 0.019,
-      });
-    }
+    this.scratchActiveBonfires.clear();
 
     if (this.visibleSettlementTargets.length > MAX_SETTLEMENT_LIGHTS) {
       this.visibleSettlementTargets.sort((a, b) => b.profile.priority - a.profile.priority);
       this.visibleSettlementTargets.length = MAX_SETTLEMENT_LIGHTS;
+    }
+
+    if (this.visibleRaidFireTargets.length > MAX_RAID_FIRELIGHTS) {
+      // Prioritize most critically burning buildings first
+      this.visibleRaidFireTargets.sort((a, b) => a.hpRatio - b.hpRatio);
+      this.visibleRaidFireTargets.length = MAX_RAID_FIRELIGHTS;
     }
   }
 
@@ -614,71 +644,18 @@ export class LightingEffectsSystem {
       activeCount++;
     }
 
-    for (let i = activeCount; i < this.settlementLightPool.length; i++) {
+    for (let i = activeCount; i < this.activeSettlementLightCount; i++) {
       this.settlementLightPool[i].setVisible(false);
     }
     this.activeSettlementLightCount = activeCount;
   }
 
   private hideAllSettlementLights(): void {
-    for (let i = 0; i < this.settlementLightPool.length; i++) {
+    if (this.activeSettlementLightCount === 0) return;
+    for (let i = 0; i < this.activeSettlementLightCount; i++) {
       this.settlementLightPool[i].setVisible(false);
     }
     this.activeSettlementLightCount = 0;
-  }
-
-  private syncRaidFirelights(): void {
-    this.visibleRaidFireTargets.length = 0;
-    const buildings = this.scene.buildings?.getChildren?.();
-    if (!buildings || buildings.length === 0) return;
-
-    const view = this.scene.cameras.main.worldView;
-    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
-    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
-    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
-    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
-
-    for (let i = 0; i < buildings.length; i++) {
-      const building = buildings[i];
-      if (!building || !building.active) continue;
-      if (building.getData('constructionComplete') === false) continue;
-
-      const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
-      if (!def?.type || def.type === BuildingType.SMALL_PARK) continue;
-
-      const maxHp = (building.getData('maxHp') as number | undefined) ?? def.maxHp ?? 100;
-      const hp = (building.getData('hp') as number | undefined) ?? maxHp;
-      if (hp <= 0 || maxHp <= 0) continue;
-      const hpRatio = hp / maxHp;
-      if (hpRatio > RAID_FIRELIGHT_HP_RATIO) continue;
-
-      const visual = this.getBuildingVisual(building);
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
-      if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
-
-      const critical = hpRatio <= RAID_FIRELIGHT_CRITICAL_RATIO;
-      const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
-      const baseWidth = profile?.width ?? 145;
-      const baseHeight = profile?.height ?? 90;
-      const scaleBoost = critical ? 1.15 : 0.92;
-
-      this.visibleRaidFireTargets.push({
-        building,
-        visual,
-        hpRatio,
-        critical,
-        width: baseWidth * scaleBoost,
-        height: baseHeight * scaleBoost,
-        offsetY: (profile?.offsetY ?? -14) - (critical ? 4 : 0),
-        seed: visual.x * 0.023 + visual.y * 0.017,
-      });
-    }
-
-    if (this.visibleRaidFireTargets.length > MAX_RAID_FIRELIGHTS) {
-      // Prioritize most critically burning buildings first
-      this.visibleRaidFireTargets.sort((a, b) => a.hpRatio - b.hpRatio);
-      this.visibleRaidFireTargets.length = MAX_RAID_FIRELIGHTS;
-    }
   }
 
   private getOrCreateRaidFirelight(index: number): Phaser.GameObjects.Image {
@@ -725,14 +702,15 @@ export class LightingEffectsSystem {
       activeCount++;
     }
 
-    for (let i = activeCount; i < this.raidFirelightPool.length; i++) {
+    for (let i = activeCount; i < this.activeRaidFirelightCount; i++) {
       this.raidFirelightPool[i].setVisible(false);
     }
     this.activeRaidFirelightCount = activeCount;
   }
 
   private hideAllRaidFirelights(): void {
-    for (let i = 0; i < this.raidFirelightPool.length; i++) {
+    if (this.activeRaidFirelightCount === 0) return;
+    for (let i = 0; i < this.activeRaidFirelightCount; i++) {
       this.raidFirelightPool[i].setVisible(false);
     }
     this.activeRaidFirelightCount = 0;
@@ -831,14 +809,15 @@ export class LightingEffectsSystem {
       activeCount++;
     }
 
-    for (let i = activeCount; i < this.roadBrazierPool.length; i++) {
+    for (let i = activeCount; i < this.activeRoadBrazierCount; i++) {
       this.roadBrazierPool[i].setVisible(false);
     }
     this.activeRoadBrazierCount = activeCount;
   }
 
   private hideAllRoadBraziers(): void {
-    for (let i = 0; i < this.roadBrazierPool.length; i++) {
+    if (this.activeRoadBrazierCount === 0) return;
+    for (let i = 0; i < this.activeRoadBrazierCount; i++) {
       this.roadBrazierPool[i].setVisible(false);
     }
     this.activeRoadBrazierCount = 0;
@@ -902,32 +881,52 @@ export class LightingEffectsSystem {
       activeCount++;
     }
 
-    for (let i = activeCount; i < this.caravanLanternPool.length; i++) {
+    for (let i = activeCount; i < this.activeCaravanLanternCount; i++) {
       this.caravanLanternPool[i].setVisible(false);
     }
     this.activeCaravanLanternCount = activeCount;
   }
 
   private hideAllCaravanLanterns(): void {
-    for (let i = 0; i < this.caravanLanternPool.length; i++) {
+    if (this.activeCaravanLanternCount === 0) return;
+    for (let i = 0; i < this.activeCaravanLanternCount; i++) {
       this.caravanLanternPool[i].setVisible(false);
     }
     this.activeCaravanLanternCount = 0;
   }
 
   private updateBonfireLights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
+    if (this.bonfireLights.size === 0) return;
+
     const baseAlpha = calculateLocalLightAlpha(sunIntensity, ambientAlpha);
+    const view = this.scene.cameras.main.worldView;
+    const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
+    const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
+    const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
 
     for (const [building, light] of this.bonfireLights) {
       const visual = this.getBuildingVisual(building);
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) {
-        light.image.setVisible(false);
+      if (
+        !visual?.active
+        || !visual.visible
+        || visual.alpha <= 0.01
+        || visual.x < minX
+        || visual.x > maxX
+        || visual.y < minY
+        || visual.y > maxY
+      ) {
+        if (light.image.visible) light.image.setVisible(false);
         continue;
       }
 
-      const sprite = this.findBonfireSprite(visual);
+      let sprite = light.sprite;
+      if (!sprite || sprite.active === false) {
+        sprite = this.findBonfireSprite(visual);
+        light.sprite = sprite;
+      }
       if (!sprite) {
-        light.image.setVisible(false);
+        if (light.image.visible) light.image.setVisible(false);
         continue;
       }
 
@@ -958,12 +957,14 @@ export class LightingEffectsSystem {
   }
 
   private setVisible(visible: boolean): void {
+    if (this.masterVisible === visible) return;
+    this.masterVisible = visible;
     this.directionalLight.setVisible(visible);
     this.directionalShade.setVisible(visible);
     this.sunFlare.setVisible(visible);
     for (const ray of this.sunRays) ray.setVisible(visible);
-    for (const light of this.bonfireLights.values()) light.image.setVisible(visible);
     if (!visible) {
+      for (const light of this.bonfireLights.values()) light.image.setVisible(false);
       this.hideAllSettlementLights();
       this.hideAllRaidFirelights();
       this.hideAllRoadBraziers();
@@ -983,6 +984,7 @@ export class LightingEffectsSystem {
     for (const ray of this.sunRays) ray.destroy();
     for (const light of this.bonfireLights.values()) light.image.destroy();
     this.bonfireLights.clear();
+    this.scratchActiveBonfires.clear();
     for (const light of this.settlementLightPool) light.destroy();
     this.settlementLightPool.length = 0;
     this.visibleSettlementTargets.length = 0;
