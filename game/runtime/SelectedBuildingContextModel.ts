@@ -8,6 +8,8 @@ import {
   type EmergentDistrict,
 } from './EmergentDistrictModel';
 import type { RealmSettlement } from './RealmSettlementModel';
+import type { MarketExchangeQuote } from './MarketExchangeModel';
+import type { ReconstructionPace } from './CivicReconstructionModel';
 
 export type RoadTier = 0 | 1 | 2 | 3;
 
@@ -32,6 +34,12 @@ export interface SelectedBuildingContextInput {
   readonly supplyRoutes?: NearbySupplyRouteInput | null;
   readonly terrainYield?: number;
   readonly trainingSpeedMultiplier?: number;
+  readonly marketExchangeQuotes?: {
+    readonly wood: MarketExchangeQuote;
+    readonly food: MarketExchangeQuote;
+  } | null;
+  readonly isDamaged?: boolean;
+  readonly reconstructionPace?: ReconstructionPace | null;
 }
 
 export type SelectedBuildingContext = Pick<
@@ -43,6 +51,8 @@ export type SelectedBuildingContext = Pick<
   | 'supplyRoutes'
   | 'terrainYieldPercent'
   | 'armamentsBonusPercent'
+  | 'marketExchange'
+  | 'reconstruction'
 >;
 
 const SETTLEMENT_LOOKUP_PADDING = 56;
@@ -196,6 +206,53 @@ export function resolveSelectedBuildingContext(
     armamentsBonusPercent = Math.round((input.trainingSpeedMultiplier - 1) * 100);
   }
 
+  let marketExchange: SelectedBuildingInfo['marketExchange'];
+  if (input.buildingType === BuildingType.MARKET && input.marketExchangeQuotes) {
+    const { wood, food } = input.marketExchangeQuotes;
+    const preferredSign = wood.isDisrupted ? -1 : 1;
+    const prioritized = [...wood.factors]
+      .filter((f) => (preferredSign < 0 ? f.delta < 0 : f.delta > 0))
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+      .slice(0, 2);
+    const factorLabels = (prioritized.length > 0 ? prioritized : wood.factors.slice(0, 2))
+      .map((f) => f.label);
+
+    marketExchange = {
+      amount: wood.amount,
+      woodBuyPrice: wood.buyPrice,
+      woodSellPrice: wood.sellPrice,
+      foodBuyPrice: food.buyPrice,
+      foodSellPrice: food.sellPrice,
+      percentDelta: wood.percentDelta,
+      isFavorable: wood.isFavorable,
+      isDisrupted: wood.isDisrupted,
+      factorLabels,
+    };
+  }
+
+  let reconstruction: SelectedBuildingInfo['reconstruction'];
+  if (
+    input.isDamaged
+    && input.reconstructionPace
+    && (input.reconstructionPace.isAccelerated || input.reconstructionPace.isSlowed)
+  ) {
+    const pace = input.reconstructionPace;
+    const preferredSign = pace.isSlowed ? -1 : 1;
+    const prioritized = [...pace.factors]
+      .filter((f) => (preferredSign < 0 ? f.delta < 0 : f.delta > 0))
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
+      .slice(0, 2);
+    const factorLabels = (prioritized.length > 0 ? prioritized : pace.factors.slice(0, 2))
+      .map((f) => f.label);
+
+    reconstruction = {
+      percentDelta: pace.percentDelta,
+      isAccelerated: pace.isAccelerated,
+      isSlowed: pace.isSlowed,
+      factorLabels,
+    };
+  }
+
   return {
     requiresWorker,
     ...(district ? { district } : {}),
@@ -204,5 +261,7 @@ export function resolveSelectedBuildingContext(
     ...(supplyRoutes ? { supplyRoutes } : {}),
     ...(terrainYieldPercent !== undefined ? { terrainYieldPercent } : {}),
     ...(armamentsBonusPercent !== undefined ? { armamentsBonusPercent } : {}),
+    ...(marketExchange ? { marketExchange } : {}),
+    ...(reconstruction ? { reconstruction } : {}),
   };
 }

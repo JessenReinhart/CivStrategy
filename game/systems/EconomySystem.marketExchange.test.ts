@@ -11,7 +11,8 @@ vi.mock('phaser', () => ({
 }));
 
 import { BUILDINGS, MARKET_TRADE_AMOUNT } from '../../constants';
-import { Age, BuildingType } from '../../types';
+import { Age, BuildingType, type GameStats } from '../../types';
+import { EVENTS } from '../../constants';
 import type { EmergentDistrict } from '../runtime/EmergentDistrictModel';
 import { EconomySystem } from './EconomySystem';
 
@@ -93,6 +94,7 @@ function makeLivingCityMarketScene(opts: {
       showFloatingResource: (x: number, y: number, amount: number, label: string) => {
         floatingResources.push({ x, y, amount, label });
       },
+      getNotifications: () => [],
       showFloatingText: (x: number, y: number, text: string, color: string) => {
         floatingTexts.push({ x, y, text, color });
       },
@@ -178,5 +180,69 @@ describe('EconomySystem Living City dynamic Market Exchange', () => {
     const { scene } = makeLivingCityMarketScene({ markets: [] });
     const eco = new EconomySystem(scene);
     expect(eco.getMarketExchangeQuote('wood')).toBeNull();
+  });
+
+  it('publishes live marketExchange and reconstruction summaries on selectedBuildingInfo', () => {
+    const { scene } = makeLivingCityMarketScene({
+      wood: 100,
+      food: 100,
+      gold: 200,
+      getDistrictAt: () => ({ archetype: 'market', status: 'thriving' }),
+      getRoadTierAt: () => 3,
+      connectedSatellites: 1,
+      raidedRoutes: 0,
+    });
+    const damagedMarket = {
+      active: true,
+      x: 400,
+      y: 300,
+      getData: (k: string) => {
+        if (k === 'owner') return 0;
+        if (k === 'hp') return 200;
+        if (k === 'def') return BUILDINGS[BuildingType.MARKET];
+        return undefined;
+      },
+    };
+    scene.buildings = { getChildren: () => [damagedMarket] };
+    scene.selectedBuilding = damagedMarket;
+    scene.buildingManager = {
+      getSelectedBuilding: () => damagedMarket,
+      isRepairing: () => false,
+    };
+    scene.inputManager = { selectedBuilding: damagedMarket };
+    scene.atmosphericSystem = { isTiltShiftEnabled: () => false, getTiltShiftBlur: () => 0 };
+    scene.unitSystem = { currentFormation: 0, currentStance: 0 };
+    scene.dayNightSystem = { getCurrentSeason: () => 0 };
+    scene.researchManager = { getActive: () => null, getSnapshot: () => ({ completed: [] }) };
+    scene.notifications = [];
+    scene.time = { now: 1000 };
+
+    let emitted = null as GameStats | null;
+    scene.game.events.emit = (ev: string, payload: GameStats) => {
+      if (ev === EVENTS.UPDATE_STATS) emitted = payload;
+    };
+
+    const eco = new EconomySystem(scene);
+    eco.updateStats();
+
+    const woodQuote = eco.getMarketExchangeQuote('wood', MARKET_TRADE_AMOUNT)!;
+    const foodQuote = eco.getMarketExchangeQuote('food', MARKET_TRADE_AMOUNT)!;
+    expect(emitted?.selectedBuildingInfo?.marketExchange).toEqual({
+      amount: MARKET_TRADE_AMOUNT,
+      woodBuyPrice: woodQuote.buyPrice,
+      woodSellPrice: woodQuote.sellPrice,
+      foodBuyPrice: foodQuote.buyPrice,
+      foodSellPrice: foodQuote.sellPrice,
+      percentDelta: woodQuote.percentDelta,
+      isFavorable: true,
+      isDisrupted: false,
+      factorLabels: ['Market District', 'Paved Road'],
+    });
+    expect(emitted?.selectedBuildingInfo?.reconstruction).toEqual({
+      percentDelta: 25,
+      isAccelerated: true,
+      isSlowed: false,
+      factorLabels: ['Paved Road'],
+    });
   });
 });
