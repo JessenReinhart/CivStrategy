@@ -275,3 +275,86 @@ describe('AnimalSystem combat state recovery', () => {
     system.destroy();
   });
 });
+
+describe('AnimalSystem viewport culling, dirty visual sync, and teardown safety', () => {
+  it('skips redundant terrain lookups and transform updates for stationary animals and culls off-screen visuals', () => {
+    const getHeightAt = vi.fn(() => 0);
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.systems.getTerrainSystem = () => ({ getHeightAt });
+    env.scene.cameras = {
+      main: {
+        worldView: { x: -400, y: -300, width: 800, height: 600, right: 400, bottom: 300 },
+      },
+    };
+    const origContainer = env.scene.add.container;
+    env.scene.add.container = vi.fn(() => {
+      const c = origContainer();
+      c.visible = true;
+      c.setVisible = vi.fn((v: boolean) => {
+        c.visible = v;
+        return c;
+      });
+      return c;
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+
+    // On-screen animal at (0, 0) -> iso (0, 0)
+    const onScreen = system.spawnAnimal(0, 0, AnimalSpecies.DEER);
+    // Far off-screen animal at (2000, 2000) -> iso (0, 2000)
+    const offScreen = system.spawnAnimal(2000, 2000, AnimalSpecies.DEER);
+
+    const onVisual = onScreen.visual as any;
+    const offVisual = offScreen.visual as any;
+    getHeightAt.mockClear();
+    onVisual.setPosition.mockClear();
+    offVisual.setPosition.mockClear();
+
+    // Update while stationary: zero terrain lookups, zero setPosition calls, off-screen hidden
+    system.update(1000, 16);
+    expect(getHeightAt).not.toHaveBeenCalled();
+    expect(onVisual.setPosition).not.toHaveBeenCalled();
+    expect(offVisual.setPosition).not.toHaveBeenCalled();
+    expect(onVisual.visible).toBe(true);
+    expect(offVisual.visible).toBe(false);
+
+    // Move off-screen animal while hidden, then pan camera over it -> syncs position on re-entry
+    offScreen.x = 2020;
+    system.update(1016, 16);
+    expect(offVisual.setPosition).not.toHaveBeenCalled();
+
+    env.scene.cameras.main.worldView = { x: -400, y: 1700, width: 800, height: 600, right: 400, bottom: 2300 };
+    system.update(1032, 16);
+    expect(offVisual.visible).toBe(true);
+    expect(offVisual.setPosition).toHaveBeenCalledTimes(1);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('ignores pending death-fade callbacks after destroy() has run', () => {
+    const pendingCallbacks: Array<() => void> = [];
+    const notifyAnimalDepleted = vi.fn();
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.scene.time.delayedCall = vi.fn((_ms: number, cb: () => void) => {
+      pendingCallbacks.push(cb);
+    });
+    env.ctx.systems.getFeedbackSystem = () => ({
+      showDamageNumber: vi.fn(),
+      showHitSpark: vi.fn(),
+      showFloatingText: vi.fn(),
+      notifyAnimalDepleted,
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    const deer = system.spawnAnimal(100, 100, AnimalSpecies.DEER);
+    system.takeDamage(deer, 999);
+    expect(pendingCallbacks).toHaveLength(1);
+
+    // Destroy system before the fade timer fires
+    system.destroy();
+    pendingCallbacks[0]();
+    expect(notifyAnimalDepleted).not.toHaveBeenCalled();
+  });
+});
