@@ -4,6 +4,10 @@ import './src/tailwind.css';
 import App from './App';
 import { MatchSummaryOverlay } from './components/MatchSummaryOverlay';
 import { PauseControl } from './components/PauseControl';
+import { installTextEntryKeyboardGuard } from './utils/textEntryKeyboardGuard';
+
+// Keep typing in HUD text fields away from Phaser's window-level keyboard manager.
+installTextEntryKeyboardGuard();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {
