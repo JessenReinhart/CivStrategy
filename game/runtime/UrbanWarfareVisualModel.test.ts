@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { Season } from '../../types';
+import { BuildingType, Season } from '../../types';
 import {
   PAVED_ROAD_CUE_TIER,
+  TOWN_BELL_WAVE_PERIOD_MS,
+  computeReconstructionProgressRatio,
+  computeTownBellWaveProgress,
   computeUrbanCuePulseAlpha,
   resolveDistrictDefenseAuraStyle,
+  resolveReconstructionOverlayStyle,
   resolveRoadMarchCueStyle,
+  resolveTownBellBeaconStyle,
 } from './UrbanWarfareVisualModel';
 
 describe('UrbanWarfareVisualModel', () => {
@@ -56,6 +61,62 @@ describe('UrbanWarfareVisualModel', () => {
     expect(resolveRoadMarchCueStyle(0, PAVED_ROAD_CUE_TIER, true, Season.AUTUMN)).toBe(summerCue);
     expect(winterCue).toBe(springCue);
     expect(winterCue!.chevronAlpha).toBeGreaterThan(summerCue!.chevronAlpha);
+  });
+
+  it('resolves frozen Town Bell beacon presets only for active player Town Centers and Castles', () => {
+    expect(resolveTownBellBeaconStyle(0, BuildingType.TOWN_CENTER, false)).toBeNull();
+    expect(resolveTownBellBeaconStyle(1, BuildingType.TOWN_CENTER, true)).toBeNull();
+    expect(resolveTownBellBeaconStyle(0, BuildingType.HOUSE, true)).toBeNull();
+    expect(resolveTownBellBeaconStyle(0, BuildingType.MARKET, true)).toBeNull();
+
+    const tc = resolveTownBellBeaconStyle(0, BuildingType.TOWN_CENTER, true);
+    const castle = resolveTownBellBeaconStyle(0, BuildingType.CASTLE, true);
+    expect(tc).not.toBeNull();
+    expect(castle).not.toBeNull();
+    expect(Object.isFrozen(tc)).toBe(true);
+    expect(Object.isFrozen(castle)).toBe(true);
+    expect(resolveTownBellBeaconStyle(0, BuildingType.TOWN_CENTER, true)).toBe(tc);
+    expect(castle!.radiusX).toBeGreaterThan(tc!.radiusX);
+  });
+
+  it('computes deterministic Town Bell wave progress in [0, 1)', () => {
+    expect(computeTownBellWaveProgress(0, 0)).toBe(0);
+    expect(computeTownBellWaveProgress(TOWN_BELL_WAVE_PERIOD_MS / 2, 0)).toBeCloseTo(0.5, 5);
+    const neg = computeTownBellWaveProgress(-100, 0);
+    expect(neg).toBeGreaterThanOrEqual(0);
+    expect(neg).toBeLessThan(1);
+    expect(computeTownBellWaveProgress(Number.NaN, Number.NaN)).toBe(0);
+  });
+
+  it('resolves frozen reconstruction overlay styles by pace tier and guards invalid/full-HP/enemy states', () => {
+    expect(resolveReconstructionOverlayStyle(1, true, 50, 200, { isAccelerated: true })).toBeNull();
+    expect(resolveReconstructionOverlayStyle(0, false, 50, 200, { isAccelerated: true })).toBeNull();
+    expect(resolveReconstructionOverlayStyle(0, true, 200, 200, { isAccelerated: true })).toBeNull();
+    expect(resolveReconstructionOverlayStyle(0, true, 50, 0, null)).toBeNull();
+    expect(resolveReconstructionOverlayStyle(0, true, Number.NaN, 200, null)).toBeNull();
+
+    const standard = resolveReconstructionOverlayStyle(0, true, 100, 200, null);
+    const accelerated = resolveReconstructionOverlayStyle(0, true, 100, 200, { isAccelerated: true });
+    const slowed = resolveReconstructionOverlayStyle(0, true, 100, 200, { isSlowed: true, isAccelerated: false });
+
+    expect(standard?.tier).toBe('standard');
+    expect(accelerated?.tier).toBe('accelerated');
+    expect(slowed?.tier).toBe('slowed');
+    expect(accelerated?.showDoubleRing).toBe(true);
+    expect(standard?.showDoubleRing).toBe(false);
+    expect(slowed?.showDoubleRing).toBe(false);
+    expect(Object.isFrozen(accelerated)).toBe(true);
+    expect(resolveReconstructionOverlayStyle(0, true, 80, 200, { isAccelerated: true })).toBe(accelerated);
+    expect(accelerated!.ringColor).not.toBe(standard!.ringColor);
+    expect(slowed!.ringColor).not.toBe(standard!.ringColor);
+  });
+
+  it('clamps reconstruction progress ratio cleanly within [0, 1]', () => {
+    expect(computeReconstructionProgressRatio(100, 200)).toBe(0.5);
+    expect(computeReconstructionProgressRatio(-10, 200)).toBe(0);
+    expect(computeReconstructionProgressRatio(300, 200)).toBe(1);
+    expect(computeReconstructionProgressRatio(100, 0)).toBe(0);
+    expect(computeReconstructionProgressRatio(Number.NaN, 200)).toBe(0);
   });
 
   it('clamps deterministic pulse alpha cleanly within [0, 1]', () => {
