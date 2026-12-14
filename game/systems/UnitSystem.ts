@@ -264,11 +264,12 @@ export class UnitSystem {
         if (this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies) {
             // Peaceful stress units are stationary: skip path queue + mass flow pass.
         } else {
-            // Process pathfinding queue (throttle for large counts)
+            // Process pathfinding queue with strict count + wall-clock ms budget
+            const pathfinder = this.context.systems.getPathfinder();
             if (unitCount < 1000) {
-                this.context.systems.getPathfinder().processQueue();
+                pathfinder.processQueueBudgeted(20, 2.0);
             } else {
-                this.context.systems.getPathfinder().processQueueBudgeted(100); // cap per frame
+                pathfinder.processQueueBudgeted(16, 1.5);
             }
 
             // Flow field steering is O(1) per unit — throttle makes expensive part rare
@@ -276,7 +277,7 @@ export class UnitSystem {
                 const unit = allUnits[i];
                 if (!unit || !unit.scene) continue;
                 this.updateSelectionRingColor(unit);
-                if (unit.flowTarget) {
+                if (unit.flowTarget && unit.state !== UnitState.CHASING && unit.state !== UnitState.ATTACKING) {
                     this.moveAlongFlowField(unit, time);
                 }
             }
@@ -338,8 +339,9 @@ export class UnitSystem {
         // Skip villagers and animals (managed by their own systems)
         if (unit.unitType === UnitType.VILLAGER || unit.unitType === UnitType.ANIMAL) return;
 
-        // Skip flow field units — handled in the synchronous mass pass above
-        if (unit.flowTarget) return;
+        // Skip plain flow-field move units — handled in the synchronous mass pass above.
+        // Flow-field ATTACK_MOVE units still run target scanning & combat transitions here.
+        if (unit.flowTarget && unit.state !== UnitState.ATTACK_MOVE && unit.state !== UnitState.CHASING && unit.state !== UnitState.ATTACKING) return;
 
         // Failsafe: peaceful mode forces enemy units to stop
         if (this.context.state.getSnapshot().peacefulMode === true && unit.getData('owner') !== 0) {
@@ -581,6 +583,8 @@ if (spatialHash) {
         unit.setData('_flowField', undefined);
         unit.setData('attackMove', false);
         unit.setData('attackMovePath', undefined);
+        unit.setData('attackMoveFlowTarget', undefined);
+        unit.setData('attackMoveFlowField', undefined);
         unit.setData('attackMoveEngaging', false);
         unit.setData('explicitTarget', false);
         unit.setData('holdGround', false);
@@ -671,16 +675,29 @@ if (spatialHash) {
      * acquire enemies on that route, then resume their remaining route after combat.
      */
     public commandAttackMove(units: Phaser.GameObjects.GameObject[], target: Phaser.Math.Vector2, queue: boolean = false): void {
-        this.commandMove(units, target, queue, true);
+        if (units.length >= FLOW_FIELD_THRESHOLD && !queue) {
+            this.commandMoveFlowField(units, target);
 
-        for (const unitObj of units) {
-            const unit = unitObj as unknown as GameUnit;
-            if (!COMBAT_UNIT_TYPES.includes(unit.unitType) || !unit.path || unit.path.length < 2) continue;
-            unit.setData('attackMovePath', unit.path.map((point) => new Phaser.Math.Vector2(point.x, point.y)));
-            unit.setData('attackMove', true);
-            unit.setData('_lastScan', 0);
-            unit.state = UnitState.ATTACK_MOVE;
+            for (const unitObj of units) {
+                const unit = unitObj as unknown as GameUnit;
+                if (!COMBAT_UNIT_TYPES.includes(unit.unitType) || !unit.flowTarget) continue;
+                unit.setData('attackMoveFlowTarget', { x: unit.flowTarget.x, y: unit.flowTarget.y });
+                unit.setData('attackMoveFlowField', unit.getData('_flowField'));
+                unit.setData('attackMove', true);
+                unit.setData('_lastScan', 0);
+                unit.state = UnitState.ATTACK_MOVE;
+            }
+        } else {
+            this.commandMove(units, target, queue, true);
 
+            for (const unitObj of units) {
+                const unit = unitObj as unknown as GameUnit;
+                if (!COMBAT_UNIT_TYPES.includes(unit.unitType) || !unit.path || unit.path.length < 2) continue;
+                unit.setData('attackMovePath', unit.path.map((point) => new Phaser.Math.Vector2(point.x, point.y)));
+                unit.setData('attackMove', true);
+                unit.setData('_lastScan', 0);
+                unit.state = UnitState.ATTACK_MOVE;
+            }
         }
 
         const iso = toIso(target.x, target.y);
@@ -770,7 +787,7 @@ if (spatialHash) {
             return;
         }
 
-        const flowField = unit.getData('_flowField') as { dirX: Float64Array; dirY: Float64Array; cols: number; rows: number } | undefined;
+        const flowField = unit.getData('_flowField') as { dirX: Int8Array | Float32Array | Float64Array; dirY: Int8Array | Float32Array | Float64Array; cols: number; rows: number } | undefined;
         if (!flowField) return;
 
         const dx = unit.x - unit.flowTarget.x;
@@ -790,6 +807,12 @@ if (spatialHash) {
             }
             unit.flowTarget = undefined;
             unit.setData('_flowField', undefined);
+            if (unit.getData('attackMove') === true) {
+                unit.setData('attackMove', false);
+                unit.setData('attackMoveFlowTarget', undefined);
+                unit.setData('attackMoveFlowField', undefined);
+                unit.state = UnitState.IDLE;
+            }
             return;
         }
 
@@ -1387,8 +1410,12 @@ if (spatialHash) {
             this.handleCombatState(unit, time);
         } else if (unit.path && unit.path.length > 0) {
             this.moveAlongPath(unit);
+        } else if (unit.flowTarget) {
+            // Mass attack-move advances via shared flow-field steering in update().
         } else {
             unit.setData('attackMove', false);
+            unit.setData('attackMoveFlowTarget', undefined);
+            unit.setData('attackMoveFlowField', undefined);
             unit.state = UnitState.IDLE;
         }
     }
@@ -1398,21 +1425,41 @@ if (spatialHash) {
         unit.target = null;
         unit.setData('explicitTarget', false);
         unit.setData('attackMoveEngaging', false);
-        if (!route || route.length < 2) {
-            unit.setData('attackMove', false);
-            unit.state = UnitState.IDLE;
+        if (route && route.length >= 2) {
+            unit.path = route;
+            unit.pathStep = findResumePathStep(route, unit.x, unit.y);
+            if (unit.pathStep >= route.length) {
+                unit.path = null;
+                unit.setData('attackMove', false);
+                unit.state = UnitState.IDLE;
+                return;
+            }
+            unit.state = UnitState.ATTACK_MOVE;
             return;
         }
 
-        unit.path = route;
-        unit.pathStep = findResumePathStep(route, unit.x, unit.y);
-        if (unit.pathStep >= route.length) {
+        const flowTarget = unit.getData('attackMoveFlowTarget') as { x: number; y: number } | undefined;
+        const flowField = unit.getData('attackMoveFlowField');
+        if (flowTarget && flowField) {
+            if (Math.hypot(unit.x - flowTarget.x, unit.y - flowTarget.y) < 12) {
+                unit.flowTarget = undefined;
+                unit.setData('_flowField', undefined);
+                unit.setData('attackMove', false);
+                unit.setData('attackMoveFlowTarget', undefined);
+                unit.setData('attackMoveFlowField', undefined);
+                unit.state = UnitState.IDLE;
+                return;
+            }
             unit.path = null;
-            unit.setData('attackMove', false);
-            unit.state = UnitState.IDLE;
+            unit.flowTarget = { x: flowTarget.x, y: flowTarget.y };
+            unit.setData('_flowField', flowField);
+            unit.setData('_lastFlowSteer', 0);
+            unit.state = UnitState.ATTACK_MOVE;
             return;
         }
-        unit.state = UnitState.ATTACK_MOVE;
+
+        unit.setData('attackMove', false);
+        unit.state = UnitState.IDLE;
     }
 
     // ─── Path Following ────────────────────────────────────────────────────
