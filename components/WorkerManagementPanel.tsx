@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Phaser from 'phaser';
-import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Users, X } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Swords, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
 import { TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
@@ -15,6 +15,10 @@ import type {
   WorkforcePriorityTier,
   WorkforceStaffingReason,
 } from '../game/runtime/WorkforcePriorityModel';
+import {
+  formatMilitiaLevyBlockReason,
+  type MilitiaLevyStatus,
+} from '../game/runtime/MilitiaLevyModel';
 
 interface WorkerManagementPanelProps {
   gameInstance: Phaser.Game;
@@ -138,6 +142,51 @@ export function WorkforceFocusBar({
             );
           })}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function MilitiaLevyBar({
+  status,
+  onCallMilitia,
+}: {
+  status: MilitiaLevyStatus;
+  onCallMilitia: () => void;
+}) {
+  const hint = formatMilitiaLevyBlockReason(status);
+  const cooldownSecs = status.cooldownRemainingMs > 0
+    ? Math.max(1, Math.ceil(status.cooldownRemainingMs / 1000))
+    : 0;
+
+  return (
+    <div className="border-b border-stone-700/60 bg-stone-950/50 px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-stone-400">
+            <Swords size={11} className="text-amber-300/90" />
+            <span>Militia Levy</span>
+          </div>
+          <div className="mt-0.5 text-[10px] tabular-nums text-stone-400">
+            {status.available
+              ? `${status.foodCost}f · ${status.woodCost}w · 1 worker · -${status.happinessPenalty} mood`
+              : hint}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={!status.available}
+          title={hint}
+          onClick={onCallMilitia}
+          className={[
+            'shrink-0 rounded px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider transition',
+            status.available
+              ? 'bg-amber-600/85 text-stone-950 ring-1 ring-amber-400/60 hover:bg-amber-500'
+              : 'cursor-not-allowed bg-stone-900/80 text-stone-500 ring-1 ring-stone-700/60',
+          ].join(' ')}
+        >
+          {cooldownSecs > 0 ? `${cooldownSecs}s` : 'Raise Militia'}
+        </button>
       </div>
     </div>
   );
@@ -490,6 +539,10 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
     gameInstance.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy });
   };
 
+  const callMilitia = () => {
+    gameInstance.events.emit(WORKFORCE_EVENTS.CALL_MILITIA);
+  };
+
   const activeFocus: WorkforceFocusPolicy = snapshot.workforceFocus ?? 'balanced';
 
   const raidPausedCount = useMemo(
@@ -586,6 +639,10 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
               {society && <SocietySummarySection workforce={society} storage={storage} logistics={logistics} />}
 
               <WorkforceFocusBar activeFocus={activeFocus} onSelectFocus={setWorkforceFocus} />
+
+              {snapshot.militiaLevy && (
+                <MilitiaLevyBar status={snapshot.militiaLevy} onCallMilitia={callMilitia} />
+              )}
 
               <div className="max-h-[min(420px,calc(100vh-16rem))] overflow-y-auto p-2">
                 {snapshot.buildings.length === 0 ? (

@@ -1,7 +1,19 @@
 import Phaser from 'phaser';
 
 import type { MainScene } from '../MainScene';
-import { BuildingType, Season, UnitState, type VillagerData } from '../../types';
+import { BuildingType, Season, UnitStance, UnitState, type VillagerData } from '../../types';
+import {
+  MILITIA_LEVY_FOOD_COST,
+  MILITIA_LEVY_HAPPINESS_PENALTY,
+  MILITIA_LEVY_UNIT_TYPE,
+  MILITIA_LEVY_WOOD_COST,
+  evaluateMilitiaLevyStatus,
+  selectMilitiaRecruit,
+  selectMilitiaStronghold,
+  type MilitiaLevyStatus,
+  type MilitiaRecruitCandidate,
+  type MilitiaStrongholdCandidate,
+} from '../runtime/MilitiaLevyModel';
 import {
   evaluateWorkplacePriority,
   isWorkforceFocusPolicy,
@@ -21,6 +33,7 @@ export const WORKFORCE_EVENTS = {
   SET_TARGET: 'set-workforce-target',
   SET_FOCUS: 'set-workforce-focus',
   FOCUS_BUILDING: 'focus-workforce-building',
+  CALL_MILITIA: 'call-militia-levy',
 } as const;
 
 export interface WorkforceBuildingSnapshot {
@@ -46,6 +59,7 @@ export interface WorkforceSnapshot {
   enabledSlots: number;
   totalSlots: number;
   workforceFocus?: WorkforceFocusPolicy;
+  militiaLevy?: MilitiaLevyStatus;
   buildings: WorkforceBuildingSnapshot[];
 }
 
@@ -82,6 +96,7 @@ export class StrongholdWorkforceSystem {
   private nextBuildingId = 1;
   private lastSnapshotKey = '';
   private workforceFocus: WorkforceFocusPolicy = 'balanced';
+  private lastMilitiaLevyAtMs = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly scene: MainScene) {
     (scene as LivingCityWorkforceScene).workforceSystem = this;
@@ -95,12 +110,14 @@ export class StrongholdWorkforceSystem {
     scene.game.events.on(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
     scene.game.events.on(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
     scene.game.events.on(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
+    scene.game.events.on(WORKFORCE_EVENTS.CALL_MILITIA, this.handleCallMilitia, this);
 
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       scene.game.events.off(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
       scene.game.events.off(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
       scene.game.events.off(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
       scene.game.events.off(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
+      scene.game.events.off(WORKFORCE_EVENTS.CALL_MILITIA, this.handleCallMilitia, this);
       this.targets.clear();
       if ((scene as LivingCityWorkforceScene).workforceSystem === this) {
         (scene as LivingCityWorkforceScene).workforceSystem = undefined;
@@ -233,6 +250,139 @@ export class StrongholdWorkforceSystem {
     }
   }
 
+  private handleCallMilitia(): void {
+    this.callMilitiaLevy();
+  }
+
+  public getMilitiaLevyStatus(): MilitiaLevyStatus {
+    const ext = this.scene as LivingCityWorkforceScene;
+    const snap = ext.gameState?.getSnapshot?.();
+    const villagers = this.scene.villagerSystem.getAllVillagers().filter((v) => v.owner === 0);
+    const resources = snap?.resources ?? this.scene.resources;
+    const food = Number(resources?.food ?? 0);
+    const wood = Number(resources?.wood ?? 0);
+    const gameTimeMs = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+
+    return evaluateMilitiaLevyStatus({
+      villagerCount: villagers.length,
+      food,
+      wood,
+      hasStronghold: this.findMilitiaStronghold() !== null,
+      gameTimeMs,
+      lastLevyAtMs: this.lastMilitiaLevyAtMs,
+    });
+  }
+
+  public callMilitiaLevy(): boolean {
+    const status = this.getMilitiaLevyStatus();
+    if (!status.available) {
+      this.publishSnapshot(true);
+      return false;
+    }
+
+    const stronghold = this.findMilitiaStronghold();
+    if (!stronghold) {
+      this.publishSnapshot(true);
+      return false;
+    }
+
+    const recruit = this.pickMilitiaRecruit();
+    if (!recruit) {
+      this.publishSnapshot(true);
+      return false;
+    }
+
+    const spawned = this.scene.entityFactory?.spawnUnit?.(
+      MILITIA_LEVY_UNIT_TYPE,
+      stronghold.x + 28,
+      stronghold.y + 28,
+      0,
+    );
+    if (!spawned) {
+      return false;
+    }
+
+    spawned.setData?.('stance', UnitStance.DEFENSIVE);
+    this.scene.villagerSystem.destroyVillager(recruit);
+
+    if (this.scene.resources) {
+      this.scene.resources.food = Math.max(0, this.scene.resources.food - MILITIA_LEVY_FOOD_COST);
+      this.scene.resources.wood = Math.max(0, this.scene.resources.wood - MILITIA_LEVY_WOOD_COST);
+    }
+    if (typeof this.scene.happiness === 'number' && Number.isFinite(this.scene.happiness)) {
+      this.scene.happiness = Math.max(0, this.scene.happiness - MILITIA_LEVY_HAPPINESS_PENALTY);
+    }
+
+    this.lastMilitiaLevyAtMs = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+
+    const sound = (this.scene as MainScene & {
+      soundSystem?: { playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void };
+    }).soundSystem;
+    sound?.playCivicBell?.(stronghold.x, stronghold.y, 'alarm');
+
+    const feedback = (this.scene as MainScene & {
+      feedbackSystem?: {
+        showFloatingText?: (x: number, y: number, text: string, color?: string) => void;
+        addNotification?: (
+          text: string,
+          severity?: 'info' | 'warning' | 'danger' | 'success',
+          duration?: number,
+          personality?: string,
+          senderName?: string,
+          location?: { x: number; y: number },
+        ) => void;
+      };
+    }).feedbackSystem;
+    feedback?.showFloatingText?.(stronghold.x, stronghold.y - 44, 'Militia Levy!', '#fbbf24');
+    feedback?.addNotification?.(
+      'Militia levy raised — 1 citizen mobilized to defend the settlement.',
+      'warning',
+      4500,
+      undefined,
+      undefined,
+      { x: stronghold.x, y: stronghold.y },
+    );
+
+    this.reconcile();
+    this.scene.economySystem.updateStats?.();
+    this.publishSnapshot(true);
+    return true;
+  }
+
+  private findMilitiaStronghold(): MilitiaStrongholdCandidate<WorkBuilding> | null {
+    const candidates: MilitiaStrongholdCandidate<WorkBuilding>[] = [];
+    for (const candidate of this.scene.buildings.getChildren() as WorkBuilding[]) {
+      if (candidate.getData('owner') !== 0) continue;
+      if (Number(candidate.getData('hp') ?? 0) <= 0) continue;
+      const type = candidate.getData('def')?.type as BuildingType | undefined;
+      if (type !== BuildingType.TOWN_CENTER && type !== BuildingType.CASTLE) continue;
+      candidates.push({ building: candidate, type, x: candidate.x, y: candidate.y });
+    }
+    return selectMilitiaStronghold(candidates);
+  }
+
+  private pickMilitiaRecruit(): VillagerData | null {
+    const villagers = this.scene.villagerSystem.getAllVillagers().filter((v) => v.owner === 0);
+    if (villagers.length === 0) return null;
+
+    const priorityContext = this.buildPriorityContext();
+    const districts = this.getDistricts();
+    const candidates: MilitiaRecruitCandidate<VillagerData>[] = villagers.map((villager) => {
+      const job = villager.jobBuilding as WorkBuilding | undefined;
+      if (!job) {
+        return { villager, isIdle: true, workplacePriorityScore: 0 };
+      }
+      const capacity = this.getCapacity(job);
+      const target = this.ensureTarget(job, capacity);
+      const workers = this.getWorkersFor(job);
+      const district = matchWorkplaceDistrict(job.x, job.y, districts);
+      const decision = this.evaluateBuilding(job, workers.length, target, district, priorityContext);
+      return { villager, isIdle: false, workplacePriorityScore: decision.priorityScore };
+    });
+
+    return selectMilitiaRecruit(candidates);
+  }
+
   private handleSetTarget(payload: { buildingId?: string; target?: number }): void {
     if (!payload?.buildingId || !Number.isFinite(payload.target)) return;
 
@@ -362,6 +512,7 @@ export class StrongholdWorkforceSystem {
       enabledSlots,
       totalSlots,
       workforceFocus: this.workforceFocus,
+      militiaLevy: this.getMilitiaLevyStatus(),
       buildings: orderedRows,
     };
   }
