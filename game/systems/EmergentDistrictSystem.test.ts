@@ -544,4 +544,59 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     scene.game.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, route.id);
     expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
   });
+
+  it('publishes convoySecurity telemetry, pans focusRoute to active ambush coordinates, and handles FOCUS_AMBUSH (#664)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1600, 800),
+    ];
+    const { scene, system } = makeHarness(buildings, 1000);
+    system.recompute();
+    const route = system.getRealmOverview().regionalRoutes[0];
+    expect(route).toBeDefined();
+
+    // Attach mock logistics system exposing live player escort + ambush site
+    (scene as unknown as Record<string, unknown>).logisticsCartSystem = {
+      getDisruptedRouteIds: () => new Set<string>([route.id]),
+      getActiveCartSnapshots: () => [
+        { routeId: 'local-1', owner: 0, cargo: 'food', x: 500, y: 500, progress: 0.5, returning: false, escorted: true, escortCount: 2 },
+        { routeId: 'enemy-1', owner: 1, cargo: 'wood', x: 900, y: 900, progress: 0.5, returning: false, escorted: true, escortCount: 1 },
+      ],
+      getActiveAmbushSites: () => [
+        { routeId: route.id, owner: 0, x: 910, y: 610, isRegional: true, remainingMs: 5500 },
+        { routeId: 'enemy-ambush', owner: 1, x: 100, y: 100, isRegional: false, remainingMs: 5500 },
+      ],
+    };
+
+    const snapshots: Array<{ convoySecurity?: { activeConvoys: number; escortedConvoys: number; activeAmbushes: Array<{ routeId: string }> } }> = [];
+    scene.game.events.on(DISTRICT_EVENTS.SNAPSHOT, (snap: { convoySecurity?: { activeConvoys: number; escortedConvoys: number; activeAmbushes: Array<{ routeId: string }> } }) => {
+      snapshots.push(snap);
+    });
+
+    system.recompute();
+
+    const latest = snapshots[snapshots.length - 1];
+    expect(latest.convoySecurity?.activeConvoys).toBe(1);
+    expect(latest.convoySecurity?.escortedConvoys).toBe(1);
+    expect(latest.convoySecurity?.activeAmbushes).toHaveLength(1);
+    expect(latest.convoySecurity?.activeAmbushes[0].routeId).toBe(route.id);
+
+    // focusRoute should jump to exact ambush coordinates (910, 610) rather than generic midpoint
+    scene.cameras.main.centerOn.mockClear();
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, route.id);
+    const ambushIso = toIsoElev(910, 610, 0);
+    expect(scene.cameras.main.centerOn).toHaveBeenCalledWith(ambushIso.x, ambushIso.y);
+
+    // FOCUS_AMBUSH pans directly to any ambush coordinate
+    scene.cameras.main.centerOn.mockClear();
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_AMBUSH, { x: 520, y: 480 });
+    const directIso = toIsoElev(520, 480, 0);
+    expect(scene.cameras.main.centerOn).toHaveBeenCalledWith(directIso.x, directIso.y);
+
+    system.destroy();
+    scene.cameras.main.centerOn.mockClear();
+    scene.game.events.emit(DISTRICT_EVENTS.FOCUS_AMBUSH, { x: 520, y: 480 });
+    expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
+  });
 });

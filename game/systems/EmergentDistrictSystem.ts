@@ -38,7 +38,11 @@ import {
   sampleDashedIsoPolyline,
   TERRITORY_OVERLAY_DEPTH,
 } from '../runtime/DistrictOverlayModel';
-import { resolveRouteMidpoint } from '../runtime/RealmPanelSummaryModel';
+import {
+  resolveRouteFocusTarget,
+  type RealmConvoyAmbushAlert,
+  type RealmConvoySecuritySnapshot,
+} from '../runtime/RealmPanelSummaryModel';
 import { MAP_PRESETS } from '../../constants';
 import { MapPreset } from '../../types';
 
@@ -50,6 +54,7 @@ export const DISTRICT_EVENTS = {
   FOCUS_DISTRICT: 'districts:focus',
   FOCUS_SETTLEMENT: 'districts:focus-settlement',
   FOCUS_ROUTE: 'districts:focus-route',
+  FOCUS_AMBUSH: 'districts:focus-ambush',
   TOGGLE_LABELS: 'districts:toggle-labels',
 } as const;
 
@@ -58,6 +63,7 @@ export interface DistrictSnapshot {
   readonly bonuses?: DistrictBonusSummary;
   readonly realm?: RealmOverview;
   readonly realmBonuses?: RealmSatelliteBonuses;
+  readonly convoySecurity?: RealmConvoySecuritySnapshot;
   readonly labelsVisible: boolean;
 }
 
@@ -152,7 +158,9 @@ export class EmergentDistrictSystem {
   private readonly onRenameSettlement: (payload: { id?: string; name?: string }) => void;
   private readonly onFocusDistrict: (districtId: string) => void;
   private readonly onFocusSettlement: (settlementId: string) => void;
+  private convoySecurity?: RealmConvoySecuritySnapshot;
   private readonly onFocusRoute: (routeId: string) => void;
+  private readonly onFocusAmbush: (payload: { x?: number; y?: number }) => void;
   private readonly onToggleLabels: (visible?: boolean) => void;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -186,6 +194,11 @@ export class EmergentDistrictSystem {
         this.focusRoute(routeId);
       }
     };
+    this.onFocusAmbush = (payload) => {
+      if (payload && Number.isFinite(payload.x) && Number.isFinite(payload.y)) {
+        this.focusAmbush(payload.x as number, payload.y as number);
+      }
+    };
     this.onToggleLabels = (visible) => {
       this.setLabelsVisible(typeof visible === 'boolean' ? visible : !this.labelsVisible);
     };
@@ -201,6 +214,7 @@ export class EmergentDistrictSystem {
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_ROUTE, this.onFocusRoute);
+    gameEvents?.on?.(DISTRICT_EVENTS.FOCUS_AMBUSH, this.onFocusAmbush);
     gameEvents?.on?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
   }
 
@@ -270,6 +284,7 @@ export class EmergentDistrictSystem {
       customSettlementNames: this.customSettlementNames,
     });
     this.realmBonuses = evaluateRealmSatelliteBonuses(this.realm);
+    this.convoySecurity = this.collectConvoySecurity();
     this.processSettlementAlerts(wasInitialized, gameTime);
     this.syncWorldLabels();
     this.overlayDirty = true;
@@ -403,9 +418,19 @@ export class EmergentDistrictSystem {
     const cam = this.context.scene?.cameras?.main;
     if (!route || !cam?.centerOn) return false;
 
-    const midpoint = resolveRouteMidpoint(route);
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(midpoint.x, midpoint.y) ?? 0;
-    const iso = toIsoElev(midpoint.x, midpoint.y, h);
+    const target = resolveRouteFocusTarget(route, this.convoySecurity);
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(target.x, target.y) ?? 0;
+    const iso = toIsoElev(target.x, target.y, h);
+    cam.centerOn(iso.x, iso.y);
+    return true;
+  }
+
+  public focusAmbush(x: number, y: number): boolean {
+    const cam = this.context.scene?.cameras?.main;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !cam?.centerOn) return false;
+
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(x, y) ?? 0;
+    const iso = toIsoElev(x, y, h);
     cam.centerOn(iso.x, iso.y);
     return true;
   }
@@ -482,6 +507,7 @@ export class EmergentDistrictSystem {
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_DISTRICT, this.onFocusDistrict);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_SETTLEMENT, this.onFocusSettlement);
     gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_ROUTE, this.onFocusRoute);
+    gameEvents?.off?.(DISTRICT_EVENTS.FOCUS_AMBUSH, this.onFocusAmbush);
     gameEvents?.off?.(DISTRICT_EVENTS.TOGGLE_LABELS, this.onToggleLabels);
 
     for (let i = 0; i < this.labelPool.length; i++) {
@@ -498,12 +524,60 @@ export class EmergentDistrictSystem {
     this.territoryOverlay = null;
   }
 
+  private collectConvoySecurity(): RealmConvoySecuritySnapshot | undefined {
+    const logistics = this.context.systems?.getLogisticsCartSystem?.();
+    if (!logistics) return undefined;
+
+    const carts = logistics.getActiveCartSnapshots?.() ?? [];
+    let activeConvoys = 0;
+    let escortedConvoys = 0;
+    const escortedRouteIds: string[] = [];
+
+    for (let i = 0; i < carts.length; i++) {
+      const cart = carts[i];
+      if (!cart || cart.owner !== 0) continue;
+      activeConvoys++;
+      if (cart.escorted) {
+        escortedConvoys++;
+        if (!escortedRouteIds.includes(cart.routeId)) {
+          escortedRouteIds.push(cart.routeId);
+        }
+      }
+    }
+
+    const ambushSites = logistics.getActiveAmbushSites?.() ?? [];
+    const activeAmbushes: RealmConvoyAmbushAlert[] = [];
+    for (let i = 0; i < ambushSites.length; i++) {
+      const site = ambushSites[i];
+      if (!site || site.owner !== 0 || site.remainingMs <= 0) continue;
+      activeAmbushes.push({
+        routeId: site.routeId,
+        x: site.x,
+        y: site.y,
+        isRegional: site.isRegional,
+        remainingMs: site.remainingMs,
+      });
+    }
+
+    if (activeConvoys === 0 && activeAmbushes.length === 0) {
+      return undefined;
+    }
+
+    return {
+      activeConvoys,
+      escortedConvoys,
+      escortedRouteIds,
+      activeAmbushes,
+    };
+  }
+
   private emitSnapshot(): void {
     const snapshot: DistrictSnapshot = {
       districts: this.districts,
       bonuses: this.districtBonuses,
       realm: this.realm,
       realmBonuses: this.realmBonuses,
+      convoySecurity: this.convoySecurity,
       labelsVisible: this.labelsVisible,
     };
     this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);

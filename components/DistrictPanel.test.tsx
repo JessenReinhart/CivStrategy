@@ -388,4 +388,66 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     // Under-attack district surfaces before thriving district
     expect(markup.indexOf('Grand Bazaar')).toBeLessThan(markup.indexOf('Civic Quarter'));
   });
+
+  it('renders convoy escort coverage pill, Escorted/Ambush route badges, and active ambush quick-focus buttons', () => {
+    const markup = renderToStaticMarkup(
+      <DistrictListContent
+        districts={[]}
+        realm={{
+          settlements: [],
+          regionalRoutes: [
+            {
+              id: 'route-escorted',
+              owner: 0,
+              distance: 1080,
+              fromSettlementId: 'sat-1',
+              fromName: 'East Mining Outpost',
+              toSettlementId: 'cap-1',
+              toName: 'Capital',
+              fromX: 1400,
+              fromY: 800,
+              toX: 400,
+              toY: 400,
+              cargo: 'wood',
+              disrupted: false,
+            },
+            {
+              id: 'route-ambushed',
+              owner: 0,
+              distance: 1200,
+              fromSettlementId: 'sat-2',
+              fromName: 'North Farming Settlement',
+              toSettlementId: 'cap-1',
+              toName: 'Capital',
+              fromX: 400,
+              fromY: 1600,
+              toX: 400,
+              toY: 400,
+              cargo: 'food',
+              disrupted: true,
+            },
+          ],
+          satelliteCount: 2,
+          connectedSatellites: 1,
+          raidedRoutes: 1,
+        }}
+        convoySecurity={{
+          activeConvoys: 2,
+          escortedConvoys: 1,
+          escortedRouteIds: ['route-escorted'],
+          activeAmbushes: [
+            { routeId: 'route-ambushed', x: 640, y: 920, isRegional: true, remainingMs: 5000 },
+          ],
+        }}
+        onFocusRoute={() => undefined}
+        onFocusAmbush={() => undefined}
+      />,
+    );
+
+    expect(markup).toContain('1 Ambush');
+    expect(markup).toContain('Regional Ambush');
+    expect(markup).toContain('Escorted');
+    expect(markup).toContain('Ambush');
+    expect(markup).toContain('Focus camera on active ambush along North Farming Settlement to Capital');
+  });
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import Phaser from 'phaser';
-import { Check, Crown, Eye, EyeOff, MapPin, Pencil, Route, X } from 'lucide-react';
+import { Check, Crown, Eye, EyeOff, MapPin, Pencil, Route, Shield, X } from 'lucide-react';
 
 import {
   DISTRICT_TACTICAL_MIN_HP_RATIO,
@@ -20,11 +20,14 @@ import {
 } from '../game/runtime/RealmSettlementModel';
 import {
   buildCombinedRealmYieldSummary,
+  buildConvoyLogisticsSummary,
   getRegionalCargoLabel,
   resolveRealmAlertBadge,
+  resolveRouteSecurityStatus,
   sortDistrictsByUrgency,
   sortRegionalRoutesByUrgency,
   sortSettlementsByUrgency,
+  type RealmConvoySecuritySnapshot,
   type RealmYieldTone,
 } from '../game/runtime/RealmPanelSummaryModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
@@ -127,69 +130,131 @@ export function RealmYieldSummaryStrip({
 
 export function RegionalRouteList({
   routes,
+  convoySecurity,
   onFocusRoute,
+  onFocusAmbush,
 }: {
   routes?: readonly InterSettlementRoute[];
+  convoySecurity?: RealmConvoySecuritySnapshot;
   onFocusRoute?: (id: string) => void;
+  onFocusAmbush?: (x: number, y: number) => void;
 }) {
-  if (!routes || routes.length === 0) return null;
+  const orderedRoutes = routes ? sortRegionalRoutesByUrgency(routes) : [];
+  const activeAmbushes = convoySecurity?.activeAmbushes ?? [];
+  if (orderedRoutes.length === 0 && activeAmbushes.length === 0) return null;
 
-  const orderedRoutes = sortRegionalRoutesByUrgency(routes);
   const raidedCount = orderedRoutes.filter((r) => r.disrupted).length;
+  const convoySummary = buildConvoyLogisticsSummary(convoySecurity);
 
   return (
     <div className="border-b border-stone-700/60 bg-stone-950/35 px-2.5 py-2">
-      <div className="mb-1.5 flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-stone-400">
+      <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-stone-400">
         <span className="flex items-center gap-1">
           <Route size={11} className="text-amber-300/85" />
           Supply Routes ({orderedRoutes.length})
         </span>
-        {raidedCount > 0 ? (
-          <span className="font-semibold text-amber-300">
-            {raidedCount} raided
-          </span>
-        ) : (
-          <span className="text-emerald-300/85">All clear</span>
-        )}
-      </div>
-      <div className="space-y-1">
-        {orderedRoutes.map((route) => {
-          const cargoLabel = getRegionalCargoLabel(route.cargo);
-          return (
-            <div
-              key={route.id}
-              className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
-                route.disrupted
-                  ? 'border-amber-500/40 bg-amber-950/25'
-                  : 'border-stone-800/80 bg-stone-900/50'
+        <div className="flex items-center gap-1.5">
+          {convoySummary && (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                convoySummary.tone === 'danger'
+                  ? 'bg-red-950/85 text-red-300 ring-1 ring-red-500/45'
+                  : convoySummary.tone === 'escorted'
+                    ? 'bg-cyan-950/80 text-cyan-300 ring-1 ring-cyan-500/35'
+                    : 'bg-stone-800/80 text-stone-300 ring-1 ring-stone-600/40'
               }`}
             >
-              <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => onFocusRoute?.(route.id)}
-                  title={`Focus camera on ${route.fromName} to ${route.toName} route`}
-                  className="block w-full truncate text-left text-[11px] font-semibold text-stone-100 transition hover:text-amber-300"
-                >
-                  {route.fromName} → {route.toName}
-                </button>
-                <div className="mt-0.5 text-[10px] text-stone-400">
-                  {cargoLabel} convoy
-                </div>
-              </div>
-              <span
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                  route.disrupted
-                    ? 'bg-amber-950/85 text-amber-300 ring-1 ring-amber-500/45'
-                    : 'bg-emerald-950/75 text-emerald-300 ring-1 ring-emerald-500/30'
+              {convoySummary.label}
+            </span>
+          )}
+          {orderedRoutes.length > 0 && (
+            raidedCount > 0 ? (
+              <span className="font-semibold text-amber-300">
+                {raidedCount} raided
+              </span>
+            ) : (
+              <span className="text-emerald-300/85">All clear</span>
+            )
+          )}
+        </div>
+      </div>
+
+      {activeAmbushes.length > 0 && (
+        <div className="mb-1.5 flex flex-wrap gap-1">
+          {activeAmbushes.map((ambush) => (
+            <button
+              key={`ambush-${ambush.routeId}`}
+              type="button"
+              onClick={() => onFocusAmbush?.(ambush.x, ambush.y)}
+              title="Pan camera directly to active convoy ambush"
+              className="flex items-center gap-1 rounded border border-red-500/45 bg-red-950/60 px-2 py-1 text-[10px] font-semibold text-red-200 transition hover:bg-red-900/75"
+            >
+              <span>⚔</span>
+              <span>{ambush.isRegional ? 'Regional Ambush' : 'Convoy Ambush'}</span>
+              <span className="text-[9px] uppercase tracking-wider text-red-300/85">Focus</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {orderedRoutes.length > 0 && (
+        <div className="space-y-1">
+          {orderedRoutes.map((route) => {
+            const cargoLabel = getRegionalCargoLabel(route.cargo);
+            const securityStatus = resolveRouteSecurityStatus(route, convoySecurity);
+            return (
+              <div
+                key={route.id}
+                className={`flex items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                  securityStatus === 'ambushed'
+                    ? 'border-red-500/45 bg-red-950/30'
+                    : securityStatus === 'raided'
+                      ? 'border-amber-500/40 bg-amber-950/25'
+                      : securityStatus === 'escorted'
+                        ? 'border-cyan-500/35 bg-cyan-950/20'
+                        : 'border-stone-800/80 bg-stone-900/50'
                 }`}
               >
-                {route.disrupted ? 'Raided' : 'Active'}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => onFocusRoute?.(route.id)}
+                    title={
+                      securityStatus === 'ambushed'
+                        ? `Focus camera on active ambush along ${route.fromName} to ${route.toName}`
+                        : `Focus camera on ${route.fromName} to ${route.toName} route`
+                    }
+                    className="block w-full truncate text-left text-[11px] font-semibold text-stone-100 transition hover:text-amber-300"
+                  >
+                    {route.fromName} → {route.toName}
+                  </button>
+                  <div className="mt-0.5 text-[10px] text-stone-400">
+                    {cargoLabel} convoy
+                  </div>
+                </div>
+                {securityStatus === 'ambushed' ? (
+                  <span className="shrink-0 rounded bg-red-950/85 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-red-300 ring-1 ring-red-500/45">
+                    Ambush
+                  </span>
+                ) : securityStatus === 'raided' ? (
+                  <span className="shrink-0 rounded bg-amber-950/85 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300 ring-1 ring-amber-500/45">
+                    Raided
+                  </span>
+                ) : securityStatus === 'escorted' ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-cyan-950/80 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-500/35">
+                    <Shield size={9} />
+                    Escorted
+                  </span>
+                ) : (
+                  <span className="shrink-0 rounded bg-emerald-950/75 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-500/30">
+                    Active
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -343,6 +408,7 @@ export function DistrictListContent({
   bonuses,
   realm,
   realmBonuses,
+  convoySecurity,
   editingId,
   draftName,
   onStartEdit,
@@ -358,11 +424,13 @@ export function DistrictListContent({
   onFocus,
   onFocusSettlement,
   onFocusRoute,
+  onFocusAmbush,
 }: {
   districts: readonly EmergentDistrict[];
   bonuses?: DistrictBonusSummary;
   realm?: RealmOverview;
   realmBonuses?: RealmSatelliteBonuses;
+  convoySecurity?: RealmConvoySecuritySnapshot;
   editingId?: string | null;
   draftName?: string;
   onStartEdit?: (district: EmergentDistrict) => void;
@@ -378,6 +446,7 @@ export function DistrictListContent({
   onFocus?: (id: string) => void;
   onFocusSettlement?: (id: string) => void;
   onFocusRoute?: (id: string) => void;
+  onFocusAmbush?: (x: number, y: number) => void;
 }) {
   const orderedDistricts = sortDistrictsByUrgency(districts);
   return (
@@ -395,7 +464,9 @@ export function DistrictListContent({
       />
       <RegionalRouteList
         routes={realm?.regionalRoutes}
+        convoySecurity={convoySecurity}
         onFocusRoute={onFocusRoute}
+        onFocusAmbush={onFocusAmbush}
       />
       {orderedDistricts.length === 0 ? (
         <div className="px-4 py-7 text-center text-xs text-stone-500">
@@ -552,7 +623,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     };
   }, [gameInstance]);
 
-  const alertBadge = resolveRealmAlertBadge(snapshot.districts, snapshot.realm);
+  const alertBadge = resolveRealmAlertBadge(snapshot.districts, snapshot.realm, snapshot.convoySecurity);
   const satelliteCount = snapshot.realm?.satelliteCount ?? 0;
 
   const handleStartEdit = (district: EmergentDistrict) => {
@@ -591,6 +662,10 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
 
   const handleFocusRoute = (id: string) => {
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, id);
+  };
+
+  const handleFocusAmbush = (x: number, y: number) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_AMBUSH, { x, y });
   };
 
   const handleToggleLabels = () => {
@@ -667,6 +742,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
             bonuses={snapshot.bonuses}
             realm={snapshot.realm}
             realmBonuses={snapshot.realmBonuses}
+            convoySecurity={snapshot.convoySecurity}
             editingId={editingId}
             draftName={draftName}
             onStartEdit={handleStartEdit}
@@ -688,6 +764,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
             onFocus={handleFocus}
             onFocusSettlement={handleFocusSettlement}
             onFocusRoute={handleFocusRoute}
+            onFocusAmbush={handleFocusAmbush}
           />
         </section>
       )}

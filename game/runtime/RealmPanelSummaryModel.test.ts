@@ -10,7 +10,10 @@ import type {
 import {
   buildCombinedRealmYieldSummary,
   getRegionalCargoLabel,
+  buildConvoyLogisticsSummary,
   resolveRealmAlertBadge,
+  resolveRouteFocusTarget,
+  resolveRouteSecurityStatus,
   resolveRouteMidpoint,
   sortDistrictsByUrgency,
   sortRegionalRoutesByUrgency,
@@ -215,5 +218,47 @@ describe('RealmPanelSummaryModel (Living City Phase 6 #629)', () => {
     expect(raidAlert.kind).toBe('raid');
     expect(raidAlert.label).toBe('2 RAID');
     expect(raidAlert.title).toContain('1 raided supply route');
+  });
+
+  it('classifies route security, resolves ambush focus targets, summarizes convoy escorts, and raises ambush alert badges', () => {
+    const route = makeRoute('r_farm', false);
+    const raidedRoute = makeRoute('r_mine', true);
+    const security = {
+      activeConvoys: 3,
+      escortedConvoys: 2,
+      escortedRouteIds: ['r_farm'],
+      activeAmbushes: [
+        { routeId: 'r_mine', x: 777, y: 555, isRegional: true, remainingMs: 4000 },
+      ],
+    };
+
+    expect(resolveRouteSecurityStatus(route, security)).toBe('escorted');
+    expect(resolveRouteSecurityStatus(raidedRoute, security)).toBe('ambushed');
+    expect(resolveRouteSecurityStatus(makeRoute('r_plain', false), security)).toBe('unescorted');
+
+    expect(resolveRouteFocusTarget(raidedRoute, security)).toEqual({ x: 777, y: 555, isAmbush: true });
+    expect(resolveRouteFocusTarget(route, security)).toEqual({ x: 500, y: 300, isAmbush: false });
+
+    const ambushSummary = buildConvoyLogisticsSummary(security);
+    expect(ambushSummary?.tone).toBe('danger');
+    expect(ambushSummary?.label).toBe('1 Ambush');
+
+    const escortedSummary = buildConvoyLogisticsSummary({
+      ...security,
+      activeAmbushes: [],
+    });
+    expect(escortedSummary?.tone).toBe('escorted');
+    expect(escortedSummary?.label).toBe('2/3 Escorted');
+
+    const calmRealm: RealmOverview = {
+      settlements: [makeSettlement('cap', 'capital', 'connected')],
+      regionalRoutes: [],
+      satelliteCount: 0,
+      connectedSatellites: 0,
+      raidedRoutes: 0,
+    };
+    const ambushBadge = resolveRealmAlertBadge([makeDistrict('d1', 'thriving')], calmRealm, security);
+    expect(ambushBadge.kind).toBe('route_raid');
+    expect(ambushBadge.label).toBe('1 AMBUSH');
   });
 });
