@@ -6,7 +6,9 @@ import {
   resolveCaravanMinimapStyle,
   resolveDistrictMinimapStyle,
   resolveMinimapSeasonPalette,
+  resolveMoveOrderPingStyle,
   resolveSettlementPulseStyle,
+  resolveTownBellPulseStyle,
 } from './MinimapVisualModel';
 
 describe('MinimapVisualModel', () => {
@@ -122,5 +124,26 @@ describe('MinimapVisualModel', () => {
     expect(regionalAmbush.color).toBe(0xef4444);
     expect(localAmbush.color).toBe(0xf97316);
     expect(regionalAmbush.expandRadius).toBeGreaterThan(localAmbush.expandRadius);
+  });
+
+  it('returns frozen Town Bell shelter pulse and minimap move-order ping styles (#693)', () => {
+    const bellOff = resolveTownBellPulseStyle(false);
+    const bellOn = resolveTownBellPulseStyle(true);
+    expect(bellOff.pulseAlert).toBe(false);
+    expect(bellOn.pulseAlert).toBe(true);
+    expect(Object.isFrozen(bellOn)).toBe(true);
+    expect(resolveTownBellPulseStyle(true)).toBe(bellOn);
+    expect(bellOn.color).toBe(0xfbbf24);
+
+    const directMove = resolveMoveOrderPingStyle(false);
+    const queuedMove = resolveMoveOrderPingStyle(true);
+    expect(Object.isFrozen(directMove)).toBe(true);
+    expect(Object.isFrozen(queuedMove)).toBe(true);
+    expect(resolveMoveOrderPingStyle(false)).toBe(directMove);
+    expect(resolveMoveOrderPingStyle(true)).toBe(queuedMove);
+    expect(directMove.color).toBe(0x4ade80);
+    expect(queuedMove.color).toBe(0xfacc15);
+    expect(directMove.startRadius).toBeGreaterThan(directMove.endRadius);
+    expect(queuedMove.durationMs).toBeGreaterThan(0);
   });
 });

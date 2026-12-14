@@ -38,6 +38,16 @@ export interface MinimapAlertPulseStyle {
   readonly periodMs: number;
 }
 
+export interface MinimapMovePingStyle {
+  readonly color: number;
+  readonly innerColor: number;
+  readonly startRadius: number;
+  readonly endRadius: number;
+  readonly lineWidth: number;
+  readonly maxAlpha: number;
+  readonly durationMs: number;
+}
+
 const SPRING_PALETTE: MinimapSeasonPalette = Object.freeze({
   groundColor: 0x064e3b,
   fertileColor: 0x451a03,
@@ -201,6 +211,36 @@ const AMBUSH_LOCAL_PULSE: MinimapAlertPulseStyle = Object.freeze({
   periodMs: 1350,
 });
 
+const TOWN_BELL_PULSE: MinimapAlertPulseStyle = Object.freeze({
+  pulseAlert: true,
+  color: 0xfbbf24,
+  baseRadius: 6.5,
+  expandRadius: 9.5,
+  lineWidth: 2,
+  maxAlpha: 0.92,
+  periodMs: 1250,
+});
+
+const MOVE_ORDER_PING: MinimapMovePingStyle = Object.freeze({
+  color: 0x4ade80,
+  innerColor: 0xffffff,
+  startRadius: 11,
+  endRadius: 2.5,
+  lineWidth: 2,
+  maxAlpha: 0.95,
+  durationMs: 700,
+});
+
+const QUEUED_MOVE_ORDER_PING: MinimapMovePingStyle = Object.freeze({
+  color: 0xfacc15,
+  innerColor: 0xffffff,
+  startRadius: 10,
+  endRadius: 2.5,
+  lineWidth: 1.75,
+  maxAlpha: 0.92,
+  durationMs: 700,
+});
+
 /**
  * Returns a pre-allocated, frozen minimap terrain/canopy palette for the active season.
  * Spring preserves the exact original baseline colors.
@@ -261,4 +301,19 @@ export function resolveSettlementPulseStyle(status: SettlementStatus): MinimapAl
  */
 export function resolveAmbushPulseStyle(isRegional: boolean): MinimapAlertPulseStyle {
   return isRegional ? AMBUSH_REGIONAL_PULSE : AMBUSH_LOCAL_PULSE;
+}
+
+/**
+ * Returns a pre-allocated, frozen live-overlay pulse style for the player's Town Bell shelter alarm.
+ */
+export function resolveTownBellPulseStyle(active: boolean): MinimapAlertPulseStyle {
+  return active ? TOWN_BELL_PULSE : NO_ALERT_PULSE;
+}
+
+/**
+ * Returns a pre-allocated, frozen confirmation-ring style for a minimap move order.
+ * Shift-queued waypoints use a distinct gold ring versus emerald for immediate march orders.
+ */
+export function resolveMoveOrderPingStyle(queued: boolean): MinimapMovePingStyle {
+  return queued ? QUEUED_MOVE_ORDER_PING : MOVE_ORDER_PING;
 }
