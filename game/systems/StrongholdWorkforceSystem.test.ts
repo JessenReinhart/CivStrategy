@@ -347,4 +347,94 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
     );
     expect((scene as unknown as { workforceSystem?: StrongholdWorkforceSystem }).workforceSystem).toBeUndefined();
   });
+
+  it('scans buildings and villagers in a single linear pass per reconcile across large settlements (#727)', () => {
+    const tc = createBuilding(200, 200, BuildingType.TOWN_CENTER, { workerNeeds: 0 });
+    const bonfire = createBuilding(240, 200, BuildingType.BONFIRE, { workerNeeds: 0 });
+    const workplaces = Array.from({ length: 8 }, (_, idx) =>
+      createBuilding(
+        100 + idx * 40,
+        300 + idx * 20,
+        idx % 2 === 0 ? BuildingType.FARM : BuildingType.LUMBER_CAMP,
+        { workerNeeds: 2 },
+      ),
+    );
+    const villagers = Array.from({ length: 16 }, (_, idx) =>
+      createVillager(`v_${idx}`, 120 + idx * 10, 280),
+    );
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [tc, bonfire, ...workplaces],
+      villagers,
+      season: Season.SUMMER,
+      food: 300,
+    });
+    const buildingsSpy = vi.spyOn(scene.buildings, 'getChildren');
+    const villagersSpy = vi.spyOn(scene.villagerSystem, 'getAllVillagers');
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    // Single pass over buildings and single pass over villagers (O(B + V), not O(B * V))
+    expect(buildingsSpy).toHaveBeenCalledTimes(1);
+    expect(villagersSpy).toHaveBeenCalledTimes(1);
+    expect(getLastSnapshot()?.filledSlots).toBe(16);
+
+    // Steady-state reconcile also performs exactly 1 building scan and 1 villager scan
+    buildingsSpy.mockClear();
+    villagersSpy.mockClear();
+    system.reconcile();
+    expect(buildingsSpy).toHaveBeenCalledTimes(1);
+    expect(villagersSpy).toHaveBeenCalledTimes(1);
+
+    // Lowering a target releases workers using the already-scanned bonfires (no extra scans during reconcile)
+    const farmRow = getLastSnapshot()!.buildings.find((b) => b.type === BuildingType.FARM)!;
+    buildingsSpy.mockClear();
+    villagersSpy.mockClear();
+    scene.game.events.emit(WORKFORCE_EVENTS.SET_TARGET, { buildingId: farmRow.id, target: 0 });
+    // 1 scan in handleSetTarget to resolve buildingId + 1 scan in reconcile() = 2 total (0 extra in releaseWorker/snapshot)
+    expect(buildingsSpy).toHaveBeenCalledTimes(2);
+    expect(villagersSpy).toHaveBeenCalledTimes(1);
+    expect(scene.villagerSystem.sendToRallyPoint).toHaveBeenCalledTimes(2);
+  });
+
+  it('deduplicates unchanged snapshots without JSON.stringify and caches acceptedResources by building type (#727)', () => {
+    const farm1 = createBuilding(100, 100, BuildingType.FARM, { workerNeeds: 2 });
+    const farm2 = createBuilding(180, 120, BuildingType.FARM, { workerNeeds: 2 });
+    const v1 = createVillager('v1', 110, 110);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [farm1, farm2],
+      villagers: [v1],
+      season: Season.SPRING,
+      food: 250,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    const snapshotEmitsAfterFirst = scene.game.events.emit.mock.calls.filter(
+      ([ev]) => ev === WORKFORCE_EVENTS.SNAPSHOT,
+    ).length;
+    expect(snapshotEmitsAfterFirst).toBe(1);
+
+    // Cached acceptedResources array is shared across buildings of the same type
+    const firstSnap = getLastSnapshot()!;
+    expect(firstSnap.buildings[0].acceptedResources).toBe(firstSnap.buildings[1].acceptedResources);
+
+    // Unchanged reconcile emits zero duplicate snapshots
+    system.reconcile();
+    system.reconcile();
+    const snapshotEmitsAfterSteady = scene.game.events.emit.mock.calls.filter(
+      ([ev]) => ev === WORKFORCE_EVENTS.SNAPSHOT,
+    ).length;
+    expect(snapshotEmitsAfterSteady).toBe(1);
+
+    // Changing focus policy emits immediately
+    system.setWorkforceFocus('harvest');
+    const snapshotEmitsAfterPolicy = scene.game.events.emit.mock.calls.filter(
+      ([ev]) => ev === WORKFORCE_EVENTS.SNAPSHOT,
+    ).length;
+    expect(snapshotEmitsAfterPolicy).toBe(2);
+  });
 });
