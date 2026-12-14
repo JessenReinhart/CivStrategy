@@ -1,23 +1,46 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('phaser', () => ({
-    default: {
-        BlendModes: {
-            NORMAL: 0,
-            MULTIPLY: 1,
-        },
-        Scenes: {
-            Events: {
-                SHUTDOWN: 'shutdown',
+vi.mock('phaser', () => {
+    class MockImage {
+        public x = 0;
+        public y = 0;
+        public displayWidth = 64;
+        public displayHeight = 64;
+        public originX = 0.5;
+        public originY = 0.5;
+        public flipX = false;
+        public active = true;
+        public visible = true;
+        public alpha = 1;
+        public texture = { key: 'house_tier1' };
+        constructor(props: Record<string, unknown> = {}) {
+            Object.assign(this, props);
+        }
+    }
+
+    return {
+        default: {
+            BlendModes: {
+                NORMAL: 0,
+                MULTIPLY: 1,
+            },
+            GameObjects: {
+                Image: MockImage,
+            },
+            Scenes: {
+                Events: {
+                    SHUTDOWN: 'shutdown',
+                },
+            },
+            Math: {
+                Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
             },
         },
-        Math: {
-            Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)),
-        },
-    },
-}));
+    };
+});
 
-import { Season } from '../../types';
+import Phaser from 'phaser';
+import { BuildingType, Season } from '../../types';
 import { DAY_LENGTH_GAME_MS, DAY_START_HOUR, calculateDayNightState } from './dayNightMath';
 import { DayNightSystem } from './DayNightSystem';
 
@@ -28,6 +51,7 @@ function createMockCanvasTexture() {
     const gradient = { addColorStop: vi.fn() };
     const ctx = {
         createRadialGradient: vi.fn(() => gradient),
+        createLinearGradient: vi.fn(() => gradient),
         fillStyle: '',
         fillRect: vi.fn(),
         clearRect: vi.fn(),
@@ -91,10 +115,12 @@ function createMockScene(initialSeason: Season, initialGameTimeMs: number) {
     let gameTime = initialGameTimeMs;
     const dataMap = new Map<string, unknown>();
     const texturesMap = new Map<string, ReturnType<typeof createMockCanvasTexture>>();
+    const createdImages: ReturnType<typeof createMockDisplayObject>[] = [];
+    const createdRectangles: ReturnType<typeof createMockDisplayObject>[] = [];
 
     const scene = {
         currentSeason,
-        stressTestConfig: null,
+        stressTestConfig: null as Record<string, unknown> | null,
         uiCamera: { id: 2 },
         worldLayer: {
             cameraFilter: 2,
@@ -128,12 +154,22 @@ function createMockScene(initialSeason: Season, initialGameTimeMs: number) {
             }),
         },
         add: {
-            image: vi.fn(() => createMockDisplayObject()),
-            rectangle: vi.fn(() => createMockDisplayObject()),
+            image: vi.fn(() => {
+                const img = createMockDisplayObject();
+                createdImages.push(img);
+                return img;
+            }),
+            rectangle: vi.fn(() => {
+                const rect = createMockDisplayObject();
+                createdRectangles.push(rect);
+                return rect;
+            }),
         },
-        buildings: { getLength: () => 0, getChildren: () => [] },
-        units: { getLength: () => 0, getChildren: () => [] },
-        treeVisuals: { getChildren: () => [] },
+        buildings: { getLength: () => 0, getChildren: () => [] as unknown[] },
+        units: { getLength: () => 0, getChildren: () => [] as unknown[] },
+        treeVisuals: { getChildren: () => [] as unknown[] },
+        villagerSystem: null as { getAllVillagers: () => unknown[] } | null,
+        ambientSystem: null as { forEachVisibleCitizen: (cb: (x: number, y: number, alpha: number) => void) => void } | null,
         terrainSystem: null,
         ambientPopulationSystem: null,
         gameState: {
@@ -147,6 +183,9 @@ function createMockScene(initialSeason: Season, initialGameTimeMs: number) {
     return {
         scene,
         dataMap,
+        texturesMap,
+        createdImages,
+        createdRectangles,
         setSeason(next: Season) {
             currentSeason = next;
             scene.currentSeason = next;
@@ -202,5 +241,204 @@ describe('DayNightSystem seasonal wiring', () => {
         expect(afterSeasonChange.shadowRefreshCount).toBe(3);
         expect(afterSeasonChange.minShadowRefreshGapMs).toBe(250);
         expect(dataMap.get('dayNightState')).toEqual(winterState);
+    });
+});
+
+describe('DayNightSystem hot-path caching and zero-alloc shadow quads', () => {
+    it('returns a frozen state snapshot without cloning between unchanged updates', () => {
+        const noonMs = gameTimeForHour(12);
+        const { scene } = createMockScene(Season.SPRING, noonMs);
+
+        const system = new DayNightSystem(scene as never);
+        const first = system.getState();
+        const second = system.getState();
+
+        expect(Object.isFrozen(first)).toBe(true);
+        expect(second).toBe(first);
+
+        // Steady-state update with same gameTimeMs and season reuses the exact frozen snapshot
+        system.update(16, noonMs);
+        expect(system.getState()).toBe(first);
+
+        // Advancing gameTimeMs produces a new frozen snapshot
+        const afternoonMs = gameTimeForHour(15);
+        system.update(32, afternoonMs);
+        const third = system.getState();
+        expect(Object.isFrozen(third)).toBe(true);
+        expect(third).not.toBe(first);
+    });
+
+    it('skips redundant visibility and ambient overlay Phaser mutations on steady-state frames', () => {
+        const noonMs = gameTimeForHour(12);
+        const { scene, createdImages, createdRectangles } = createMockScene(Season.SPRING, noonMs);
+
+        const system = new DayNightSystem(scene as never);
+        const overlay = createdRectangles[0];
+        const shadowImg0 = createdImages[0];
+        const shadowImg1 = createdImages[1];
+
+        // Clear constructor calls
+        (overlay.setVisible as ReturnType<typeof vi.fn>).mockClear();
+        (overlay.setPosition as ReturnType<typeof vi.fn>).mockClear();
+        (overlay.setDisplaySize as ReturnType<typeof vi.fn>).mockClear();
+        (overlay.setFillStyle as ReturnType<typeof vi.fn>).mockClear();
+        (shadowImg0.setVisible as ReturnType<typeof vi.fn>).mockClear();
+        (shadowImg1.setVisible as ReturnType<typeof vi.fn>).mockClear();
+
+        // First update initializes cached ambient overlay state; visibility is already true
+        system.update(100, noonMs);
+        expect(overlay.setVisible).not.toHaveBeenCalled();
+        expect(shadowImg0.setVisible).not.toHaveBeenCalled();
+        expect(shadowImg1.setVisible).not.toHaveBeenCalled();
+        expect(overlay.setPosition).toHaveBeenCalledTimes(1);
+        expect(overlay.setDisplaySize).toHaveBeenCalledTimes(1);
+        expect(overlay.setFillStyle).toHaveBeenCalledTimes(1);
+
+        // Subsequent steady-state updates perform zero Phaser overlay/visibility mutations
+        system.update(116, noonMs);
+        system.update(132, noonMs);
+        expect(overlay.setVisible).not.toHaveBeenCalled();
+        expect(overlay.setPosition).toHaveBeenCalledTimes(1);
+        expect(overlay.setDisplaySize).toHaveBeenCalledTimes(1);
+        expect(overlay.setFillStyle).toHaveBeenCalledTimes(1);
+
+        // Panning the camera updates only position (not size or fill style)
+        scene.cameras.main.worldView.left = 120;
+        scene.cameras.main.worldView.right = 1400;
+        system.update(148, noonMs);
+        expect(overlay.setPosition).toHaveBeenCalledTimes(2);
+        expect(overlay.setDisplaySize).toHaveBeenCalledTimes(1);
+        expect(overlay.setFillStyle).toHaveBeenCalledTimes(1);
+
+        // Toggling stressTestConfig hides visuals once and skips repeated hidden updates
+        scene.stressTestConfig = { enabled: true };
+        system.update(164, noonMs);
+        system.update(180, noonMs);
+        expect(overlay.setVisible).toHaveBeenCalledTimes(1);
+        expect(overlay.setVisible).toHaveBeenCalledWith(false);
+        expect(shadowImg0.setVisible).toHaveBeenCalledTimes(1);
+        expect(shadowImg1.setVisible).toHaveBeenCalledTimes(1);
+    });
+
+    it('stamps building, tree, villager, soldier, and ambient citizen shadows with scalar quads', () => {
+        const afternoonMs = gameTimeForHour(15);
+        const { scene, texturesMap } = createMockScene(Season.AUTUMN, afternoonMs);
+
+        const BuildingImage = Phaser.GameObjects.Image as unknown as new (
+            props: Record<string, unknown>,
+        ) => Record<string, unknown>;
+        const houseSprite = new BuildingImage({
+            x: 0,
+            y: 0,
+            displayWidth: 96,
+            displayHeight: 84,
+            originX: 0.5,
+            originY: 0.75,
+            flipX: false,
+            texture: { key: 'building_house' },
+        });
+        const buildingVisual = {
+            active: true,
+            visible: true,
+            alpha: 1,
+            x: 320,
+            y: 260,
+            list: [houseSprite],
+            getData: (key: string) => (key === 'buildingSprite' ? houseSprite : undefined),
+        };
+        const mockBuilding = {
+            active: true,
+            visual: buildingVisual,
+            getData: (key: string) => {
+                if (key === 'hp') return 100;
+                if (key === 'def') return { type: BuildingType.HOUSE };
+                return undefined;
+            },
+        };
+
+        const mockTree = {
+            active: true,
+            visible: true,
+            alpha: 1,
+            x: 500,
+            y: 340,
+            displayWidth: 72,
+            texture: { key: 'tree' },
+        };
+
+        const mockVillager = {
+            visual: {
+                active: true,
+                visible: true,
+                alpha: 1,
+                x: 410,
+                y: 300,
+                getData: () => ({ displayWidth: 30 }),
+            },
+        };
+
+        const mockSoldierSprite = {
+            active: true,
+            visible: true,
+            alpha: 1,
+            x: 12,
+            y: -6,
+            displayWidth: 32,
+        };
+        const mockUnit = {
+            active: true,
+            getData: (key: string) => {
+                if (key === 'squadContainer') {
+                    return { active: true, visible: true, alpha: 1, x: 620, y: 380 };
+                }
+                if (key === 'soldierSprites') {
+                    return [mockSoldierSprite];
+                }
+                return undefined;
+            },
+        };
+
+        scene.buildings = {
+            getLength: () => 1,
+            getChildren: () => [mockBuilding],
+        };
+        scene.treeVisuals = {
+            getChildren: () => [mockTree],
+        };
+        scene.villagerSystem = {
+            getAllVillagers: () => [mockVillager],
+        };
+        scene.units = {
+            getLength: () => 1,
+            getChildren: () => [mockUnit],
+        };
+        scene.ambientSystem = {
+            forEachVisibleCitizen: (cb) => {
+                cb(460, 310, 0.9);
+            },
+        };
+
+        const system = new DayNightSystem(scene as never);
+        system.update(1000, afternoonMs);
+
+        const diag = system.getDiagnostics();
+        expect(diag.lastDrawnBuildings).toBe(1);
+        expect(diag.lastStampedBuildingContacts).toBe(1);
+        expect(diag.lastStampedBuildingSilhouettes).toBe(1);
+        expect(diag.lastStampedTreeContacts).toBe(1);
+        expect(diag.lastStampedTreeProjections).toBe(1);
+        expect(diag.lastStampedUnitContacts).toBe(3);
+        expect(diag.lastStampedUnitProjections).toBe(3);
+
+        // Verify scalar quad path calls on the active shadow buffer canvas
+        const shadowTex = texturesMap.get('day-night-shadow-buffer-0');
+        expect(shadowTex).toBeDefined();
+        // 2 building penumbra quads + 1 building gradient quad + 1 tree trunk quad + 3 unit quads = 7 quads
+        expect(shadowTex!.context.beginPath).toHaveBeenCalledTimes(7);
+        expect(shadowTex!.context.moveTo).toHaveBeenCalledTimes(7);
+        expect(shadowTex!.context.lineTo).toHaveBeenCalledTimes(21);
+        expect(shadowTex!.context.closePath).toHaveBeenCalledTimes(7);
+        expect(shadowTex!.context.fill).toHaveBeenCalledTimes(7);
+        expect(shadowTex!.context.createLinearGradient).toHaveBeenCalledTimes(1);
     });
 });
