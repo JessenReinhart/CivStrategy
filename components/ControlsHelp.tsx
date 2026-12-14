@@ -1,14 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { CONTROLS_HELP_EVENT } from '../utils/controlsHelpEvent';
+import { installControlsSheetKeyboardGuard } from '../utils/controlsSheetKeyboardGuard';
 import { CONTROL_SECTIONS } from './controlsHelpContent';
 
-export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // The sheet sits over a live match whose keyboard listeners live on window.
+  // Consume keys in the capture phase while the sheet is open so the match
+  // behind it does not pause, pan, demolish or toggle panels.
+  useEffect(() => installControlsSheetKeyboardGuard({
+    getDialog: () => dialogRef.current,
+    onClose,
+  }), [onClose]);
+
+  return (
   <div
     className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 backdrop-blur-sm p-6"
     onClick={onClose}
   >
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label="Controls"
@@ -57,7 +70,8 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }
       </div>
     </div>
   </div>
-);
+  );
+};
 
 /**
  * Rendered for the whole match. F4 is handled here rather than in the Phaser
