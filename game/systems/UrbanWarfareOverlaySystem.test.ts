@@ -105,6 +105,7 @@ function createHarness(options: {
   districtMods?: (x: number, y: number, owner: number) => DistrictCombatModifiers;
   districtAt?: (x: number, y: number) => Partial<EmergentDistrict> | null;
   roadTierAt?: (x: number, y: number) => number;
+  getHeightAt?: (x: number, y: number) => number;
   townBellActive?: boolean;
   craftedGoodsActive?: boolean;
   zoom?: number;
@@ -139,7 +140,7 @@ function createHarness(options: {
       }
       : {}),
     terrainSystem: {
-      getHeightAt: () => 0,
+      getHeightAt: options.getHeightAt ?? (() => 0),
       getRoadTierAt: options.roadTierAt ?? (() => 0),
     },
     emergentDistrictSystem: {
@@ -167,6 +168,7 @@ function createHarness(options: {
   const system = new UrbanWarfareOverlaySystem(scene);
   return {
     system,
+    scene,
     getGraphics: () => graphics,
   };
 }
@@ -449,6 +451,109 @@ describe('UrbanWarfareOverlaySystem', () => {
     system.destroy();
     expect(g.destroy).toHaveBeenCalledTimes(1);
     expect(system.getLastCueCount()).toBe(0);
+    expect(system.getLastCivicCueCount()).toBe(0);
+  });
+  it('filters units in a single pass per frame without repeating getData("owner") across Pass 0 and Pass 1 (#718)', () => {
+    const ownerCalls = new Map<number, number>();
+    const makeTrackedUnit = (id: number, owner: number, isSelected: boolean) => {
+      const u = makeUnit({ x: 100 + id * 10, y: 100, owner, unitType: UnitType.LEGION, isSelected });
+      u.getData = ((key: string) => {
+        if (key === 'owner') {
+          ownerCalls.set(id, (ownerCalls.get(id) ?? 0) + 1);
+          return owner;
+        }
+        return undefined;
+      }) as GameUnit['getData'];
+      return u;
+    };
+
+    const priorityUnit = makeTrackedUnit(1, 0, true);
+    const nonPriorityUnit = makeTrackedUnit(2, 0, false);
+    const enemyUnit = makeTrackedUnit(3, 1, false);
+
+    const { system } = createHarness({
+      units: [nonPriorityUnit, enemyUnit, priorityUnit],
+      districtMods: () => ({
+        defenseBonus: 0.15,
+        districtId: 'd_civic',
+        districtName: 'Civic Quarter',
+        archetype: 'civic',
+        label: '+15% DEF',
+      }),
+    });
+
+    system.update(1000);
+    expect(system.getLastCueCount()).toBe(2);
+    expect(ownerCalls.get(1)).toBe(1);
+    expect(ownerCalls.get(2)).toBe(1);
+    expect(ownerCalls.get(3)).toBe(1);
+  });
+
+  it('skips terrain.getHeightAt for horizontally off-screen units and caches static building projections across frames (#718)', () => {
+    const getHeightAt = vi.fn(() => 0.4);
+    const offscreenUnit = makeUnit({ x: 9000, y: 0, owner: 0, unitType: UnitType.LEGION, isSelected: true });
+    const tc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER });
+
+    const { system } = createHarness({
+      units: [offscreenUnit],
+      buildings: [tc],
+      townBellActive: true,
+      worldView: { left: -400, right: 400, top: -400, bottom: 400 },
+      getHeightAt,
+    });
+
+    system.update(1000);
+    system.update(1016);
+    system.update(1032);
+
+    // Off-screen unit never queried terrain height; static TC queried terrain height exactly once across 3 frames
+    expect(system.getLastCueCount()).toBe(0);
+    expect(system.getLastCivicCueCount()).toBe(1);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips redundant g.clear() calls on consecutive empty frames while clearing immediately when cues disappear (#718)', () => {
+    let bellOn = true;
+    const tc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER });
+    const { system, scene, getGraphics } = createHarness({
+      units: [],
+      buildings: [tc],
+      townBellActive: true,
+    });
+    (scene as unknown as { villagerSystem: { isTownBellActive: () => boolean } }).villagerSystem.isTownBellActive = () => bellOn;
+
+    // Frame 1: draws Town Bell beacon (no prior dirty frame to clear)
+    system.update(1000);
+    const g = getGraphics()!;
+    expect(system.getLastCivicCueCount()).toBe(1);
+    expect(g.clear).toHaveBeenCalledTimes(0);
+
+    // Frame 2: bell turns off -> clears once
+    bellOn = false;
+    system.update(1016);
+    expect(system.getLastCivicCueCount()).toBe(0);
+    expect(g.clear).toHaveBeenCalledTimes(1);
+
+    // Frames 3 & 4: still empty -> no redundant clear() calls
+    system.update(1032);
+    system.update(1048);
+    expect(g.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not recreate graphics or draw when update() is called after destroy() (#718)', () => {
+    const tc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER });
+    const { system, scene } = createHarness({
+      units: [],
+      buildings: [tc],
+      townBellActive: true,
+    });
+
+    system.update(1000);
+    expect(scene.add.graphics).toHaveBeenCalledTimes(1);
+
+    system.destroy();
+    expect(() => system.update(1016)).not.toThrow();
+    expect(scene.add.graphics).toHaveBeenCalledTimes(1);
     expect(system.getLastCivicCueCount()).toBe(0);
   });
 });
