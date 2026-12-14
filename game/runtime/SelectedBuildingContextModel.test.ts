@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { BuildingType } from '../../types';
 import { getDistrictArchetypeEffectLabel, type EmergentDistrict } from './EmergentDistrictModel';
+import { evaluateMarketExchangeQuote } from './MarketExchangeModel';
+import { evaluateReconstructionPace } from './CivicReconstructionModel';
 import type { RealmSettlement } from './RealmSettlementModel';
 import {
   findSettlementAt,
@@ -139,5 +141,82 @@ describe('SelectedBuildingContextModel', () => {
     expect(formatStorageSummary({ wood: 150, food: 150, gold: 100, isDropsite: true })).toBe('+150W +150F +100G');
     expect(formatStorageSummary({ wood: 0, food: 250, gold: 0, isDropsite: true })).toBe('+250F');
     expect(formatStorageSummary({ wood: 0, food: 0, gold: 0, isDropsite: false })).toBeNull();
+  });
+
+  it('resolves live marketExchange quotes and prioritized factors for Market buildings only', () => {
+    const wood = evaluateMarketExchangeQuote('wood', 100, {
+      districtArchetype: 'market',
+      districtStatus: 'thriving',
+      roadTier: 3,
+      connectedSatellites: 1,
+    });
+    const food = evaluateMarketExchangeQuote('food', 100, {
+      districtArchetype: 'market',
+      districtStatus: 'thriving',
+      roadTier: 3,
+      connectedSatellites: 1,
+    });
+
+    const marketCtx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.MARKET,
+      workerNeeds: false,
+      marketExchangeQuotes: { wood, food },
+    });
+    expect(marketCtx.marketExchange).toEqual({
+      amount: 100,
+      woodBuyPrice: wood.buyPrice,
+      woodSellPrice: wood.sellPrice,
+      foodBuyPrice: food.buyPrice,
+      foodSellPrice: food.sellPrice,
+      percentDelta: wood.percentDelta,
+      isFavorable: true,
+      isDisrupted: false,
+      factorLabels: ['Market District', 'Paved Road'],
+    });
+
+    const houseCtx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.HOUSE,
+      workerNeeds: false,
+      marketExchangeQuotes: { wood, food },
+    });
+    expect(houseCtx.marketExchange).toBeUndefined();
+  });
+
+  it('resolves non-neutral reconstruction pace only for damaged buildings', () => {
+    const accelerated = evaluateReconstructionPace({
+      districtArchetype: 'craftsmen',
+      districtStatus: 'thriving',
+      roadTier: 3,
+      craftedGoodsActive: true,
+    });
+    const damagedCtx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.HOUSE,
+      workerNeeds: false,
+      isDamaged: true,
+      reconstructionPace: accelerated,
+    });
+    expect(damagedCtx.reconstruction).toEqual({
+      percentDelta: accelerated.percentDelta,
+      isAccelerated: true,
+      isSlowed: false,
+      factorLabels: ['Craftsmen', 'Paved Road'],
+    });
+
+    const healthyCtx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.HOUSE,
+      workerNeeds: false,
+      isDamaged: false,
+      reconstructionPace: accelerated,
+    });
+    expect(healthyCtx.reconstruction).toBeUndefined();
+
+    const neutral = evaluateReconstructionPace({});
+    const neutralDamagedCtx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.HOUSE,
+      workerNeeds: false,
+      isDamaged: true,
+      reconstructionPace: neutral,
+    });
+    expect(neutralDamagedCtx.reconstruction).toBeUndefined();
   });
 });

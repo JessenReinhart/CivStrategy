@@ -938,30 +938,56 @@ export const GameUI: React.FC<GameUIProps> = ({
 
                                 {/* Repair Action (Only for player buildings below full HP) */}
                                 {isPlayerBuildingSelected && selectedBuildingType && stats.selectedBuildingInfo
-                                    && stats.selectedBuildingInfo.hp < stats.selectedBuildingInfo.maxHp && (
-                                    stats.selectedBuildingInfo.isRepairing ? (
+                                    && stats.selectedBuildingInfo.hp < stats.selectedBuildingInfo.maxHp && (() => {
+                                    const reconstruction = stats.selectedBuildingInfo.reconstruction;
+                                    const reconstructionBadge = reconstruction && (reconstruction.isAccelerated || reconstruction.isSlowed) ? (
+                                        <span
+                                            data-testid="reconstruction-pace-badge"
+                                            title={`Living City repair pace (${reconstruction.percentDelta > 0 ? `+${reconstruction.percentDelta}%` : `${reconstruction.percentDelta}%`}${reconstruction.factorLabels.length > 0 ? ` from ${reconstruction.factorLabels.join(', ')}` : ''})`}
+                                            className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded tabular-nums text-right max-w-[196px] leading-tight ${
+                                                reconstruction.isSlowed
+                                                    ? 'text-red-300 bg-red-950/50 border-red-500/30'
+                                                    : 'text-emerald-300 bg-emerald-950/45 border-emerald-400/30'
+                                            }`}
+                                        >
+                                            Repair {reconstruction.percentDelta > 0 ? `+${reconstruction.percentDelta}%` : `${reconstruction.percentDelta}%`}
+                                            {reconstruction.factorLabels.length > 0 ? ` · ${reconstruction.factorLabels.join(' · ')}` : ''}
+                                        </span>
+                                    ) : null;
+
+                                    if (stats.selectedBuildingInfo.isRepairing) {
+                                        return (
+                                            <div className="flex flex-col items-end gap-1">
+                                                <ActionButton
+                                                    onClick={onCancelRepair ?? onRequestRepair ?? (() => {})}
+                                                    icon={<Wrench size={18} />}
+                                                    label="Stop repair"
+                                                    color="text-amber-400"
+                                                />
+                                                {reconstructionBadge}
+                                                {repairShortfall && (
+                                                    <span className="text-[10px] leading-tight text-amber-300/90 text-right max-w-[168px]">
+                                                        {repairShortfall.message}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        );
+                                    }
+
+                                    if (!onRequestRepair) return reconstructionBadge;
+
+                                    return (
                                         <div className="flex flex-col items-end gap-1">
                                             <ActionButton
-                                                onClick={onCancelRepair ?? onRequestRepair ?? (() => {})}
+                                                onClick={onRequestRepair}
                                                 icon={<Wrench size={18} />}
-                                                label="Stop repair"
-                                                color="text-amber-400"
+                                                label="Repair"
+                                                color="text-sky-400"
                                             />
-                                            {repairShortfall && (
-                                                <span className="text-[10px] leading-tight text-amber-300/90 text-right max-w-[168px]">
-                                                    {repairShortfall.message}
-                                                </span>
-                                            )}
+                                            {reconstructionBadge}
                                         </div>
-                                    ) : onRequestRepair && (
-                                        <ActionButton
-                                            onClick={onRequestRepair}
-                                            icon={<Wrench size={18} />}
-                                            label="Repair"
-                                            color="text-sky-400"
-                                        />
-                                    )
-                                )}
+                                    );
+                                })()}
 
                                 {/* Demolish Action (Only for player buildings) */}
                                 {isPlayerBuildingSelected && selectedBuildingType && (
@@ -1017,79 +1043,116 @@ export const GameUI: React.FC<GameUIProps> = ({
                                         Right Click map to set waypoint
                                     </div>
                                 )}
-                                {isPlayerBuildingSelected && selectedBuildingType === BuildingType.MARKET && onMarketTrade && (
-                                    <div className="flex flex-col gap-1.5 items-end" data-testid="market-trade-panel">
-                                        <div className="text-[10px] font-bold text-amber-300/90 uppercase tracking-wider px-1">
-                                            Market Exchange ({MARKET_TRADE_AMOUNT})
+                                {isPlayerBuildingSelected && selectedBuildingType === BuildingType.MARKET && onMarketTrade && (() => {
+                                    const exchange = stats.selectedBuildingInfo?.marketExchange;
+                                    const tradeAmount = exchange?.amount ?? MARKET_TRADE_AMOUNT;
+                                    const woodBuyPrice = exchange?.woodBuyPrice ?? MARKET_BUY_PRICES.wood;
+                                    const foodBuyPrice = exchange?.foodBuyPrice ?? MARKET_BUY_PRICES.food;
+                                    const woodSellPrice = exchange?.woodSellPrice ?? MARKET_SELL_PRICES.wood;
+                                    const foodSellPrice = exchange?.foodSellPrice ?? MARKET_SELL_PRICES.food;
+                                    const rateModifierText = exchange && (exchange.isFavorable || exchange.isDisrupted)
+                                        ? `${exchange.percentDelta > 0 ? `+${exchange.percentDelta}%` : `${exchange.percentDelta}%`}${exchange.factorLabels.length > 0 ? ` · ${exchange.factorLabels.join(' · ')}` : ''}`
+                                        : null;
+                                    const rateSuffix = rateModifierText ? ` (${rateModifierText})` : '';
+                                    const priceAccentClass = exchange?.isDisrupted
+                                        ? 'text-red-300'
+                                        : exchange?.isFavorable
+                                            ? 'text-emerald-300'
+                                            : 'text-amber-300/80';
+                                    const sellAccentClass = exchange?.isDisrupted
+                                        ? 'text-red-300'
+                                        : exchange?.isFavorable
+                                            ? 'text-emerald-300'
+                                            : 'text-amber-300';
+
+                                    return (
+                                        <div className="flex flex-col gap-1.5 items-end" data-testid="market-trade-panel">
+                                            <div className="flex flex-wrap items-center justify-end gap-1.5 px-1">
+                                                <div className="text-[10px] font-bold text-amber-300/90 uppercase tracking-wider">
+                                                    Market Exchange ({tradeAmount})
+                                                </div>
+                                                {rateModifierText && (
+                                                    <span
+                                                        data-testid="market-exchange-rate-badge"
+                                                        className={`text-[10px] font-semibold border px-1.5 py-0.5 rounded tabular-nums ${
+                                                            exchange?.isDisrupted
+                                                                ? 'text-red-300 bg-red-950/55 border-red-500/35'
+                                                                : 'text-emerald-300 bg-emerald-950/50 border-emerald-400/30'
+                                                        }`}
+                                                    >
+                                                        {rateModifierText}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    data-testid="market-buy-wood"
+                                                    disabled={stats.resources.gold < woodBuyPrice}
+                                                    onClick={() => onMarketTrade({ action: 'buy', resource: 'wood', amount: tradeAmount })}
+                                                    title={`Buy ${tradeAmount} Wood for ${woodBuyPrice} Gold${rateSuffix}`}
+                                                    className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
+                                                        stats.resources.gold >= woodBuyPrice
+                                                            ? 'bg-[#211d18] border-[var(--hud-line)] text-amber-200 hover:border-amber-400/70 hover:bg-[#30271f]'
+                                                            : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                    }`}
+                                                >
+                                                    <Pickaxe size={13} className="text-amber-400" />
+                                                    <span>+{tradeAmount}</span>
+                                                    <span className={`text-[10px] tabular-nums ${priceAccentClass}`}>({woodBuyPrice}g)</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-testid="market-buy-food"
+                                                    disabled={stats.resources.gold < foodBuyPrice}
+                                                    onClick={() => onMarketTrade({ action: 'buy', resource: 'food', amount: tradeAmount })}
+                                                    title={`Buy ${tradeAmount} Food for ${foodBuyPrice} Gold${rateSuffix}`}
+                                                    className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
+                                                        stats.resources.gold >= foodBuyPrice
+                                                            ? 'bg-[#211d18] border-[var(--hud-line)] text-emerald-200 hover:border-emerald-400/70 hover:bg-[#242e24]'
+                                                            : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                    }`}
+                                                >
+                                                    <Wheat size={13} className="text-emerald-400" />
+                                                    <span>+{tradeAmount}</span>
+                                                    <span className={`text-[10px] tabular-nums ${priceAccentClass}`}>({foodBuyPrice}g)</span>
+                                                </button>
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    data-testid="market-sell-wood"
+                                                    disabled={stats.resources.wood < tradeAmount}
+                                                    onClick={() => onMarketTrade({ action: 'sell', resource: 'wood', amount: tradeAmount })}
+                                                    title={`Sell ${tradeAmount} Wood for ${woodSellPrice} Gold${rateSuffix}`}
+                                                    className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
+                                                        stats.resources.wood >= tradeAmount
+                                                            ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
+                                                            : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                    }`}
+                                                >
+                                                    <span>Sell {tradeAmount}W</span>
+                                                    <span className={`tabular-nums ${sellAccentClass}`}>+{woodSellPrice}g</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    data-testid="market-sell-food"
+                                                    disabled={stats.resources.food < tradeAmount}
+                                                    onClick={() => onMarketTrade({ action: 'sell', resource: 'food', amount: tradeAmount })}
+                                                    title={`Sell ${tradeAmount} Food for ${foodSellPrice} Gold${rateSuffix}`}
+                                                    className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
+                                                        stats.resources.food >= tradeAmount
+                                                            ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
+                                                            : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
+                                                    }`}
+                                                >
+                                                    <span>Sell {tradeAmount}F</span>
+                                                    <span className={`tabular-nums ${sellAccentClass}`}>+{foodSellPrice}g</span>
+                                                </button>
+                                            </div>
                                         </div>
-                                        <div className="flex items-center gap-1.5">
-                                            <button
-                                                type="button"
-                                                data-testid="market-buy-wood"
-                                                disabled={stats.resources.gold < MARKET_BUY_PRICES.wood}
-                                                onClick={() => onMarketTrade({ action: 'buy', resource: 'wood', amount: MARKET_TRADE_AMOUNT })}
-                                                title={`Buy ${MARKET_TRADE_AMOUNT} Wood for ${MARKET_BUY_PRICES.wood} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
-                                                    stats.resources.gold >= MARKET_BUY_PRICES.wood
-                                                        ? 'bg-[#211d18] border-[var(--hud-line)] text-amber-200 hover:border-amber-400/70 hover:bg-[#30271f]'
-                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
-                                                }`}
-                                            >
-                                                <Pickaxe size={13} className="text-amber-400" />
-                                                <span>+{MARKET_TRADE_AMOUNT}</span>
-                                                <span className="text-[10px] text-amber-300/80">({MARKET_BUY_PRICES.wood}g)</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                data-testid="market-buy-food"
-                                                disabled={stats.resources.gold < MARKET_BUY_PRICES.food}
-                                                onClick={() => onMarketTrade({ action: 'buy', resource: 'food', amount: MARKET_TRADE_AMOUNT })}
-                                                title={`Buy ${MARKET_TRADE_AMOUNT} Food for ${MARKET_BUY_PRICES.food} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-bold transition-colors ${
-                                                    stats.resources.gold >= MARKET_BUY_PRICES.food
-                                                        ? 'bg-[#211d18] border-[var(--hud-line)] text-emerald-200 hover:border-emerald-400/70 hover:bg-[#242e24]'
-                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
-                                                }`}
-                                            >
-                                                <Wheat size={13} className="text-emerald-400" />
-                                                <span>+{MARKET_TRADE_AMOUNT}</span>
-                                                <span className="text-[10px] text-amber-300/80">({MARKET_BUY_PRICES.food}g)</span>
-                                            </button>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                            <button
-                                                type="button"
-                                                data-testid="market-sell-wood"
-                                                disabled={stats.resources.wood < MARKET_TRADE_AMOUNT}
-                                                onClick={() => onMarketTrade({ action: 'sell', resource: 'wood', amount: MARKET_TRADE_AMOUNT })}
-                                                title={`Sell ${MARKET_TRADE_AMOUNT} Wood for ${MARKET_SELL_PRICES.wood} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
-                                                    stats.resources.wood >= MARKET_TRADE_AMOUNT
-                                                        ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
-                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
-                                                }`}
-                                            >
-                                                <span>Sell {MARKET_TRADE_AMOUNT}W</span>
-                                                <span className="text-amber-300">+{MARKET_SELL_PRICES.wood}g</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                data-testid="market-sell-food"
-                                                disabled={stats.resources.food < MARKET_TRADE_AMOUNT}
-                                                onClick={() => onMarketTrade({ action: 'sell', resource: 'food', amount: MARKET_TRADE_AMOUNT })}
-                                                title={`Sell ${MARKET_TRADE_AMOUNT} Food for ${MARKET_SELL_PRICES.food} Gold`}
-                                                className={`flex items-center gap-1 px-2 py-1.5 rounded-md border text-[10px] font-bold transition-colors ${
-                                                    stats.resources.food >= MARKET_TRADE_AMOUNT
-                                                        ? 'bg-[#1a1714] border-[var(--hud-line)] text-stone-200 hover:border-amber-400/60 hover:bg-[#2a231c]'
-                                                        : 'bg-black/20 border-white/5 text-stone-500 opacity-45 cursor-not-allowed'
-                                                }`}
-                                            >
-                                                <span>Sell {MARKET_TRADE_AMOUNT}F</span>
-                                                <span className="text-amber-300">+{MARKET_SELL_PRICES.food}g</span>
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
+                                    );
+                                })()}
                                 {isPlayerBuildingSelected && selectedBuildingType === BuildingType.CASTLE && (
                                     <div className="flex flex-col gap-1.5 items-end">
                                         <div className="flex items-center gap-2">

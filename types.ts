@@ -205,6 +205,25 @@ export interface SelectedBuildingInfo {
   terrainYieldPercent?: number;
   /** Barracks Armaments chain training speed bonus percentage (e.g. 15 for +15%). */
   armamentsBonusPercent?: number;
+  /** Live dynamic Market Exchange rates and Living City modifiers when a player Market is selected. */
+  marketExchange?: {
+    amount: number;
+    woodBuyPrice: number;
+    woodSellPrice: number;
+    foodBuyPrice: number;
+    foodSellPrice: number;
+    percentDelta: number;
+    isFavorable: boolean;
+    isDisrupted: boolean;
+    factorLabels: string[];
+  };
+  /** Live Living City urban reconstruction speed modifier when a damaged player building is selected. */
+  reconstruction?: {
+    percentDelta: number;
+    isAccelerated: boolean;
+    isSlowed: boolean;
+    factorLabels: string[];
+  };
   hp: number;
   maxHp: number;
   isRepairing: boolean;
