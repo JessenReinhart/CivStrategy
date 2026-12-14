@@ -64,6 +64,12 @@ export class AnimalSystem {
   private updateOffset = 0;
   private respawnTimer = 0;
   private rng: Phaser.Math.RandomDataGenerator;
+  /**
+   * Per-animal attack cooldown, kept out of `wanderDest` so a wander target's
+   * world y can never be read as a cooldown timer (which delayed the first bite
+   * by up to a full map height).
+   */
+  private readonly attackCooldowns = new WeakMap<AnimalData, number>();
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
@@ -122,7 +128,8 @@ export class AnimalSystem {
       for (let i = 0; i < count; i++) {
         const idx = (this.updateOffset + i) % len;
         const animal = this.animals[idx];
-        if (animal.state === DEAD) continue;
+        // A death inside this batch can shrink the list below the captured length.
+        if (!animal || animal.state === DEAD) continue;
 
         const ecology = resolveWildlifeEcology(animal.species, season, hour);
         if (animal.state === UnitState.WANDERING) {
@@ -259,8 +266,9 @@ export class AnimalSystem {
       return;
     }
 
-    // Nothing to do: wander
-    if (animal.state === UnitState.CHASING) {
+    // Nothing to do: leave combat and wander. ATTACKING must be cleared too, or a
+    // wolf whose prey died stays frozen in ATTACKING forever and never moves again.
+    if (animal.state === UnitState.CHASING || animal.state === UnitState.ATTACKING) {
       animal.state = UnitState.IDLE;
       animal.wanderDest = undefined;
     }
@@ -276,7 +284,10 @@ export class AnimalSystem {
     const target = this.findNearestUnit(animal, animal.attackRange * ecology.huntRangeMult, 'nonNeutral');
     if (target) { this.attackUnitTarget(animal, target, delta); return; }
 
-    if (animal.state === UnitState.ATTACKING) animal.state = UnitState.IDLE;
+    if (animal.state === UnitState.ATTACKING) {
+      animal.state = UnitState.IDLE;
+      animal.wanderDest = undefined;
+    }
     if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
     }
@@ -284,7 +295,22 @@ export class AnimalSystem {
 
   // ─── Attack Logic ────────────────────────────────────────────────────
 
-  /** Attack a GameUnit (player or non-neutral). Uses wanderDest.y as cooldown timer. */
+  /**
+   * Advances an animal's attack cooldown by `delta`. Returns true when a bite is
+   * due. The cooldown lives in its own map, so a wander destination never leaks
+   * into combat timing.
+   */
+  private tickAttackCooldown(animal: AnimalData, delta: number): boolean {
+    const remaining = (this.attackCooldowns.get(animal) ?? 0) - delta;
+    if (remaining > 0) {
+      this.attackCooldowns.set(animal, remaining);
+      return false;
+    }
+    this.attackCooldowns.set(animal, ATTACK_COOLDOWN_MS);
+    return true;
+  }
+
+  /** Attack a GameUnit (player or non-neutral). */
   private attackUnitTarget(animal: AnimalData, target: Phaser.GameObjects.GameObject, delta: number): void {
     animal.state = UnitState.ATTACKING;
     const targetImg = target as Phaser.GameObjects.Image;
@@ -295,12 +321,7 @@ export class AnimalSystem {
       return;
     }
 
-    if (!animal.wanderDest) {
-      animal.wanderDest = new Phaser.Math.Vector2(0, ATTACK_COOLDOWN_MS);
-    }
-    animal.wanderDest.y -= delta;
-    if (animal.wanderDest.y <= 0) {
-      animal.wanderDest.y = ATTACK_COOLDOWN_MS;
+    if (this.tickAttackCooldown(animal, delta)) {
       // Route through combat pipeline (armor, health bar, death cleanup)
       const takeDamage = (target as unknown as GameUnit).takeDamage;
       if (typeof takeDamage === 'function') {
@@ -316,12 +337,7 @@ export class AnimalSystem {
   private attackAnimalTarget(attacker: AnimalData, target: AnimalData, delta: number): void {
     attacker.state = UnitState.ATTACKING;
 
-    if (!attacker.wanderDest) {
-      attacker.wanderDest = new Phaser.Math.Vector2(0, ATTACK_COOLDOWN_MS);
-    }
-    attacker.wanderDest.y -= delta;
-    if (attacker.wanderDest.y <= 0) {
-      attacker.wanderDest.y = ATTACK_COOLDOWN_MS;
+    if (this.tickAttackCooldown(attacker, delta)) {
       this.takeDamage(target, attacker.attackDamage);
       // Show feedback on melee hit
       this.context.systems.getFeedbackSystem().showDamageNumber(target.x, target.y, attacker.attackDamage, 'Hack');

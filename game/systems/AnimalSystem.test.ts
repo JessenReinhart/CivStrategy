@@ -235,3 +235,43 @@ describe('AnimalSystem Living City wildlife ecology (#562)', () => {
     }
   });
 });
+
+describe('AnimalSystem combat state recovery', () => {
+  it('returns a wolf to idle after its prey dies instead of freezing in ATTACKING', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const system = new AnimalSystem(env.ctx);
+    const wolf = system.spawnAnimal(400, 400, AnimalSpecies.WOLF);
+    const deer = system.spawnAnimal(450, 400, AnimalSpecies.DEER);
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+
+    // Two bites (15 damage each, one per second) kill the 30 HP deer.
+    system.update(1000, 100);
+    expect(wolf.state).toBe(UnitState.ATTACKING);
+    system.update(2000, 1000);
+    expect(deer.hp).toBeLessThanOrEqual(0);
+
+    // With no prey left the wolf must leave combat, not stay frozen forever.
+    system.update(3000, 100);
+    expect(wolf.state).toBe(UnitState.IDLE);
+    expect(wolf.wanderDest).toBeUndefined();
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('bites on the first attack tick even when a wander destination is set', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const system = new AnimalSystem(env.ctx);
+    const wolf = system.spawnAnimal(400, 400, AnimalSpecies.WOLF);
+    // A wander destination's world y must never be read as a cooldown timer.
+    wolf.wanderDest = { x: 0, y: 1500 } as any;
+    const takeDamage = vi.fn();
+    const target = { x: 400, y: 400, takeDamage } as any;
+
+    (system as any).attackUnitTarget(wolf, target, 16);
+
+    expect(takeDamage).toHaveBeenCalledTimes(1);
+    expect(takeDamage).toHaveBeenCalledWith(15);
+    system.destroy();
+  });
+});
