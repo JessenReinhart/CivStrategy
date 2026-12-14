@@ -8,6 +8,7 @@ import { GameTimeIndicator } from './components/GameTimeIndicator';
 import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { DistrictPanel } from './components/DistrictPanel';
+import { TownBellControl } from './components/TownBellControl';
 import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
 import { FactionType, GameStats, BuildingType, MapMode, MapSize, MapPreset, UnitType, FormationType, UnitStance, Age, Season, GameResult, VictoryType } from './types';
@@ -471,6 +472,13 @@ const App: React.FC = () => {
               />
               {gameInstance && <DistrictPanel gameInstance={gameInstance} />}
               {gameInstance && <WorkerManagementPanel gameInstance={gameInstance} />}
+              {gameInstance && (
+                <TownBellControl
+                  gameInstance={gameInstance}
+                  selectedBuildingType={selectedBuildingType}
+                  selectedBuildingOwner={stats.selectedBuildingOwner}
+                />
+              )}
               <GameTimeIndicator gameInstance={gameInstance} />
               <AudioSettings gameInstance={gameInstance} />
               <ControlsHelp />

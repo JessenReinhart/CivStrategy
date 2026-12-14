@@ -8,9 +8,12 @@ import {
     VILLAGER_THREAT_SCAN_INTERVAL_MS,
     computeEmergencyFleePoint,
     findNearestHostileThreat,
-    isShelterSafeToResume,
     isVillagerShelterBuilding,
     selectBestVillagerShelter,
+    selectTownBellShelter,
+    shouldAutoResumeFromShelter,
+    TOWN_BELL_EVENTS,
+    type TownBellSnapshot,
     type HostileMilitaryPoint,
     type ShelterBuildingCandidate,
 } from '../runtime/VillagerShelterModel';
@@ -185,12 +188,40 @@ export class VillagerSystem {
     private readonly shelterStates: Map<string, VillagerShelterState> = new Map();
     /** Grace window (motionClockMs) where explicit player commands override auto-shelter */
     private readonly manualCommandGraceUntil: Map<string, number> = new Map();
+    /** Faction owners with an active Town Bell civic alarm */
+    private readonly townBellOwners: Set<number> = new Set();
 
     /** Carry-bar rectangles keyed by villager id */
     private carryVisuals: Map<string, Phaser.GameObjects.Rectangle> = new Map();
 
+    private readonly onToggleTownBell: (payload?: { owner?: number; active?: boolean }) => void;
+    private readonly onRequestTownBellSnapshot: () => void;
+    private readonly onSceneShutdown: () => void;
+
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        this.onToggleTownBell = (payload) => {
+            const owner = typeof payload?.owner === 'number' ? payload.owner : 0;
+            if (typeof payload?.active === 'boolean') {
+                this.setTownBellActive(payload.active, owner);
+            } else {
+                this.toggleTownBell(owner);
+            }
+        };
+        this.onRequestTownBellSnapshot = () => this.emitTownBellSnapshot();
+        this.onSceneShutdown = () => this.destroy();
+
+        const shutdownEvent = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+        this.context.scene?.events?.once?.(shutdownEvent, this.onSceneShutdown);
+        this.context.scene?.game?.events?.on?.(TOWN_BELL_EVENTS.TOGGLE, this.onToggleTownBell);
+        this.context.scene?.game?.events?.on?.(TOWN_BELL_EVENTS.REQUEST_SNAPSHOT, this.onRequestTownBellSnapshot);
+    }
+
+    public destroy(): void {
+        const shutdownEvent = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+        this.context.scene?.events?.off?.(shutdownEvent, this.onSceneShutdown);
+        this.context.scene?.game?.events?.off?.(TOWN_BELL_EVENTS.TOGGLE, this.onToggleTownBell);
+        this.context.scene?.game?.events?.off?.(TOWN_BELL_EVENTS.REQUEST_SNAPSHOT, this.onRequestTownBellSnapshot);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -924,10 +955,11 @@ export class VillagerSystem {
             }
         }
 
-        if (this.hostileUnits.length === 0 && this.shelterStates.size === 0) return;
+        if (this.hostileUnits.length === 0 && this.shelterStates.size === 0 && this.townBellOwners.size === 0) return;
 
         for (let i = 0; i < this.villagers.length; i++) {
             const villager = this.villagers[i];
+            const bellActive = this.townBellOwners.has(villager.owner);
             const shelterState = this.shelterStates.get(villager.id);
 
             if (shelterState) {
@@ -943,6 +975,8 @@ export class VillagerSystem {
                         );
                         if (threat) {
                             this.evacuateVillagerToShelter(villager, threat.x, threat.y);
+                        } else if (bellActive) {
+                            this.evacuateVillagerForTownBell(villager);
                         } else {
                             this.resumeFromShelter(villager);
                         }
@@ -950,7 +984,8 @@ export class VillagerSystem {
                     continue;
                 }
 
-                // Sheltered: wait until threats clear beyond hysteresis radius for calm window.
+                // Sheltered: wait until threats clear beyond hysteresis radius for calm window,
+                // or hold safely inside while the player's Town Bell alarm remains active.
                 const nearbyThreat = findNearestHostileThreat(
                     villager.x,
                     villager.y,
@@ -964,8 +999,12 @@ export class VillagerSystem {
                         this.evacuateVillagerToShelter(villager, nearbyThreat.x, nearbyThreat.y);
                     }
                 } else {
+                    if (bellActive && shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                        this.evacuateVillagerForTownBell(villager);
+                        continue;
+                    }
                     shelterState.calmElapsedMs += elapsedMs;
-                    if (isShelterSafeToResume(villager.x, villager.y, villager.owner, this.hostileUnits, shelterState.calmElapsedMs)) {
+                    if (shouldAutoResumeFromShelter(bellActive, villager.x, villager.y, villager.owner, this.hostileUnits, shelterState.calmElapsedMs)) {
                         this.resumeFromShelter(villager);
                     }
                 }
@@ -984,6 +1023,8 @@ export class VillagerSystem {
             );
             if (threat) {
                 this.evacuateVillagerToShelter(villager, threat.x, threat.y);
+            } else if (bellActive) {
+                this.evacuateVillagerForTownBell(villager);
             }
         }
     }
@@ -1047,6 +1088,9 @@ export class VillagerSystem {
         } else {
             villager.state = UnitState.MOVING_TO_RALLY;
         }
+        if (villager.owner === 0) {
+            this.emitTownBellSnapshot();
+        }
     }
 
     private onArrivedAtShelter(villager: VillagerData, shelterState: VillagerShelterState): void {
@@ -1077,6 +1121,10 @@ export class VillagerSystem {
         const shelterState = this.shelterStates.get(villager.id);
         this.shelterStates.delete(villager.id);
         this.setPanicVisual(villager, false);
+
+        if (villager.owner === 0) {
+            this.emitTownBellSnapshot();
+        }
 
         const resumeBuilding = shelterState?.resumeJobBuilding;
         if (resumeBuilding && resumeBuilding.active) {
@@ -1116,6 +1164,162 @@ export class VillagerSystem {
             }
         }
         return count;
+    }
+
+    public isTownBellActive(owner: number = 0): boolean {
+        return this.townBellOwners.has(owner);
+    }
+
+    public toggleTownBell(owner: number = 0): boolean {
+        return this.setTownBellActive(!this.townBellOwners.has(owner), owner);
+    }
+
+    public setTownBellActive(
+        active: boolean,
+        owner: number = 0,
+        options?: { silent?: boolean },
+    ): boolean {
+        const wasActive = this.townBellOwners.has(owner);
+        const anchor = this.findCivicBellAnchor(owner);
+
+        if (active) {
+            this.townBellOwners.add(owner);
+            for (let i = 0; i < this.villagers.length; i++) {
+                const villager = this.villagers[i];
+                if (villager.owner !== owner) continue;
+                this.manualCommandGraceUntil.delete(villager.id);
+                const existing = this.shelterStates.get(villager.id);
+                if (!existing || (existing.shelterBuilding && !existing.shelterBuilding.active)) {
+                    this.evacuateVillagerForTownBell(villager);
+                }
+            }
+            if (!wasActive && !options?.silent && owner === 0) {
+                const sound = (this.context.scene as MainScene & { soundSystem?: { playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void } })?.soundSystem;
+                if (anchor) {
+                    sound?.playCivicBell?.(anchor.x, anchor.y, 'alarm');
+                }
+                this.context.systems?.getFeedbackSystem?.()?.addNotification?.(
+                    'Town Bell rung — villagers seeking shelter!',
+                    'warning',
+                    4500,
+                    undefined,
+                    undefined,
+                    anchor ?? undefined,
+                );
+            }
+        } else {
+            this.townBellOwners.delete(owner);
+            for (let i = 0; i < this.villagers.length; i++) {
+                const villager = this.villagers[i];
+                if (villager.owner !== owner) continue;
+                if (this.shelterStates.has(villager.id)) {
+                    this.resumeFromShelter(villager);
+                }
+            }
+            if (wasActive && !options?.silent && owner === 0) {
+                const sound = (this.context.scene as MainScene & { soundSystem?: { playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void } })?.soundSystem;
+                if (anchor) {
+                    sound?.playCivicBell?.(anchor.x, anchor.y, 'dawn');
+                }
+                this.context.systems?.getFeedbackSystem?.()?.addNotification?.(
+                    'All Clear — villagers returning to work.',
+                    'info',
+                    4000,
+                    undefined,
+                    undefined,
+                    anchor ?? undefined,
+                );
+            }
+        }
+
+        this.emitTownBellSnapshot();
+        if (!options?.silent) {
+            this.context.systems?.getEconomySystem?.()?.updateStats?.();
+        }
+        return this.townBellOwners.has(owner);
+    }
+
+    public getTownBellSnapshot(owner: number = 0): TownBellSnapshot {
+        return {
+            active: this.townBellOwners.has(owner),
+            shelteredCount: this.getShelteredVillagerCount(owner),
+            hasStronghold: this.findCivicBellAnchor(owner) !== null,
+        };
+    }
+
+    private emitTownBellSnapshot(): void {
+        this.context.scene?.game?.events?.emit?.(TOWN_BELL_EVENTS.SNAPSHOT, this.getTownBellSnapshot(0));
+    }
+
+    private findCivicBellAnchor(owner: number): { x: number; y: number } | null {
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
+        let fallback: { x: number; y: number } | null = null;
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image;
+            if (!b?.active || b.getData?.('owner') !== owner) continue;
+            if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+            if (def?.type === BuildingType.TOWN_CENTER) {
+                return { x: b.x, y: b.y };
+            }
+            if (!fallback && def?.type === BuildingType.CASTLE) {
+                fallback = { x: b.x, y: b.y };
+            }
+        }
+        return fallback;
+    }
+
+    private evacuateVillagerForTownBell(villager: VillagerData): void {
+        const existingState = this.shelterStates.get(villager.id);
+        const resumeJobBuilding = existingState?.resumeJobBuilding ?? villager.jobBuilding;
+
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
+        const candidates: ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] = [];
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image;
+            if (!b?.active || b.getData?.('owner') !== villager.owner) continue;
+            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+            if (!isVillagerShelterBuilding(def?.type)) continue;
+            if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+            candidates.push({ building: b, type: def!.type!, x: b.x, y: b.y });
+        }
+
+        const nearbyThreat = findNearestHostileThreat(
+            villager.x,
+            villager.y,
+            villager.owner,
+            this.hostileUnits,
+            VILLAGER_ALL_CLEAR_RADIUS,
+        );
+        const chosen = selectTownBellShelter(villager.x, villager.y, candidates, nearbyThreat);
+        if (!chosen) return;
+
+        const previousPath = villager.path;
+        const previousPathStep = villager.pathStep;
+        const previousState = villager.state;
+
+        const result = this.pathToBuilding(villager, chosen.building);
+        if (result === 'unreachable') {
+            villager.path = previousPath;
+            villager.pathStep = previousPathStep;
+            villager.state = previousState;
+            return;
+        }
+
+        const nextShelterState: VillagerShelterState = {
+            status: result === 'arrived' ? 'sheltered' : 'fleeing',
+            shelterBuilding: chosen.building,
+            resumeJobBuilding,
+            calmElapsedMs: 0,
+        };
+        this.shelterStates.set(villager.id, nextShelterState);
+        this.setPanicVisual(villager, true);
+
+        if (result === 'arrived') {
+            this.onArrivedAtShelter(villager, nextShelterState);
+        } else {
+            villager.state = UnitState.MOVING_TO_RALLY;
+        }
     }
 
     public assignJob(villager: VillagerData, building: Phaser.GameObjects.GameObject): void {

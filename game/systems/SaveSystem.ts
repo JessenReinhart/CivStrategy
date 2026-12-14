@@ -204,6 +204,7 @@ export function serializeGame(scene: MainScene): SaveGame {
     ...(() => { const logistics = ((scene as any).systems?.logisticsCartSystem ?? (scene as any).logisticsCartSystem)?.serializeState?.(scene.gameTime); return logistics && (logistics.totalDeliveries > 0 || logistics.totalRaids > 0 || logistics.disruptedRoutes.length > 0) ? { logisticsState: logistics } : {}; })(),
     ...(() => { const casualties = scene.economySystem?.getRecentMilitaryCasualties?.() ?? 0; return Number.isFinite(casualties) && casualties > 0 ? { recentMilitaryCasualties: casualties } : {}; })(),
     ...(() => { const focus = (scene as any).workforceSystem?.getWorkforceFocus?.(); return isWorkforceFocusPolicy(focus) && focus !== 'balanced' ? { workforceFocus: focus } : {}; })(),
+    ...(() => { const bell = (scene as any).villagerSystem?.isTownBellActive?.(0); return bell === true ? { townBellActive: true } : {}; })(),
     // Research
     research: serializeResearch(scene),
     // AI
@@ -529,6 +530,7 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
 
   // 9. Restore demographic casualty memory and recompute economy stats
   scene.economySystem?.setRecentMilitaryCasualties?.(save.recentMilitaryCasualties ?? 0);
+  (scene as any).villagerSystem?.setTownBellActive?.(Boolean(save.townBellActive), 0, { silent: true });
   scene.economySystem?.updateStats();
 
   // 10. Restore saved camera viewport, falling back to map center for legacy saves.
@@ -1086,6 +1088,7 @@ export function isCurrentSaveShape(value: unknown): value is SaveGame {
     && isOptionalString(value.currentFormation)
     && isOptionalString(value.currentStance)
     && isOptionalFiniteNumber(value.recentMilitaryCasualties)
+    && (value.townBellActive === undefined || typeof value.townBellActive === 'boolean')
     && Array.isArray(value.units)
     && value.units.every(isSerializedUnitShape)
     && Array.isArray(value.buildings)

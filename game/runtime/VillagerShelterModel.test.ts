@@ -10,6 +10,8 @@ import {
   isStrongholdShelter,
   isVillagerShelterBuilding,
   selectBestVillagerShelter,
+  selectTownBellShelter,
+  shouldAutoResumeFromShelter,
   type HostileMilitaryPoint,
   type ShelterBuildingCandidate,
 } from './VillagerShelterModel';
@@ -101,5 +103,28 @@ describe('VillagerShelterModel', () => {
     const openPoint = computeEmergencyFleePoint(500, 500, 450, 500, 2000, 2000, 150);
     expect(openPoint.x).toBe(650);
     expect(openPoint.y).toBe(500);
+  });
+
+  it('selectTownBellShelter prefers strongholds when called calmly and respects threat direction during raids (#667)', () => {
+    const candidates: ShelterBuildingCandidate<string>[] = [
+      { building: 'house-near', type: BuildingType.HOUSE, x: 160, y: 100 },
+      { building: 'tc-stronghold', type: BuildingType.TOWN_CENTER, x: 240, y: 100 },
+    ];
+    // Without immediate threat, prefers Town Center stronghold over closer House
+    expect(selectTownBellShelter(100, 100, candidates, null)?.building).toBe('tc-stronghold');
+
+    // With a raider directly between villager and Town Center, picks the safe west shelter
+    const threatCandidates: ShelterBuildingCandidate<string>[] = [
+      { building: 'behind-raider', type: BuildingType.HOUSE, x: 220, y: 100 },
+      { building: 'safe-west', type: BuildingType.HOUSE, x: 20, y: 100 },
+    ];
+    expect(
+      selectTownBellShelter(100, 100, threatCandidates, { x: 150, y: 100, distSq: 2500 })?.building,
+    ).toBe('safe-west');
+  });
+
+  it('shouldAutoResumeFromShelter holds villagers indoors while Town Bell is active (#667)', () => {
+    expect(shouldAutoResumeFromShelter(true, 100, 100, 0, [], 10_000)).toBe(false);
+    expect(shouldAutoResumeFromShelter(false, 100, 100, 0, [], VILLAGER_SHELTER_CALM_MS)).toBe(true);
   });
 });

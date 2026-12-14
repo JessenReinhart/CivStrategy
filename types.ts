@@ -582,6 +582,8 @@ export interface SaveGame {
   emergentRoads?: SerializedEmergentRoads;
   logisticsState?: SerializedLogisticsState;
   recentMilitaryCasualties?: number;
+  /** True when the player's Town Bell civic alarm was active at save time. */
+  townBellActive?: boolean;
   // Entities
   units: SerializedUnit[];
   buildings: SerializedBuilding[];
