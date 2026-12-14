@@ -12,8 +12,18 @@ import {
     tintHearthSmokeColor,
     type SeasonalMoteMode,
 } from '../runtime/SeasonalAtmosphereModel';
+import {
+    applyCalibratedColorGrade,
+    BLOOM_BLUR_STRENGTH,
+    BLOOM_COLOR,
+    BLOOM_STEPS,
+    resolveBloomParameters,
+    TILT_SHIFT_NEUTRAL_CONTRAST,
+    VIGNETTE_CONFIG,
+    type PostFXQualityPreset,
+} from '../runtime/PostFXCalibrationModel';
 
-const TILT_SHIFT_CONTRAST = 1.0;
+const TILT_SHIFT_CONTRAST = TILT_SHIFT_NEUTRAL_CONTRAST;
 const TILT_SHIFT_MAX_BLUR = 2.0;
 const TILT_SHIFT_EPSILON = 0.0001;
 
@@ -238,6 +248,7 @@ export class AtmosphericSystem {
 
     // Store user's desired bloom multiplier so adaptive logic doesn't overwrite it
     private userBloomMultiplier: number = 1.0;
+    private qualityPreset: PostFXQualityPreset = 'high';
     // PostFX enabled/disabled toggle (user performance setting)
     private postFXEnabled: boolean = true;
     // Seasonal cloud speed multiplier (1.0 = default)
@@ -393,38 +404,59 @@ export class AtmosphericSystem {
         };
     }
 
-    private setupBloom() {
-      // Low bloom + no tiltShift — both grey midtones / kill contrast.
-      // Color punch lives in ground/terrain/water, not PostFX.
-      const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras.main.postFX;
+    private applyBloomNow(timeMs?: number): void {
+        if (!this.bloomEffect) return;
+        const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
+        const params = resolveBloomParameters({
+            userMultiplier: this.userBloomMultiplier,
+            zoom,
+            timeMs,
+            preset: this.qualityPreset,
+        });
+        this.bloomEffect.active = params.active;
+        this.bloomEffect.blurStrength = params.blurStrength;
+        this.bloomEffect.offsetX = params.offsetX;
+        this.bloomEffect.offsetY = params.offsetY;
+        this.bloomEffect.strength = params.strength;
+    }
 
-      this.bloomEffect = target.addBloom(0xffffff, 1, 1, 0.12, 0.04);
-      this.tiltShiftEffect = null; // drop DOF blur — greys edges
-      this.vignetteEffect = target.addVignette(0.42, 0.40, 0.86, 0.20);
+    private setupBloom() {
+      const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras.main.postFX;
+      const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
+      const initialBloom = resolveBloomParameters({
+        userMultiplier: this.userBloomMultiplier,
+        zoom,
+        preset: this.qualityPreset,
+      });
+
+      this.bloomEffect = target.addBloom(
+        BLOOM_COLOR,
+        initialBloom.offsetX || 1.25,
+        initialBloom.offsetY || 1.25,
+        BLOOM_BLUR_STRENGTH,
+        initialBloom.strength,
+        BLOOM_STEPS,
+      );
+      if (this.bloomEffect) {
+        this.bloomEffect.active = initialBloom.active;
+      }
+      this.tiltShiftEffect = null;
+      this.vignetteEffect = target.addVignette(
+        VIGNETTE_CONFIG.x,
+        VIGNETTE_CONFIG.y,
+        VIGNETTE_CONFIG.radius,
+        VIGNETTE_CONFIG.strength,
+      );
       this.colorGradeEffect = target.addColorMatrix();
-      this.colorGradeEffect.saturate(0.60);
-      this.colorGradeEffect.brightness(0.82, true);
-      this.colorGradeEffect.multiply([
-        1.32, 0, 0, 0, 0,
-        0, 1.04, 0, 0, 0,
-        0, 0, 0.78, 0, 0,
-        0, 0, 0, 1, 0,
-      ], true);
-      // ColorMatrix translation entries are byte-space. Build a real contrast
-      // pivot around 50% gray so mids deepen while highlights remain stable.
-      const contrast = 1.52;
-      const contrastOffset = -0.5 * (contrast - 1) * 255;
-      this.colorGradeEffect.multiply([
-        contrast, 0, 0, 0, contrastOffset,
-        0, contrast, 0, 0, contrastOffset,
-        0, 0, contrast, 0, contrastOffset,
-        0, 0, 0, 1, 0,
-      ], true);
+      applyCalibratedColorGrade(this.colorGradeEffect);
     }
 
     public setBloomIntensity(intensity: number) {
-        // Store user preference as a multiplier (range ~0.0 to 3.0)
-        this.userBloomMultiplier = intensity;
+        // Store user preference as a multiplier (range 0.0 to 3.0) and apply immediately
+        this.userBloomMultiplier = Math.max(0, Number.isFinite(intensity) ? intensity : 1.0);
+        if (this.postFXEnabled) {
+            this.applyBloomNow();
+        }
     }
 
     public setTiltShiftEnabled(enabled: boolean): void {
@@ -598,15 +630,16 @@ export class AtmosphericSystem {
      * LOW drops TiltShift and halves bloom strength to save iGPU fillrate.
      */
     public setQualityPreset(preset: 'low' | 'medium' | 'high'): void {
+        this.qualityPreset = preset;
         if (preset === 'low') {
             this.setTiltShiftEnabled(false);
-            if (this.bloomEffect) this.bloomEffect.strength = 0.02 * this.userBloomMultiplier;
         } else if (preset === 'medium') {
             this.setTiltShiftEnabled(false);
-            if (this.bloomEffect) this.bloomEffect.strength = 0.04 * this.userBloomMultiplier;
         } else {
             this.setTiltShiftEnabled(true);
-            if (this.bloomEffect) this.bloomEffect.strength = 0.04 * this.userBloomMultiplier;
+        }
+        if (this.postFXEnabled) {
+            this.applyBloomNow();
         }
     }
 
@@ -653,15 +686,27 @@ export class AtmosphericSystem {
         this.prevViewW = viewW;
         this.prevViewH = viewH;
 
-        // Bloom strength lerp only — clouds and tint run regardless of PostFX
+        // Calibrated bloom update — disables controller at 0% so LinearBlend never halves white level
         if (this.postFXEnabled && this.bloomEffect) {
-            const zoomProgress = Phaser.Math.Clamp((cam.zoom - 0.5) / 1.5, 0, 1);
-            // Mild glow only — high bloom was washing the map to grey
-            const baseStrength = Phaser.Math.Linear(0.04, 0.02, zoomProgress);
-            const pulse = Math.sin(time * 0.002) * 0.003;
-            const dynamicTarget = Phaser.Math.Clamp(baseStrength + pulse, 0.015, 0.06);
-            const target = Phaser.Math.Clamp(dynamicTarget * this.userBloomMultiplier, 0.0, 2.0);
-            this.bloomEffect.strength = Phaser.Math.Linear(this.bloomEffect.strength, target, 0.08);
+            const params = resolveBloomParameters({
+                userMultiplier: this.userBloomMultiplier,
+                zoom: cam.zoom,
+                timeMs: time,
+                preset: this.qualityPreset,
+            });
+            const wasInactive = !this.bloomEffect.active;
+            this.bloomEffect.active = params.active;
+            if (params.active) {
+                this.bloomEffect.blurStrength = params.blurStrength;
+                this.bloomEffect.offsetX = params.offsetX;
+                this.bloomEffect.offsetY = params.offsetY;
+                // Snap when re-enabling from 0% so the frame never briefly dips through low LinearBlend strength
+                this.bloomEffect.strength = (wasInactive || this.bloomEffect.strength <= 0.01)
+                    ? params.strength
+                    : Phaser.Math.Linear(this.bloomEffect.strength, params.strength, 0.15);
+            } else {
+                this.bloomEffect.strength = 0;
+            }
         }
 
         if (this.postFXEnabled && this.tiltShiftEnabled && this.tiltShiftEffect) {
