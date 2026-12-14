@@ -621,7 +621,7 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
         }
     });
 
-    it('jumps to terrain-elevated coordinates and cycles across active multi-front alerts on rapid Backspace presses', () => {
+    it('cycles across active multi-front alerts on rapid Backspace presses', () => {
         const { scene, feedback, centerOn } = makeSceneWithCamera();
 
         // Front 1 raided at t = 0
@@ -631,10 +631,10 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
         scene.time.now = 4_500;
         expect(feedback.reportPlayerUnderAttack('building', -2000, 3000, 'Mill')).not.toBeNull();
 
-        const farmIso = toIsoElev(2000, 2000, 0.75);
-        const millIso = toIsoElev(-2000, 3000, 0.75);
+        const farmIso = toIso(2000, 2000);
+        const millIso = toIso(-2000, 3000);
 
-        // First press at t = 5_000 -> newest alert (Mill) with terrain elevation
+        // First press at t = 5_000 -> newest alert (Mill)
         scene.time.now = 5_000;
         expect(feedback.jumpToLatestAttackAlert()).toBe(true);
         expect(centerOn).toHaveBeenLastCalledWith(millIso.x, millIso.y);

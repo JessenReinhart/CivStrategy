@@ -281,7 +281,7 @@ export class FeedbackSystem {
     }
 
     /**
-     * Center the main camera on the most recent attack alert (accounting for terrain elevation).
+     * Center the main camera on the most recent attack alert.
      * When multiple fronts have active raid alerts, pressing Backspace repeatedly within a short
      * window cycles newest-first through active alerts and wraps around.
      */
@@ -312,7 +312,9 @@ export class FeedbackSystem {
 
         this.lastAlertJumpId = target.id;
         this.lastAlertJumpAt = now;
-        return this.focusLocation(target.x, target.y);
+        const iso = toIso(target.x, target.y);
+        cam.centerOn(iso.x, iso.y);
+        return true;
     }
 
     private isOnScreen(x: number, y: number): boolean {
