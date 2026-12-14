@@ -6,6 +6,7 @@ import { FactionType, MapMode, MapSize, MapPreset } from '../types';
 import { EVENTS } from '../constants';
 import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
+import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 
 interface PhaserGameProps {
@@ -66,7 +67,6 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     // Speed shortcuts belong to the running-game bridge rather than HUD mount timing.
     // Capture them before HUD-level key listeners so exactly one owner advances the
     // authoritative simulation speed for each physical key press.
-    const speedOptions = [0.5, 0.75, 1, 2, 3] as const;
     const handleSpeedKeyDown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
 
@@ -80,12 +80,10 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
       const scene = game.scene.getScene('MainScene') as PlayerMainScene | undefined;
       if (!scene || !scene.scene.isActive() || typeof scene.gameSpeed !== 'number') return;
 
-      const currentIndex = speedOptions.indexOf(scene.gameSpeed as typeof speedOptions[number]);
-      if (currentIndex < 0) return;
-
-      const nextIndex = Math.max(0, Math.min(speedOptions.length - 1, currentIndex + direction));
-      const nextSpeed = speedOptions[nextIndex];
-      if (nextSpeed === scene.gameSpeed) return;
+      // Step by comparison against the full HUD speed ladder, so the keys keep
+      // working from half-step HUD speeds (1.5x, 2.5x) and restored save speeds.
+      const nextSpeed = resolveSteppedGameSpeed(scene.gameSpeed, direction);
+      if (nextSpeed === null || nextSpeed === scene.gameSpeed) return;
 
       event.preventDefault();
       // Keep capture-phase diagnostics observable, but prevent the event from reaching
@@ -96,8 +94,7 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     };
     window.addEventListener('keydown', handleSpeedKeyDown, true);
 
-    // Seed the explicit React stress config before MainScene.init() runs. The
-    // scene's legacy development URL fallback only executes when this is null.
+    // Seed the explicit React stress config before MainScene.init() runs.
     const mainScene = new PlayerMainScene();
     mainScene.stressTestConfig = stressTestConfig;
     game.scene.add('MainScene', mainScene);
