@@ -32,9 +32,24 @@ type UnitEntity = Phaser.GameObjects.GameObject & {
   visual?: Fadeable;
 };
 
+type BuildingVisual = {
+  x: number;
+  y: number;
+  visible: boolean;
+  setVisible: (value: boolean) => unknown;
+};
+
+type BuildingEntity = Phaser.GameObjects.GameObject & {
+  visual?: BuildingVisual;
+};
+
 const FADE_IN_MS = 280;
 const FADE_OUT_MS = 180;
 const SWAY_TABLE_SIZE = 256;
+// Generous padding for tall keeps, roofs, banners, and shadows so buildings never pop at edges.
+const BUILDING_CULL_PADDING = 260;
+// Above this unit count, hard-toggle unit/squad visibility instead of spawning fade tween storms on pan.
+const TWEEN_STORM_UNIT_THRESHOLD = 120;
 
 export class CullingSystem {
   private readonly context: GameContext<MainScene>;
@@ -42,14 +57,17 @@ export class CullingSystem {
     return this.context.scene;
   }
   private visibleTrees: Set<Phaser.GameObjects.GameObject> = new Set();
+  // Reusable scratch set for per-pass tree visibility (avoids Set allocation every camera pan).
+  private treesInView: Set<Phaser.GameObjects.GameObject> = new Set();
   private cullTimer = 0;
   private lastScrollX = 0;
   private lastScrollY = 0;
   private lastZoom = 0;
   private lastAppliedSeason: Season | undefined;
-  // R14: reusable view frustum / far cull bounds (no per-tick Rectangle allocation).
+  // R14: reusable view frustum / far cull / building cull bounds (no per-tick Rectangle allocation).
   private viewBounds = new Phaser.Geom.Rectangle();
   private farBounds = new Phaser.Geom.Rectangle();
+  private buildingBounds = new Phaser.Geom.Rectangle();
   // R21: precomputed sway phase table (single lookup per visible tree per frame).
   private swayPhases = new Float32Array(SWAY_TABLE_SIZE);
 
@@ -168,7 +186,7 @@ export class CullingSystem {
       && typeof v.y === 'number';
   }
 
-  private fadeToggle(obj: unknown, shouldShow: boolean) {
+  private fadeToggle(obj: unknown, shouldShow: boolean, instant = false) {
     if (!this.isFadeable(obj)) return;
     const visual = obj;
 
@@ -178,6 +196,17 @@ export class CullingSystem {
 
     if (shouldShow === currentlyShown && !fadingOut && !fadingIn) {
       if (shouldShow && !visual.visible) visual.setVisible(true);
+      return;
+    }
+
+    if (instant) {
+      if (visual.fadeTween || fadingIn || fadingOut) {
+        this.stopFade(visual);
+        visual.setData('fadingIn', false);
+        visual.setData('fadingOut', false);
+      }
+      if (visual.alpha !== 1) visual.setAlpha(1);
+      if (visual.visible !== shouldShow) visual.setVisible(shouldShow);
       return;
     }
 
@@ -223,15 +252,15 @@ export class CullingSystem {
     const view = cam.worldView;
     const padding = 100;
 
-    const isoTopLeft = { x: view.x - padding, y: view.y - padding };
-    const isoBottomRight = { x: view.right + padding, y: view.bottom + padding };
-    const isoTopRight = { x: view.right + padding, y: view.y - padding };
-    const isoBottomLeft = { x: view.x - padding, y: view.bottom + padding };
+    const isoTopLeftX = view.x - padding;
+    const isoTopLeftY = view.y - padding;
+    const isoBottomRightX = view.right + padding;
+    const isoBottomRightY = view.bottom + padding;
 
-    const c1 = toCartesian(isoTopLeft.x, isoTopLeft.y);
-    const c2 = toCartesian(isoBottomRight.x, isoBottomRight.y);
-    const c3 = toCartesian(isoTopRight.x, isoTopRight.y);
-    const c4 = toCartesian(isoBottomLeft.x, isoBottomLeft.y);
+    const c1 = toCartesian(isoTopLeftX, isoTopLeftY);
+    const c2 = toCartesian(isoBottomRightX, isoBottomRightY);
+    const c3 = toCartesian(isoBottomRightX, isoTopLeftY);
+    const c4 = toCartesian(isoTopLeftX, isoBottomRightY);
 
     this.viewBounds.setTo(
       view.x - padding,
@@ -253,14 +282,15 @@ export class CullingSystem {
     const candidates = this.scene.treeSpatialHash.query(midX, midY, searchRadius);
     const activeSeason = this.lastAppliedSeason;
 
-    const treesInView = new Set<Phaser.GameObjects.GameObject>();
-    candidates.forEach((tree: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-      const t = tree as TreeEntity;
-      const isoPos = toIso(t.x, t.y);
+    const treesInView = this.treesInView;
+    treesInView.clear();
+    for (let i = 0; i < candidates.length; i++) {
+      const tree = candidates[i] as TreeEntity;
+      const isoPos = toIso(tree.x, tree.y);
       if (cullBounds.contains(isoPos.x, isoPos.y)) {
         treesInView.add(tree);
       }
-    });
+    }
 
     // Exiting: fade out then return to pool
     this.visibleTrees.forEach(treeObj => {
@@ -309,15 +339,47 @@ export class CullingSystem {
       this.visibleTrees.add(treeObj);
     });
 
-    // Units / squads: fade instead of hard toggle
-    // Optimization: skip units already invisible and far from viewport
+    // Buildings: viewport frustum culling with generous padding for tall roofs and shadows.
+    // Only toggles `visible` (preserving construction alpha / damage visuals).
+    const buildingGroup = this.scene.buildings;
+    if (buildingGroup && typeof buildingGroup.getChildren === 'function') {
+      this.buildingBounds.setTo(
+        view.x - BUILDING_CULL_PADDING,
+        view.y - BUILDING_CULL_PADDING,
+        view.width + BUILDING_CULL_PADDING * 2,
+        view.height + BUILDING_CULL_PADDING * 2,
+      );
+      const buildingBounds = this.buildingBounds;
+      const buildings = buildingGroup.getChildren();
+      for (let i = 0; i < buildings.length; i++) {
+        const visual = (buildings[i] as BuildingEntity).visual;
+        if (
+          !visual ||
+          typeof visual.setVisible !== 'function' ||
+          typeof visual.x !== 'number' ||
+          typeof visual.y !== 'number'
+        ) {
+          continue;
+        }
+        const inView = buildingBounds.contains(visual.x, visual.y);
+        if (visual.visible !== inView) {
+          visual.setVisible(inView);
+        }
+      }
+    }
+
+    // Units / squads: fade for small armies; instant toggle above TWEEN_STORM_UNIT_THRESHOLD
+    // to eliminate tween storms and O(T) killTweensOf scans when panning over large battles.
     const farPad = 800; // extra padding for "definitely out" check
     this.farBounds.setTo(
       view.x - farPad, view.y - farPad,
       view.width + farPad * 2, view.height + farPad * 2
     );
     const farBounds = this.farBounds;
-    this.scene.units.getChildren().forEach(uObj => {
+    const units = this.scene.units.getChildren();
+    const instantUnitCull = units.length > TWEEN_STORM_UNIT_THRESHOLD;
+    for (let i = 0; i < units.length; i++) {
+      const uObj = units[i];
       const unit = uObj as UnitEntity;
       const squad = uObj.getData('squadContainer') as Fadeable | undefined;
       const squadVisible = squad && this.isFadeable(squad) && squad.visible;
@@ -327,16 +389,16 @@ export class CullingSystem {
       if (!squadVisible && !visualVisible) {
         const ux = uObj.getData('isoX') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).x;
         const uy = uObj.getData('isoY') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).y;
-        if (!farBounds.contains(ux, uy)) return;
+        if (!farBounds.contains(ux, uy)) continue;
       }
 
       if (unit.visual) {
-        this.fadeToggle(unit.visual, cullBounds.contains(unit.visual.x, unit.visual.y));
+        this.fadeToggle(unit.visual, cullBounds.contains(unit.visual.x, unit.visual.y), instantUnitCull);
       }
       if (squad && this.isFadeable(squad)) {
-        this.fadeToggle(squad, cullBounds.contains(squad.x, squad.y));
+        this.fadeToggle(squad, cullBounds.contains(squad.x, squad.y), instantUnitCull);
       }
-    });
+    }
   }
 
   private animateTrees(time: number) {
