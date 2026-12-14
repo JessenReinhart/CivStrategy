@@ -227,22 +227,27 @@ export class AtmosphericSystem {
     // Pooled Living City hearth & workshop chimney smoke
     private readonly hearthSmokeTextureKey = 'hearth-smoke-puff';
     private hearthSmokePool: HearthSmokePuff[] = [];
+    private activeHearthSmokeCount = 0;
     private hearthCandidateScratch: HearthCandidate[] = [];
     private hearthEmitAccumulator: number = 0;
     private hearthEmitIndex: number = 0;
     // Pooled battlefield damage smoke & rising ember sparks for raided buildings
     private readonly emberSparkTextureKey = 'raid-ember-spark';
     private damageSmokePool: HearthSmokePuff[] = [];
+    private activeDamageSmokeCount = 0;
     private emberSparkPool: EmberSpark[] = [];
+    private activeEmberSparkCount = 0;
     private damageCandidateScratch: DamageSmokeCandidate[] = [];
     private damageSmokeEmitAccumulator: number = 0;
     private emberEmitAccumulator: number = 0;
     private damageSmokeEmitIndex: number = 0;
     private emberEmitIndex: number = 0;
+    private buildingCandidatesCollectedThisFrame = false;
     private currentSeason: Season = Season.SPRING;
     // Pooled Living City seasonal ambient weather motes (blossoms, pollen, fireflies, leaves, snow)
     private readonly seasonalMoteTextureKey = 'seasonal-weather-mote';
     private seasonalMotePool: SeasonalMote[] = [];
+    private activeSeasonalMoteCount = 0;
     private seasonalMoteEmitAccumulator: number = 0;
     private currentSeasonalMoteMode: SeasonalMoteMode = 'blossom';
 
@@ -509,11 +514,7 @@ export class AtmosphericSystem {
     }
 
     public getActiveHearthSmokeCount(): number {
-        let count = 0;
-        for (let i = 0; i < this.hearthSmokePool.length; i++) {
-            if (this.hearthSmokePool[i].active) count++;
-        }
-        return count;
+        return this.activeHearthSmokeCount;
     }
 
     public getHearthSmokePoolSize(): number {
@@ -521,11 +522,7 @@ export class AtmosphericSystem {
     }
 
     public getActiveDamageSmokeCount(): number {
-        let count = 0;
-        for (let i = 0; i < this.damageSmokePool.length; i++) {
-            if (this.damageSmokePool[i].active) count++;
-        }
-        return count;
+        return this.activeDamageSmokeCount;
     }
 
     public getDamageSmokePoolSize(): number {
@@ -533,11 +530,7 @@ export class AtmosphericSystem {
     }
 
     public getActiveEmberSparkCount(): number {
-        let count = 0;
-        for (let i = 0; i < this.emberSparkPool.length; i++) {
-            if (this.emberSparkPool[i].active) count++;
-        }
-        return count;
+        return this.activeEmberSparkCount;
     }
 
     public getEmberSparkPoolSize(): number {
@@ -545,11 +538,7 @@ export class AtmosphericSystem {
     }
 
     public getActiveSeasonalMoteCount(): number {
-        let count = 0;
-        for (let i = 0; i < this.seasonalMotePool.length; i++) {
-            if (this.seasonalMotePool[i].active) count++;
-        }
-        return count;
+        return this.activeSeasonalMoteCount;
     }
 
     public getSeasonalMotePoolSize(): number {
@@ -738,35 +727,35 @@ export class AtmosphericSystem {
 
         // --- Cloud & Hearth Chimney Smoke Logic (skipped when postFX disabled — no overhead) ---
         if (this.postFXEnabled) {
-            // Expand wrap bounds well beyond the camera view to avoid popping
-            const pad = 500;
-            const wrapBounds = {
-                left: viewRect.x - pad,
-                right: viewRect.x + viewRect.width + pad,
-                top: viewRect.y - pad,
-                bottom: viewRect.y + viewRect.height + pad
-            };
-            const speed = 2 * this.cloudSpeedMult * (delta / 16.6);
+            if (this.clouds.length > 0) {
+                // Expand wrap bounds well beyond the camera view to avoid popping
+                const pad = 500;
+                const left = viewX - pad;
+                const right = viewX + viewW + pad;
+                const top = viewY - pad;
+                const bottom = viewY + viewH + pad;
+                const speed = 2 * this.cloudSpeedMult * (delta / 16.6);
 
-            this.clouds.forEach(cloud => {
-                // Move cloud
-                cloud.x += speed * (cloud.scaleX * 0.5);
-                // Wrap Logic: If cloud goes too far right, wrap to left
-                if (cloud.x > wrapBounds.right) {
-                    cloud.x = wrapBounds.left;
-                    cloud.y = Phaser.Math.Between(wrapBounds.top, wrapBounds.bottom);
+                for (let i = 0; i < this.clouds.length; i++) {
+                    const cloud = this.clouds[i];
+                    cloud.x += speed * (cloud.scaleX * 0.5);
+                    if (cloud.x > right) {
+                        cloud.x = left;
+                        cloud.y = Phaser.Math.Between(top, bottom);
+                    }
+                    if (cloud.y > bottom) {
+                        cloud.y = top;
+                    } else if (cloud.y < top) {
+                        cloud.y = bottom;
+                    }
                 }
-                // Keep clouds contained in Y view too
-                if (cloud.y > wrapBounds.bottom) {
-                    cloud.y = wrapBounds.top;
-                } else if (cloud.y < wrapBounds.top) {
-                    cloud.y = wrapBounds.bottom;
-                }
-            });
+            }
 
-            this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH);
+            this.buildingCandidatesCollectedThisFrame = false;
+            const currentHour = this.getCurrentHour();
+            this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH, currentHour);
             this.updateDamageAtmosphere(time, delta, cam, viewX, viewY, viewW, viewH);
-            this.updateSeasonalMotes(time, delta, cam, viewX, viewY, viewW, viewH);
+            this.updateSeasonalMotes(time, delta, cam, viewX, viewY, viewW, viewH, currentHour);
         }
     }
 
@@ -799,15 +788,6 @@ export class AtmosphericSystem {
         return count;
     }
 
-    private getSeasonalHearthCadence(): { intervalMs: number; alphaMult: number } {
-        return resolveDiurnalHearthCadence(
-            this.currentSeason,
-            this.getCurrentHour(),
-            this.getSettlementHappiness(),
-            this.getUnderAttackDistrictCount(),
-        );
-    }
-
     private updateHearthSmoke(
         time: number,
         delta: number,
@@ -816,6 +796,7 @@ export class AtmosphericSystem {
         viewY: number,
         viewW: number,
         viewH: number,
+        currentHour: number | undefined,
     ): void {
         if (
             cam.zoom < HEARTH_MIN_ZOOM
@@ -829,38 +810,47 @@ export class AtmosphericSystem {
         const dtSec = clampedDelta / 1000;
 
         // 1. Advance active pooled puffs
-        for (let i = 0; i < this.hearthSmokePool.length; i++) {
-            const puff = this.hearthSmokePool[i];
-            if (!puff.active) continue;
+        if (this.activeHearthSmokeCount > 0) {
+            for (let i = 0; i < this.hearthSmokePool.length; i++) {
+                const puff = this.hearthSmokePool[i];
+                if (!puff.active) continue;
 
-            puff.age += clampedDelta;
-            if (puff.age >= puff.lifespan) {
-                puff.active = false;
-                puff.sprite.setVisible(false);
-                continue;
+                puff.age += clampedDelta;
+                if (puff.age >= puff.lifespan) {
+                    puff.active = false;
+                    this.activeHearthSmokeCount--;
+                    puff.sprite.setVisible(false);
+                    continue;
+                }
+
+                const progress = puff.age / puff.lifespan;
+                const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
+                puff.sprite.y -= puff.riseSpeed * dtSec;
+                puff.sprite.x += (12 * this.cloudSpeedMult + sway * 90) * dtSec;
+
+                const fadeIn = Math.min(1, progress / 0.18);
+                const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.25) / 0.75);
+                puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
+
+                const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
+                puff.sprite.setScale(scale, scale * 0.85);
+                puff.sprite.setRotation(puff.rotation + sway * 1.5);
             }
-
-            const progress = puff.age / puff.lifespan;
-            const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
-            puff.sprite.y -= puff.riseSpeed * dtSec;
-            puff.sprite.x += (12 * this.cloudSpeedMult + sway * 90) * dtSec;
-
-            const fadeIn = Math.min(1, progress / 0.18);
-            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.25) / 0.75);
-            puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
-
-            const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
-            puff.sprite.setScale(scale, scale * 0.85);
-            puff.sprite.setRotation(puff.rotation + sway * 1.5);
         }
 
         // 2. Throttled emission from healthy in-view hearth/workshop buildings
-        const { intervalMs, alphaMult } = this.getSeasonalHearthCadence();
+        const happiness = this.getSettlementHappiness();
+        const { intervalMs, alphaMult } = resolveDiurnalHearthCadence(
+            this.currentSeason,
+            currentHour,
+            happiness,
+            this.getUnderAttackDistrictCount(),
+        );
         this.hearthEmitAccumulator += clampedDelta;
         if (this.hearthEmitAccumulator < intervalMs) return;
 
         this.hearthEmitAccumulator = Math.min(this.hearthEmitAccumulator - intervalMs, intervalMs);
-        this.collectVisibleHearthCandidates(viewX, viewY, viewW, viewH);
+        this.ensureBuildingCandidatesCollected(viewX, viewY, viewW, viewH);
         const candidateCount = this.hearthCandidateScratch.length;
         if (candidateCount === 0) return;
 
@@ -875,12 +865,11 @@ export class AtmosphericSystem {
         const spawnX = candidate.isoX + candidate.profile.offsetX + jitterX;
         const spawnY = candidate.isoY + candidate.profile.offsetY + jitterY;
 
-        const currentHour = this.getCurrentHour();
-        const happiness = this.getSettlementHappiness();
         const prosperity = resolveProsperityHearthProfile(happiness);
         const smokeTint = tintHearthSmokeColor(candidate.profile.tint, currentHour, happiness);
 
         puff.active = true;
+        this.activeHearthSmokeCount++;
         puff.age = 0;
         puff.lifespan = Phaser.Math.FloatBetween(2200, 3200);
         puff.baseAlpha = Phaser.Math.Clamp(candidate.profile.baseAlpha * alphaMult, 0.08, 0.65);
@@ -899,13 +888,17 @@ export class AtmosphericSystem {
         puff.sprite.setVisible(true);
     }
 
-    private collectVisibleHearthCandidates(
+    private ensureBuildingCandidatesCollected(
         viewX: number,
         viewY: number,
         viewW: number,
         viewH: number,
     ): void {
+        if (this.buildingCandidatesCollectedThisFrame) return;
+        this.buildingCandidatesCollectedThisFrame = true;
         this.hearthCandidateScratch.length = 0;
+        this.damageCandidateScratch.length = 0;
+
         const buildings = this.context.entities?.getBuildings?.()?.getChildren?.();
         if (!buildings || buildings.length === 0) return;
 
@@ -922,12 +915,17 @@ export class AtmosphericSystem {
 
             const def = b.getData?.('def') as BuildingDef | undefined;
             if (!def?.type) continue;
-            const profile = HEARTH_SMOKE_PROFILES[def.type];
-            if (!profile) continue;
 
             const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
             const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
-            if (maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD) continue;
+            const isDamaged = maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD;
+
+            const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
+            if (isDamaged) {
+                if (def.type === BuildingType.SMALL_PARK || hp <= 0) continue;
+            } else if (!hearthProfile) {
+                continue;
+            }
 
             const visual = b.getData?.('visual') as { x?: number; y?: number; depth?: number; visible?: boolean } | undefined;
             if (visual && visual.visible === false) continue;
@@ -949,7 +947,17 @@ export class AtmosphericSystem {
 
             if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
 
-            this.hearthCandidateScratch.push({ isoX, isoY, depth, profile });
+            if (isDamaged) {
+                this.damageCandidateScratch.push({
+                    isoX,
+                    isoY,
+                    depth,
+                    offsetY: hearthProfile ? hearthProfile.offsetY + 6 : -24,
+                    critical: hp / maxHp <= CRITICAL_FIRE_HP_RATIO,
+                });
+            } else if (hearthProfile) {
+                this.hearthCandidateScratch.push({ isoX, isoY, depth, profile: hearthProfile });
+            }
         }
     }
 
@@ -981,6 +989,7 @@ export class AtmosphericSystem {
     }
 
     private hideAllHearthSmoke(): void {
+        if (this.activeHearthSmokeCount === 0) return;
         for (let i = 0; i < this.hearthSmokePool.length; i++) {
             const puff = this.hearthSmokePool[i];
             if (puff.active) {
@@ -988,6 +997,7 @@ export class AtmosphericSystem {
                 puff.sprite.setVisible(false);
             }
         }
+        this.activeHearthSmokeCount = 0;
     }
 
     private destroyHearthSmokePool(): void {
@@ -995,6 +1005,7 @@ export class AtmosphericSystem {
             this.hearthSmokePool[i].sprite?.destroy?.();
         }
         this.hearthSmokePool = [];
+        this.activeHearthSmokeCount = 0;
         this.hearthCandidateScratch.length = 0;
     }
 
@@ -1007,7 +1018,10 @@ export class AtmosphericSystem {
         viewW: number,
         viewH: number,
     ): void {
-        if (cam.zoom < HEARTH_MIN_ZOOM) {
+        if (
+            cam.zoom < HEARTH_MIN_ZOOM
+            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
+        ) {
             this.hideAllDamageAtmosphere();
             return;
         }
@@ -1016,53 +1030,59 @@ export class AtmosphericSystem {
         const dtSec = clampedDelta / 1000;
 
         // 1. Advance active dark battle-damage smoke puffs
-        for (let i = 0; i < this.damageSmokePool.length; i++) {
-            const puff = this.damageSmokePool[i];
-            if (!puff.active) continue;
+        if (this.activeDamageSmokeCount > 0) {
+            for (let i = 0; i < this.damageSmokePool.length; i++) {
+                const puff = this.damageSmokePool[i];
+                if (!puff.active) continue;
 
-            puff.age += clampedDelta;
-            if (puff.age >= puff.lifespan) {
-                puff.active = false;
-                puff.sprite.setVisible(false);
-                continue;
+                puff.age += clampedDelta;
+                if (puff.age >= puff.lifespan) {
+                    puff.active = false;
+                    this.activeDamageSmokeCount--;
+                    puff.sprite.setVisible(false);
+                    continue;
+                }
+
+                const progress = puff.age / puff.lifespan;
+                const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
+                puff.sprite.y -= puff.riseSpeed * dtSec;
+                puff.sprite.x += (14 * this.cloudSpeedMult + sway * 95) * dtSec;
+
+                const fadeIn = Math.min(1, progress / 0.14);
+                const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.30) / 0.70);
+                puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
+
+                const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
+                puff.sprite.setScale(scale, scale * 0.88);
+                puff.sprite.setRotation(puff.rotation + sway * 1.8);
             }
-
-            const progress = puff.age / puff.lifespan;
-            const sway = this.getWindSway(puff.sprite.x, puff.sprite.y, time);
-            puff.sprite.y -= puff.riseSpeed * dtSec;
-            puff.sprite.x += (14 * this.cloudSpeedMult + sway * 95) * dtSec;
-
-            const fadeIn = Math.min(1, progress / 0.14);
-            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.30) / 0.70);
-            puff.sprite.setAlpha(puff.baseAlpha * fadeIn * fadeOut);
-
-            const scale = Phaser.Math.Linear(puff.scaleStart, puff.scaleEnd, progress);
-            puff.sprite.setScale(scale, scale * 0.88);
-            puff.sprite.setRotation(puff.rotation + sway * 1.8);
         }
 
         // 2. Advance active rising ember sparks
-        for (let i = 0; i < this.emberSparkPool.length; i++) {
-            const spark = this.emberSparkPool[i];
-            if (!spark.active) continue;
+        if (this.activeEmberSparkCount > 0) {
+            for (let i = 0; i < this.emberSparkPool.length; i++) {
+                const spark = this.emberSparkPool[i];
+                if (!spark.active) continue;
 
-            spark.age += clampedDelta;
-            if (spark.age >= spark.lifespan) {
-                spark.active = false;
-                spark.sprite.setVisible(false);
-                continue;
+                spark.age += clampedDelta;
+                if (spark.age >= spark.lifespan) {
+                    spark.active = false;
+                    this.activeEmberSparkCount--;
+                    spark.sprite.setVisible(false);
+                    continue;
+                }
+
+                const progress = spark.age / spark.lifespan;
+                const sway = this.getWindSway(spark.sprite.x, spark.sprite.y, time);
+                spark.sprite.y -= spark.riseSpeed * dtSec;
+                spark.sprite.x += (spark.driftX + sway * 130) * dtSec;
+
+                const flicker = 0.75 + 0.25 * Math.sin(time * 0.03 + i * 2.1);
+                const fadeOut = Math.max(0, 1 - progress * progress);
+                spark.sprite.setAlpha(spark.baseAlpha * fadeOut * flicker);
+                const scale = Math.max(0.2, spark.scaleStart * (1 - progress * 0.55));
+                spark.sprite.setScale(scale, scale);
             }
-
-            const progress = spark.age / spark.lifespan;
-            const sway = this.getWindSway(spark.sprite.x, spark.sprite.y, time);
-            spark.sprite.y -= spark.riseSpeed * dtSec;
-            spark.sprite.x += (spark.driftX + sway * 130) * dtSec;
-
-            const flicker = 0.75 + 0.25 * Math.sin(time * 0.03 + i * 2.1);
-            const fadeOut = Math.max(0, 1 - progress * progress);
-            spark.sprite.setAlpha(spark.baseAlpha * fadeOut * flicker);
-            const scale = Math.max(0.2, spark.scaleStart * (1 - progress * 0.55));
-            spark.sprite.setScale(scale, scale);
         }
 
         this.damageSmokeEmitAccumulator += clampedDelta;
@@ -1071,7 +1091,7 @@ export class AtmosphericSystem {
         const shouldEmitEmber = this.emberEmitAccumulator >= EMBER_SPARK_INTERVAL_MS;
         if (!shouldEmitSmoke && !shouldEmitEmber) return;
 
-        this.collectVisibleDamageCandidates(viewX, viewY, viewW, viewH);
+        this.ensureBuildingCandidatesCollected(viewX, viewY, viewW, viewH);
         const candidateCount = this.damageCandidateScratch.length;
         if (candidateCount === 0) {
             if (shouldEmitSmoke) this.damageSmokeEmitAccumulator = 0;
@@ -1092,6 +1112,7 @@ export class AtmosphericSystem {
                 const jitterX = Phaser.Math.FloatBetween(-10, 10);
                 const jitterY = Phaser.Math.FloatBetween(-4, 4);
                 puff.active = true;
+                this.activeDamageSmokeCount++;
                 puff.age = 0;
                 puff.lifespan = candidate.critical
                     ? Phaser.Math.FloatBetween(2400, 3400)
@@ -1133,6 +1154,7 @@ export class AtmosphericSystem {
                     const jitterX = Phaser.Math.FloatBetween(-14, 14);
                     const jitterY = Phaser.Math.FloatBetween(-4, 6);
                     spark.active = true;
+                    this.activeEmberSparkCount++;
                     spark.age = 0;
                     spark.lifespan = Phaser.Math.FloatBetween(750, 1250);
                     spark.riseSpeed = Phaser.Math.FloatBetween(34, 48);
@@ -1149,67 +1171,6 @@ export class AtmosphericSystem {
                     spark.sprite.setVisible(true);
                 }
             }
-        }
-    }
-
-    private collectVisibleDamageCandidates(
-        viewX: number,
-        viewY: number,
-        viewW: number,
-        viewH: number,
-    ): void {
-        this.damageCandidateScratch.length = 0;
-        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.();
-        if (!buildings || buildings.length === 0) return;
-
-        const terrain = this.context.systems?.getTerrainSystem?.();
-        const minX = viewX - HEARTH_VIEW_PAD;
-        const maxX = viewX + viewW + HEARTH_VIEW_PAD;
-        const minY = viewY - HEARTH_VIEW_PAD;
-        const maxY = viewY + viewH + HEARTH_VIEW_PAD;
-
-        for (let i = 0; i < buildings.length; i++) {
-            const b = buildings[i] as Phaser.GameObjects.Image | undefined;
-            if (!b || b.active === false) continue;
-            if (b.getData?.('constructionComplete') === false) continue;
-
-            const def = b.getData?.('def') as BuildingDef | undefined;
-            if (!def?.type || def.type === BuildingType.SMALL_PARK) continue;
-
-            const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
-            const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
-            if (hp <= 0 || maxHp <= 0) continue;
-            const hpRatio = hp / maxHp;
-            if (hpRatio > HEARTH_DAMAGE_THRESHOLD) continue;
-
-            const visual = b.getData?.('visual') as { x?: number; y?: number; depth?: number; visible?: boolean } | undefined;
-            if (visual && visual.visible === false) continue;
-
-            let isoX: number;
-            let isoY: number;
-            let depth: number;
-            if (visual && typeof visual.x === 'number' && typeof visual.y === 'number') {
-                isoX = visual.x;
-                isoY = visual.y;
-                depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
-            } else {
-                const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
-                const iso = toIsoElev(b.x, b.y, h);
-                isoX = iso.x;
-                isoY = iso.y;
-                depth = isoY + 80;
-            }
-
-            if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
-
-            const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
-            this.damageCandidateScratch.push({
-                isoX,
-                isoY,
-                depth,
-                offsetY: hearthProfile ? hearthProfile.offsetY + 6 : -24,
-                critical: hpRatio <= CRITICAL_FIRE_HP_RATIO,
-            });
         }
     }
 
@@ -1268,19 +1229,25 @@ export class AtmosphericSystem {
     }
 
     private hideAllDamageAtmosphere(): void {
-        for (let i = 0; i < this.damageSmokePool.length; i++) {
-            const puff = this.damageSmokePool[i];
-            if (puff.active) {
-                puff.active = false;
-                puff.sprite.setVisible(false);
+        if (this.activeDamageSmokeCount > 0) {
+            for (let i = 0; i < this.damageSmokePool.length; i++) {
+                const puff = this.damageSmokePool[i];
+                if (puff.active) {
+                    puff.active = false;
+                    puff.sprite.setVisible(false);
+                }
             }
+            this.activeDamageSmokeCount = 0;
         }
-        for (let i = 0; i < this.emberSparkPool.length; i++) {
-            const spark = this.emberSparkPool[i];
-            if (spark.active) {
-                spark.active = false;
-                spark.sprite.setVisible(false);
+        if (this.activeEmberSparkCount > 0) {
+            for (let i = 0; i < this.emberSparkPool.length; i++) {
+                const spark = this.emberSparkPool[i];
+                if (spark.active) {
+                    spark.active = false;
+                    spark.sprite.setVisible(false);
+                }
             }
+            this.activeEmberSparkCount = 0;
         }
     }
 
@@ -1289,10 +1256,12 @@ export class AtmosphericSystem {
             this.damageSmokePool[i].sprite?.destroy?.();
         }
         this.damageSmokePool = [];
+        this.activeDamageSmokeCount = 0;
         for (let i = 0; i < this.emberSparkPool.length; i++) {
             this.emberSparkPool[i].sprite?.destroy?.();
         }
         this.emberSparkPool = [];
+        this.activeEmberSparkCount = 0;
         this.damageCandidateScratch.length = 0;
     }
 
@@ -1304,6 +1273,7 @@ export class AtmosphericSystem {
         viewY: number,
         viewW: number,
         viewH: number,
+        currentHour: number | undefined,
     ): void {
         if (
             cam.zoom < HEARTH_MIN_ZOOM
@@ -1313,56 +1283,59 @@ export class AtmosphericSystem {
             return;
         }
 
-        const profile = resolveSeasonalMoteProfile(this.currentSeason, this.getCurrentHour());
+        const profile = resolveSeasonalMoteProfile(this.currentSeason, currentHour);
         this.currentSeasonalMoteMode = profile.mode;
 
         const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
         const dtSec = clampedDelta / 1000;
-        const margin = 80;
-        const minX = viewX - margin;
-        const maxX = viewX + viewW + margin;
-        const minY = viewY - margin;
-        const maxY = viewY + viewH + margin;
 
-        let activeCount = 0;
-        for (let i = 0; i < this.seasonalMotePool.length; i++) {
-            const mote = this.seasonalMotePool[i];
-            if (!mote.active) continue;
+        if (this.activeSeasonalMoteCount > 0) {
+            const margin = 80;
+            const minX = viewX - margin;
+            const maxX = viewX + viewW + margin;
+            const minY = viewY - margin;
+            const maxY = viewY + viewH + margin;
 
-            mote.age += clampedDelta;
-            if (mote.age >= mote.lifespan) {
-                mote.active = false;
-                mote.sprite.setVisible(false);
-                continue;
+            for (let i = 0; i < this.seasonalMotePool.length; i++) {
+                const mote = this.seasonalMotePool[i];
+                if (!mote.active) continue;
+
+                mote.age += clampedDelta;
+                if (mote.age >= mote.lifespan) {
+                    mote.active = false;
+                    this.activeSeasonalMoteCount--;
+                    mote.sprite.setVisible(false);
+                    continue;
+                }
+
+                const sway = Math.sin(time * mote.swayFrequency + mote.phase) * mote.swayAmplitude;
+                mote.sprite.x += (mote.driftSpeed * this.cloudSpeedMult + sway) * dtSec;
+                mote.sprite.y += mote.fallSpeed * dtSec;
+
+                if (
+                    mote.sprite.x < minX
+                    || mote.sprite.x > maxX
+                    || mote.sprite.y < minY
+                    || mote.sprite.y > maxY
+                ) {
+                    mote.active = false;
+                    this.activeSeasonalMoteCount--;
+                    mote.sprite.setVisible(false);
+                    continue;
+                }
+
+                const progress = mote.age / mote.lifespan;
+                const fadeIn = Math.min(1, progress / 0.16);
+                const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.72) / 0.28);
+                const pulse = mote.pulseSpeed > 0
+                    ? 0.55 + 0.45 * Math.sin(time * mote.pulseSpeed + mote.phase)
+                    : 1;
+                mote.sprite.setAlpha(mote.baseAlpha * fadeIn * fadeOut * pulse);
+                if (mote.spinSpeed !== 0) {
+                    mote.rotation += mote.spinSpeed * dtSec;
+                    mote.sprite.setRotation(mote.rotation);
+                }
             }
-
-            const sway = Math.sin(time * mote.swayFrequency + mote.phase) * mote.swayAmplitude;
-            mote.sprite.x += (mote.driftSpeed * this.cloudSpeedMult + sway) * dtSec;
-            mote.sprite.y += mote.fallSpeed * dtSec;
-
-            if (
-                mote.sprite.x < minX
-                || mote.sprite.x > maxX
-                || mote.sprite.y < minY
-                || mote.sprite.y > maxY
-            ) {
-                mote.active = false;
-                mote.sprite.setVisible(false);
-                continue;
-            }
-
-            const progress = mote.age / mote.lifespan;
-            const fadeIn = Math.min(1, progress / 0.16);
-            const fadeOut = Math.max(0, 1 - Math.max(0, progress - 0.72) / 0.28);
-            const pulse = mote.pulseSpeed > 0
-                ? 0.55 + 0.45 * Math.sin(time * mote.pulseSpeed + mote.phase)
-                : 1;
-            mote.sprite.setAlpha(mote.baseAlpha * fadeIn * fadeOut * pulse);
-            if (mote.spinSpeed !== 0) {
-                mote.rotation += mote.spinSpeed * dtSec;
-                mote.sprite.setRotation(mote.rotation);
-            }
-            activeCount++;
         }
 
         this.seasonalMoteEmitAccumulator += clampedDelta;
@@ -1372,7 +1345,7 @@ export class AtmosphericSystem {
             this.seasonalMoteEmitAccumulator - profile.emitIntervalMs,
             profile.emitIntervalMs,
         );
-        if (activeCount >= profile.maxActive || viewW <= 0 || viewH <= 0) return;
+        if (this.activeSeasonalMoteCount >= profile.maxActive || viewW <= 0 || viewH <= 0) return;
 
         const mote = this.acquireSeasonalMote();
         if (!mote) return;
@@ -1387,6 +1360,7 @@ export class AtmosphericSystem {
         const tint = profile.tints[Math.floor(Math.random() * profile.tints.length)] ?? 0xffffff;
 
         mote.active = true;
+        this.activeSeasonalMoteCount++;
         mote.age = 0;
         mote.lifespan = Phaser.Math.FloatBetween(profile.lifespanMinMs, profile.lifespanMaxMs);
         mote.fallSpeed = Phaser.Math.FloatBetween(profile.fallSpeedMin, profile.fallSpeedMax);
@@ -1449,6 +1423,7 @@ export class AtmosphericSystem {
     }
 
     private hideAllSeasonalMotes(): void {
+        if (this.activeSeasonalMoteCount === 0) return;
         for (let i = 0; i < this.seasonalMotePool.length; i++) {
             const mote = this.seasonalMotePool[i];
             if (mote.active) {
@@ -1456,6 +1431,7 @@ export class AtmosphericSystem {
                 mote.sprite.setVisible(false);
             }
         }
+        this.activeSeasonalMoteCount = 0;
     }
 
     private destroySeasonalMotePool(): void {
@@ -1463,6 +1439,7 @@ export class AtmosphericSystem {
             this.seasonalMotePool[i].sprite?.destroy?.();
         }
         this.seasonalMotePool = [];
+        this.activeSeasonalMoteCount = 0;
     }
 
     public applySeasonalTint(season: Season): void {
@@ -1511,17 +1488,39 @@ export class AtmosphericSystem {
      * Safe to call after scene shutdown; no-ops when already torn down.
      */
     public destroy(): void {
-        const target = this.context.scene?.cameras?.main?.postFX;
-        if (target) {
-            if (this.bloomEffect) target.remove(this.bloomEffect);
-            if (this.vignetteEffect) target.remove(this.vignetteEffect);
-            if (this.tiltShiftEffect) target.remove(this.tiltShiftEffect);
-            if (this.colorGradeEffect) target.remove(this.colorGradeEffect as unknown as Phaser.FX.Controller);
+        const worldTarget = this.context.scene?.worldLayer
+            ? this.context.scene.worldLayer.postFX
+            : this.context.scene?.cameras?.main?.postFX;
+        if (worldTarget) {
+            if (this.bloomEffect) {
+                worldTarget.remove(this.bloomEffect);
+                this.bloomEffect.destroy?.();
+            }
+            if (this.vignetteEffect) {
+                worldTarget.remove(this.vignetteEffect);
+                this.vignetteEffect.destroy?.();
+            }
+            if (this.colorGradeEffect) {
+                worldTarget.remove(this.colorGradeEffect as unknown as Phaser.FX.Controller);
+                (this.colorGradeEffect as unknown as Phaser.FX.Controller).destroy?.();
+            }
+        }
+        if (this.tiltShiftEffect) {
+            const tiltTarget = this.tiltShiftController ?? this.context.scene?.cameras?.main?.postFX ?? worldTarget;
+            (tiltTarget as unknown as { remove?: (controller: Phaser.FX.Controller) => void } | undefined)
+                ?.remove?.(this.tiltShiftEffect as unknown as Phaser.FX.Controller);
+            this.tiltShiftEffect.destroy?.();
         }
         this.bloomEffect = null;
         this.vignetteEffect = null;
         this.tiltShiftEffect = null;
+        this.tiltShiftController = null;
         this.colorGradeEffect = null;
+        this.seasonalTint?.destroy?.();
+        for (let i = 0; i < this.clouds.length; i++) {
+            this.clouds[i]?.destroy?.();
+        }
+        this.clouds = [];
         this.destroyHearthSmokePool();
         this.destroyDamageAtmospherePools();
         this.destroySeasonalMotePool();
