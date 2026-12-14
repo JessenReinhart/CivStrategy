@@ -20,6 +20,7 @@ import {
   resolveConvoyEscortAuraStyle,
   resolveConvoyTacticalPosture,
 } from '../runtime/ConvoyStatusVisualModel';
+import { evaluateCartTownBellMode } from '../runtime/TownBellCivicResponseModel';
 import { getCartStackSpec, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
 import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import {
@@ -56,6 +57,7 @@ export interface LogisticsStats {
   readonly activeRoutes: number;
   readonly activeCarts: number;
   readonly disruptedRoutes: number;
+  readonly shelteredCarts: number;
   readonly totalDeliveries: number;
   readonly totalRaids: number;
   readonly totalEscortSaves: number;
@@ -102,6 +104,7 @@ interface CartAgent {
   dustAccumulatorMs: number;
   escortCount: number;
   nearbyRaiderCount: number;
+  sheltered: boolean;
   bob: Phaser.GameObjects.Bob;
   stack: SpriteStackInstance | null;
 }
@@ -630,19 +633,23 @@ export class LogisticsCartSystem {
     const now = this.getSimulationTimeMs();
     let activeCarts = 0;
     let disruptedRoutes = 0;
+    let shelteredCarts = 0;
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
       if (!c.active) continue;
       if ((this.disruptedUntil.get(c.routeId) ?? 0) > now) {
         disruptedRoutes++;
+      } else if (c.sheltered) {
+        shelteredCarts++;
       } else {
         activeCarts++;
       }
     }
     return {
-      activeRoutes: activeCarts + disruptedRoutes,
+      activeRoutes: activeCarts + disruptedRoutes + shelteredCarts,
       activeCarts,
       disruptedRoutes,
+      shelteredCarts,
       totalDeliveries: this.totalDeliveries,
       totalRaids: this.totalRaids,
       totalEscortSaves: this.totalEscortSaves,
@@ -689,6 +696,7 @@ export class LogisticsCartSystem {
       const c = this.carts[i];
       if (!c.active) continue;
       if ((this.disruptedUntil.get(c.routeId) ?? 0) > now) continue;
+      if (c.sheltered) continue;
       out.push({
         routeId: c.routeId,
         owner: c.owner,
@@ -993,6 +1001,7 @@ export class LogisticsCartSystem {
           dustAccumulatorMs: 0,
           escortCount: 0,
           nearbyRaiderCount: 0,
+          sheltered: false,
           bob,
           stack: this.shouldUseSpriteStacks()
             ? createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
@@ -1020,6 +1029,7 @@ export class LogisticsCartSystem {
         slot.dustAccumulatorMs = 0;
         slot.escortCount = 0;
         slot.nearbyRaiderCount = 0;
+        slot.sheltered = false;
         slot.frameKey = resolveCartFrame(
           route.cargo,
           false,
@@ -1236,6 +1246,8 @@ export class LogisticsCartSystem {
       return;
     }
 
+    const playerTownBellActive = this.isTownBellActive(0);
+
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
       if (!cart.active || (this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) {
@@ -1247,6 +1259,17 @@ export class LogisticsCartSystem {
       const outcome = evaluateConvoyRaidOutcome(cart.x, cart.y, cart.owner, this.raiders);
       cart.escortCount = outcome.escortCount;
       cart.nearbyRaiderCount = outcome.raiderCount;
+
+      const townBellActive = cart.owner === 0 ? playerTownBellActive : this.isTownBellActive(cart.owner);
+      const bellMode = evaluateCartTownBellMode({
+        townBellActive,
+        escortCount: outcome.escortCount,
+        isDisrupted: false,
+      });
+      if (bellMode === 'sheltered_in_depot') {
+        cart.sheltered = true;
+        continue;
+      }
 
       if (cart.returning) continue;
       if (outcome.raided && outcome.raiderOwner !== null) {
@@ -1354,18 +1377,39 @@ export class LogisticsCartSystem {
     const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
     const currentSeason = this.context.state?.getSnapshot?.().currentSeason;
     const currentHour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
+    const playerTownBellActive = this.isTownBellActive(0);
     this.tacticalOverlay?.clear();
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
       if (!cart.active) continue;
 
-      if ((this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs) {
+      const isDisrupted = (this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs;
+      const townBellActive = cart.owner === 0 ? playerTownBellActive : this.isTownBellActive(cart.owner);
+      const bellMode = evaluateCartTownBellMode({
+        townBellActive,
+        escortCount: cart.escortCount,
+        isDisrupted,
+      });
+
+      if (bellMode === 'disrupted') {
+        cart.sheltered = false;
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;
         cart.stack?.setVisible(false);
         continue;
       }
+
+      if (bellMode === 'sheltered_in_depot') {
+        cart.sheltered = true;
+        cart.bob.x = OFFSCREEN_POS;
+        cart.bob.y = OFFSCREEN_POS;
+        cart.stack?.setVisible(false);
+        cart.dustAccumulatorMs = 0;
+        continue;
+      }
+
+      cart.sheltered = false;
 
       const roadMult = terrain?.getRoadSpeedMultiplierAt?.(cart.x, cart.y) ?? 1.0;
       const envSpeedMult = resolveCaravanSpeedMultiplier(currentSeason, currentHour, roadMult, cart.cargo);
@@ -1641,6 +1685,21 @@ export class LogisticsCartSystem {
     }
 
     this.syncRoutes(now);
+  }
+
+  private isTownBellActive(owner: number): boolean {
+    const contextVillagers = this.context.systems?.getVillagerSystem?.() as
+      | { isTownBellActive?: (owner?: number) => boolean }
+      | undefined;
+    if (typeof contextVillagers?.isTownBellActive === 'function') {
+      return contextVillagers.isTownBellActive(owner) === true;
+    }
+    const sceneVillagers = (
+      this.scene as MainScene & {
+        villagerSystem?: { isTownBellActive?: (owner?: number) => boolean };
+      }
+    )?.villagerSystem;
+    return sceneVillagers?.isTownBellActive?.(owner) === true;
   }
 
   public destroy(): void {
