@@ -94,7 +94,8 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     };
     window.addEventListener('keydown', handleSpeedKeyDown, true);
 
-    // Seed the explicit React stress config before MainScene.init() runs.
+    // Seed the explicit React stress config before MainScene.init() runs. The
+    // scene's legacy development URL fallback only executes when this is null.
     const mainScene = new PlayerMainScene();
     mainScene.stressTestConfig = stressTestConfig;
     game.scene.add('MainScene', mainScene);
