@@ -4,7 +4,7 @@ import { BuildingType, type ProductionChainSummary, type SerializedLogisticsStat
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIsoElev } from '../utils/iso';
+import { isoElevDepth } from '../utils/iso';
 import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { detectRealmOverview } from '../runtime/RealmSettlementModel';
 import { evaluateProductionChains, type SupplyRouteStatus } from './ProductionChainSystem';
@@ -78,6 +78,8 @@ interface ConvoyAmbushSite {
   owner: number;
   x: number;
   y: number;
+  isoX: number;
+  cachedIsoY: number | null;
   isRegional: boolean;
   untilMs: number;
   smokeAccumulatorMs: number;
@@ -92,6 +94,12 @@ interface CartAgent {
   toX: number;
   toY: number;
   distance: number;
+  dx: number;
+  dy: number;
+  perpUnitX: number;
+  perpUnitY: number;
+  facingLeftOutbound: boolean;
+  facingLeftReturn: boolean;
   isRegional: boolean;
   routeLabel?: string;
   progress: number;
@@ -567,6 +575,15 @@ export class LogisticsCartSystem {
   private readonly lastEscortFeedbackByRoute = new Map<string, number>();
   private readonly dustPuffs: CartDustPuff[] = [];
   private readonly raiders: RaiderUnitPoint[] = [];
+  private readonly raiderPool: RaiderUnitPoint[] = [];
+  private readonly syncExistingById = new Map<string, CartAgent>();
+  private readonly syncNextRouteIds = new Set<string>();
+  private readonly bellEvalInput = {
+    townBellActive: false,
+    escortCount: 0,
+    isDisrupted: false,
+  };
+  private tacticalOverlayDirty = false;
 
   private lastRouteSyncMs = -Infinity;
   private lastRaidScanMs = -Infinity;
@@ -947,14 +964,19 @@ export class LogisticsCartSystem {
     }
 
     const routes = deriveSupplyRoutes(this.collectBuildingNodes(), MAX_LOGISTICS_CARTS);
-    const existingById = new Map<string, CartAgent>();
+    const existingById = this.syncExistingById;
+    existingById.clear();
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
       if (c.active) existingById.set(c.routeId, c);
     }
 
     // Deactivate carts whose routes no longer exist
-    const nextRouteIds = new Set(routes.map((r) => r.id));
+    const nextRouteIds = this.syncNextRouteIds;
+    nextRouteIds.clear();
+    for (let i = 0; i < routes.length; i++) {
+      nextRouteIds.add(routes[i].id);
+    }
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
       if (c.active && !nextRouteIds.has(c.routeId)) {
@@ -965,18 +987,31 @@ export class LogisticsCartSystem {
       }
     }
 
+    const useStacks = this.shouldUseSpriteStacks();
+
     // Activate or preserve carts for each derived route
     for (let i = 0; i < routes.length; i++) {
       const route = routes[i];
       if (existingById.has(route.id)) continue;
 
-      let slot = this.carts.find((c) => !c.active);
+      let slot: CartAgent | undefined;
+      for (let j = 0; j < this.carts.length; j++) {
+        if (!this.carts[j].active) {
+          slot = this.carts[j];
+          break;
+        }
+      }
+
+      const routeDx = route.toX - route.fromX;
+      const routeDy = route.toY - route.fromY;
+      const invDist = route.distance > 0 ? 1 / route.distance : 0;
+      const perpUnitX = -routeDy * invDist;
+      const perpUnitY = routeDx * invDist;
+      const facingLeftOutbound = isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false);
+      const facingLeftReturn = isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, true);
+
       if (!slot && this.carts.length < MAX_LOGISTICS_CARTS) {
-        const initialFrame = resolveCartFrame(
-          route.cargo,
-          false,
-          isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false),
-        );
+        const initialFrame = resolveCartFrame(route.cargo, false, facingLeftOutbound);
         const bob = this.blitter
           ? this.blitter.create(OFFSCREEN_POS, OFFSCREEN_POS, initialFrame)
           : ({ x: OFFSCREEN_POS, y: OFFSCREEN_POS, alpha: 1, setFrame: () => {} } as unknown as Phaser.GameObjects.Bob);
@@ -989,6 +1024,12 @@ export class LogisticsCartSystem {
           toX: route.toX,
           toY: route.toY,
           distance: route.distance,
+          dx: routeDx,
+          dy: routeDy,
+          perpUnitX,
+          perpUnitY,
+          facingLeftOutbound,
+          facingLeftReturn,
           isRegional: Boolean(route.isRegional),
           routeLabel: route.routeLabel,
           progress: (i * 0.37) % 1, // deterministic phase stagger
@@ -1003,9 +1044,9 @@ export class LogisticsCartSystem {
           nearbyRaiderCount: 0,
           sheltered: false,
           bob,
-          stack: this.shouldUseSpriteStacks()
+          stack: useStacks
             ? createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
-                initialIsoAngle: worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0,
+                initialIsoAngle: worldVectorToIsoAngle(routeDx, routeDy) ?? 0,
               })
             : null,
         };
@@ -1020,6 +1061,12 @@ export class LogisticsCartSystem {
         slot.toX = route.toX;
         slot.toY = route.toY;
         slot.distance = route.distance;
+        slot.dx = routeDx;
+        slot.dy = routeDy;
+        slot.perpUnitX = perpUnitX;
+        slot.perpUnitY = perpUnitY;
+        slot.facingLeftOutbound = facingLeftOutbound;
+        slot.facingLeftReturn = facingLeftReturn;
         slot.isRegional = Boolean(route.isRegional);
         slot.routeLabel = route.routeLabel;
         slot.progress = (i * 0.37) % 1;
@@ -1030,17 +1077,13 @@ export class LogisticsCartSystem {
         slot.escortCount = 0;
         slot.nearbyRaiderCount = 0;
         slot.sheltered = false;
-        slot.frameKey = resolveCartFrame(
-          route.cargo,
-          false,
-          isCartFacingLeft(route.fromX, route.fromY, route.toX, route.toY, false),
-        );
-        const routeAngle = worldVectorToIsoAngle(route.toX - route.fromX, route.toY - route.fromY) ?? 0;
+        slot.frameKey = resolveCartFrame(route.cargo, false, facingLeftOutbound);
+        const routeAngle = worldVectorToIsoAngle(routeDx, routeDy) ?? 0;
         if (slot.stack) {
           slot.stack.setSpec(getCartStackSpec(route.cargo));
           slot.stack.setHeading(routeAngle);
           slot.stack.setVisible(false);
-        } else if (this.shouldUseSpriteStacks()) {
+        } else if (useStacks) {
           slot.stack = createSpriteStack(this.scene, getCartStackSpec(route.cargo), {
             initialIsoAngle: routeAngle,
           });
@@ -1052,6 +1095,9 @@ export class LogisticsCartSystem {
         this.updateCartPosition(slot);
       }
     }
+
+    existingById.clear();
+    nextRouteIds.clear();
   }
 
   private shouldUseSpriteStacks(): boolean {
@@ -1067,29 +1113,30 @@ export class LogisticsCartSystem {
     terrain?: { getRoadSpeedMultiplierAt?: (x: number, y: number) => number },
   ): void {
     const t = cart.returning ? 1 - cart.progress : cart.progress;
-    const dx = cart.toX - cart.fromX;
-    const dy = cart.toY - cart.fromY;
-    const invDist = cart.distance > 0 ? 1 / cart.distance : 0;
-    const perpUnitX = -dy * invDist;
-    const perpUnitY = dx * invDist;
+    const perpUnitX = cart.perpUnitX;
+    const perpUnitY = cart.perpUnitY;
     // Slight perpendicular lane offset so outbound/return carts pass cleanly
     const laneSign = cart.returning ? -1 : 1;
-    const baseX = cart.fromX + dx * t + perpUnitX * LANE_OFFSET_PX * laneSign;
-    const baseY = cart.fromY + dy * t + perpUnitY * LANE_OFFSET_PX * laneSign;
+    const baseX = cart.fromX + cart.dx * t + perpUnitX * LANE_OFFSET_PX * laneSign;
+    const baseY = cart.fromY + cart.dy * t + perpUnitY * LANE_OFFSET_PX * laneSign;
 
     if (dtSec > 0 && cart.distance > 0 && typeof terrain?.getRoadSpeedMultiplierAt === 'function') {
-      const targetOffset = computeRoadLateralOffsetFromSamples(
-        terrain.getRoadSpeedMultiplierAt(baseX, baseY),
-        terrain.getRoadSpeedMultiplierAt(
-          baseX - perpUnitX * CART_ROAD_PROBE_DISTANCE,
-          baseY - perpUnitY * CART_ROAD_PROBE_DISTANCE,
-        ),
-        terrain.getRoadSpeedMultiplierAt(
-          baseX + perpUnitX * CART_ROAD_PROBE_DISTANCE,
-          baseY + perpUnitY * CART_ROAD_PROBE_DISTANCE,
-        ),
-        t,
-      );
+      const clampedT = Math.max(0, Math.min(1, t));
+      let targetOffset = 0;
+      if (Math.sin(Math.PI * clampedT) >= 0.05) {
+        targetOffset = computeRoadLateralOffsetFromSamples(
+          terrain.getRoadSpeedMultiplierAt(baseX, baseY),
+          terrain.getRoadSpeedMultiplierAt(
+            baseX - perpUnitX * CART_ROAD_PROBE_DISTANCE,
+            baseY - perpUnitY * CART_ROAD_PROBE_DISTANCE,
+          ),
+          terrain.getRoadSpeedMultiplierAt(
+            baseX + perpUnitX * CART_ROAD_PROBE_DISTANCE,
+            baseY + perpUnitY * CART_ROAD_PROBE_DISTANCE,
+          ),
+          clampedT,
+        );
+      }
       const blend = Math.min(1, dtSec * CART_ROAD_SMOOTHING_RATE);
       cart.lateralRoadOffset += (targetOffset - cart.lateralRoadOffset) * blend;
     }
@@ -1110,14 +1157,15 @@ export class LogisticsCartSystem {
 
     if (cart.owner === 0) {
       this.context.state?.addResources?.({ [info.resource]: bonus });
-      const elev = terrain?.getHeightAt?.(cart.toX, cart.toY) ?? 0;
-      const destIso = toIsoElev(cart.toX, cart.toY, Number.isFinite(elev) ? elev : 0);
-      const inView = !view || (
-        destIso.x >= view.x - VIEW_PADDING
-        && destIso.x <= view.x + view.width + VIEW_PADDING
-        && destIso.y >= view.y - VIEW_PADDING
-        && destIso.y <= view.y + view.height + VIEW_PADDING
-      );
+      let inView = !view;
+      if (view) {
+        const destIsoX = cart.toX - cart.toY;
+        if (destIsoX >= view.x - VIEW_PADDING && destIsoX <= view.x + view.width + VIEW_PADDING) {
+          const elev = terrain?.getHeightAt?.(cart.toX, cart.toY) ?? 0;
+          const destIsoY = isoElevDepth(cart.toX, cart.toY, Number.isFinite(elev) ? elev : 0);
+          inView = destIsoY >= view.y - VIEW_PADDING && destIsoY <= view.y + view.height + VIEW_PADDING;
+        }
+      }
       if (inView) {
         const destKey = `${Math.round(cart.toX)}:${Math.round(cart.toY)}:${info.resource}`;
         const lastShown = this.lastDeliveryFeedbackByDest.get(destKey) ?? Number.NEGATIVE_INFINITY;
@@ -1222,7 +1270,7 @@ export class LogisticsCartSystem {
     const unitsGroup = this.context.entities?.getUnits?.();
     const children = unitsGroup?.getChildren?.();
 
-    this.raiders.length = 0;
+    let raiderCount = 0;
     if (children && children.length > 0) {
       for (let i = 0; i < children.length; i++) {
         const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
@@ -1234,11 +1282,22 @@ export class LogisticsCartSystem {
         const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
         if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
         if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
-        this.raiders.push({ x: u.x, y: u.y, owner });
+        let slot = this.raiderPool[raiderCount];
+        if (!slot) {
+          slot = { x: u.x, y: u.y, owner };
+          this.raiderPool.push(slot);
+        } else {
+          slot.x = u.x;
+          slot.y = u.y;
+          slot.owner = owner;
+        }
+        this.raiders[raiderCount] = slot;
+        raiderCount++;
       }
     }
+    this.raiders.length = raiderCount;
 
-    if (this.raiders.length === 0) {
+    if (raiderCount === 0) {
       for (let i = 0; i < this.carts.length; i++) {
         this.carts[i].escortCount = 0;
         this.carts[i].nearbyRaiderCount = 0;
@@ -1247,6 +1306,7 @@ export class LogisticsCartSystem {
     }
 
     const playerTownBellActive = this.isTownBellActive(0);
+    let enemyTownBellActive: boolean | undefined;
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
@@ -1260,12 +1320,21 @@ export class LogisticsCartSystem {
       cart.escortCount = outcome.escortCount;
       cart.nearbyRaiderCount = outcome.raiderCount;
 
-      const townBellActive = cart.owner === 0 ? playerTownBellActive : this.isTownBellActive(cart.owner);
-      const bellMode = evaluateCartTownBellMode({
-        townBellActive,
-        escortCount: outcome.escortCount,
-        isDisrupted: false,
-      });
+      let townBellActive: boolean;
+      if (cart.owner === 0) {
+        townBellActive = playerTownBellActive;
+      } else if (cart.owner === 1) {
+        if (enemyTownBellActive === undefined) {
+          enemyTownBellActive = this.isTownBellActive(1);
+        }
+        townBellActive = enemyTownBellActive;
+      } else {
+        townBellActive = this.isTownBellActive(cart.owner);
+      }
+      this.bellEvalInput.townBellActive = townBellActive;
+      this.bellEvalInput.escortCount = outcome.escortCount;
+      this.bellEvalInput.isDisrupted = false;
+      const bellMode = evaluateCartTownBellMode(this.bellEvalInput);
       if (bellMode === 'sheltered_in_depot') {
         cart.sheltered = true;
         continue;
@@ -1306,6 +1375,8 @@ export class LogisticsCartSystem {
       owner: cart.owner,
       x: cart.x,
       y: cart.y,
+      isoX: cart.x - cart.y,
+      cachedIsoY: null,
       isRegional: cart.isRegional,
       untilMs: disruptedUntilMs,
       smokeAccumulatorMs: 0,
@@ -1374,23 +1445,41 @@ export class LogisticsCartSystem {
 
     const cam = this.scene?.cameras?.main;
     const view = cam?.worldView;
+    const viewLeft = view ? view.x - VIEW_PADDING : -Infinity;
+    const viewRight = view ? view.x + view.width + VIEW_PADDING : Infinity;
+    const viewTop = view ? view.y - VIEW_PADDING : -Infinity;
+    const viewBottom = view ? view.y + view.height + VIEW_PADDING : Infinity;
     const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
+    const allowSpriteStacks = !useFarLod && this.shouldUseSpriteStacks();
     const currentSeason = this.context.state?.getSnapshot?.().currentSeason;
     const currentHour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
     const playerTownBellActive = this.isTownBellActive(0);
-    this.tacticalOverlay?.clear();
+    let enemyTownBellActive: boolean | undefined;
+    if (this.tacticalOverlayDirty) {
+      this.tacticalOverlay?.clear();
+      this.tacticalOverlayDirty = false;
+    }
 
     for (let i = 0; i < this.carts.length; i++) {
       const cart = this.carts[i];
       if (!cart.active) continue;
 
       const isDisrupted = (this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs;
-      const townBellActive = cart.owner === 0 ? playerTownBellActive : this.isTownBellActive(cart.owner);
-      const bellMode = evaluateCartTownBellMode({
-        townBellActive,
-        escortCount: cart.escortCount,
-        isDisrupted,
-      });
+      let townBellActive: boolean;
+      if (cart.owner === 0) {
+        townBellActive = playerTownBellActive;
+      } else if (cart.owner === 1) {
+        if (enemyTownBellActive === undefined) {
+          enemyTownBellActive = this.isTownBellActive(1);
+        }
+        townBellActive = enemyTownBellActive;
+      } else {
+        townBellActive = this.isTownBellActive(cart.owner);
+      }
+      this.bellEvalInput.townBellActive = townBellActive;
+      this.bellEvalInput.escortCount = cart.escortCount;
+      this.bellEvalInput.isDisrupted = isDisrupted;
+      const bellMode = evaluateCartTownBellMode(this.bellEvalInput);
 
       if (bellMode === 'disrupted') {
         cart.sheltered = false;
@@ -1435,23 +1524,26 @@ export class LogisticsCartSystem {
         terrain.emergentRoads.recordTrafficAt(cart.x, cart.y, CART_ROAD_TRAFFIC_HEAT);
       }
 
-      const elev = terrain?.getHeightAt?.(cart.x, cart.y) ?? 0;
-      const iso = toIsoElev(cart.x, cart.y, Number.isFinite(elev) ? elev : 0);
-
-      if (
-        view
-        && (iso.x < view.x - VIEW_PADDING
-          || iso.x > view.x + view.width + VIEW_PADDING
-          || iso.y < view.y - VIEW_PADDING
-          || iso.y > view.y + view.height + VIEW_PADDING)
-      ) {
+      // Elevation-invariant horizontal frustum reject before terrain height lookup
+      const isoX = cart.x - cart.y;
+      if (view && (isoX < viewLeft || isoX > viewRight)) {
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;
         cart.stack?.setVisible(false);
         continue;
       }
 
-      const facingLeft = isCartFacingLeft(cart.fromX, cart.fromY, cart.toX, cart.toY, cart.returning);
+      const elev = terrain?.getHeightAt?.(cart.x, cart.y) ?? 0;
+      const isoY = isoElevDepth(cart.x, cart.y, Number.isFinite(elev) ? elev : 0);
+
+      if (view && (isoY < viewTop || isoY > viewBottom)) {
+        cart.bob.x = OFFSCREEN_POS;
+        cart.bob.y = OFFSCREEN_POS;
+        cart.stack?.setVisible(false);
+        continue;
+      }
+
+      const facingLeft = cart.returning ? cart.facingLeftReturn : cart.facingLeftOutbound;
       const targetFrame = resolveCartFrame(cart.cargo, useFarLod, facingLeft);
       if (cart.frameKey !== targetFrame) {
         cart.frameKey = targetFrame;
@@ -1460,28 +1552,29 @@ export class LogisticsCartSystem {
         }
       }
       const rollBounce = useFarLod ? 0 : Math.sin(cart.progress * cart.distance * 0.14) * 0.8;
-      if (!useFarLod && cart.stack && this.shouldUseSpriteStacks()) {
+      if (allowSpriteStacks && cart.stack) {
         // Near-LOD pseudo-3D sprite stack rotating smoothly along actual travel vector
         cart.bob.x = OFFSCREEN_POS;
         cart.bob.y = OFFSCREEN_POS;
         const moveDx = cart.x - prevX;
         const moveDy = cart.y - prevY;
-        const headingDx = Math.hypot(moveDx, moveDy) > 0.05
+        const hasMoveHeading = moveDx * moveDx + moveDy * moveDy > 0.0025;
+        const headingDx = hasMoveHeading
           ? moveDx
-          : (cart.returning ? cart.fromX - cart.toX : cart.toX - cart.fromX);
-        const headingDy = Math.hypot(moveDx, moveDy) > 0.05
+          : (cart.returning ? -cart.dx : cart.dx);
+        const headingDy = hasMoveHeading
           ? moveDy
-          : (cart.returning ? cart.fromY - cart.toY : cart.toY - cart.fromY);
+          : (cart.returning ? -cart.dy : cart.dy);
         const maxTurnStep = Math.max(0.18, dtSec * 8);
         cart.stack.smoothTurnToWorldHeading(headingDx, headingDy, maxTurnStep);
-        cart.stack.setPosition(iso.x, iso.y + rollBounce);
-        cart.stack.setDepth(iso.y + 4);
+        cart.stack.setPosition(isoX, isoY + rollBounce);
+        cart.stack.setDepth(isoY + 4);
         cart.stack.setVisible(true);
       } else {
         cart.stack?.setVisible(false);
         cart.bob.alpha = 1.0;
-        cart.bob.x = iso.x - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
-        cart.bob.y = iso.y - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
+        cart.bob.x = isoX - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_W * 0.5);
+        cart.bob.y = isoY - (useFarLod ? FAR_BADGE_SIZE * 0.5 : WORLD_CART_H * 0.75) + rollBounce;
       }
 
       if (!useFarLod && this.tacticalOverlay && cart.owner === 0 && cart.escortCount > 0) {
@@ -1489,9 +1582,10 @@ export class LogisticsCartSystem {
         const aura = resolveConvoyEscortAuraStyle(cart.owner, posture, cart.isRegional);
         if (aura.visible) {
           this.tacticalOverlay.fillStyle(aura.fillColor, aura.fillAlpha);
-          this.tacticalOverlay.fillEllipse(iso.x, iso.y + 2, aura.radiusX * 2, aura.radiusY * 2);
+          this.tacticalOverlay.fillEllipse(isoX, isoY + 2, aura.radiusX * 2, aura.radiusY * 2);
           this.tacticalOverlay.lineStyle(aura.lineWidth, aura.ringColor, aura.ringAlpha);
-          this.tacticalOverlay.strokeEllipse(iso.x, iso.y + 2, aura.radiusX * 2, aura.radiusY * 2);
+          this.tacticalOverlay.strokeEllipse(isoX, isoY + 2, aura.radiusX * 2, aura.radiusY * 2);
+          this.tacticalOverlayDirty = true;
         }
       }
 
@@ -1503,14 +1597,14 @@ export class LogisticsCartSystem {
         cart.dustAccumulatorMs += deltaMs;
         if (cart.dustAccumulatorMs >= dustIntervalMs) {
           cart.dustAccumulatorMs %= dustIntervalMs;
-          this.emitDustPuff(iso.x, iso.y, facingLeft, dustAlpha);
+          this.emitDustPuff(isoX, isoY, facingLeft, dustAlpha);
         }
       } else {
         cart.dustAccumulatorMs = 0;
       }
     }
 
-    this.updateAmbushSites(deltaMs, nowMs, view, useFarLod, terrain);
+    this.updateAmbushSites(deltaMs, nowMs, view, viewLeft, viewRight, viewTop, viewBottom, useFarLod, terrain);
     this.updateDustPuffs(deltaMs, useFarLod);
 
     if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
@@ -1522,6 +1616,10 @@ export class LogisticsCartSystem {
     deltaMs: number,
     nowMs: number,
     view: Phaser.Geom.Rectangle | undefined,
+    viewLeft: number,
+    viewRight: number,
+    viewTop: number,
+    viewBottom: number,
     useFarLod: boolean,
     terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
   ): void {
@@ -1535,15 +1633,18 @@ export class LogisticsCartSystem {
       }
       if (useFarLod) continue;
 
-      const elev = terrain?.getHeightAt?.(site.x, site.y) ?? 0;
-      const iso = toIsoElev(site.x, site.y, Number.isFinite(elev) ? elev : 0);
-      if (
-        view
-        && (iso.x < view.x - VIEW_PADDING
-          || iso.x > view.x + view.width + VIEW_PADDING
-          || iso.y < view.y - VIEW_PADDING
-          || iso.y > view.y + view.height + VIEW_PADDING)
-      ) {
+      const isoX = site.isoX;
+      if (view && (isoX < viewLeft || isoX > viewRight)) {
+        continue;
+      }
+
+      let isoY = site.cachedIsoY;
+      if (isoY === null) {
+        const elev = terrain?.getHeightAt?.(site.x, site.y) ?? 0;
+        isoY = isoElevDepth(site.x, site.y, Number.isFinite(elev) ? elev : 0);
+        site.cachedIsoY = isoY;
+      }
+      if (view && (isoY < viewTop || isoY > viewBottom)) {
         continue;
       }
 
@@ -1557,21 +1658,22 @@ export class LogisticsCartSystem {
 
       if (this.tacticalOverlay) {
         this.tacticalOverlay.fillStyle(marker.fillColor, marker.fillAlpha);
-        this.tacticalOverlay.fillEllipse(iso.x, iso.y + 2, marker.radiusX * 2, marker.radiusY * 2);
+        this.tacticalOverlay.fillEllipse(isoX, isoY + 2, marker.radiusX * 2, marker.radiusY * 2);
         this.tacticalOverlay.lineStyle(1.75, marker.ringColor, marker.ringAlpha);
         this.tacticalOverlay.strokeEllipse(
-          iso.x,
-          iso.y + 2,
+          isoX,
+          isoY + 2,
           (marker.radiusX + marker.pulseRadiusAdd) * 2,
           (marker.radiusY + marker.pulseRadiusAdd * 0.55) * 2,
         );
+        this.tacticalOverlayDirty = true;
       }
 
       if (deltaMs > 0) {
         site.smokeAccumulatorMs += deltaMs;
         if (site.smokeAccumulatorMs >= CONVOY_AMBUSH_SMOKE_INTERVAL_MS) {
           site.smokeAccumulatorMs %= CONVOY_AMBUSH_SMOKE_INTERVAL_MS;
-          this.emitDustPuff(iso.x, iso.y - 3, false, marker.smokeAlpha);
+          this.emitDustPuff(isoX, isoY - 3, false, marker.smokeAlpha);
         }
       }
     }
@@ -1646,6 +1748,7 @@ export class LogisticsCartSystem {
     this.disruptedUntil.clear();
     this.ambushSites.clear();
     this.tacticalOverlay?.clear();
+    this.tacticalOverlayDirty = false;
     this.lastDeliveryFeedbackByDest.clear();
     this.lastEscortFeedbackByRoute.clear();
     this.totalEscortSaves = 0;
@@ -1713,9 +1816,14 @@ export class LogisticsCartSystem {
     this.tacticalOverlay?.destroy();
     this.carts.length = 0;
     this.dustPuffs.length = 0;
+    this.raiders.length = 0;
+    this.raiderPool.length = 0;
+    this.syncExistingById.clear();
+    this.syncNextRouteIds.clear();
     this.disruptedUntil.clear();
     this.ambushSites.clear();
     this.lastDeliveryFeedbackByDest.clear();
     this.lastEscortFeedbackByRoute.clear();
+    this.tacticalOverlayDirty = false;
   }
 }
