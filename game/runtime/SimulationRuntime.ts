@@ -31,6 +31,7 @@ export class SimulationRuntime {
 
     profile('unitSystem', () => {
       services.units.update(now, dt);
+      services.urbanWarfareOverlay?.update(now);
     });
 
     profile('squadSyncPositions', () => {

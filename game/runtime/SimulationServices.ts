@@ -2,6 +2,7 @@ import type Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext, GameSceneAccessor } from './GameContext';
 import { GameResult } from '../../types';
+import { UrbanWarfareOverlaySystem } from '../systems/UrbanWarfareOverlaySystem';
 
 /** Capabilities consumed by the simulation coordinator. */
 export interface SimulationServices {
@@ -37,6 +38,10 @@ export interface SimulationServices {
   readonly squads: {
     syncPositions(): void;
     update(delta: number): void;
+  };
+
+  readonly urbanWarfareOverlay?: {
+    update(time: number): void;
   };
 }
 
@@ -79,6 +84,7 @@ export function createSimulationServices(
   const context = normalizeSimulationContext(contextOrScene);
   const { entities, systems, scene } = context;
   const legacyScene = scene as SimulationSceneView;
+  const urbanWarfareOverlay = new UrbanWarfareOverlaySystem(context);
 
   return {
     session: {
@@ -105,5 +111,6 @@ export function createSimulationServices(
     liquidCombat: systems.liquidCombat ?? legacyScene.liquidCombat!,
     units: systems.unitSystem ?? legacyScene.unitSystem!,
     squads: systems.squadSystem ?? legacyScene.squadSystem!,
+    urbanWarfareOverlay,
   };
 }
