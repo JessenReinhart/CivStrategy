@@ -28,7 +28,7 @@ import {
   type StockpileBand,
   type StockpileProfile,
 } from '../runtime/ContextualPropModel';
-import { toIsoElev } from '../utils/iso';
+import { isoElevDepth } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 
@@ -105,7 +105,7 @@ interface ActiveBuildingRecord {
   readonly y: number;
   readonly owner: number;
   readonly type: BuildingType;
-  readonly clearance: number;
+  readonly clearanceSq: number;
   readonly healthTier: BuildingHealthTier;
   readonly entranceX?: number;
   readonly entranceY?: number;
@@ -121,6 +121,7 @@ interface PlacedProp {
   buildingType: BuildingType;
   owner: number;
   active: boolean;
+  visibleInFrustum: boolean;
   bob: Phaser.GameObjects.Bob;
 }
 
@@ -283,11 +284,15 @@ export class ContextualPropSystem {
   }
   private readonly blitter: Phaser.GameObjects.Blitter;
   private readonly props: PlacedProp[] = [];
+  private readonly activeBuildingsScratch: ActiveBuildingRecord[] = [];
+  private readonly placementScratch = { x: 0, y: 0, height: 0 };
   private activePropCount = 0;
   private visiblePropCount = 0;
   private lastReconcile = -Infinity;
   private lastBuildingFingerprint = '';
-  private lastAtmosphereKey = '';
+  private lastBlitterVisible = true;
+  private lastAtmosphereSeason: Season | null = null;
+  private lastAtmosphereTimeBand: PropTimeBand | null = null;
   private currentAtmosphereState: {
     season: Season;
     timeBand: PropTimeBand;
@@ -446,13 +451,19 @@ export class ContextualPropSystem {
     img.src = PROPS_ATLAS_DATA_URI;
   }
 
+  private setBlitterVisible(visible: boolean): void {
+    if (this.lastBlitterVisible === visible) return;
+    this.lastBlitterVisible = visible;
+    this.blitter.setVisible(visible);
+  }
+
   private handleUpdate(): void {
     const stressConfig = this.scene.stressTestConfig as { city?: boolean; density?: string } | null | undefined;
     if (stressConfig && !stressConfig.city) {
-      this.blitter.setVisible(false);
+      this.setBlitterVisible(false);
       return;
     }
-    this.blitter.setVisible(true);
+    this.setBlitterVisible(true);
 
     let placementsChanged = false;
     const now = this.scene.gameTime;
@@ -511,10 +522,12 @@ export class ContextualPropSystem {
     const season = this.getCurrentSeason();
     const timeOfDay = this.getCurrentTimeOfDay();
     const timeBand = resolvePropTimeBand(timeOfDay);
-    const key = `${season}:${timeBand}`;
-    if (!force && key === this.lastAtmosphereKey) return;
+    if (!force && season === this.lastAtmosphereSeason && timeBand === this.lastAtmosphereTimeBand) {
+      return;
+    }
 
-    this.lastAtmosphereKey = key;
+    this.lastAtmosphereSeason = season;
+    this.lastAtmosphereTimeBand = timeBand;
     const atmosphere = resolvePropAtmosphere(season, timeOfDay);
     this.currentAtmosphereState = {
       season,
@@ -531,7 +544,10 @@ export class ContextualPropSystem {
     for (let i = 0; i < this.activePropCount; i++) {
       const prop = this.props[i];
       if (!prop.active) continue;
-      prop.bob.tint = resolvePropBobTint(season, timeOfDay, prop.buildingType);
+      const nextTint = resolvePropBobTint(season, timeOfDay, prop.buildingType);
+      if (prop.bob.tint !== nextTint) {
+        prop.bob.tint = nextTint;
+      }
     }
   }
 
@@ -583,7 +599,9 @@ export class ContextualPropSystem {
 
   private reconcileProps(): boolean {
     const buildings = this.scene.buildings?.getChildren?.() ?? [];
-    const activeBuildings: ActiveBuildingRecord[] = [];
+    const activeBuildings = this.activeBuildingsScratch;
+    activeBuildings.length = 0;
+
     const playerProsperity = this.getPlayerProsperityTier();
     const playerAge = this.getPlayerAge();
     const currentSeason = this.getCurrentSeason();
@@ -607,6 +625,7 @@ export class ContextualPropSystem {
       const clearance = typeof def?.width === 'number'
         ? Math.max(DEFAULT_BUILDING_CLEARANCE, def.width * 0.42)
         : DEFAULT_BUILDING_CLEARANCE;
+      const clearanceSq = clearance * clearance;
 
       const entrance = building.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
       const hasEntrance =
@@ -624,22 +643,26 @@ export class ContextualPropSystem {
               y: building.y,
               owner,
               type,
-              clearance,
+              clearanceSq,
               healthTier,
               entranceX: entrance.x,
               entranceY: entrance.y,
               district,
             }
-          : { x: building.x, y: building.y, owner, type, clearance, healthTier, district },
+          : { x: building.x, y: building.y, owner, type, clearanceSq, healthTier, district },
       );
     }
 
-    activeBuildings.sort((a, b) =>
-      a.type.localeCompare(b.type) ||
-      Math.round(a.x) - Math.round(b.x) ||
-      Math.round(a.y) - Math.round(b.y) ||
-      a.owner - b.owner,
-    );
+    if (activeBuildings.length > 1) {
+      activeBuildings.sort((a, b) => {
+        if (a.type !== b.type) return a.type < b.type ? -1 : 1;
+        const rx = Math.round(a.x) - Math.round(b.x);
+        if (rx !== 0) return rx;
+        const ry = Math.round(a.y) - Math.round(b.y);
+        if (ry !== 0) return ry;
+        return a.owner - b.owner;
+      });
+    }
 
     for (let i = 0; i < activeBuildings.length; i++) {
       const bld = activeBuildings[i];
@@ -652,6 +675,7 @@ export class ContextualPropSystem {
     }
 
     if (fingerprint === this.lastBuildingFingerprint) {
+      activeBuildings.length = 0;
       return false;
     }
     this.lastBuildingFingerprint = fingerprint;
@@ -682,29 +706,35 @@ export class ContextualPropSystem {
         const variant = rng() < 0.5 ? '01' : '02';
         const frameKey = `${kind}_${variant}`;
 
-        const placed = this.findValidPropPosition(
-          bld,
-          config,
-          activeBuildings,
-          nextIndex,
-          waterLevel,
-          rng,
-        );
-        if (!placed) continue;
+        if (
+          !this.findValidPropPosition(
+            bld,
+            config,
+            activeBuildings,
+            nextIndex,
+            waterLevel,
+            rng,
+          )
+        ) {
+          continue;
+        }
 
-        const height = this.scene.terrainSystem.getHeightAt(placed.x, placed.y);
-        const iso = toIsoElev(placed.x, placed.y, height);
+        const px = this.placementScratch.x;
+        const py = this.placementScratch.y;
+        const ph = this.placementScratch.height;
 
         const slot = this.getOrCreateSlot(nextIndex);
-        slot.x = placed.x;
-        slot.y = placed.y;
-        slot.isoX = iso.x - this.halfPropWidth;
-        slot.isoY = iso.y - this.propAnchorY;
-        slot.frameKey = frameKey;
+        slot.x = px;
+        slot.y = py;
+        slot.isoX = px - py - this.halfPropWidth;
+        slot.isoY = isoElevDepth(px, py, ph) - this.propAnchorY;
         slot.buildingType = bld.type;
         slot.owner = bld.owner;
         slot.active = true;
-        slot.bob.setFrame(frameKey);
+        if (slot.frameKey !== frameKey) {
+          slot.frameKey = frameKey;
+          slot.bob.setFrame(frameKey);
+        }
         nextIndex++;
       }
     }
@@ -713,11 +743,13 @@ export class ContextualPropSystem {
       const slot = this.props[i];
       if (slot.active) {
         slot.active = false;
+        slot.visibleInFrustum = false;
         slot.bob.x = OFFSCREEN_POS;
         slot.bob.y = OFFSCREEN_POS;
       }
     }
 
+    activeBuildings.length = 0;
     this.activePropCount = nextIndex;
     return true;
   }
@@ -729,11 +761,18 @@ export class ContextualPropSystem {
     placedCount: number,
     waterLevel: number,
     rng: () => number,
-  ): { x: number; y: number } | null {
+  ): boolean {
     const preferRoadside =
       ROADSIDE_PREFERRED_BUILDINGS.has(anchor.type) &&
       typeof this.scene.terrainSystem?.getRoadTierAt === 'function';
-    let fallback: { x: number; y: number } | null = null;
+    const isFixedMap = this.scene.mapMode === MapMode.FIXED;
+    const maxMapX = this.scene.mapWidth - 16;
+    const maxMapY = this.scene.mapHeight - 16;
+    const minLandHeight = waterLevel + 0.015;
+    let hasFallback = false;
+    let fallbackX = 0;
+    let fallbackY = 0;
+    let fallbackHeight = 0;
 
     for (let attempt = 0; attempt < PLACEMENT_ATTEMPTS; attempt++) {
       const angle = rng() * Math.PI * 2;
@@ -741,13 +780,12 @@ export class ContextualPropSystem {
       const x = anchor.x + Math.cos(angle) * radius;
       const y = anchor.y + Math.sin(angle) * radius;
 
-      if (this.scene.mapMode === MapMode.FIXED) {
-        if (x < 16 || y < 16 || x > this.scene.mapWidth - 16 || y > this.scene.mapHeight - 16) {
-          continue;
-        }
+      if (isFixedMap && (x < 16 || y < 16 || x > maxMapX || y > maxMapY)) {
+        continue;
       }
 
-      if (this.scene.terrainSystem.getHeightAt(x, y) <= waterLevel + 0.015) {
+      const height = this.scene.terrainSystem.getHeightAt(x, y);
+      if (height <= minLandHeight) {
         continue;
       }
 
@@ -760,7 +798,7 @@ export class ContextualPropSystem {
         const other = allBuildings[i];
         const dx = x - other.x;
         const dy = y - other.y;
-        if (dx * dx + dy * dy < other.clearance * other.clearance) {
+        if (dx * dx + dy * dy < other.clearanceSq) {
           blocked = true;
           break;
         }
@@ -787,13 +825,26 @@ export class ContextualPropSystem {
       if (blocked) continue;
 
       if (!preferRoadside || this.isAdjacentToEmergentRoad(x, y)) {
-        return { x, y };
+        this.placementScratch.x = x;
+        this.placementScratch.y = y;
+        this.placementScratch.height = height;
+        return true;
       }
-      if (!fallback) {
-        fallback = { x, y };
+      if (!hasFallback) {
+        hasFallback = true;
+        fallbackX = x;
+        fallbackY = y;
+        fallbackHeight = height;
       }
     }
-    return fallback;
+
+    if (hasFallback) {
+      this.placementScratch.x = fallbackX;
+      this.placementScratch.y = fallbackY;
+      this.placementScratch.height = fallbackHeight;
+      return true;
+    }
+    return false;
   }
 
   private getOrCreateSlot(index: number): PlacedProp {
@@ -808,6 +859,7 @@ export class ContextualPropSystem {
         buildingType: BuildingType.HOUSE,
         owner: 0,
         active: false,
+        visibleInFrustum: false,
         bob,
       });
     }
@@ -815,6 +867,8 @@ export class ContextualPropSystem {
   }
 
   private updateFrustumVisibility(view: { left: number; top: number; right: number; bottom: number }): void {
+    if (this.activePropCount === 0 && this.visiblePropCount === 0) return;
+
     const minX = view.left - VIEW_PADDING;
     const maxX = view.right + VIEW_PADDING;
     const minY = view.top - VIEW_PADDING;
@@ -827,10 +881,12 @@ export class ContextualPropSystem {
       if (prop.isoX >= minX && prop.isoX <= maxX && prop.isoY >= minY && prop.isoY <= maxY) {
         prop.bob.x = prop.isoX;
         prop.bob.y = prop.isoY;
+        prop.visibleInFrustum = true;
         visible++;
-      } else {
+      } else if (prop.visibleInFrustum) {
         prop.bob.x = OFFSCREEN_POS;
         prop.bob.y = OFFSCREEN_POS;
+        prop.visibleInFrustum = false;
       }
     }
     this.visiblePropCount = visible;
@@ -840,10 +896,13 @@ export class ContextualPropSystem {
     this.destroyed = true;
     this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     this.props.length = 0;
+    this.activeBuildingsScratch.length = 0;
     this.activePropCount = 0;
     this.visiblePropCount = 0;
     this.lastBuildingFingerprint = '';
-    this.lastAtmosphereKey = '';
+    this.lastAtmosphereSeason = null;
+    this.lastAtmosphereTimeBand = null;
+    this.lastBlitterVisible = false;
     this.blitter.destroy();
   }
 }
