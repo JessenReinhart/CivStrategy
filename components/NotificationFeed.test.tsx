@@ -64,4 +64,40 @@ describe('NotificationFeed', () => {
     expect(html).not.toContain('aria-label="Jump camera to event: Winter has arrived');
     expect(html).toContain('aria-label="Dismiss notification: Supply route to River Outpost raided!"');
   });
+
+  it('shows Clear all button only when 2+ notifications are visible and a dismiss/clear handler is provided', () => {
+    const now = Date.now();
+    const singleHtml = renderToStaticMarkup(
+      <NotificationFeed
+        notifications={[
+          { id: 1, text: 'Single event', severity: 'info', timestamp: now, duration: 4000 },
+        ]}
+        onDismiss={() => undefined}
+      />,
+    );
+    expect(singleHtml).not.toContain('Clear all');
+
+    const multiWithoutHandlerHtml = renderToStaticMarkup(
+      <NotificationFeed
+        notifications={[
+          { id: 1, text: 'First event', severity: 'info', timestamp: now, duration: 4000 },
+          { id: 2, text: 'Second event', severity: 'info', timestamp: now, duration: 4000 },
+        ]}
+      />,
+    );
+    expect(multiWithoutHandlerHtml).not.toContain('Clear all');
+
+    const multiWithHandlerHtml = renderToStaticMarkup(
+      <NotificationFeed
+        notifications={[
+          { id: 1, text: 'First event', severity: 'info', timestamp: now, duration: 4000 },
+          { id: 2, text: 'Second event', severity: 'info', timestamp: now, duration: 4000 },
+        ]}
+        onDismiss={() => undefined}
+      />,
+    );
+    expect(multiWithHandlerHtml).toContain('aria-label="Clear all notifications"');
+    expect(multiWithHandlerHtml).toContain('Clear all');
+    expect(NotificationFeed.displayName).toBe('NotificationFeed');
+  });
 });

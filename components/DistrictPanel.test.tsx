@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('phaser', () => ({ default: {} }));
 
 import type { EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
-import { DistrictListContent } from './DistrictPanel';
+import { DistrictListContent, DistrictPanel } from './DistrictPanel';
 
 const sampleDistricts: EmergentDistrict[] = [
   {
@@ -449,5 +449,11 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
     expect(markup).toContain('Escorted');
     expect(markup).toContain('Ambush');
     expect(markup).toContain('Focus camera on active ambush along North Farming Settlement to Capital');
+  });
+});
+
+describe('DistrictPanel memoization', () => {
+  it('exports a memoized component with a stable displayName', () => {
+    expect(DistrictPanel.displayName).toBe('DistrictPanel');
   });
 });
