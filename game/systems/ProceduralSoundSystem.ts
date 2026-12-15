@@ -38,6 +38,7 @@ export class ProceduralSoundSystem {
     private windFilter: BiquadFilterNode | null = null;
     private windLfo: OscillatorNode | null = null;
     private windLfoGain: GainNode | null = null;
+    private windGain: GainNode | null = null;
     // Living City continuous ambient beds (city murmur + raid fire crackle)
     private cityMurmurNode: AudioBufferSourceNode | null = null;
     private cityMurmurFilter: BiquadFilterNode | null = null;
@@ -58,6 +59,12 @@ export class ProceduralSoundSystem {
     private lastAlarmBellAtMs = -30_000;
     private lastSoundscapeState: LivingCitySoundscapeState | null = null;
     private buildingSampleScratch: AmbienceBuildingSample[] = [];
+    private buildingSamplePool: { -readonly [K in keyof AmbienceBuildingSample]: AmbienceBuildingSample[K] }[] = [];
+    private lastMurmurGain = Number.NaN;
+    private lastMurmurPan = Number.NaN;
+    private lastFireGain = Number.NaN;
+    private lastFirePan = Number.NaN;
+    private static readonly PARAM_RAMP_EPSILON = 1e-4;
     private initialized = false;
     private activeSources: AudioBufferSourceNode[] = [];
     private readonly MAX_CONCURRENT = 16;
@@ -66,6 +73,10 @@ export class ProceduralSoundSystem {
     private noiseBufferShort: AudioBuffer | null = null;
     private noiseBufferMedium: AudioBuffer | null = null;
     private noiseBufferLong: AudioBuffer | null = null;
+    // Lazily cached ambient bed buffers (reused across mute/unmute & restarts)
+    private windBuffer: AudioBuffer | null = null;
+    private cityMurmurBuffer: AudioBuffer | null = null;
+    private fireCrackleBuffer: AudioBuffer | null = null;
     private sfxBuffers: SFXBufferMap = {};
     private sfxLoadAttempted = false;
 
@@ -1048,6 +1059,80 @@ export class ProceduralSoundSystem {
         return this.lastSoundscapeState;
     }
 
+    private getOrCreateCityMurmurBuffer(ctx: AudioContext): AudioBuffer {
+        if (!this.cityMurmurBuffer) {
+            const murmurLen = ctx.sampleRate * 4;
+            const murmurBuf = ctx.createBuffer(1, murmurLen, ctx.sampleRate);
+            const murmurData = murmurBuf.getChannelData(0);
+            let b0 = 0;
+            let b1 = 0;
+            for (let i = 0; i < murmurLen; i++) {
+                const white = Math.random() * 2 - 1;
+                b0 = 0.96 * b0 + white * 0.08;
+                b1 = 0.85 * b1 + white * 0.15;
+                murmurData[i] = (b0 + b1) * 1.4;
+            }
+            this.cityMurmurBuffer = murmurBuf;
+        }
+        return this.cityMurmurBuffer;
+    }
+
+    private getOrCreateFireCrackleBuffer(ctx: AudioContext): AudioBuffer {
+        if (!this.fireCrackleBuffer) {
+            const fireLen = ctx.sampleRate * 3;
+            const fireBuf = ctx.createBuffer(1, fireLen, ctx.sampleRate);
+            const fireData = fireBuf.getChannelData(0);
+            for (let i = 0; i < fireLen; i++) {
+                const base = (Math.random() * 2 - 1) * 0.12;
+                const spark = Math.random() < 0.0025 ? (Math.random() * 2 - 1) * 0.95 : 0;
+                fireData[i] = base + spark;
+            }
+            this.fireCrackleBuffer = fireBuf;
+        }
+        return this.fireCrackleBuffer;
+    }
+
+    private getOrCreateWindBuffer(ctx: AudioContext): AudioBuffer {
+        if (!this.windBuffer) {
+            const bufferSize = ctx.sampleRate * 4;
+            const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            let lastOut = 0;
+            for (let i = 0; i < bufferSize; i++) {
+                const white = Math.random() * 2 - 1;
+                data[i] = (lastOut + (0.02 * white)) / 1.02;
+                lastOut = data[i];
+                data[i] *= 3.5;
+            }
+            this.windBuffer = buffer;
+        }
+        return this.windBuffer;
+    }
+
+    private static safeDisconnect(node: AudioNode | null): void {
+        if (!node) return;
+        try {
+            if (typeof node.disconnect === 'function') {
+                node.disconnect();
+            }
+        } catch {
+            /* already disconnected */
+        }
+    }
+
+    private static rampParamIfChanged(
+        param: AudioParam,
+        target: number,
+        prev: number,
+        endTime: number,
+    ): number {
+        if (!Number.isNaN(prev) && Math.abs(target - prev) <= ProceduralSoundSystem.PARAM_RAMP_EPSILON) {
+            return prev;
+        }
+        param.linearRampToValueAtTime(target, endTime);
+        return target;
+    }
+
     private startLivingCityBeds(): void {
         this.stopLivingCityBeds();
         const ctx = this.ctx;
@@ -1058,17 +1143,7 @@ export class ProceduralSoundSystem {
         const startTime = ctx.currentTime;
 
         // 1. Warm market / settlement murmur bed (pink-filtered noise + slow LFO)
-        const murmurLen = ctx.sampleRate * 4;
-        const murmurBuf = ctx.createBuffer(1, murmurLen, ctx.sampleRate);
-        const murmurData = murmurBuf.getChannelData(0);
-        let b0 = 0;
-        let b1 = 0;
-        for (let i = 0; i < murmurLen; i++) {
-            const white = Math.random() * 2 - 1;
-            b0 = 0.96 * b0 + white * 0.08;
-            b1 = 0.85 * b1 + white * 0.15;
-            murmurData[i] = (b0 + b1) * 1.4;
-        }
+        const murmurBuf = this.getOrCreateCityMurmurBuffer(ctx);
 
         const murmurNode = ctx.createBufferSource();
         murmurNode.buffer = murmurBuf;
@@ -1116,14 +1191,7 @@ export class ProceduralSoundSystem {
         this.cityMurmurGain = murmurGain;
 
         // 2. Raid / battle-damage fire crackle bed (sparse crackle impulses + warm hiss)
-        const fireLen = ctx.sampleRate * 3;
-        const fireBuf = ctx.createBuffer(1, fireLen, ctx.sampleRate);
-        const fireData = fireBuf.getChannelData(0);
-        for (let i = 0; i < fireLen; i++) {
-            const base = (Math.random() * 2 - 1) * 0.12;
-            const spark = Math.random() < 0.0025 ? (Math.random() * 2 - 1) * 0.95 : 0;
-            fireData[i] = base + spark;
-        }
+        const fireBuf = this.getOrCreateFireCrackleBuffer(ctx);
 
         const fireNode = ctx.createBufferSource();
         fireNode.buffer = fireBuf;
@@ -1156,12 +1224,26 @@ export class ProceduralSoundSystem {
         this.fireCrackleNode = fireNode;
         this.fireCrackleFilter = fireFilter;
         this.fireCrackleGain = fireGain;
+        this.lastMurmurGain = Number.NaN;
+        this.lastMurmurPan = Number.NaN;
+        this.lastFireGain = Number.NaN;
+        this.lastFirePan = Number.NaN;
     }
 
     private stopLivingCityBeds(): void {
         try { this.cityMurmurNode?.stop(); } catch { /* already stopped */ }
         try { this.cityMurmurLfo?.stop(); } catch { /* already stopped */ }
         try { this.fireCrackleNode?.stop(); } catch { /* already stopped */ }
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurNode);
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurFilter);
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurLfo);
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurLfoGain);
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurGain);
+        ProceduralSoundSystem.safeDisconnect(this.cityMurmurPanner);
+        ProceduralSoundSystem.safeDisconnect(this.fireCrackleNode);
+        ProceduralSoundSystem.safeDisconnect(this.fireCrackleFilter);
+        ProceduralSoundSystem.safeDisconnect(this.fireCrackleGain);
+        ProceduralSoundSystem.safeDisconnect(this.fireCracklePanner);
         this.cityMurmurNode = null;
         this.cityMurmurFilter = null;
         this.cityMurmurLfo = null;
@@ -1172,6 +1254,10 @@ export class ProceduralSoundSystem {
         this.fireCrackleFilter = null;
         this.fireCrackleGain = null;
         this.fireCracklePanner = null;
+        this.lastMurmurGain = Number.NaN;
+        this.lastMurmurPan = Number.NaN;
+        this.lastFireGain = Number.NaN;
+        this.lastFirePan = Number.NaN;
     }
 
     private updateLivingCityAmbience(deltaMs: number): void {
@@ -1192,14 +1278,29 @@ export class ProceduralSoundSystem {
         const now = this.ctx?.currentTime ?? 0;
 
         if (isPaused) {
-            this.cityMurmurGain?.gain.linearRampToValueAtTime(0, now + 0.2);
-            this.fireCrackleGain?.gain.linearRampToValueAtTime(0, now + 0.2);
+            if (this.cityMurmurGain) {
+                this.lastMurmurGain = ProceduralSoundSystem.rampParamIfChanged(
+                    this.cityMurmurGain.gain,
+                    0,
+                    this.lastMurmurGain,
+                    now + 0.2,
+                );
+            }
+            if (this.fireCrackleGain) {
+                this.lastFireGain = ProceduralSoundSystem.rampParamIfChanged(
+                    this.fireCrackleGain.gain,
+                    0,
+                    this.lastFireGain,
+                    now + 0.2,
+                );
+            }
             return;
         }
 
         const children = buildingsGroup.getChildren();
         const scratch = this.buildingSampleScratch;
-        scratch.length = 0;
+        const pool = this.buildingSamplePool;
+        let sampleCount = 0;
 
         for (let i = 0; i < children.length; i++) {
             const b = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
@@ -1208,21 +1309,39 @@ export class ProceduralSoundSystem {
             if (!def || !def.type) continue;
             const worldX = typeof b.x === 'number' ? b.x : 0;
             const worldY = typeof b.y === 'number' ? b.y : 0;
-            const iso = toIso(worldX, worldY);
+            const isoX = worldX - worldY;
+            const isoY = (worldX + worldY) * 0.5;
             const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
             const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
-            scratch.push({
-                type: def.type as BuildingType,
-                worldX,
-                worldY,
-                isoX: iso.x,
-                isoY: iso.y,
-                hp,
-                maxHp,
-                underConstruction: b.getData?.('constructionComplete') === false,
-                repairing: b.getData?.('repairing') === true,
-            });
+            let sample = pool[sampleCount];
+            if (!sample) {
+                sample = {
+                    type: def.type as BuildingType,
+                    worldX,
+                    worldY,
+                    isoX,
+                    isoY,
+                    hp,
+                    maxHp,
+                    underConstruction: false,
+                    repairing: false,
+                };
+                pool[sampleCount] = sample;
+            } else {
+                sample.type = def.type as BuildingType;
+                sample.worldX = worldX;
+                sample.worldY = worldY;
+                sample.isoX = isoX;
+                sample.isoY = isoY;
+                sample.hp = hp;
+                sample.maxHp = maxHp;
+            }
+            sample.underConstruction = b.getData?.('constructionComplete') === false;
+            sample.repairing = b.getData?.('repairing') === true;
+            scratch[sampleCount] = sample;
+            sampleCount++;
         }
+        scratch.length = sampleCount;
 
         const ambientPop = this.context.systems?.getAmbientSystem?.();
         const panicStats = ambientPop?.getPanicStats?.(0);
@@ -1261,17 +1380,37 @@ export class ProceduralSoundSystem {
         });
         this.lastSoundscapeState = state;
 
-        // Smoothly ramp continuous ambient beds
+        // Smoothly ramp continuous ambient beds (skip redundant ramps when targets are unchanged)
         if (this.cityMurmurGain && this.ctx) {
-            this.cityMurmurGain.gain.linearRampToValueAtTime(state.marketMurmurGain * 0.24, now + 0.32);
+            this.lastMurmurGain = ProceduralSoundSystem.rampParamIfChanged(
+                this.cityMurmurGain.gain,
+                state.marketMurmurGain * 0.24,
+                this.lastMurmurGain,
+                now + 0.32,
+            );
             if (this.cityMurmurPanner) {
-                this.cityMurmurPanner.pan.linearRampToValueAtTime(state.marketPan, now + 0.32);
+                this.lastMurmurPan = ProceduralSoundSystem.rampParamIfChanged(
+                    this.cityMurmurPanner.pan,
+                    state.marketPan,
+                    this.lastMurmurPan,
+                    now + 0.32,
+                );
             }
         }
         if (this.fireCrackleGain && this.ctx) {
-            this.fireCrackleGain.gain.linearRampToValueAtTime(state.fireCrackleGain * 0.22, now + 0.32);
+            this.lastFireGain = ProceduralSoundSystem.rampParamIfChanged(
+                this.fireCrackleGain.gain,
+                state.fireCrackleGain * 0.22,
+                this.lastFireGain,
+                now + 0.32,
+            );
             if (this.fireCracklePanner) {
-                this.fireCracklePanner.pan.linearRampToValueAtTime(state.firePan, now + 0.32);
+                this.lastFirePan = ProceduralSoundSystem.rampParamIfChanged(
+                    this.fireCracklePanner.pan,
+                    state.firePan,
+                    this.lastFirePan,
+                    now + 0.32,
+                );
             }
         }
 
@@ -1323,17 +1462,7 @@ export class ProceduralSoundSystem {
         const ctx = this.ensureAudioContext();
         if (!ctx) return;
 
-        const bufferSize = ctx.sampleRate * 4;
-        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-        const data = buffer.getChannelData(0);
-
-        let lastOut = 0;
-        for (let i = 0; i < bufferSize; i++) {
-            const white = Math.random() * 2 - 1;
-            data[i] = (lastOut + (0.02 * white)) / 1.02;
-            lastOut = data[i];
-            data[i] *= 3.5;
-        }
+        const buffer = this.getOrCreateWindBuffer(ctx);
 
         const source = ctx.createBufferSource();
         source.buffer = buffer;
@@ -1367,6 +1496,7 @@ export class ProceduralSoundSystem {
         this.windFilter = filter;
         this.windLfo = lfo;
         this.windLfoGain = lfoGain;
+        this.windGain = gain;
 
         this.startLivingCityBeds();
     }
@@ -1400,8 +1530,16 @@ export class ProceduralSoundSystem {
     public stopAmbientWind(): void {
         try { this.windNode?.stop(); } catch { /* already stopped */ }
         try { this.windLfo?.stop(); } catch { /* already stopped */ }
+        ProceduralSoundSystem.safeDisconnect(this.windNode);
+        ProceduralSoundSystem.safeDisconnect(this.windFilter);
+        ProceduralSoundSystem.safeDisconnect(this.windLfo);
+        ProceduralSoundSystem.safeDisconnect(this.windLfoGain);
+        ProceduralSoundSystem.safeDisconnect(this.windGain);
         this.windNode = null;
+        this.windFilter = null;
         this.windLfo = null;
+        this.windLfoGain = null;
+        this.windGain = null;
         this.stopLivingCityBeds();
     }
 
@@ -1459,6 +1597,11 @@ export class ProceduralSoundSystem {
         this.noiseBufferShort = null;
         this.noiseBufferMedium = null;
         this.noiseBufferLong = null;
+        this.windBuffer = null;
+        this.cityMurmurBuffer = null;
+        this.fireCrackleBuffer = null;
+        this.buildingSampleScratch.length = 0;
+        this.buildingSamplePool.length = 0;
         this.sfxBuffers = {};
     }
 }
