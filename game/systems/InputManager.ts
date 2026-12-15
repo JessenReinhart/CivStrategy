@@ -345,11 +345,23 @@ export class InputManager {
         );
     }
 
+    private countPlayerArmy(): number {
+        const units = this.context.entities.getUnits().getChildren() as unknown as ArmyMember[];
+        let count = 0;
+        for (let i = 0; i < units.length; i++) {
+            const u = units[i];
+            if (u.active !== false && u.getData('owner') === 0 && isMilitaryUnitType(u.unitType)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public update(delta: number) {
         this.armyCountElapsed += delta;
         if (this.armyCountElapsed >= ARMY_COUNT_PUBLISH_INTERVAL_MS) {
             this.armyCountElapsed = 0;
-            publishArmyCount(this.getPlayerArmy().length);
+            publishArmyCount(this.countPlayerArmy());
         }
         this.pruneInactiveSelectedUnits();
         // Optional chaining: lightweight test doubles build the manager via Object.create.
@@ -358,10 +370,21 @@ export class InputManager {
     }
 
     private pruneInactiveSelectedUnits() {
-        const activeUnits = this.selectedUnits.filter((unit) => unit.active);
-        if (activeUnits.length === this.selectedUnits.length) return;
+        const units = this.selectedUnits;
+        const len = units.length;
+        if (len === 0) return;
 
-        this.selectedUnits = activeUnits;
+        let write = 0;
+        for (let i = 0; i < len; i++) {
+            const unit = units[i];
+            if (unit.active) {
+                if (write !== i) units[write] = unit;
+                write++;
+            }
+        }
+        if (write === len) return;
+
+        units.length = write;
         this.emitSelectionChanged();
     }
 
@@ -428,6 +451,15 @@ export class InputManager {
             panEffectRunning = false;
         }
 
+        let velocityX = this.cameraVelocityX ?? 0;
+        let velocityY = this.cameraVelocityY ?? 0;
+        const hasZoomTarget = this.cameraTargetZoom !== null && this.cameraTargetZoom !== undefined
+            && Number.isFinite(this.cameraTargetZoom) && delta > 0;
+
+        if (!panEffectRunning && !hasPanInput && !hasZoomTarget && velocityX === 0 && velocityY === 0) {
+            return;
+        }
+
         const zoom = cam.zoom;
         const scrollX = cam.scrollX;
         const scrollY = cam.scrollY;
@@ -436,8 +468,8 @@ export class InputManager {
         let nextZoom = zoom;
         let nextScrollX = scrollX;
         let nextScrollY = scrollY;
-        if (this.cameraTargetZoom !== null && Number.isFinite(this.cameraTargetZoom) && delta > 0) {
-            const targetZoom = this.cameraTargetZoom;
+        if (hasZoomTarget) {
+            const targetZoom = this.cameraTargetZoom!;
             nextZoom = dampZoom(zoom, targetZoom, delta);
             if (Math.abs(targetZoom - nextZoom) <= CAMERA_ZOOM_SNAP_EPSILON) {
                 nextZoom = targetZoom;
@@ -457,8 +489,6 @@ export class InputManager {
         }
 
         // --- Pan: velocity ramps up while keys hold and glides to rest on release ---
-        let velocityX = this.cameraVelocityX ?? 0;
-        let velocityY = this.cameraVelocityY ?? 0;
         if (panEffectRunning) {
             velocityX = 0;
             velocityY = 0;
