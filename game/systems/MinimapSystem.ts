@@ -449,7 +449,7 @@ export class MinimapSystem {
             const radius = Math.max(6, Math.min(28, district.radius * scalar));
             this.livingCityGraphics.fillStyle(style.fillColor, style.fillAlpha);
             this.livingCityGraphics.fillCircle(pos.x, pos.y, radius);
-            this.livingCityGraphics.lineStyle(style.pulseAlert ? 1.5 : 1, style.ringColor, style.ringAlpha);
+            this.livingCityGraphics.lineStyle(style.strokeWidth, style.strokeColor, style.strokeAlpha);
             this.livingCityGraphics.strokeCircle(pos.x, pos.y, radius);
             drewAny = true;
         }
