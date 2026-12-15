@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Swords, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
+import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
 import { TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
 import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
 import {
@@ -485,7 +486,7 @@ export function WorkplaceRow({
   );
 }
 
-export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ gameInstance }) => {
+export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React.memo(({ gameInstance }) => {
   const [snapshot, setSnapshot] = useState<WorkforceSnapshot>(EMPTY_SNAPSHOT);
   const [society, setSociety] = useState<WorkforceStats | null>(null);
   const [storage, setStorage] = useState<StorageStats | null>(null);
@@ -493,9 +494,35 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
 
+  // Track visibility in refs so closed/collapsed drawers skip React re-renders on
+  // high-frequency EVENTS.UPDATE_STATS ticks and flush the latest snapshot on open.
+  const openRef = useRef(open);
+  const collapsedRef = useRef(collapsed);
+  const latestStatsRef = useRef<{
+    society: WorkforceStats | null;
+    storage: StorageStats | null;
+    logistics: LogisticsSummary | null;
+  }>({ society: null, storage: null, logistics: null });
+
+  useEffect(() => {
+    openRef.current = open;
+    collapsedRef.current = collapsed;
+    if (open && !collapsed) {
+      const latest = latestStatsRef.current;
+      if (latest.society) setSociety(latest.society);
+      if (latest.storage) setStorage(latest.storage);
+      if (latest.logistics) setLogistics(latest.logistics);
+    }
+  }, [open, collapsed]);
+
   useEffect(() => {
     const update = (next: WorkforceSnapshot) => setSnapshot(next ?? EMPTY_SNAPSHOT);
     const updateStats = (stats: GameStats) => {
+      const latest = latestStatsRef.current;
+      if (stats?.workforce) latest.society = stats.workforce;
+      if (stats?.storage) latest.storage = stats.storage;
+      if (stats?.logistics) latest.logistics = stats.logistics;
+      if (!openRef.current || collapsedRef.current) return;
       if (stats?.workforce) setSociety(stats.workforce);
       if (stats?.storage) setStorage(stats.storage);
       if (stats?.logistics) setLogistics(stats.logistics);
@@ -505,12 +532,12 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
     gameInstance.events.emit(WORKFORCE_EVENTS.REQUEST_SNAPSHOT);
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
-      if (event.key === 'v' || event.key === 'V') {
+      const action = resolveHudDrawerKeyAction(event, 'v', openRef.current);
+      if (action === 'toggle') {
         setOpen((prev) => !prev);
+      } else if (action === 'close') {
+        event.preventDefault();
+        setOpen(false);
       }
     };
     const handleTogglePanel = () => {
@@ -676,4 +703,6 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = ({ ga
       )}
     </div>
   );
-};
+});
+
+WorkerManagementPanel.displayName = 'WorkerManagementPanel';
