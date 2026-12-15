@@ -250,4 +250,98 @@ describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
     expect(stump.visual!.rotation).toBe(0);
     expect(goldMine.visual!.rotation).toBe(0);
   });
+  it('caches per-tree elevated isometric coordinates across pan exit and re-entry cycles (#716)', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const culling = new CullingSystem(scene as never);
+
+    // First entry queries terrain height once
+    culling.update(1000, 250);
+    expect(tree.visual).toBeDefined();
+    expect(scene.terrainSystem.getHeightAt).toHaveBeenCalledTimes(1);
+
+    // Pan away so the tree exits view and releases its pooled visual
+    scene.cameras.main.scrollX = 9000;
+    scene.cameras.main.worldView = {
+      x: 8000,
+      y: 8000,
+      right: 12000,
+      bottom: 12000,
+      width: 4000,
+      height: 4000,
+    };
+    culling.update(1300, 16);
+    expect(tree.visual).toBeUndefined();
+
+    // Pan back so the tree re-enters view — cached projection avoids re-querying terrain height
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.worldView = {
+      x: -2000,
+      y: -2000,
+      right: 2000,
+      bottom: 2000,
+      width: 4000,
+      height: 4000,
+    };
+    culling.update(1600, 16);
+    expect(tree.visual).toBeDefined();
+    expect(scene.terrainSystem.getHeightAt).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips tweens.killTweensOf when no fadeTween is active but stops and kills active fade tweens on interruption (#716)', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const stopSpy = vi.fn();
+    scene.tweens.add = vi.fn(() => ({ stop: stopSpy }));
+
+    const culling = new CullingSystem(scene as never);
+
+    // Newly acquired pooled visual has no prior fadeTween -> killTweensOf should NOT be called
+    culling.update(1000, 250);
+    expect(scene.tweens.killTweensOf).not.toHaveBeenCalled();
+
+    // Exiting while fade-in tween is still active -> stop() and killTweensOf() both fire
+    scene.cameras.main.scrollX = 9000;
+    scene.cameras.main.worldView = {
+      x: 8000,
+      y: 8000,
+      right: 12000,
+      bottom: 12000,
+      width: 4000,
+      height: 4000,
+    };
+    culling.update(1100, 16);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(scene.tweens.killTweensOf).toHaveBeenCalledTimes(1);
+  });
+
+  it('short-circuits animateTrees when no trees are visible (#716)', () => {
+    const { scene } = createMockScene(Season.SUMMER, []);
+    const culling = new CullingSystem(scene as never);
+
+    culling.update(1000, 250);
+    culling.update(1016, 16);
+
+    expect(scene.atmosphericSystem.getSeasonalWindMultiplier).not.toHaveBeenCalled();
+  });
+
+  it('stops active fade tweens on destroy() and guards subsequent update() calls (#716)', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const stopSpy = vi.fn();
+    scene.tweens.add = vi.fn(() => ({ stop: stopSpy }));
+
+    const culling = new CullingSystem(scene as never);
+    culling.update(1000, 250);
+    expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(1);
+
+    culling.destroy();
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(scene.tweens.killTweensOf).toHaveBeenCalledTimes(1);
+
+    // Subsequent updates after destroy() are clean no-ops
+    scene.cameras.main.scrollX = 500;
+    culling.update(2000, 300);
+    expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(1);
+  });
 });
