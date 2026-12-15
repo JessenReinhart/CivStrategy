@@ -3,7 +3,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import type { BuildingDef } from '../../types';
-import { toIsoElev } from '../utils/iso';
+import { isoElevDepth } from '../utils/iso';
 import {
   detectEmergentDistricts,
   EMPTY_DISTRICT_BONUS_SUMMARY,
@@ -117,6 +117,16 @@ export function formatSettlementWorldLabel(settlement: Pick<RealmSettlement, 'na
   return `${glyph} ${settlement.name}${statusTag}`;
 }
 
+interface PooledLabelState {
+  text: string;
+  color: string;
+  x: number;
+  y: number;
+  depth: number;
+  alpha: number;
+  visible: boolean;
+}
+
 /**
  * Runtime manager for EPIC #116 Phase 6 — Emergent Districts.
  *
@@ -140,12 +150,24 @@ export class EmergentDistrictSystem {
   private readonly previousSettlementStatus = new Map<string, SettlementStatus>();
   private readonly settlementAlertCooldownUntil = new Map<string, number>();
   private labelPool: Phaser.GameObjects.Text[] = [];
+  private labelStates: PooledLabelState[] = [];
   private settlementLabelPool: Phaser.GameObjects.Text[] = [];
+  private settlementLabelStates: PooledLabelState[] = [];
+  private lastDistrictLabelAlpha = -1;
+  private lastSettlementLabelAlpha = -1;
   private territoryOverlay: Phaser.GameObjects.Graphics | null = null;
+  private territoryOverlayVisible = false;
   private overlayPulsePhase = 0;
   private overlayPulseAccumulator = 0;
   private lastOverlayOpacity = -1;
   private overlayDirty = true;
+  private overlayNeedsPulse = false;
+  private readonly buildingInputScratch: DistrictBuildingInput[] = [];
+  private readonly enemyUnitScratch: DistrictEnemyInput[] = [];
+  private readonly realmUnitScratch: RealmUnitInput[] = [];
+  private readonly activeIdScratch = new Set<string>();
+  private readonly districtIsoXScratch: number[] = [];
+  private readonly districtIsoYScratch: number[] = [];
   private labelsVisible = true;
   private updateAccumulator = DISTRICT_UPDATE_INTERVAL_MS;
   private initializedBaseline = false;
@@ -236,9 +258,9 @@ export class EmergentDistrictSystem {
     this.updateAccumulator = 0;
 
     const buildingInputs = this.collectPlayerBuildings();
-    const enemyInputs = this.collectEnemyUnits();
+    this.collectUnits(this.enemyUnitScratch, this.realmUnitScratch);
 
-    const next = detectEmergentDistricts(buildingInputs, enemyInputs, {
+    const next = detectEmergentDistricts(buildingInputs, this.enemyUnitScratch, {
       previousDistricts: this.districts,
       customNames: this.customNames,
     });
@@ -274,7 +296,7 @@ export class EmergentDistrictSystem {
     const mapPreset = this.context.state?.getSnapshot?.().mapPreset ?? MapPreset.STANDARD;
     const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
     const disruptedRouteIds = this.context.systems?.getLogisticsCartSystem?.()?.getDisruptedRouteIds?.();
-    this.realm = detectRealmOverview(buildingInputs, this.collectRealmUnits(), {
+    this.realm = detectRealmOverview(buildingInputs, this.realmUnitScratch, {
       owner: 0,
       isWaterAt: terrain?.getHeightAt
         ? (x, y) => terrain.getHeightAt(x, y) < waterLevel
@@ -283,9 +305,13 @@ export class EmergentDistrictSystem {
       previousSettlements: this.realm.settlements,
       customSettlementNames: this.customSettlementNames,
     });
+    this.buildingInputScratch.length = 0;
+    this.enemyUnitScratch.length = 0;
+    this.realmUnitScratch.length = 0;
     this.realmBonuses = evaluateRealmSatelliteBonuses(this.realm);
     this.convoySecurity = this.collectConvoySecurity();
     this.processSettlementAlerts(wasInitialized, gameTime);
+    this.overlayNeedsPulse = needsOverlayPulse(this.districts, this.realm);
     this.syncWorldLabels();
     this.overlayDirty = true;
     this.syncTerritoryOverlay();
@@ -397,8 +423,10 @@ export class EmergentDistrictSystem {
     if (!district || !cam?.centerOn) return false;
 
     const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(district.centroid.x, district.centroid.y) ?? 0;
-    const iso = toIsoElev(district.centroid.x, district.centroid.y, h);
-    cam.centerOn(iso.x, iso.y);
+    cam.centerOn(
+      district.centroid.x - district.centroid.y,
+      isoElevDepth(district.centroid.x, district.centroid.y, h),
+    );
     return true;
   }
 
@@ -408,8 +436,10 @@ export class EmergentDistrictSystem {
     if (!settlement || !cam?.centerOn) return false;
 
     const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(settlement.centroid.x, settlement.centroid.y) ?? 0;
-    const iso = toIsoElev(settlement.centroid.x, settlement.centroid.y, h);
-    cam.centerOn(iso.x, iso.y);
+    cam.centerOn(
+      settlement.centroid.x - settlement.centroid.y,
+      isoElevDepth(settlement.centroid.x, settlement.centroid.y, h),
+    );
     return true;
   }
 
@@ -420,8 +450,7 @@ export class EmergentDistrictSystem {
 
     const target = resolveRouteFocusTarget(route, this.convoySecurity);
     const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(target.x, target.y) ?? 0;
-    const iso = toIsoElev(target.x, target.y, h);
-    cam.centerOn(iso.x, iso.y);
+    cam.centerOn(target.x - target.y, isoElevDepth(target.x, target.y, h));
     return true;
   }
 
@@ -430,8 +459,7 @@ export class EmergentDistrictSystem {
     if (!Number.isFinite(x) || !Number.isFinite(y) || !cam?.centerOn) return false;
 
     const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(x, y) ?? 0;
-    const iso = toIsoElev(x, y, h);
-    cam.centerOn(iso.x, iso.y);
+    cam.centerOn(x - y, isoElevDepth(x, y, h));
     return true;
   }
 
@@ -514,14 +542,33 @@ export class EmergentDistrictSystem {
       this.labelPool[i]?.destroy?.();
     }
     this.labelPool = [];
+    this.labelStates = [];
 
     for (let i = 0; i < this.settlementLabelPool.length; i++) {
       this.settlementLabelPool[i]?.destroy?.();
     }
     this.settlementLabelPool = [];
+    this.settlementLabelStates = [];
+    this.lastDistrictLabelAlpha = -1;
+    this.lastSettlementLabelAlpha = -1;
 
     this.territoryOverlay?.destroy?.();
     this.territoryOverlay = null;
+    this.territoryOverlayVisible = false;
+    this.overlayNeedsPulse = false;
+
+    this.announcedIds.clear();
+    this.announcedSettlementIds.clear();
+    this.previousDistrictStatus.clear();
+    this.districtAlertCooldownUntil.clear();
+    this.previousSettlementStatus.clear();
+    this.settlementAlertCooldownUntil.clear();
+    this.buildingInputScratch.length = 0;
+    this.enemyUnitScratch.length = 0;
+    this.realmUnitScratch.length = 0;
+    this.activeIdScratch.clear();
+    this.districtIsoXScratch.length = 0;
+    this.districtIsoYScratch.length = 0;
   }
 
   private collectConvoySecurity(): RealmConvoySecuritySnapshot | undefined {
@@ -585,7 +632,8 @@ export class EmergentDistrictSystem {
 
   private collectPlayerBuildings(): DistrictBuildingInput[] {
     const children = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
-    const list: DistrictBuildingInput[] = [];
+    const list = this.buildingInputScratch;
+    list.length = 0;
 
     for (let i = 0; i < children.length; i++) {
       const b = children[i] as Phaser.GameObjects.Image;
@@ -613,26 +661,10 @@ export class EmergentDistrictSystem {
     return list;
   }
 
-  private collectEnemyUnits(): DistrictEnemyInput[] {
+  private collectUnits(enemyOut: DistrictEnemyInput[], realmOut: RealmUnitInput[]): void {
     const children = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
-    const list: DistrictEnemyInput[] = [];
-
-    for (let i = 0; i < children.length; i++) {
-      const u = children[i] as Phaser.GameObjects.Image;
-      if (!u || u.active === false) continue;
-      const owner = u.getData?.('owner') as number | undefined;
-      if (owner === undefined || owner === 0 || owner < 0) continue;
-      const hp = (u.getData?.('hp') as number | undefined) ?? 1;
-      if (hp <= 0) continue;
-
-      list.push({ x: u.x, y: u.y, owner, active: true, hp });
-    }
-    return list;
-  }
-
-  private collectRealmUnits(): RealmUnitInput[] {
-    const children = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
-    const list: RealmUnitInput[] = [];
+    enemyOut.length = 0;
+    realmOut.length = 0;
 
     for (let i = 0; i < children.length; i++) {
       const u = children[i] as Phaser.GameObjects.Image;
@@ -641,17 +673,20 @@ export class EmergentDistrictSystem {
       if (owner === undefined || owner < 0) continue;
       const hp = (u.getData?.('hp') as number | undefined) ?? 1;
       if (hp <= 0) continue;
+
+      if (owner > 0) {
+        enemyOut.push({ x: u.x, y: u.y, owner, active: true, hp });
+      }
       const unitType = u.getData?.('unitType') as string | undefined;
       if (unitType === 'Animal') continue;
-      const isMilitary = unitType !== 'Villager';
-      list.push({ x: u.x, y: u.y, owner, active: true, hp, isMilitary });
+      realmOut.push({ x: u.x, y: u.y, owner, active: true, hp, isMilitary: unitType !== 'Villager' });
     }
-    return list;
   }
 
   private processDistrictAlerts(wasInitialized: boolean, gameTime: number): void {
     const feedback = this.context.systems?.getFeedbackSystem?.();
-    const activeIds = new Set<string>();
+    const activeIds = this.activeIdScratch;
+    activeIds.clear();
 
     for (let i = 0; i < this.districts.length; i++) {
       const district = this.districts[i];
@@ -673,16 +708,18 @@ export class EmergentDistrictSystem {
       }
     }
 
-    for (const id of Array.from(this.previousDistrictStatus.keys())) {
+    for (const id of this.previousDistrictStatus.keys()) {
       if (!activeIds.has(id)) {
         this.previousDistrictStatus.delete(id);
       }
     }
+    activeIds.clear();
   }
 
   private processSettlementAlerts(wasInitialized: boolean, gameTime: number): void {
     const feedback = this.context.systems?.getFeedbackSystem?.();
-    const activeIds = new Set<string>();
+    const activeIds = this.activeIdScratch;
+    activeIds.clear();
 
     for (let i = 0; i < this.realm.settlements.length; i++) {
       const settlement = this.realm.settlements[i];
@@ -718,11 +755,12 @@ export class EmergentDistrictSystem {
       }
     }
 
-    for (const id of Array.from(this.previousSettlementStatus.keys())) {
+    for (const id of this.previousSettlementStatus.keys()) {
       if (!activeIds.has(id)) {
         this.previousSettlementStatus.delete(id);
       }
     }
+    activeIds.clear();
   }
 
   private computeZoomAlpha(): number {
@@ -746,22 +784,70 @@ export class EmergentDistrictSystem {
   private updateLabelZoomFade(): void {
     if (this.labelPool.length > 0) {
       const alpha = this.computeZoomAlpha();
-      for (let i = 0; i < this.labelPool.length; i++) {
-        const label = this.labelPool[i];
-        if (label.visible) {
-          label.setAlpha(alpha);
+      if (alpha !== this.lastDistrictLabelAlpha) {
+        this.lastDistrictLabelAlpha = alpha;
+        for (let i = 0; i < this.labelPool.length; i++) {
+          const label = this.labelPool[i];
+          const state = this.labelStates[i];
+          if (label.visible) {
+            label.setAlpha(alpha);
+            if (state) state.alpha = alpha;
+          }
         }
       }
     }
 
     if (this.settlementLabelPool.length > 0) {
       const sAlpha = this.computeSettlementZoomAlpha();
-      for (let i = 0; i < this.settlementLabelPool.length; i++) {
-        const label = this.settlementLabelPool[i];
-        if (label.visible) {
-          label.setAlpha(sAlpha);
+      if (sAlpha !== this.lastSettlementLabelAlpha) {
+        this.lastSettlementLabelAlpha = sAlpha;
+        for (let i = 0; i < this.settlementLabelPool.length; i++) {
+          const label = this.settlementLabelPool[i];
+          const state = this.settlementLabelStates[i];
+          if (label.visible) {
+            label.setAlpha(sAlpha);
+            if (state) state.alpha = sAlpha;
+          }
         }
       }
+    }
+  }
+
+  private applyPooledLabel(
+    label: Phaser.GameObjects.Text,
+    state: PooledLabelState,
+    text: string,
+    color: string,
+    x: number,
+    y: number,
+    depth: number,
+    alpha: number,
+    visible: boolean,
+  ): void {
+    if (state.text !== text) {
+      label.setText(text);
+      state.text = text;
+    }
+    if (state.color !== color) {
+      label.setColor?.(color);
+      state.color = color;
+    }
+    if (state.x !== x || state.y !== y) {
+      label.setPosition(x, y);
+      state.x = x;
+      state.y = y;
+    }
+    if (state.depth !== depth) {
+      label.setDepth(depth);
+      state.depth = depth;
+    }
+    if (state.alpha !== alpha) {
+      label.setAlpha(alpha);
+      state.alpha = alpha;
+    }
+    if (state.visible !== visible) {
+      label.setVisible(visible);
+      state.visible = visible;
     }
   }
 
@@ -771,12 +857,17 @@ export class EmergentDistrictSystem {
 
     const count = Math.min(this.districts.length, MAX_WORLD_LABELS);
     const alpha = this.computeZoomAlpha();
+    this.lastDistrictLabelAlpha = alpha;
     const terrain = this.context.systems?.getTerrainSystem?.();
-    const districtIsoPositions: Array<{ x: number; y: number }> = [];
+    const districtIsoX = this.districtIsoXScratch;
+    const districtIsoY = this.districtIsoYScratch;
+    districtIsoX.length = 0;
+    districtIsoY.length = 0;
 
     for (let i = 0; i < count; i++) {
       const d = this.districts[i];
       let label = this.labelPool[i];
+      let state = this.labelStates[i];
       if (!label) {
         label = add.text(0, 0, '', {
           fontFamily: 'Georgia, serif',
@@ -792,35 +883,49 @@ export class EmergentDistrictSystem {
         this.context.scene?.worldLayer?.add?.(label);
         this.context.scene?.uiCamera?.ignore?.(label);
         this.labelPool.push(label);
+        state = { text: '', color: '', x: NaN, y: NaN, depth: NaN, alpha: NaN, visible: false };
+        this.labelStates.push(state);
       }
 
       const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
-      const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
+      const isoX = d.centroid.x - d.centroid.y;
+      const isoY = isoElevDepth(d.centroid.x, d.centroid.y, h);
       const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : d.status === 'thriving' ? '✦ ' : '';
-      const labelY = iso.y - 46;
-      districtIsoPositions.push({ x: iso.x, y: labelY });
+      const labelY = isoY - 46;
+      districtIsoX.push(isoX);
+      districtIsoY.push(labelY);
 
-      label
-        .setText(`${statusPrefix}${d.name}`)
-        .setColor?.(STATUS_LABEL_COLOR[d.status])
-        .setPosition(iso.x, labelY)
-        .setDepth(iso.y + 4000)
-        .setAlpha(alpha)
-        .setVisible(this.labelsVisible);
+      this.applyPooledLabel(
+        label,
+        state,
+        `${statusPrefix}${d.name}`,
+        STATUS_LABEL_COLOR[d.status],
+        isoX,
+        labelY,
+        isoY + 4000,
+        alpha,
+        this.labelsVisible,
+      );
     }
 
     for (let i = count; i < this.labelPool.length; i++) {
-      this.labelPool[i]?.setVisible?.(false);
+      const state = this.labelStates[i];
+      if (!state || state.visible) {
+        this.labelPool[i]?.setVisible?.(false);
+        if (state) state.visible = false;
+      }
     }
 
     // Pooled diegetic world-space banners for satellite settlements (role !== 'capital')
-    const satellites = this.realm.settlements.filter((s) => s.role !== 'capital');
-    const satCount = Math.min(satellites.length, MAX_SETTLEMENT_LABELS);
     const satAlpha = this.computeSettlementZoomAlpha();
+    this.lastSettlementLabelAlpha = satAlpha;
+    let satIndex = 0;
 
-    for (let i = 0; i < satCount; i++) {
-      const s = satellites[i];
-      let banner = this.settlementLabelPool[i];
+    for (let i = 0; i < this.realm.settlements.length && satIndex < MAX_SETTLEMENT_LABELS; i++) {
+      const s = this.realm.settlements[i];
+      if (s.role === 'capital') continue;
+      let banner = this.settlementLabelPool[satIndex];
+      let state = this.settlementLabelStates[satIndex];
       if (!banner) {
         banner = add.text(0, 0, '', {
           fontFamily: 'Georgia, serif',
@@ -836,30 +941,51 @@ export class EmergentDistrictSystem {
         this.context.scene?.worldLayer?.add?.(banner);
         this.context.scene?.uiCamera?.ignore?.(banner);
         this.settlementLabelPool.push(banner);
+        state = { text: '', color: '', x: NaN, y: NaN, depth: NaN, alpha: NaN, visible: false };
+        this.settlementLabelStates.push(state);
       }
 
       const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
-      const iso = toIsoElev(s.centroid.x, s.centroid.y, h);
-      let bannerY = iso.y - 52;
-      for (let j = 0; j < districtIsoPositions.length; j++) {
-        const dp = districtIsoPositions[j];
-        if (Math.abs(dp.x - iso.x) < 64 && Math.abs(dp.y - bannerY) < 28) {
-          bannerY = dp.y - 28;
+      const isoX = s.centroid.x - s.centroid.y;
+      const isoY = isoElevDepth(s.centroid.x, s.centroid.y, h);
+      let bannerY = isoY - 52;
+      for (let j = 0; j < districtIsoX.length; j++) {
+        if (Math.abs(districtIsoX[j] - isoX) < 64 && Math.abs(districtIsoY[j] - bannerY) < 28) {
+          bannerY = districtIsoY[j] - 28;
         }
       }
 
-      banner
-        .setText(formatSettlementWorldLabel(s))
-        .setColor?.(SETTLEMENT_STATUS_COLOR[s.status])
-        .setPosition(iso.x, bannerY)
-        .setDepth(iso.y + 4200)
-        .setAlpha(satAlpha)
-        .setVisible(this.labelsVisible);
+      this.applyPooledLabel(
+        banner,
+        state,
+        formatSettlementWorldLabel(s),
+        SETTLEMENT_STATUS_COLOR[s.status],
+        isoX,
+        bannerY,
+        isoY + 4200,
+        satAlpha,
+        this.labelsVisible,
+      );
+      satIndex++;
     }
 
-    for (let i = satCount; i < this.settlementLabelPool.length; i++) {
-      this.settlementLabelPool[i]?.setVisible?.(false);
+    for (let i = satIndex; i < this.settlementLabelPool.length; i++) {
+      const state = this.settlementLabelStates[i];
+      if (!state || state.visible) {
+        this.settlementLabelPool[i]?.setVisible?.(false);
+        if (state) state.visible = false;
+      }
     }
+
+    districtIsoX.length = 0;
+    districtIsoY.length = 0;
+  }
+
+  private hasSatelliteSettlements(): boolean {
+    for (let i = 0; i < this.realm.settlements.length; i++) {
+      if (this.realm.settlements[i].role !== 'capital') return true;
+    }
+    return false;
   }
 
   private tickTerritoryOverlay(delta: number): void {
@@ -867,9 +993,10 @@ export class EmergentDistrictSystem {
     const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
 
     if (!this.labelsVisible || opacity <= 0) {
-      if (this.territoryOverlay && this.lastOverlayOpacity !== 0) {
+      if (this.territoryOverlay && this.territoryOverlayVisible) {
         this.territoryOverlay.clear?.();
         this.territoryOverlay.setVisible?.(false);
+        this.territoryOverlayVisible = false;
         this.lastOverlayOpacity = 0;
       }
       return;
@@ -878,7 +1005,7 @@ export class EmergentDistrictSystem {
     const zoomChanged = Math.abs(opacity - this.lastOverlayOpacity) > 0.015;
     let pulseTicked = false;
 
-    if (needsOverlayPulse(this.districts, this.realm)) {
+    if (this.overlayNeedsPulse) {
       this.overlayPulseAccumulator += delta;
       if (this.overlayPulseAccumulator >= OVERLAY_PULSE_INTERVAL_MS) {
         this.overlayPulsePhase =
@@ -901,11 +1028,16 @@ export class EmergentDistrictSystem {
 
     const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
     const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
+    const hasOverlayContent =
+      this.districts.length > 0
+      || this.realm.regionalRoutes.length > 0
+      || this.hasSatelliteSettlements();
 
-    if (!this.labelsVisible || opacity <= 0) {
-      if (this.territoryOverlay) {
+    if (!this.labelsVisible || opacity <= 0 || !hasOverlayContent) {
+      if (this.territoryOverlay && this.territoryOverlayVisible) {
         this.territoryOverlay.clear?.();
         this.territoryOverlay.setVisible?.(false);
+        this.territoryOverlayVisible = false;
       }
       this.lastOverlayOpacity = 0;
       this.overlayDirty = false;
@@ -923,6 +1055,7 @@ export class EmergentDistrictSystem {
     const g = this.territoryOverlay;
     g.clear?.();
     g.setVisible?.(true);
+    this.territoryOverlayVisible = true;
     this.lastOverlayOpacity = opacity;
     this.overlayDirty = false;
 
@@ -933,14 +1066,16 @@ export class EmergentDistrictSystem {
       const route = this.realm.regionalRoutes[i];
       const hFrom = terrain?.getHeightAt?.(route.fromX, route.fromY) ?? 0;
       const hTo = terrain?.getHeightAt?.(route.toX, route.toY) ?? 0;
-      const fromIso = toIsoElev(route.fromX, route.fromY, hFrom);
-      const toIso = toIsoElev(route.toX, route.toY, hTo);
+      const fromIsoX = route.fromX - route.fromY;
+      const fromIsoY = isoElevDepth(route.fromX, route.fromY, hFrom);
+      const toIsoX = route.toX - route.toY;
+      const toIsoY = isoElevDepth(route.toX, route.toY, hTo);
       const style = resolveRegionalRouteStyle(route, this.overlayPulsePhase);
       const segments = sampleDashedIsoPolyline(
-        fromIso.x,
-        fromIso.y,
-        toIso.x,
-        toIso.y,
+        fromIsoX,
+        fromIsoY,
+        toIsoX,
+        toIsoY,
         style.dashLength,
         style.gapLength,
         style.phaseOffset,
@@ -959,16 +1094,17 @@ export class EmergentDistrictSystem {
     for (let i = 0; i < districtCount; i++) {
       const d = this.districts[i];
       const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
-      const iso = toIsoElev(d.centroid.x, d.centroid.y, h);
+      const isoX = d.centroid.x - d.centroid.y;
+      const isoY = isoElevDepth(d.centroid.x, d.centroid.y, h);
       const style = resolveDistrictRingStyle(d, this.overlayPulsePhase);
       const width = style.isoRadiusX * 2;
       const height = style.isoRadiusY * 2;
 
       g.fillStyle?.(style.fillColor, style.fillAlpha * opacity);
-      g.fillEllipse?.(iso.x, iso.y, width, height);
+      g.fillEllipse?.(isoX, isoY, width, height);
 
       g.lineStyle?.(style.lineWidth, style.strokeColor, style.strokeAlpha * opacity);
-      g.strokeEllipse?.(iso.x, iso.y, width, height);
+      g.strokeEllipse?.(isoX, isoY, width, height);
 
       if (style.accentInnerRing) {
         g.lineStyle?.(
@@ -976,26 +1112,28 @@ export class EmergentDistrictSystem {
           style.strokeColor,
           style.strokeAlpha * 0.55 * opacity,
         );
-        g.strokeEllipse?.(iso.x, iso.y, width * 0.86, height * 0.86);
+        g.strokeEllipse?.(isoX, isoY, width * 0.86, height * 0.86);
       }
     }
 
     // 3. Satellite settlement strategic control rings
-    const satellites = this.realm.settlements.filter((s) => s.role !== 'capital');
-    const satCount = Math.min(satellites.length, MAX_SETTLEMENT_LABELS);
-    for (let i = 0; i < satCount; i++) {
-      const s = satellites[i];
+    let satDrawn = 0;
+    for (let i = 0; i < this.realm.settlements.length && satDrawn < MAX_SETTLEMENT_LABELS; i++) {
+      const s = this.realm.settlements[i];
+      if (s.role === 'capital') continue;
       const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
-      const iso = toIsoElev(s.centroid.x, s.centroid.y, h);
+      const isoX = s.centroid.x - s.centroid.y;
+      const isoY = isoElevDepth(s.centroid.x, s.centroid.y, h);
       const style = resolveSettlementControlRingStyle(s, this.overlayPulsePhase);
       const width = style.isoRadiusX * 2;
       const height = style.isoRadiusY * 2;
 
       g.fillStyle?.(style.fillColor, style.fillAlpha * opacity);
-      g.fillEllipse?.(iso.x, iso.y, width, height);
+      g.fillEllipse?.(isoX, isoY, width, height);
 
       g.lineStyle?.(style.lineWidth, style.strokeColor, style.strokeAlpha * opacity);
-      g.strokeEllipse?.(iso.x, iso.y, width, height);
+      g.strokeEllipse?.(isoX, isoY, width, height);
+      satDrawn++;
     }
   }
 }
