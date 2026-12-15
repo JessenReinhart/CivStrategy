@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TERRAIN_CONFIG } from '../../constants';
-import { toCartesian, toCartesianElev, toIsoElev } from './iso';
+import { toCartesian, toCartesianElev, toIsoElev, toIsoElevInto } from './iso';
 
 describe('toCartesianElev', () => {
     it('falls back to flat toCartesian when no height sampler is provided', () => {
@@ -67,5 +67,23 @@ describe('toCartesianElev', () => {
         expect(recoveredS).toBeGreaterThan(500);
         const reprojected = toIsoElev(recovered.x, recovered.y, getHeight(recovered.x, recovered.y));
         expect(reprojected.y).toBeCloseTo(screenIso.y, 0);
+    });
+});
+
+describe('toIsoElevInto', () => {
+    it('writes exact parity with toIsoElev into the caller scratch object without allocating', () => {
+        const scratch = { x: 0, y: 0 };
+        const cases: Array<[number, number, number, number | undefined]> = [
+            [420, 310, 0.68, undefined],
+            [180, 420, TERRAIN_CONFIG.WATER_LEVEL - 0.1, undefined],
+            [960, 740, 0.92, 0.25],
+        ];
+        for (const [x, y, h, ref] of cases) {
+            const expected = ref === undefined ? toIsoElev(x, y, h) : toIsoElev(x, y, h, ref);
+            const returned = ref === undefined ? toIsoElevInto(scratch, x, y, h) : toIsoElevInto(scratch, x, y, h, ref);
+            expect(returned).toBe(scratch);
+            expect(scratch.x).toBeCloseTo(expected.x, 6);
+            expect(scratch.y).toBeCloseTo(expected.y, 6);
+        }
     });
 });

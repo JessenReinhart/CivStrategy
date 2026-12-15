@@ -36,9 +36,22 @@ import { TERRAIN_CONFIG } from '../../constants';
 export const toIsoElev = (
   x: number, y: number, terrainHeight: number, heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
 ): { x: number; y: number } => {
-  const base = toIso(x, y);
   const lift = Math.max(0, terrainHeight - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
-  return { x: base.x, y: base.y - lift };
+  return { x: x - y, y: (x + y) * 0.5 - lift };
+};
+
+/** In-place variant of toIsoElev to avoid allocation in hot loops. */
+export const toIsoElevInto = (
+  out: Point2D,
+  x: number,
+  y: number,
+  terrainHeight: number,
+  heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
+): Point2D => {
+  const lift = Math.max(0, terrainHeight - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+  out.x = x - y;
+  out.y = (x + y) * 0.5 - lift;
+  return out;
 };
 
 /**
