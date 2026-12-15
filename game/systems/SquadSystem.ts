@@ -4,7 +4,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitType, FormationType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
 import { UNIT_STATS, STRESS_RENDER_INTERVAL, FRONT_RANK_RADIUS, CROWD_PUSH_SCALE, COMBAT_JITTER_AMPLITUDE, COMBAT_JITTER_PERIOD_MS, CHARGE_THRUST_RATIO, CROWD_PUSH_FORWARD_RATIO, CHARGE_TIMER_DECAY_MS, CHARGE_IMPULSE_DURATION_MS } from '../../constants';
-import { toIsoElev } from '../utils/iso';
+import { isoElevDepth } from '../utils/iso';
 import { getVehicleStackSpecForUnit, worldAngleToIsoAngle, worldVectorToIsoAngle } from '../runtime/SpriteStackModel';
 import { createSpriteStack, type SpriteStackInstance } from './SpriteStackRenderer';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
@@ -129,6 +129,9 @@ export class SquadSystem {
         // Blitters for batched LOD rendering — each Blitter = 1 GPU draw call for all bobs
         this.lodDotBlitter = this.context.scene.add.blitter(0, 0, 'lod_dot');
         this.lodRectBlitter = this.context.scene.add.blitter(0, 0, 'lod_rect');
+        // Set blitter depths once at construction instead of re-applying every frame
+        this.lodDotBlitter.setDepth(-10000);
+        this.lodRectBlitter.setDepth(-9999);
         if (this.context.scene.worldLayer) {
             this.context.scene.worldLayer.add(this.lodDotBlitter);
             this.context.scene.worldLayer.add(this.lodRectBlitter);
@@ -290,6 +293,8 @@ export class SquadSystem {
             return;
         }
 
+        const terrainSystem = this.context.systems.getTerrainSystem();
+
         for (let i = 0; i < unitCount; i++) {
             const unit = allUnits[i] as unknown as GameUnit;
             const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
@@ -297,23 +302,24 @@ export class SquadSystem {
             const visual = (unit as any).visual as Phaser.GameObjects.Container | undefined;
             if (!container && !visual) continue;
 
-            const h = this.context.systems.getTerrainSystem().getHeightInterpolated(unit.x, unit.y);
-            const commanderIso = toIsoElev(unit.x, unit.y, h);
+            const h = terrainSystem.getHeightInterpolated(unit.x, unit.y);
+            const commanderIsoX = unit.x - unit.y;
+            const commanderIsoY = isoElevDepth(unit.x, unit.y, h);
             if (container) {
-                container.setPosition(commanderIso.x, commanderIso.y);
-                container.setDepth(commanderIso.y);
+                container.setPosition(commanderIsoX, commanderIsoY);
+                container.setDepth(commanderIsoY);
             }
 
             // The interactive commander visual must follow the authoritative unit even
             // while culling hides the rendered squad. Single-entity vehicles (e.g. RAM)
             // also sync their container position and pseudo-3D stack heading here.
             if (visual) {
-                visual.setPosition(commanderIso.x, commanderIso.y);
-                visual.setDepth(commanderIso.y);
+                visual.setPosition(commanderIsoX, commanderIsoY);
+                visual.setDepth(commanderIsoY);
                 const vehicleStack = visual.getData?.('vehicleStack') as SpriteStackInstance | undefined;
                 if (vehicleStack && !vehicleStack.isDestroyed()) {
                     const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
-                    if (body && Math.hypot(body.velocity.x, body.velocity.y) > 4) {
+                    if (body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > 16) {
                         vehicleStack.smoothTurnToWorldHeading(body.velocity.x, body.velocity.y, 0.16);
                     } else if (unit.target && typeof unit.target.x === 'number' && typeof unit.target.y === 'number') {
                         vehicleStack.smoothTurnToWorldHeading(unit.target.x - unit.x, unit.target.y - unit.y, 0.16);
@@ -354,6 +360,14 @@ export class SquadSystem {
         const cam = this.context.scene.cameras.main;
         const camCenter = cam.getWorldPoint(cam.width / 2, cam.height / 2);
         const zoom = cam.zoom;
+        const inverseZoom = 1 / Math.max(0.1, zoom);
+        const roleIconScale = (OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE) * inverseZoom;
+        const roleIconY = -OVERHEAD_ICON_SCREEN_OFFSET * inverseZoom;
+        const terrainSystem = this.context.systems.getTerrainSystem();
+        // Scale rotation step by dtSec to keep turn rate frame-rate independent
+        const rotationStep = SQUAD_TURN_RATE * dtSec;
+        // Frame-rate independent exponential decay for LOD_LOW soldier positions
+        const tLow = 1.0 - Math.exp(-SOLDIER_LERP_RATE_IDLE * dtSec);
         // In budgeted mode, only clear blitters at the beginning of a full bucket cycle (start === 0)
         // or when processing all units in a single frame, preventing bobs from disappearing on partial passes (E2).
         const isFullPass = bucketSize >= unitCount;
@@ -436,10 +450,9 @@ export class SquadSystem {
 
             const roleIcon = unit.getData('squadRoleIcon') as Phaser.GameObjects.Image | undefined;
             if (roleIcon) {
-                const inverseZoom = 1 / Math.max(0.1, zoom);
                 roleIcon
-                    .setScale((OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE) * inverseZoom)
-                    .setY(-OVERHEAD_ICON_SCREEN_OFFSET * inverseZoom)
+                    .setScale(roleIconScale)
+                    .setY(roleIconY)
                     .setVisible(!stressMode);
             }
 
@@ -447,18 +460,25 @@ export class SquadSystem {
             if (!stats || stats.squadSize <= 1) continue;
 
             // Stress terrain is intentionally flat; avoid 5,000 height lookups per frame.
-            const commanderIso = stressMode
-                ? { x: unit.x, y: unit.y }
-                : toIsoElev(unit.x, unit.y, this.context.systems.getTerrainSystem().getHeightInterpolated(unit.x, unit.y));
+            let commanderIsoX: number;
+            let commanderIsoY: number;
+            if (stressMode) {
+                commanderIsoX = unit.x;
+                commanderIsoY = unit.y;
+            } else {
+                const h = terrainSystem.getHeightInterpolated(unit.x, unit.y);
+                commanderIsoX = unit.x - unit.y;
+                commanderIsoY = isoElevDepth(unit.x, unit.y, h);
+            }
 
             // LOD_DOT: one bob per squad on dot Blitter (1 draw call for ALL distant squads)
             if (lod === LOD_DOT) {
                 const owner = unit.getData('owner') as number;
                 const color = this.context.scene.getFactionColor(owner);
                 const bob = (stressMode ? unit.getData('stressBob') : undefined) as Phaser.GameObjects.Bob | undefined
-                    ?? this.lodDotBlitter.create(commanderIso.x, commanderIso.y);
-                bob.x = commanderIso.x;
-                bob.y = commanderIso.y;
+                    ?? this.lodDotBlitter.create(commanderIsoX, commanderIsoY);
+                bob.x = commanderIsoX;
+                bob.y = commanderIsoY;
                 bob.tint = color;
                 // Soldier state bookkeeping is not part of the stress render benchmark.
                 if (!stressMode) {
@@ -482,8 +502,6 @@ export class SquadSystem {
                 let angle = unit.getData('formationAngle') as number || 0;
                 const speed = body ? body.velocity.length() : 0;
                 const isMoving = speed > 10;
-                // Scale rotation step by dtSec to keep turn rate frame-rate independent
-                const rotationStep = SQUAD_TURN_RATE * dtSec;
                 if (isMoving && body) {
                     // Isometric screen-space horizontal velocity: screenVx = vx - vy
                     const screenVx = body.velocity.x - body.velocity.y;
@@ -508,8 +526,6 @@ export class SquadSystem {
                 const cos = Math.cos(angle);
                 const sin = Math.sin(angle);
                 const step = LOD_FACTORS[LOD_LOW];
-                // Frame-rate independent exponential decay for LOD_LOW soldier positions
-                const tLow = 1.0 - Math.exp(-SOLDIER_LERP_RATE_IDLE * dtSec);
                 for (let j = 0; j < soldiers.length; j += step) {
                     const soldier = soldiers[j];
                     const sdx = soldier.offset.x * cos - soldier.offset.y * sin;
@@ -517,8 +533,8 @@ export class SquadSystem {
                     soldier.x = Phaser.Math.Linear(soldier.x, unit.x + sdx, tLow);
                     soldier.y = Phaser.Math.Linear(soldier.y, unit.y + sdy, tLow);
                     soldier.z = 0;
-                    const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
-                    const bob = this.lodRectBlitter.create(isoSoldier.x, isoSoldier.y);
+                    const sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+                    const bob = this.lodRectBlitter.create(soldier.x - soldier.y, isoElevDepth(soldier.x, soldier.y, sh));
                     if (bob) {
                         bob.tint = color;
                     }
@@ -533,8 +549,6 @@ export class SquadSystem {
             let angle = unit.getData('formationAngle') as number || 0;
             const speed = body ? body.velocity.length() : 0;
             const isMoving = speed > 10;
-            // Scale rotation step by dtSec to keep turn rate frame-rate independent
-            const rotationStep = SQUAD_TURN_RATE * dtSec;
             if (isMoving && body) {
                 // Isometric screen-space horizontal velocity: screenVx = vx - vy
                 const screenVx = body.velocity.x - body.velocity.y;
@@ -559,12 +573,8 @@ export class SquadSystem {
                 else while (soldiers.length < targetCount) soldiers.push({ x: unit.x, y: unit.y, z: 0, offset: { x: (Math.random() - 0.5) * 10, y: (Math.random() - 0.5) * 10 } });
             }
             this.updateSoldierModes(unit);
-            this.renderSquad(unit, soldiers, angle, isMoving, lod, commanderIso, dtSec);
+            this.renderSquad(unit, soldiers, angle, isMoving, lod, commanderIsoX, commanderIsoY, dtSec, terrainSystem);
         }
-
-        // Blitters render at entity depth layer
-        this.lodDotBlitter.setDepth(-10000);
-        this.lodRectBlitter.setDepth(-9999);
 
         // Advance frame bucket
         this.frameIndex += bucketSize;
@@ -628,8 +638,10 @@ export class SquadSystem {
         angle: number,
         isMoving: boolean,
         lod: number,
-        commanderIso: { x: number; y: number },
-        dtSec: number = 0.0166
+        commanderIsoX: number,
+        commanderIsoY: number,
+        dtSec: number = 0.0166,
+        terrainSystem = this.context.systems.getTerrainSystem()
     ): void {
         const isStress = !!this.context.scene.stressTestConfig;
 
@@ -676,16 +688,55 @@ export class SquadSystem {
             gfx.strokeEllipse(0, 0, radius * 2.5, radius * 1.5);
         }
 
-        // LOD step factor
+        // Hoist squad-invariant values outside the per-soldier loop
         const step = LOD_FACTORS[lod];
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
-        // Position soldier sprites
+        const mo = unit.modifiedOffset;
+        const fLen = mo ? Math.sqrt(mo.x * mo.x + mo.y * mo.y) : 0;
+        const now = this.context.scene.time.now;
+        // Frame-rate independent exponential decay: t = 1.0 - Math.exp(-lambda * dtSec)
+        // Ensures smooth soldier motion at 30, 60, or 144 Hz without frame-rate dependency.
+        const lambda = lod === LOD_MEDIUM ? SOLDIER_LERP_RATE_MEDIUM : (isMoving ? SOLDIER_LERP_RATE : SOLDIER_LERP_RATE_IDLE);
+        const t = 1.0 - Math.exp(-lambda * dtSec);
+        const zT = (lod === LOD_FULL && !isMoving) ? (1.0 - Math.exp(-SOLDIER_Z_LERP_RATE * dtSec)) : 0;
+        const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
+
+        let vehicleTargetIsoAngle = 0;
+        let vehicleTurnRate = 0;
+        if (vehicleStacks && vehicleStacks.length > 0) {
+            const velIsoAngle = (body && isMoving)
+                ? worldVectorToIsoAngle(body.velocity.x, body.velocity.y)
+                : null;
+            vehicleTargetIsoAngle = velIsoAngle ?? worldAngleToIsoAngle(angle);
+            vehicleTurnRate = Math.max(0.2, dtSec * 10);
+        }
+
+        // Isometric screen-space horizontal velocity: screenVx = vx - vy (or screen dir from angle)
+        // In 2:1 isometric diamond projection, screenX = cartX - cartY. Checking screenVx < 0
+        // rather than Cartesian vx < 0 prevents units moonwalking diagonally backwards.
+        let isFlipped: boolean;
+        if (body && isMoving && (body.velocity.x !== 0 || body.velocity.y !== 0)) {
+            isFlipped = (body.velocity.x - body.velocity.y) < 0;
+        } else {
+            const screenVx = unit.getData('screenVx') as number | undefined;
+            if (screenVx !== undefined && screenVx !== 0) {
+                isFlipped = screenVx < 0;
+            } else {
+                // Direction from Cartesian angle projected into isometric screen space
+                isFlipped = (cos - sin) < 0;
+            }
+        }
+
+        // Set owner marker fillStyle once per squad instead of once per soldier
+        if (soldiers.length > 0) {
+            gfx.fillStyle(color, 0.9);
+        }
+
         // Position soldier sprites
         for (let i = 0; i < soldiers.length; i++) {
             const soldier = soldiers[i];
             // Base formation offset + liquid combat deformation (projected per-soldier)
-            const mo = unit.modifiedOffset;
             let deformX = 0;
             let deformY = 0;
             if (mo) {
@@ -693,7 +744,6 @@ export class SquadSystem {
                 const sox = soldier.offset.x * cos - soldier.offset.y * sin;
                 const soy = soldier.offset.x * sin + soldier.offset.y * cos;
                 const soLen = Math.sqrt(sox * sox + soy * soy);
-                const fLen = Math.sqrt(mo.x * mo.x + mo.y * mo.y);
                 if (soLen > 1 && fLen > 1) {
                     // Front-rank soldiers (offset aligned with force) deform most
                     const weight = 0.5 + 0.5 * Math.max(-1, Math.min(1, (sox * mo.x + soy * mo.y) / (soLen * fLen)));
@@ -724,15 +774,15 @@ export class SquadSystem {
                 if (deformX === 0 && deformY === 0) {
                     const phase = soldier.phase ?? Math.random() * Math.PI * 2;
                     soldier.phase = phase;
-                    const jitter = Math.sin(this.context.scene.time.now / COMBAT_JITTER_PERIOD_MS + phase) * COMBAT_JITTER_AMPLITUDE;
+                    const jitter = Math.sin(now / COMBAT_JITTER_PERIOD_MS + phase) * COMBAT_JITTER_AMPLITUDE;
                     meleeDeformX += jitter * 0.5;
                     meleeDeformY += jitter * 0.5;
                 }
             } else {
                 // Formation mode: crowd-push from rear ranks
                 if (soldier.crowdPush && soldier.crowdPush > 0) {
-                    meleeDeformX = Math.cos(angle) * soldier.crowdPush * CROWD_PUSH_FORWARD_RATIO;
-                    meleeDeformY = Math.sin(angle) * soldier.crowdPush * CROWD_PUSH_FORWARD_RATIO;
+                    meleeDeformX = cos * soldier.crowdPush * CROWD_PUSH_FORWARD_RATIO;
+                    meleeDeformY = sin * soldier.crowdPush * CROWD_PUSH_FORWARD_RATIO;
                 }
             }
 
@@ -743,12 +793,9 @@ export class SquadSystem {
             const targetX = unit.x + dx;
             const targetY = unit.y + dy;
 
-            // Frame-rate independent exponential decay: t = 1.0 - Math.exp(-lambda * dtSec)
-            // Ensures smooth soldier motion at 30, 60, or 144 Hz without frame-rate dependency.
-            const lambda = lod === LOD_MEDIUM ? SOLDIER_LERP_RATE_MEDIUM : (isMoving ? SOLDIER_LERP_RATE : SOLDIER_LERP_RATE_IDLE);
-            const t = 1.0 - Math.exp(-lambda * dtSec);
-            const distToTarget = Math.hypot(targetX - soldier.x, targetY - soldier.y);
-            if (distToTarget < 0.05 && !isMoving) {
+            const dtx = targetX - soldier.x;
+            const dty = targetY - soldier.y;
+            if (!isMoving && (dtx * dtx + dty * dty) < 0.0025) {
                 // Convergence: snap to exact target so idle soldiers stop shimmering
                 soldier.x = targetX;
                 soldier.y = targetY;
@@ -759,9 +806,8 @@ export class SquadSystem {
 
             // Walking animation (skip for low LOD)
             if (lod === LOD_FULL && isMoving) {
-                soldier.z = Math.abs(Math.sin((this.context.scene.time.now / 150) + i)) * 3;
+                soldier.z = Math.abs(Math.sin((now / 150) + i)) * 3;
             } else if (lod === LOD_FULL) {
-                const zT = 1.0 - Math.exp(-SOLDIER_Z_LERP_RATE * dtSec);
                 soldier.z = Phaser.Math.Linear(soldier.z, 0, zT);
             } else {
                 soldier.z = 0; // No bounce for distant squads
@@ -775,18 +821,12 @@ export class SquadSystem {
                     vehicleStack.setVisible(false);
                     continue;
                 }
-                const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
-                const relX = isoSoldier.x - commanderIso.x;
-                const relY = isoSoldier.y - commanderIso.y - soldier.z * 0.5;
+                const sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+                const relX = (soldier.x - soldier.y) - commanderIsoX;
+                const relY = isoElevDepth(soldier.x, soldier.y, sh) - commanderIsoY - soldier.z * 0.5;
                 vehicleStack.setPosition(relX, relY);
-                const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
-                const velIsoAngle = (body && isMoving)
-                    ? worldVectorToIsoAngle(body.velocity.x, body.velocity.y)
-                    : null;
-                const targetIsoAngle = velIsoAngle ?? worldAngleToIsoAngle(angle);
-                vehicleStack.smoothTurnToIsoAngle(targetIsoAngle, Math.max(0.2, dtSec * 10));
+                vehicleStack.smoothTurnToIsoAngle(vehicleTargetIsoAngle, vehicleTurnRate);
                 vehicleStack.setVisible(true);
-                gfx.fillStyle(color, 0.9);
                 gfx.fillEllipse(relX, relY + 6, 6, 3);
                 continue;
             }
@@ -801,31 +841,16 @@ export class SquadSystem {
 
             // Position sprite relative to container (container is at commanderIso)
             // Use getHeightInterpolated to eliminate 8-pixel popping at tile elevation boundaries
-            const isoSoldier = toIsoElev(soldier.x, soldier.y, this.context.systems.getTerrainSystem().getHeightInterpolated(soldier.x, soldier.y));
-            const relX = isoSoldier.x - commanderIso.x;
-            const relY = isoSoldier.y - commanderIso.y - soldier.z;
+            const sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+            const relX = (soldier.x - soldier.y) - commanderIsoX;
+            const relY = isoElevDepth(soldier.x, soldier.y, sh) - commanderIsoY - soldier.z;
             sprite.setPosition(relX, relY);
-            // Isometric screen-space horizontal velocity: screenVx = vx - vy (or screen dir from angle)
-            // In 2:1 isometric diamond projection, screenX = cartX - cartY. Checking screenVx < 0
-            // rather than Cartesian vx < 0 prevents units moonwalking diagonally backwards.
-            const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
-            let isFlipped: boolean;
-            if (body && isMoving && (body.velocity.x !== 0 || body.velocity.y !== 0)) {
-                isFlipped = (body.velocity.x - body.velocity.y) < 0;
-            } else if (unit.getData('screenVx') !== undefined && (unit.getData('screenVx') as number) !== 0) {
-                isFlipped = (unit.getData('screenVx') as number) < 0;
-            } else {
-                // Direction from Cartesian angle projected into isometric screen space
-                const screenDirX = Math.cos(angle) - Math.sin(angle);
-                isFlipped = screenDirX < 0;
-            }
             sprite.setFlipX(isFlipped);
             // Depth controlled by container depth (set in syncPositions); no per-child setDepth needed
             // Detailed painted sprites must keep their material colors: tinting the whole
             // texture multiplies skin and shadow pixels into near-black. A small owner-
             // colored marker at the soldier's feet carries faction identity instead.
             sprite.clearTint();
-            gfx.fillStyle(color, 0.9);
             gfx.fillEllipse(relX, relY + 4, 4, 2);
             sprite.setVisible(true);
         }
@@ -1008,10 +1033,12 @@ export class SquadSystem {
         const normX = len > 0 ? dirX / len : 0;
         const normY = len > 0 ? dirY / len : 0;
 
-        for (const s of soldiers) {
+        const formationAngle = (unit.getData('formationAngle') as number | undefined) || 0;
+        const cos = Math.cos(formationAngle);
+        const sin = Math.sin(formationAngle);
+        for (let i = 0; i < soldiers.length; i++) {
+            const s = soldiers[i];
             // Rotate soldier offset into world space
-            const cos = Math.cos((unit.getData('formationAngle') as number | undefined) || 0);
-            const sin = Math.sin((unit.getData('formationAngle') as number | undefined) || 0);
             const wx = s.offset.x * cos - s.offset.y * sin;
             const wy = s.offset.x * sin + s.offset.y * cos;
             const dot = wx * normX + wy * normY;

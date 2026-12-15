@@ -1,7 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SquadSystem, SoldierState } from './SquadSystem';
-import { UnitType, UnitState, GameUnit } from '../../types';
+import { UnitType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
+import { toIsoElev } from '../utils/iso';
 
 // Mock Phaser math and utilities
 vi.mock('phaser', () => {
@@ -409,6 +410,81 @@ describe('SquadSystem', () => {
             unit.x = 1440;
             squadSystem.update(16.6);
             expect(unit.getData('squadLod')).toBe(1);
+        });
+    });
+
+    describe('Task 5: 60 Hz hot-path optimization & parity', () => {
+        it('sets blitter depths once in constructor instead of every update frame', () => {
+            const blitters: any[] = [];
+            mockScene.add.blitter = () => {
+                const b = createMockBlitter();
+                blitters.push(b);
+                return b;
+            };
+
+            const squadSystem = new SquadSystem(mockScene);
+            expect(blitters).toHaveLength(2);
+            expect(blitters[0].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[0].setDepth).toHaveBeenCalledWith(-10000);
+            expect(blitters[1].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[1].setDepth).toHaveBeenCalledWith(-9999);
+
+            const unit = createMockUnit({ x: 100, y: 100 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+
+            // Still called only once (from constructor)
+            expect(blitters[0].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[1].setDepth).toHaveBeenCalledTimes(1);
+        });
+
+        it('batches owner marker fillStyle once per squad instead of once per soldier', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 8 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.update(16.6);
+
+            const container = unit.getData('squadContainer') as any;
+            const gfx = container.getAt(container.length - 1);
+            expect(gfx.fillStyle).toHaveBeenCalledTimes(1);
+            expect(gfx.fillStyle).toHaveBeenCalledWith(0x3b82f6, 0.9);
+            expect(gfx.fillEllipse).toHaveBeenCalledTimes(8);
+        });
+
+        it('hoists formationAngle lookup outside the per-soldier loop in updateSoldierModes', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 6, formationAngle: 0 });
+            (unit as any).target = { x: 200, y: 100 };
+
+            const getDataSpy = vi.spyOn(unit, 'getData');
+            squadSystem.updateSoldierModes(unit);
+
+            const angleLookups = getDataSpy.mock.calls.filter(([k]) => k === 'formationAngle');
+            expect(angleLookups).toHaveLength(1);
+
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            // Front-rank soldiers (offset.x > 0, toward target at +x) enter COMBAT
+            expect(soldiers.some((s) => s.mode === SoldierSteeringMode.COMBAT)).toBe(true);
+            // Rear-rank soldiers (offset.x <= 0) stay in FORMATION with positive crowdPush
+            expect(soldiers.some((s) => s.mode === SoldierSteeringMode.FORMATION && (s.crowdPush ?? 0) > 0)).toBe(true);
+        });
+
+        it('syncPositions matches toIsoElev coordinates and depth with zero allocation', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            terrainHeights.interpolated = 0.85;
+            const unit = createMockUnit({ x: 240, y: 115 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.syncPositions();
+
+            const expected = toIsoElev(240, 115, 0.85);
+            const container = unit.getData('squadContainer') as any;
+            expect(container.setPosition).toHaveBeenCalledWith(expected.x, expected.y);
+            expect(container.setDepth).toHaveBeenCalledWith(expected.y);
         });
     });
 });
