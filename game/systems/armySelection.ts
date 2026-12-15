@@ -15,8 +15,10 @@ export const MILITARY_UNIT_TYPES: readonly UnitType[] = [
     UnitType.AXEMAN, UnitType.HOPLITE, UnitType.CHARIOT, UnitType.RAM,
 ];
 
+const MILITARY_UNIT_TYPE_SET: ReadonlySet<string> = new Set<string>(MILITARY_UNIT_TYPES);
+
 export function isMilitaryUnitType(type: UnitType | string | undefined): boolean {
-    return type !== undefined && (MILITARY_UNIT_TYPES as readonly string[]).includes(type);
+    return type !== undefined && MILITARY_UNIT_TYPE_SET.has(type);
 }
 
 /** True when every army member is already selected (so the next press should focus the camera). */
