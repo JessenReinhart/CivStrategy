@@ -16,7 +16,7 @@ export interface PauseIndicatorProps {
  * paused card while frozen. Pause is otherwise keyboard-only (Space), so this
  * is also the mouse-only way back into the match.
  */
-export const PauseIndicator: React.FC<PauseIndicatorProps> = ({ state, onToggle }) => {
+export const PauseIndicator: React.FC<PauseIndicatorProps> = React.memo(({ state, onToggle }) => {
   if (!state.active) return null;
 
   if (!state.paused) {
@@ -65,16 +65,18 @@ export const PauseIndicator: React.FC<PauseIndicatorProps> = ({ state, onToggle 
       </div>
     </div>
   );
-};
+});
+PauseIndicator.displayName = 'PauseIndicator';
 
 /**
  * Mounted beside the app because the match session mounts and unmounts Phaser
  * inside it; the pause state reaches this overlay through window events.
  */
-export const PauseControl: React.FC = () => {
+export const PauseControl: React.FC = React.memo(() => {
   const [state, setState] = useState<PauseState>(() => currentPauseState());
 
   useEffect(() => subscribePauseState(setState), []);
 
   return <PauseIndicator state={state} onToggle={requestTogglePause} />;
-};
+});
+PauseControl.displayName = 'PauseControl';
