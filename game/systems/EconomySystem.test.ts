@@ -684,4 +684,76 @@ describe('EconomySystem selected building Living City context', () => {
         expect(emittedStats?.selectedBuildingInfo?.requiresWorker).toBe(false);
         expect(emittedStats?.selectedBuildingInfo?.armamentsBonusPercent).toBe(15);
     });
+
+    it('scans buildings and units at most once per tickEconomy and assignJobs (#745)', () => {
+        const tc = makeDataObject(100, 100, { owner: 0, def: { type: 'Town Center', maxHp: 500 } });
+        const market = makeDataObject(160, 100, { owner: 0, def: { type: 'Market', maxHp: 200 } });
+        const aiMarket = makeDataObject(800, 100, { owner: 1, def: { type: 'Market', maxHp: 200 } });
+        const cathedral = makeDataObject(200, 100, { owner: 0, def: { type: 'Cathedral', maxHp: 400 } });
+        const queue = [{ type: 'Swordsman', remainingMs: 5000 }];
+        const barracks = makeDataObject(240, 100, { owner: 0, def: { type: 'Barracks', maxHp: 300 }, trainQueue: queue });
+        const farm = makeDataObject(280, 100, { owner: 0, def: { type: 'Farm', workerNeeds: true, maxHp: 150 } });
+        const bonfire = makeDataObject(320, 100, { owner: 0, def: { type: 'Bonfire', maxHp: 100 } });
+        const soldier = makeDataObject(120, 120, { owner: 0, unitType: 'Swordsman', hp: 100 });
+
+        const getBuildingsChildren = vi.fn(() => [tc, market, aiMarket, cathedral, barracks, farm, bonfire]);
+        const getUnitsChildren = vi.fn(() => [soldier]);
+        const showFloatingResource = vi.fn();
+        const emit = vi.fn();
+        const assignJob = vi.fn();
+        const sendToRallyPoint = vi.fn();
+        const idleWorker = { id: 'v1', x: 500, y: 100, owner: 0, state: 'idle' };
+
+        const scene = {
+            population: 6,
+            maxPopulation: 20,
+            happiness: 80,
+            taxRate: 1,
+            gameTime: 2000,
+            peacefulMode: true,
+            treatyLength: 0,
+            faction: 'Romans',
+            enemyFaction: 'Gauls',
+            resources: { wood: 100, food: 100, gold: 100 },
+            buildings: { getChildren: getBuildingsChildren },
+            units: { getChildren: getUnitsChildren },
+            treeSpatialHash: { query: () => [] },
+            inputManager: { selectedBuilding: null },
+            feedbackSystem: { getNotifications: () => [], showFloatingResource, notifyHappinessCritical: vi.fn(), notifyEnemyApproaching: vi.fn() },
+            unitSystem: { currentFormation: 'box', currentStance: 'hold' },
+            villagerSystem: {
+                getIdleVillagers: vi.fn().mockReturnValueOnce([idleWorker]).mockReturnValue([]),
+                getAllVillagers: () => [{ id: 'v2', x: 600, y: 100, owner: 0, state: 'idle' }],
+                assignJob,
+                sendToRallyPoint,
+            },
+            logisticsCartSystem: {
+                getStats: () => ({ activeRoutes: 1, activeCarts: 1, disruptedRoutes: 0, totalDeliveries: 2, totalRaids: 0 }),
+                getProductionChains: () => ({
+                    chains: [],
+                    foodBonusPerTick: 0,
+                    goldBonusPerTick: 0,
+                    happinessBonus: 0,
+                    trainingSpeedMultiplier: 1.25,
+                }),
+            },
+            game: { events: { emit } },
+        } as unknown as MainScene;
+
+        const economy = new EconomySystem(scene);
+        economy.tickEconomy();
+
+        expect(getBuildingsChildren).toHaveBeenCalledTimes(1);
+        expect(getUnitsChildren).toHaveBeenCalledTimes(1);
+        expect(showFloatingResource).toHaveBeenCalledTimes(1);
+        expect(queue[0].remainingMs).toBe(4750);
+        expect(emit).toHaveBeenCalledTimes(1);
+
+        // assignJobs() should also scan buildings only once
+        getBuildingsChildren.mockClear();
+        economy.assignJobs();
+        expect(getBuildingsChildren).toHaveBeenCalledTimes(1);
+        expect(assignJob).toHaveBeenCalledWith(idleWorker, farm);
+        expect(sendToRallyPoint).toHaveBeenCalledTimes(1);
+    });
 });
