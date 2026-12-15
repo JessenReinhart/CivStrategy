@@ -38,6 +38,7 @@ export interface AmbienceBuildingSample {
   readonly hp: number;
   readonly maxHp: number;
   readonly underConstruction?: boolean;
+  readonly repairing?: boolean;
 }
 
 export interface LivingCityAmbienceInput {
@@ -52,6 +53,7 @@ export interface LivingCityAmbienceInput {
   readonly hour: number;
   readonly season?: Season;
   readonly happiness?: number;
+  readonly townBellActive?: boolean;
 }
 
 export interface LivingCitySoundscapeState {
@@ -72,6 +74,7 @@ export interface LivingCitySoundscapeState {
     readonly worldY: number;
   } | null;
   readonly burningBuildingCount: number;
+  readonly repairingBuildingCount: number;
   readonly nearbyUrbanWeight: number;
 }
 
@@ -81,6 +84,8 @@ export const BURNING_HP_RATIO_THRESHOLD = 0.75;
 export const HEARTH_MAX_CRACKLE_GAIN = 0.34;
 export const RAID_ALARM_PANIC_THRESHOLD = 0.35;
 export const RAID_ALARM_COOLDOWN_MS = 25_000;
+export const TOWN_BELL_MURMUR_DAMPING = 0.16;
+export const RECONSTRUCTION_CADENCE_BOOST = 1.18;
 export const DAWN_BELL_HOUR = 6;
 export const DUSK_BELL_HOUR = 19;
 
@@ -195,8 +200,8 @@ export function computeDiurnalActivityFactor(hour: number, eveningFriendly = fal
 
 /**
  * Compute pure camera-centered Living City acoustic targets from nearby
- * settlement buildings, ambient civilian density/panic, time of day, season,
- * and settlement prosperity.
+ * settlement buildings, ambient civilian density/panic, Town Bell civic alarm,
+ * active urban reconstruction, time of day, season, and settlement prosperity.
  */
 export function computeLivingCitySoundscape(
   input: LivingCityAmbienceInput,
@@ -206,6 +211,7 @@ export function computeLivingCitySoundscape(
   const safeZoom = Number.isFinite(input.cameraZoom) && input.cameraZoom > 0 ? input.cameraZoom : 1.0;
   const zoomFactor = computeZoomAmbienceFactor(safeZoom);
   const panic = clamp(input.panicRatio, 0, 1);
+  const townBellActive = input.townBellActive === true;
 
   const seasonal = resolveSeasonalAmbienceProfile(input.season);
   const prosperity = resolveProsperityAmbienceProfile(input.happiness);
@@ -226,6 +232,7 @@ export function computeLivingCitySoundscape(
   let fireSeveritySum = 0;
   let firePanWeighted = 0;
   let burningBuildingCount = 0;
+  let repairingBuildingCount = 0;
 
   let hearthWarmthSum = 0;
   let hearthPanWeighted = 0;
@@ -294,7 +301,18 @@ export function computeLivingCitySoundscape(
       civicAnchor = { worldX: b.worldX, worldY: b.worldY };
     }
 
-    // 4. Diegetic workshop / smithy cadence source (daytime, intact buildings only)
+    // 4. Active urban reconstruction carpentry/mallet source (day or night, even < 50% HP)
+    if (b.repairing === true && hpRatio < 1 && hpRatio > 0) {
+      repairingBuildingCount++;
+      const repairScore = proximity * 1.25;
+      if (repairScore > bestWorkshopScore) {
+        bestWorkshopScore = repairScore;
+        workshopSource = { worldX: b.worldX, worldY: b.worldY, kind: 'timber' };
+      }
+      continue;
+    }
+
+    // 4b. Diegetic workshop / smithy cadence source (daytime, intact buildings only)
     const workshopKind = WORKSHOP_KIND_BY_TYPE[b.type];
     if (workshopKind && hpRatio >= 0.5 && daylightGeneral > 0.3) {
       const score = proximity * daylightGeneral * (workshopKind === 'smithy' ? 1.15 : 1.0);
@@ -306,13 +324,18 @@ export function computeLivingCitySoundscape(
   }
 
   // Scale murmur smoothly by local civilian presence (capped so massive cities
-  // stay rich without clipping), prosperity, and raid panic suppression.
+  // stay rich without clipping), prosperity, raid panic, and Town Bell shelter hush.
   const citizenDensityBoost = 0.55 + 0.45 * clamp(input.ambientCitizenCount / 40, 0, 1);
   const panicDamping = panic >= RAID_ALARM_PANIC_THRESHOLD
     ? clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1)
     : 1 - panic * 0.5;
+  const bellMurmurDamping = townBellActive ? TOWN_BELL_MURMUR_DAMPING : 1.0;
 
-  const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1) * citizenDensityBoost * panicDamping * prosperity.murmurMult;
+  const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1)
+    * citizenDensityBoost
+    * panicDamping
+    * bellMurmurDamping
+    * prosperity.murmurMult;
   const marketMurmurGain = clamp(rawMurmur * zoomFactor, 0, 1);
   const marketPan = urbanWeightSum > 0.001 ? clamp(urbanPanWeighted / urbanWeightSum, -1, 1) : 0;
 
@@ -331,12 +354,21 @@ export function computeLivingCitySoundscape(
       ? clamp(hearthPanWeighted / hearthWarmthSum, -1, 1)
       : 0;
 
-  // Workshop activity suppresses strongly under raid panic and strategic zoom.
-  const workshopPanicFactor = panic >= RAID_ALARM_PANIC_THRESHOLD ? 0 : 1 - panic * 1.4;
+  // Workshop activity suppresses strongly under Town Bell alarm, raid panic, and strategic zoom.
+  const workshopPanicFactor = (townBellActive || panic >= RAID_ALARM_PANIC_THRESHOLD)
+    ? 0
+    : 1 - panic * 1.4;
   const workshopActivityGain = workshopSource
     ? clamp(bestWorkshopScore * seasonal.workshopMult * prosperity.workshopMult * zoomFactor * clamp(workshopPanicFactor, 0, 1), 0, 1)
     : 0;
-  const workshopCadenceMultiplier = clamp(seasonal.workshopMult * prosperity.cadenceSpeedMult, 0.55, 1.45);
+  const repairCadenceBoost = (!townBellActive && repairingBuildingCount > 0)
+    ? RECONSTRUCTION_CADENCE_BOOST
+    : 1.0;
+  const workshopCadenceMultiplier = clamp(
+    seasonal.workshopMult * prosperity.cadenceSpeedMult * repairCadenceBoost,
+    0.55,
+    1.55,
+  );
 
   return {
     marketMurmurGain,
@@ -349,12 +381,13 @@ export function computeLivingCitySoundscape(
     workshopSource: workshopActivityGain > 0.05 ? workshopSource : null,
     civicAnchor,
     burningBuildingCount,
+    repairingBuildingCount,
     nearbyUrbanWeight: urbanWeightSum,
   };
 }
 
 /**
- * Detect whether a dawn/dusk civic bell or raid panic alarm bell should toll.
+ * Detect whether a dawn/dusk civic bell or raid/Town Bell alarm should toll.
  */
 export function detectCivicBellTransition(params: {
   readonly prevHour: number | null;
@@ -363,18 +396,20 @@ export function detectCivicBellTransition(params: {
   readonly hasCivicAnchor: boolean;
   readonly lastAlarmAtMs: number;
   readonly nowMs: number;
+  readonly townBellActive?: boolean;
 }): CivicBellMode | null {
   if (!params.hasCivicAnchor) return null;
 
   const panic = clamp(params.panicRatio, 0, 1);
-  if (
-    panic >= RAID_ALARM_PANIC_THRESHOLD
-    && params.nowMs - params.lastAlarmAtMs >= RAID_ALARM_COOLDOWN_MS
-  ) {
-    return 'alarm';
+  const alarmTriggered = params.townBellActive === true || panic >= RAID_ALARM_PANIC_THRESHOLD;
+  if (alarmTriggered) {
+    if (params.nowMs - params.lastAlarmAtMs >= RAID_ALARM_COOLDOWN_MS) {
+      return 'alarm';
+    }
+    return null;
   }
 
-  if (params.prevHour === null || panic >= RAID_ALARM_PANIC_THRESHOLD) {
+  if (params.prevHour === null) {
     return null;
   }
 

@@ -489,4 +489,119 @@ describe('ProceduralSoundSystem — Living City spatial soundscape', () => {
         expect(distressedWinter.state.burningBuildingCount).toBe(0);
         expect(distressedWinter.state.hearthCrackleGain).toBeGreaterThan(0);
     });
+
+    it('wires VillagerSystem Town Bell alarm hush and building repairing flag into live soundscape (#689)', () => {
+        recorder.edges = [];
+        recorder.nodes = new Set();
+        recorder.createdThisCall = new Set();
+        recorder.masterGain = null;
+        recorder.destination = null;
+        (globalThis as any).window = { AudioContext: makeAudioContext };
+        (globalThis as any).Phaser = {
+            Math: { Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)) },
+        };
+
+        let townBellActive = false;
+        let repairing = false;
+        let hour = 5.95;
+
+        const buildings = [
+            {
+                active: true,
+                x: 0,
+                y: 0,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Town Center', maxHp: 500 };
+                    if (k === 'hp') return 500;
+                    if (k === 'maxHp') return 500;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: 30,
+                y: 10,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Market', maxHp: 200 };
+                    if (k === 'hp') return 200;
+                    if (k === 'maxHp') return 200;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: -25,
+                y: 15,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'House', maxHp: 100 };
+                    if (k === 'hp') return 35;
+                    if (k === 'maxHp') return 100;
+                    if (k === 'repairing') return repairing;
+                    return undefined;
+                },
+            },
+        ];
+
+        const fakeScene: any = {
+            peacefulMode: false,
+            cameras: { main: { scrollX: -400, scrollY: -300, width: 800, height: 600, zoom: 1.05 } },
+            buildings: { getChildren: () => buildings },
+            ambientPopulationSystem: {
+                getPanicStats: () => ({ activeCount: 40, panickingCount: 0, shelteredCount: 0 }),
+                getCitizenCount: () => 40,
+            },
+            dayNightSystem: { getState: () => ({ hour }) },
+            villagerSystem: { isTownBellActive: (faction: number) => faction === 0 && townBellActive },
+            isPaused: false,
+            gameSpeed: 1,
+        };
+
+        const fakeCtx: any = {
+            scene: fakeScene,
+            entities: { getBuildings: () => fakeScene.buildings },
+            systems: {
+                getAmbientSystem: () => fakeScene.ambientPopulationSystem,
+                getDayNightSystem: () => fakeScene.dayNightSystem,
+                getVillagerSystem: () => fakeScene.villagerSystem,
+            },
+            state: {
+                getSnapshot: () => ({ isPaused: false, gameSpeed: 1 }),
+            },
+        };
+
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        const bellSpy = vi.spyOn(sound, 'playCivicBell');
+        const malletSpy = vi.spyOn(sound, 'playWorkshopMallet');
+
+        sound.startAmbientWind();
+        sound.update(200);
+        sound.update(200);
+        const calmGain = sound.getLivingCitySoundscapeState()!.marketMurmurGain;
+        expect(calmGain).toBeGreaterThan(0.15);
+
+        // Ring Town Bell across dawn -> hushes murmur and tolls alarm (not dawn)
+        townBellActive = true;
+        hour = 6.1;
+        sound.update(200);
+        sound.update(200);
+        const alarmState = sound.getLivingCitySoundscapeState()!;
+        expect(alarmState.marketMurmurGain).toBeLessThan(calmGain * 0.25);
+        expect(alarmState.workshopSource).toBeNull();
+        expect(bellSpy).toHaveBeenCalledWith(0, 0, 'alarm');
+        expect(bellSpy).not.toHaveBeenCalledWith(0, 0, 'dawn');
+
+        // Clear Town Bell at night and start urban reconstruction on the damaged house
+        townBellActive = false;
+        hour = 23.0;
+        repairing = true;
+        for (let i = 0; i < 20; i++) {
+            sound.update(200);
+        }
+        const repairState = sound.getLivingCitySoundscapeState()!;
+        expect(repairState.repairingBuildingCount).toBe(1);
+        expect(repairState.workshopSource?.kind).toBe('timber');
+        expect(malletSpy).toHaveBeenCalled();
+
+        sound.destroy();
+    });
 });
