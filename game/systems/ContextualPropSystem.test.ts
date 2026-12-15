@@ -76,9 +76,9 @@ function makeMockScene(options: MockSceneOptions = {}): MainScene {
         y,
         tint: 0xffffff,
         frame: { name: frame ?? '__BASE' },
-        setFrame(name: string) {
+        setFrame: vi.fn(function (this: any, name: string) {
           this.frame.name = name;
-        },
+        }),
       };
       bobs.push(bob);
       return bob;
@@ -646,5 +646,71 @@ describe('ContextualPropSystem — Age, Storage & Emergent District Evolution', 
     expect(houseIdx).toBeGreaterThanOrEqual(0);
     expect(tavernIdx).toBeGreaterThanOrEqual(0);
     expect(bobs[tavernIdx].tint).not.toBe(bobs[houseIdx].tint);
+  });
+
+  it('skips redundant 60Hz blitter.setVisible calls and toggles cleanly on stressTestConfig transitions (#731)', () => {
+    scene = makeMockScene({
+      buildings: [makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120)],
+    });
+    props = new ContextualPropSystem(scene);
+    const blitter = (scene as any).__blitter;
+
+    // Initial blitter starts visible: steady 60Hz frames perform 0 setVisible calls
+    tickUpdate(scene, props, 1000);
+    tickUpdate(scene, props, 16);
+    tickUpdate(scene, props, 16);
+    tickUpdate(scene, props, 16);
+    expect(blitter.setVisible).toHaveBeenCalledTimes(0);
+
+    // Toggling stressTestConfig.city false -> calls setVisible(false) exactly once even across multiple frames
+    (scene as any).stressTestConfig = { city: false };
+    tickUpdate(scene, props, 16);
+    tickUpdate(scene, props, 16);
+    expect(blitter.setVisible).toHaveBeenCalledTimes(1);
+    expect(blitter.setVisible).toHaveBeenLastCalledWith(false);
+
+    // Restoring stressTestConfig.city true -> calls setVisible(true) exactly once
+    (scene as any).stressTestConfig = { city: true };
+    tickUpdate(scene, props, 16);
+    tickUpdate(scene, props, 16);
+    expect(blitter.setVisible).toHaveBeenCalledTimes(2);
+    expect(blitter.setVisible).toHaveBeenLastCalledWith(true);
+  });
+
+  it('avoids duplicate getHeightAt queries per placed prop and deduplicates unchanged bob.setFrame calls (#731)', () => {
+    const heightSpy = vi.fn((_x: number, _y: number) => 0.45);
+    const house = makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120);
+    const buildings = [house];
+    scene = makeMockScene({
+      mapSeed: 54321,
+      buildings,
+      heightAt: heightSpy,
+    });
+    props = new ContextualPropSystem(scene);
+
+    tickUpdate(scene, props, 1000);
+    const placedCount = props.getPropCount();
+    expect(placedCount).toBeGreaterThanOrEqual(2);
+    // On open flat terrain with no roads, each placed prop succeeds on its first candidate (or retries only on overlap),
+    // and never performs a second post-placement getHeightAt() lookup for the chosen position.
+    // Specifically, verify that getHeightAt is not called twice for the exact same coordinates.
+    const seenCoords = new Set<string>();
+    for (const [x, y] of heightSpy.mock.calls) {
+      const coordKey = `${x.toFixed(4)},${y.toFixed(4)}`;
+      expect(seenCoords.has(coordKey)).toBe(false);
+      seenCoords.add(coordKey);
+    }
+
+    // Adding a second distant building triggers reconcile, but existing slots for the first house keep their frameKey
+    // and perform zero redundant setFrame() calls.
+    const bobs = (scene as any).__bobs as Array<{ setFrame: ReturnType<typeof vi.fn> }>;
+    for (let i = 0; i < placedCount; i++) {
+      bobs[i].setFrame.mockClear();
+    }
+    buildings.push(makeBuilding(BuildingType.MARKET, 1100, 1100, 0, 200));
+    tickUpdate(scene, props, 1000);
+    for (let i = 0; i < placedCount; i++) {
+      expect(bobs[i].setFrame).toHaveBeenCalledTimes(0);
+    }
   });
 });
