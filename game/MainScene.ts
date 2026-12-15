@@ -40,7 +40,7 @@ import { EVENTS, INITIAL_RESOURCES, MAP_SIZES, BUILDINGS, FACTION_COLORS, AGE_CO
 
 import { advanceTrainQueue, cancelLastTrain, enqueueTrain, getTrainShortfall, isTrainBlocked, UNIT_TRAIN_COST, type TrainJob } from './systems/TrainingQueue';
 import { BuildingType, FactionType, Resources, UnitType, MapMode, MapSize, MapPreset, FormationType, UnitStance, Age, Season, TechId, GameResult, VictoryType, GameUnit } from '../types';
-import { toIso, toIsoElev } from './utils/iso';
+import { isoElevDepth, toIso, toIsoElevInto, type Point2D } from './utils/iso';
 import { SpatialHash } from './utils/SpatialHash';
 import { GameStateService } from './runtime/GameStateService';
 import { EntityRegistryService } from './runtime/EntityRegistryService';
@@ -599,6 +599,14 @@ export class MainScene extends Phaser.Scene {
   // Ground Layer
   public groundLayer!: Phaser.GameObjects.TileSprite;
   public readonly groundScale = 0.08;
+  private _lastGroundCamScrollX = Number.NaN;
+  private _lastGroundCamScrollY = Number.NaN;
+  private _lastGroundCamZoom = Number.NaN;
+  private _lastGroundCamWidth = Number.NaN;
+  private _lastGroundCamHeight = Number.NaN;
+  private _groundTopLeft?: Phaser.Math.Vector2;
+  private _groundBottomRight?: Phaser.Math.Vector2;
+  private _syncIsoScratch?: Point2D;
 
   // Systems
   public get pathfinder(): Pathfinder { return this.systems.pathfinder; }
@@ -1594,7 +1602,7 @@ export class MainScene extends Phaser.Scene {
       this.profileEnd(label, start);
     });
     // Progression pipeline adapter — owns the 1s economy/research/victory/season
-    // window, 8s population cadence, garrison fire interval, auto-save, and
+    // window, 8s population cadence, garrison fire, auto-save, and
     // per-frame age advancement. Constructed after all systems exist so the
     // services adapter can delegate to them.
     this.progressionHost = createMainSceneProgressionBridge(gameContext);
@@ -1851,7 +1859,6 @@ export class MainScene extends Phaser.Scene {
     this.inputManager.update(delta);
     this.profileEnd('inputManager', t0);
     const cam = this.cameras.main;
-    const topLeft = cam.getWorldPoint(0, 0);
     if (this.debugMode) {
       // const treatySecs = Math.max(0, Math.ceil((this.treatyLength - this.gameTime) / 1000));
       // Estimate GPU draw calls: visible containers + visible graphics + tilemap layers
@@ -1869,14 +1876,7 @@ export class MainScene extends Phaser.Scene {
       ]);
     }
 
-    const bottomRight = cam.getWorldPoint(cam.width, cam.height);
-    const width = bottomRight.x - topLeft.x;
-    const height = bottomRight.y - topLeft.y;
-
-    this.groundLayer.setPosition(topLeft.x, topLeft.y);
-    this.groundLayer.setSize(width, height);
-    this.groundLayer.tilePositionX = topLeft.x / this.groundScale;
-    this.groundLayer.tilePositionY = topLeft.y / this.groundScale;
+    this.syncGroundLayerToCamera(cam);
 
 
     t0 = this.profileStart('cullingSystem');
@@ -2406,11 +2406,9 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
-  /** Player Barracks that currently own a production queue (live, owner 0). */
-  private getPlayerBarracks(): Phaser.GameObjects.Rectangle[] {
-    return this.buildings.getChildren().filter((b) =>
-      b.active && b.getData('def')?.type === BuildingType.BARRACKS && b.getData('owner') === 0,
-    ) as Phaser.GameObjects.Rectangle[];
+  /** True when the building is a live player-owned Barracks (owner 0). */
+  private isPlayerBarracks(b: Phaser.GameObjects.GameObject): b is Phaser.GameObjects.Rectangle {
+    return b.active && b.getData('def')?.type === BuildingType.BARRACKS && b.getData('owner') === 0;
   }
 
   private getTrainQueue(building: Phaser.GameObjects.GameObject): TrainJob[] {
@@ -2425,7 +2423,10 @@ export class MainScene extends Phaser.Scene {
   /** Population slots promised to queued units; the cap check and villager growth must respect them. */
   public getQueuedTrainingPopulation(): number {
     let total = 0;
-    for (const b of this.getPlayerBarracks()) {
+    const children = this.buildings.getChildren();
+    for (let i = 0; i < children.length; i++) {
+      const b = children[i];
+      if (!this.isPlayerBarracks(b)) continue;
       const q = b.getData('trainQueue') as TrainJob[] | undefined;
       if (Array.isArray(q)) total += q.length;
     }
@@ -2438,7 +2439,12 @@ export class MainScene extends Phaser.Scene {
     if (selected?.active !== false && selected?.getData('def')?.type === BuildingType.BARRACKS && selected.getData('owner') === 0) {
       return selected;
     }
-    return this.getPlayerBarracks()[0] ?? null;
+    const children = this.buildings.getChildren();
+    for (let i = 0; i < children.length; i++) {
+      const b = children[i];
+      if (this.isPlayerBarracks(b)) return b;
+    }
+    return null;
   }
 
   handleUnitSpawnRequest(type: UnitType) {
@@ -2492,9 +2498,14 @@ export class MainScene extends Phaser.Scene {
 
   private updateTrainingQueues(dt: number): void {
     let changed = false;
-    for (const barracks of this.getPlayerBarracks()) {
+    let hasActiveQueue = false;
+    const children = this.buildings.getChildren();
+    for (let i = 0; i < children.length; i++) {
+      const barracks = children[i];
+      if (!this.isPlayerBarracks(barracks)) continue;
       const queue = barracks.getData('trainQueue') as TrainJob[] | undefined;
       if (!Array.isArray(queue) || queue.length === 0) continue;
+      hasActiveQueue = true;
       const wasBlocked = isTrainBlocked(queue);
       const produced = advanceTrainQueue(queue, dt, (type) => {
         // Housing can vanish mid-training; the finished unit waits at the door.
@@ -2506,8 +2517,8 @@ export class MainScene extends Phaser.Scene {
         this.feedbackSystem.showFloatingText(barracks.x, barracks.y - 40, "Needs housing", "#ff6b6b");
       }
     }
-    // Progress bar refresh at ~4Hz keeps React renders cheap.
-    if (changed || this.time.now - this.lastTrainingHudRefresh > 250) {
+    // Progress bar refresh at ~4Hz keeps React renders cheap; skip entirely when no barracks has a queue.
+    if (changed || (hasActiveQueue && this.time.now - this.lastTrainingHudRefresh > 250)) {
       this.lastTrainingHudRefresh = this.time.now;
       this.economySystem.updateStats();
     }
@@ -2550,31 +2561,94 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
+  /**
+   * Align the background ground TileSprite to the active camera viewport only when
+   * camera scroll, zoom, or dimensions change, reusing scratch vectors to avoid
+   * per-frame allocations on stationary frames.
+   */
+  private syncGroundLayerToCamera(cam: Phaser.Cameras.Scene2D.Camera): void {
+    if (
+      this._lastGroundCamScrollX === cam.scrollX &&
+      this._lastGroundCamScrollY === cam.scrollY &&
+      this._lastGroundCamZoom === cam.zoom &&
+      this._lastGroundCamWidth === cam.width &&
+      this._lastGroundCamHeight === cam.height
+    ) {
+      return;
+    }
+    this._lastGroundCamScrollX = cam.scrollX;
+    this._lastGroundCamScrollY = cam.scrollY;
+    this._lastGroundCamZoom = cam.zoom;
+    this._lastGroundCamWidth = cam.width;
+    this._lastGroundCamHeight = cam.height;
+
+    const topLeftOut = (this._groundTopLeft ??= new Phaser.Math.Vector2());
+    const bottomRightOut = (this._groundBottomRight ??= new Phaser.Math.Vector2());
+    const topLeft = cam.getWorldPoint(0, 0, topLeftOut);
+    const bottomRight = cam.getWorldPoint(cam.width, cam.height, bottomRightOut);
+    const width = bottomRight.x - topLeft.x;
+    const height = bottomRight.y - topLeft.y;
+
+    this.groundLayer.setPosition(topLeft.x, topLeft.y);
+    this.groundLayer.setSize(width, height);
+    this.groundLayer.tilePositionX = topLeft.x / this.groundScale;
+    this.groundLayer.tilePositionY = topLeft.y / this.groundScale;
+  }
+
   syncVisuals() {
-    // Buildings: update visual depth only
+    // Buildings: update visual depth only when position or external depth changed
     const buildingChildren = this.buildings.getChildren();
     for (let i = 0; i < buildingChildren.length; i++) {
-      const b = buildingChildren[i] as Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Container };
-      if (b.visual) {
-        const h = this.terrainSystem.getHeightAt(b.x, b.y);
-        const iso = toIsoElev(b.x, b.y, h);
-        b.visual.setDepth(iso.y);
+      const b = buildingChildren[i] as Phaser.GameObjects.Image & {
+        visual?: Phaser.GameObjects.Container;
+        _syncDepthX?: number;
+        _syncDepthY?: number;
+        _syncDepthVal?: number;
+      };
+      const visual = b.visual;
+      if (!visual) continue;
+      if (b._syncDepthX === b.x && b._syncDepthY === b.y && visual.depth === b._syncDepthVal) {
+        continue;
       }
+      const h = this.terrainSystem.getHeightAt(b.x, b.y);
+      const depth = isoElevDepth(b.x, b.y, h);
+      b._syncDepthX = b.x;
+      b._syncDepthY = b.y;
+      b._syncDepthVal = depth;
+      visual.setDepth(depth);
     }
 
-    // Units: only sync non-squad units (villagers, animals)
+    // Units: only sync non-squad units (villagers, animals) when position or visual transform changed
+    const iso = (this._syncIsoScratch ??= { x: 0, y: 0 });
     const unitChildren = this.units.getChildren();
     for (let i = 0; i < unitChildren.length; i++) {
-      const u = unitChildren[i] as Phaser.GameObjects.GameObject & { visual?: Phaser.GameObjects.Container };
-      const squadContainer = u.getData('squadContainer');
-      if (squadContainer) continue;
-      const unit = u as Phaser.GameObjects.Sprite;
-      if (u.visual && u.visual.visible) {
-        const h = this.terrainSystem.getHeightAt(unit.x, unit.y);
-        const iso = toIsoElev(unit.x, unit.y, h);
-        u.visual.setPosition(iso.x, iso.y);
-        u.visual.setDepth(iso.y);
+      const u = unitChildren[i] as Phaser.GameObjects.Sprite & {
+        visual?: Phaser.GameObjects.Container;
+        _syncVisX?: number;
+        _syncVisY?: number;
+        _syncIsoX?: number;
+        _syncIsoY?: number;
+      };
+      if (u.getData('squadContainer')) continue;
+      const visual = u.visual;
+      if (!visual || !visual.visible) continue;
+      if (
+        u._syncVisX === u.x &&
+        u._syncVisY === u.y &&
+        visual.x === u._syncIsoX &&
+        visual.y === u._syncIsoY &&
+        visual.depth === u._syncIsoY
+      ) {
+        continue;
       }
+      const h = this.terrainSystem.getHeightAt(u.x, u.y);
+      toIsoElevInto(iso, u.x, u.y, h);
+      u._syncVisX = u.x;
+      u._syncVisY = u.y;
+      u._syncIsoX = iso.x;
+      u._syncIsoY = iso.y;
+      visual.setPosition(iso.x, iso.y);
+      visual.setDepth(iso.y);
     }
   }
 
