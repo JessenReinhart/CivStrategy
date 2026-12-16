@@ -36,7 +36,7 @@ type MusicTarget = Phaser.GameObjects.GameObject & {
 type LivingCityMusicScene = MainScene & {
   emergentDistrictSystem?: {
     getDistricts?: () => ReadonlyArray<{ owner?: number; status?: string }>;
-    getSettlements?: () => ReadonlyArray<unknown>;
+    getSettlements?: () => ReadonlyArray<{ owner?: number; status?: string }>;
   };
   ambientPopulationSystem?: {
     getPanicStats?: (owner?: number) => { panickingCount?: number };
@@ -46,6 +46,15 @@ type LivingCityMusicScene = MainScene & {
   };
   dayNightSystem?: {
     getState?: () => { sunIntensity?: number };
+  };
+  villagerSystem?: {
+    isTownBellActive?: (owner?: number) => boolean;
+  };
+  buildings?: {
+    getChildren?: () => ReadonlyArray<{
+      active?: boolean;
+      getData?: (key: string) => unknown;
+    }>;
   };
   gameState?: {
     getSnapshot?: () => { currentSeason?: Season };
@@ -173,18 +182,53 @@ export class DynamicMusicSystem {
       }
     }
 
+    let playerSettlementCount = 0;
+    let underAttackSettlementCount = 0;
+    let raidedSettlementCount = 0;
     const settlements = livingScene.emergentDistrictSystem?.getSettlements?.();
-    const activeSettlementCount = settlements && settlements.length > 0 ? settlements.length : undefined;
+    if (settlements) {
+      for (let i = 0; i < settlements.length; i++) {
+        const s = settlements[i];
+        if (s.owner !== undefined && s.owner !== 0) continue;
+        playerSettlementCount++;
+        if (s.status === 'under_attack') underAttackSettlementCount++;
+        else if (s.status === 'raided') raidedSettlementCount++;
+      }
+    }
+
+    let repairingBuildingCount = 0;
+    const buildings = livingScene.buildings?.getChildren?.();
+    if (buildings) {
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (!b || b.active === false) continue;
+        const owner = b.getData?.('owner');
+        if (owner !== undefined && owner !== 0) continue;
+        if (b.getData?.('constructionComplete') === false) continue;
+        if (b.getData?.('repairing') !== true) continue;
+        const hp = b.getData?.('hp');
+        const maxHp = b.getData?.('maxHp');
+        if (typeof hp === 'number' && typeof maxHp === 'number' && (hp <= 0 || hp >= maxHp)) continue;
+        repairingBuildingCount++;
+      }
+    }
+
+    const activeSettlementCount = playerSettlementCount > 0 ? playerSettlementCount : undefined;
     const season = livingScene.gameState?.getSnapshot?.()?.currentSeason ?? livingScene.currentSeason;
     const panickingCitizenCount = livingScene.ambientPopulationSystem?.getPanicStats?.(0)?.panickingCount ?? 0;
     const disruptedSupplyRoutes = livingScene.logisticsCartSystem?.getStats?.()?.disruptedRoutes ?? 0;
     const sunIntensity = livingScene.dayNightSystem?.getState?.()?.sunIntensity;
+    const townBellActive = livingScene.villagerSystem?.isTownBellActive?.(0) === true;
 
     return {
       underAttackDistrictCount,
       thrivingDistrictCount,
       damagedDistrictCount,
       activeSettlementCount,
+      underAttackSettlementCount,
+      raidedSettlementCount,
+      townBellActive,
+      repairingBuildingCount,
       season,
       panickingCitizenCount,
       disruptedSupplyRoutes,

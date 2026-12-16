@@ -223,4 +223,90 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     expect(() => switchMode('idle', true)).not.toThrow();
     expect(internals.currentMode).toBe('idle');
   });
+
+  it('escalates to battle music when Town Bell is rung or a player satellite settlement is under attack, while ignoring enemy settlements (#691)', () => {
+    const enemySettlement = createSystem([], {
+      emergentDistrictSystem: {
+        getSettlements: () => [{ owner: 1, status: 'under_attack' }],
+      },
+    });
+    enemySettlement.internals.updateMusicState();
+    expect(enemySettlement.internals.currentMode).toBe('idle');
+
+    const townBell = createSystem([], {
+      villagerSystem: {
+        isTownBellActive: (owner: number) => owner === 0,
+      },
+    });
+    townBell.internals.updateMusicState();
+    expect(townBell.internals.currentMode).toBe('battle');
+    expect(townBell.scene.tweens.addCounter).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: 1_400 }),
+    );
+
+    const frontierRaid = createSystem([], {
+      emergentDistrictSystem: {
+        getSettlements: () => [{ owner: 0, status: 'under_attack' }],
+      },
+      logisticsCartSystem: {
+        getStats: () => ({ disruptedRoutes: 2 }),
+      },
+    });
+    frontierRaid.internals.updateMusicState();
+    expect(frontierRaid.internals.currentMode).toBe('battle');
+    expect(frontierRaid.scene.tweens.addCounter).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: 850 }),
+    );
+  });
+
+  it('lifts subdued post-raid peacetime volume when player buildings are actively repairing (#691)', () => {
+    let repairing = false;
+    const { internals } = createSystem([], {
+      emergentDistrictSystem: {
+        getDistricts: () => [{ owner: 0, status: 'damaged' }],
+        getSettlements: () => [{ owner: 0, status: 'raided' }],
+      },
+      buildings: {
+        getChildren: () => [
+          {
+            active: true,
+            getData: (k: string) => {
+              if (k === 'owner') return 0;
+              if (k === 'repairing') return repairing;
+              if (k === 'hp') return 40;
+              if (k === 'maxHp') return 100;
+              return undefined;
+            },
+          },
+          {
+            active: true,
+            getData: (k: string) => {
+              if (k === 'owner') return 0;
+              if (k === 'repairing') return repairing;
+              if (k === 'hp') return 55;
+              if (k === 'maxHp') return 100;
+              return undefined;
+            },
+          },
+        ],
+      },
+      dayNightSystem: {
+        getState: () => ({ sunIntensity: 0.9 }),
+      },
+    });
+
+    for (let i = 0; i < 4; i++) {
+      internals.updateMusicState();
+    }
+    const damagedVolume = internals.idleTrack.volume;
+    expect(damagedVolume).toBeLessThan(IDLE_VOLUME);
+
+    repairing = true;
+    for (let i = 0; i < 4; i++) {
+      internals.updateMusicState();
+    }
+    const rebuildingVolume = internals.idleTrack.volume;
+    expect(rebuildingVolume).toBeGreaterThan(damagedVolume);
+    expect(rebuildingVolume).toBeLessThan(IDLE_VOLUME);
+  });
 });
