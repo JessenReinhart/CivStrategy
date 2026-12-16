@@ -9,11 +9,12 @@ import {
 
 const LABELS: Record<GraphicsQualitySetting, string> = { auto: 'Auto', high: 'High', low: 'Low' };
 
-export const GraphicsQualityControl: React.FC<{ status: GraphicsQualityStatus | null }> = ({ status }) => {
+const dispatchGraphicsQuality = (setting: GraphicsQualitySetting): void => {
+  window.dispatchEvent(new CustomEvent(SET_GRAPHICS_QUALITY_EVENT, { detail: setting }));
+};
+
+export const GraphicsQualityControl: React.FC<{ status: GraphicsQualityStatus | null }> = React.memo(({ status }) => {
   if (!status) return null;
-  const choose = (setting: GraphicsQualitySetting) => {
-    window.dispatchEvent(new CustomEvent(SET_GRAPHICS_QUALITY_EVENT, { detail: setting }));
-  };
   return (
     <div className="px-2 py-1" data-testid="graphics-quality">
       <div className="flex justify-between items-center mb-2">
@@ -28,7 +29,7 @@ export const GraphicsQualityControl: React.FC<{ status: GraphicsQualityStatus | 
               type="button"
               role="radio"
               aria-checked={active}
-              onClick={() => choose(setting)}
+              onClick={() => dispatchGraphicsQuality(setting)}
               className={`py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
                 active ? 'bg-amber-600 text-white' : 'bg-stone-800 text-stone-300 hover:text-white hover:bg-stone-700'
               }`}
@@ -43,4 +44,5 @@ export const GraphicsQualityControl: React.FC<{ status: GraphicsQualityStatus | 
       </p>
     </div>
   );
-};
+});
+GraphicsQualityControl.displayName = 'GraphicsQualityControl';
