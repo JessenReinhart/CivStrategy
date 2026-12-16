@@ -966,4 +966,102 @@ describe('MinimapSystem army command', () => {
     expect(createdRTs[0].drawCalls.filter((obj) => obj === unitDot)).toHaveLength(1);
     emptyMinimap.destroy();
   });
+
+  it('reuses a single scratch Vector2 for cam.getWorldPoint across all 4 viewport corners and frames (#785)', () => {
+    const passedOutputs: unknown[] = [];
+    const { ctx } = makeMockMinimapContext();
+    ctx.scene.cameras.main.getWorldPoint = vi.fn((x: number, y: number, out?: { x: number; y: number }) => {
+      passedOutputs.push(out);
+      if (out) {
+        out.x = x;
+        out.y = y;
+        return out;
+      }
+      return { x, y };
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    minimap.update();
+    minimap.update();
+
+    expect(passedOutputs).toHaveLength(8);
+    expect(passedOutputs[0]).toBeDefined();
+    for (let i = 1; i < passedOutputs.length; i++) {
+      expect(passedOutputs[i]).toBe(passedOutputs[0]);
+    }
+    minimap.destroy();
+  });
+
+  it('cleans up automatically on scene SHUTDOWN, makes destroy() idempotent, and guards post-destroy calls (#785)', () => {
+    const shutdownListeners = new Map<string, Set<() => void>>();
+    const { ctx, createdGraphics, createdRTs, documentListeners } = makeMockMinimapContext();
+    const events = {
+      once: vi.fn((event: string, fn: () => void) => {
+        if (!shutdownListeners.has(event)) shutdownListeners.set(event, new Set());
+        shutdownListeners.get(event)!.add(fn);
+      }),
+      off: vi.fn((event: string, fn: () => void) => {
+        shutdownListeners.get(event)?.delete(fn);
+      }),
+    };
+    (ctx.scene as Record<string, unknown>).events = events;
+
+    const minimap = new MinimapSystem(ctx as never);
+    expect(documentListeners.has('contextmenu')).toBe(true);
+    expect(events.once).toHaveBeenCalledWith('shutdown', expect.any(Function));
+
+    // Capture the registered contextmenu handler before shutdown removes it
+    const savedContextMenuHandler = documentListeners.get('contextmenu')!;
+
+    // Trigger scene SHUTDOWN
+    for (const fn of Array.from(shutdownListeners.get('shutdown') ?? [])) {
+      fn();
+    }
+
+    expect(documentListeners.has('contextmenu')).toBe(false);
+    expect(ctx.scene.input.off).toHaveBeenCalledTimes(3);
+    for (const rt of createdRTs) {
+      expect(rt.destroy).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGraphics) {
+      expect(g.destroy).toHaveBeenCalledTimes(1);
+    }
+
+    // Calling destroy() again is a no-op (idempotent)
+    minimap.destroy();
+    expect(ctx.scene.input.off).toHaveBeenCalledTimes(3);
+    for (const rt of createdRTs) {
+      expect(rt.destroy).toHaveBeenCalledTimes(1);
+    }
+
+    // Post-destroy update() and DOM callback do not throw or redraw
+    const viewportGraphics = createdGraphics[2];
+    const clearCountBefore = viewportGraphics.clear.mock.calls.length;
+    expect(() => minimap.update()).not.toThrow();
+    expect(viewportGraphics.clear.mock.calls.length).toBe(clearCountBefore);
+    expect(() => savedContextMenuHandler({ clientX: 80, clientY: 600, preventDefault: vi.fn() })).not.toThrow();
+  });
+
+  it('safely handles buildings without def metadata during fog updates (#785)', () => {
+    const { ctx, getSnapshotSpy } = makeMockMinimapContext({
+      buildings: [
+        {
+          x: 500,
+          y: 500,
+          getData: (key: string) => (key === 'owner' ? 0 : undefined),
+        },
+      ],
+    });
+    getSnapshotSpy.mockReturnValue({
+      mapMode: MapMode.FIXED,
+      mapWidth: 2048,
+      mapHeight: 2048,
+      isFowEnabled: true,
+      currentSeason: undefined,
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    expect(() => advanceToContentRefresh(minimap)).not.toThrow();
+    minimap.destroy();
+  });
 });
