@@ -556,4 +556,72 @@ describe('UrbanWarfareOverlaySystem', () => {
     expect(scene.add.graphics).toHaveBeenCalledTimes(1);
     expect(system.getLastCivicCueCount()).toBe(0);
   });
+
+  it('reuses road-tier sampler and reconstruction scratch context cleanly across multiple repairing buildings (#787)', () => {
+    const acceleratedHouse = makeBuilding({
+      x: 100,
+      y: 100,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 80,
+      maxHp: 200,
+      underAttack: false,
+    });
+    const raidedHouse = makeBuilding({
+      x: 300,
+      y: 100,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 80,
+      maxHp: 200,
+      underAttack: true,
+    });
+
+    const { system, getGraphics } = createHarness({
+      units: [],
+      buildings: [acceleratedHouse, raidedHouse],
+      craftedGoodsActive: true,
+      roadTierAt: (x) => (x < 200 ? PAVED_ROAD_CUE_TIER : 0),
+      districtAt: (x) => (x < 200 ? { archetype: 'craftsmen', status: 'thriving', name: 'Artisan Row' } : null),
+    });
+
+    system.update(1000);
+    expect(system.getLastCivicCueCount()).toBe(2);
+    const g = getGraphics()!;
+    // Accelerated house draws double ring (2 strokeEllipse calls) while raided house draws single ring (1 strokeEllipse call)
+    expect(g.strokeEllipse).toHaveBeenCalledTimes(3);
+  });
+
+  it('wires scene SHUTDOWN to idempotent destroy() (#787)', () => {
+    const shutdownHandlers: Array<() => void> = [];
+    const tc = makeBuilding({ x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER });
+    const { scene } = createHarness({
+      units: [],
+      buildings: [tc],
+      townBellActive: true,
+    });
+    const events = {
+      once: vi.fn((event: string, fn: () => void, ctx?: unknown) => {
+        if (event === 'shutdown') shutdownHandlers.push(() => fn.call(ctx));
+      }),
+      off: vi.fn(),
+    };
+    (scene as unknown as { events: typeof events }).events = events;
+
+    const system = new UrbanWarfareOverlaySystem(scene);
+    system.update(1000);
+    expect(system.getLastCivicCueCount()).toBe(1);
+    expect(shutdownHandlers).toHaveLength(1);
+
+    // Trigger scene SHUTDOWN
+    shutdownHandlers[0]();
+    expect(events.off).toHaveBeenCalledWith('shutdown', system.destroy, system);
+    expect(system.getLastCivicCueCount()).toBe(0);
+
+    // Second destroy() is a safe idempotent no-op
+    system.destroy();
+    expect(events.off).toHaveBeenCalledTimes(1);
+  });
 });

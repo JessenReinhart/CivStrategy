@@ -1,0 +1,1 @@
+- **Restore live villager selection and idle-worker finder:** wire `VillagerWorkforceInput` back into world bootstrap so clicking villagers, right-click work/move orders, the HUD Idle button, and hotkey `2` work again.

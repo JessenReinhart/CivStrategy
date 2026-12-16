@@ -23,7 +23,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { UnitState, VillagerData, BuildingType, Season } from '../../types';
 import { VILLAGER_SPEED, VILLAGER_CARRY_CAPACITY, VILLAGER_GATHER_RATE_MS, GOLD_MINE_SEARCH_RADIUS } from '../../constants';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 
 // ── Carry-bar colors by resource type ─────────────────────────────────
 const CARRY_COLORS: Record<string, number> = {
@@ -182,8 +182,13 @@ export class VillagerSystem {
     private motionClockMs = 0;
     private threatScanAccumulatorMs = 0;
 
-    /** Pre-allocated scan buffer for active military units during throttled raid checks */
+    /** Pre-allocated scan buffer and object pool for active military units during throttled raid checks */
     private readonly hostileUnits: HostileMilitaryPoint[] = [];
+    private readonly hostileUnitPool: Array<{ x: number; y: number; owner: number }> = [];
+    /** Reusable scratch point for zero-allocation isometric projection in 60Hz visual sync */
+    private readonly isoScratch: Point2D = { x: 0, y: 0 };
+    /** Per-sprite cached motion pose to skip redundant idle setY/setRotation writes at 60Hz */
+    private readonly spritePoseCache = new WeakMap<object, { lastOffsetY: number; lastRotation: number }>();
     /** Transient raid-evasion & shelter state keyed by villager id */
     private readonly shelterStates: Map<string, VillagerShelterState> = new Map();
     /** Grace window (motionClockMs) where explicit player commands override auto-shelter */
@@ -251,7 +256,7 @@ export class VillagerSystem {
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
-        const iso = toIsoElev(x, y, this.context.systems.getTerrainSystem().getHeightAt(x, y));
+        const iso = toIsoElevInto(this.isoScratch, x, y, this.context.systems.getTerrainSystem().getHeightAt(x, y));
         visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
         const villager: VillagerData = {
@@ -307,16 +312,45 @@ export class VillagerSystem {
             }
         )?.dayNightSystem?.getState?.()?.sunIntensity;
 
+        let diurnalMove = 1.0;
+        let diurnalGather = 1.0;
+        if (typeof sunIntensity === 'number' && Number.isFinite(sunIntensity)) {
+            const sun = Math.max(0, Math.min(1, sunIntensity));
+            if (sun < 0.6) {
+                const nightFactor = (0.6 - sun) / 0.6;
+                diurnalMove = 1 - nightFactor * 0.10;
+                diurnalGather = 1 - nightFactor * 0.12;
+            }
+        }
+        const moveSpeedMultiplier = diurnalMove * (season === Season.WINTER ? 0.94 : 1.0);
+        const baseGatherRateMultiplier = diurnalGather;
+        let foodSeasonGather = 1.0;
+        if (season === Season.AUTUMN) foodSeasonGather = 1.15;
+        else if (season === Season.SPRING) foodSeasonGather = 1.05;
+        else if (season === Season.WINTER) foodSeasonGather = 0.85;
+        const foodGatherRateMultiplier = diurnalGather * foodSeasonGather;
+        const terrain = this.context.systems.getTerrainSystem?.();
+
         for (let i = 0; i < this.villagers.length; i++) {
-            this.updateVillagerLogic(this.villagers[i], delta, season, sunIntensity, shouldStampRoad);
+            this.updateVillagerLogic(
+                this.villagers[i],
+                delta,
+                moveSpeedMultiplier,
+                baseGatherRateMultiplier,
+                foodGatherRateMultiplier,
+                terrain,
+                shouldStampRoad,
+            );
         }
     }
 
     private updateVillagerLogic(
         villager: VillagerData,
         delta: number,
-        season: Season | undefined,
-        sunIntensity: number | undefined,
+        moveSpeedMultiplier: number,
+        baseGatherRateMultiplier: number,
+        foodGatherRateMultiplier: number,
+        terrain: ReturnType<GameContext<MainScene>['systems']['getTerrainSystem']> | undefined,
         shouldStampRoad: boolean,
     ): void {
         if (villager.state === UnitState.CARRYING && villager.jobBuilding) {
@@ -365,32 +399,28 @@ export class VillagerSystem {
             }
 
             const next = villager.path[villager.pathStep!];
-            const dist = Phaser.Math.Distance.Between(villager.x, villager.y, next.x, next.y);
-            if (dist < 4) {
+            const dx = next.x - villager.x;
+            const dy = next.y - villager.y;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < 16) {
                 villager.pathStep!++;
             } else {
                 const dt = delta / 1000;
-                const angle = Phaser.Math.Angle.Between(villager.x, villager.y, next.x, next.y);
-                this.updateFacing(villager, next.x - villager.x, next.y - villager.y);
-                const terrain = this.context.systems.getTerrainSystem?.();
+                const dist = Math.sqrt(distSq);
+                this.updateFacing(villager, dx, dy);
                 const roadSpeedMult = terrain?.getRoadSpeedMultiplierAt?.(villager.x, villager.y) ?? 1.0;
-                const cadence = resolveVillagerWorkCadence({
-                    carryType: villager.carryType,
-                    season,
-                    sunIntensity,
-                });
                 const isFleeing = this.shelterStates.get(villager.id)?.status === 'fleeing';
                 const fleeMult = isFleeing ? VILLAGER_FLEE_SPEED_MULTIPLIER : 1.0;
-                const moveSpeed = VILLAGER_SPEED * roadSpeedMult * cadence.moveSpeedMultiplier * fleeMult;
-                villager.x += Math.cos(angle) * moveSpeed * dt;
-                villager.y += Math.sin(angle) * moveSpeed * dt;
+                const step = VILLAGER_SPEED * roadSpeedMult * moveSpeedMultiplier * fleeMult * dt;
+                villager.x += (dx / dist) * step;
+                villager.y += (dy / dist) * step;
                 if (shouldStampRoad && dt > 0 && terrain?.emergentRoads?.recordTrafficAt) {
                     const heat = villager.state === UnitState.CARRYING
                         ? VILLAGER_CARRY_TRAFFIC_HEAT
                         : VILLAGER_WALK_TRAFFIC_HEAT;
                     terrain.emergentRoads.recordTrafficAt(villager.x, villager.y, heat);
                 }
-                this.syncVisual(villager);
+                this.syncVisual(villager, terrain);
                 this.applyWorkerMotionVisual(villager, 'walk');
             }
             return; // Don't run state logic while following a path
@@ -402,7 +432,11 @@ export class VillagerSystem {
                 this.startWorking(villager);
                 break;
             case UnitState.GATHERING:
-                this.processGathering(villager, delta, season, sunIntensity);
+                this.processGathering(
+                    villager,
+                    delta,
+                    villager.carryType === 'food' ? foodGatherRateMultiplier : baseGatherRateMultiplier,
+                );
                 break;
             case UnitState.CARRYING:
                 // A blocked return route must not turn the worker into reusable idle labor
@@ -527,8 +561,7 @@ export class VillagerSystem {
     private processGathering(
         villager: VillagerData,
         delta: number,
-        season?: Season,
-        sunIntensity?: number,
+        gatherRateMultiplier: number,
     ): void {
         // Validate resource
         if (villager.carryType === 'wood') {
@@ -575,13 +608,8 @@ export class VillagerSystem {
             }
         }
 
-        // Accumulate gather time scaled by seasonal & diurnal work cadence
-        const cadence = resolveVillagerWorkCadence({
-            carryType: villager.carryType,
-            season,
-            sunIntensity,
-        });
-        villager.gatherTimer += delta * cadence.gatherRateMultiplier;
+        // Accumulate gather time scaled by precomputed seasonal & diurnal work cadence
+        villager.gatherTimer += delta * gatherRateMultiplier;
         this.applyWorkerMotionVisual(villager, 'gather');
 
         if (villager.gatherTimer >= VILLAGER_GATHER_RATE_MS) {
@@ -662,16 +690,18 @@ export class VillagerSystem {
     private findNearestTownCenter(x: number, y: number, owner: number): Phaser.GameObjects.Image | null {
         const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
         let best: Phaser.GameObjects.Image | null = null;
-        let bestDist = Infinity;
+        let bestDistSq = Infinity;
 
         for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i] as Phaser.GameObjects.Image;
             if (!b.active || b.getData?.('owner') !== owner) continue;
             const def = b.getData?.('def') as { type?: BuildingType } | undefined;
             if (!isStorageDropsite(def?.type)) continue;
-            const d = Phaser.Math.Distance.Between(x, y, b.x, b.y);
-            if (d < bestDist) {
-                bestDist = d;
+            const dx = b.x - x;
+            const dy = b.y - y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
                 best = b;
             }
         }
@@ -704,9 +734,11 @@ export class VillagerSystem {
 
         const b = dropsite as Phaser.GameObjects.Image;
         const target = resolveBuildingApproachPoint(dropsite);
-        const distToEntrance = Phaser.Math.Distance.Between(villager.x, villager.y, target.x, target.y);
-        const distToCenter = Phaser.Math.Distance.Between(villager.x, villager.y, b.x, b.y);
-        if (distToEntrance < 20 || distToCenter < 20) {
+        const ex = target.x - villager.x;
+        const ey = target.y - villager.y;
+        const cx = b.x - villager.x;
+        const cy = b.y - villager.y;
+        if (ex * ex + ey * ey < 400 || cx * cx + cy * cy < 400) {
             this.depositCarry(villager);
             return;
         }
@@ -781,14 +813,16 @@ export class VillagerSystem {
     private findNearestTree(x: number, y: number): Phaser.GameObjects.Image | null {
         const candidates = this.context.entities.getTreeSpatialHash().query(x, y, TREE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
         let best: Phaser.GameObjects.Image | null = null;
-        let bestDist = Infinity;
+        let bestDistSq = Infinity;
 
         for (let i = 0; i < candidates.length; i++) {
             const t = candidates[i];
             if (!t.active || t.getData('isChopped') || t.getData('isGoldMine')) continue;
-            const d = Phaser.Math.Distance.Between(x, y, t.x, t.y);
-            if (d < bestDist) {
-                bestDist = d;
+            const dx = t.x - x;
+            const dy = t.y - y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
                 best = t;
             }
         }
@@ -798,14 +832,16 @@ export class VillagerSystem {
     private findNearestGoldMine(x: number, y: number): Phaser.GameObjects.Image | null {
         const candidates = this.context.entities.getTreeSpatialHash().query(x, y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
         let best: Phaser.GameObjects.Image | null = null;
-        let bestDist = Infinity;
+        let bestDistSq = Infinity;
 
         for (let i = 0; i < candidates.length; i++) {
             const t = candidates[i];
             if (!t.active || !t.getData('isGoldMine') || t.getData('isDepleted')) continue;
-            const d = Phaser.Math.Distance.Between(x, y, t.x, t.y);
-            if (d < bestDist) {
-                bestDist = d;
+            const dx = t.x - x;
+            const dy = t.y - y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
                 best = t;
             }
         }
@@ -856,9 +892,13 @@ export class VillagerSystem {
     //  VISUAL HELPERS
     // ──────────────────────────────────────────────────────────────────────
 
-    private syncVisual(villager: VillagerData): void {
+    private syncVisual(
+        villager: VillagerData,
+        terrain?: ReturnType<GameContext<MainScene>['systems']['getTerrainSystem']>,
+    ): void {
         if (villager.visual) {
-            const iso = toIsoElev(villager.x, villager.y, this.context.systems.getTerrainSystem().getHeightAt(villager.x, villager.y));
+            const terrainSys = terrain ?? this.context.systems.getTerrainSystem();
+            const iso = toIsoElevInto(this.isoScratch, villager.x, villager.y, terrainSys.getHeightAt(villager.x, villager.y));
             villager.visual.setPosition(iso.x, iso.y);
             villager.visual.setDepth(iso.y);
         }
@@ -872,22 +912,46 @@ export class VillagerSystem {
             | undefined;
         if (!sprite) return;
 
-        // Stable per-villager phase offset avoids robotic synchronized bobbing across crowds.
-        let phaseOffset = visual.getData('motionPhaseOffset') as number | undefined;
-        if (typeof phaseOffset !== 'number') {
-            phaseOffset = 0;
-            for (let i = 0; i < villager.id.length; i++) {
-                phaseOffset = (phaseOffset * 31 + villager.id.charCodeAt(i)) % 4096;
+        let offsetY = 0;
+        let rotation = 0;
+        if (mode !== 'idle') {
+            // Stable per-villager phase offset avoids robotic synchronized bobbing across crowds.
+            let phaseOffset = visual.getData('motionPhaseOffset') as number | undefined;
+            if (typeof phaseOffset !== 'number') {
+                phaseOffset = 0;
+                for (let i = 0; i < villager.id.length; i++) {
+                    phaseOffset = (phaseOffset * 31 + villager.id.charCodeAt(i)) % 4096;
+                }
+                visual.setData?.('motionPhaseOffset', phaseOffset);
             }
-            visual.setData?.('motionPhaseOffset', phaseOffset);
+
+            if (mode === 'walk') {
+                const isCarrying = villager.state === UnitState.CARRYING;
+                const wave = Math.sin((this.motionClockMs + phaseOffset) * (isCarrying ? 0.0085 : 0.0115));
+                offsetY = -Math.abs(wave) * (isCarrying ? 1.5 : 2.2);
+                rotation = wave * (isCarrying ? 0.035 : 0.05);
+            } else {
+                const swing = Math.sin((villager.gatherTimer + phaseOffset) * 0.009);
+                offsetY = -Math.max(0, swing) * 1.4;
+                rotation = swing * 0.14;
+            }
         }
 
-        const phaseMs = mode === 'gather'
-            ? villager.gatherTimer + phaseOffset
-            : this.motionClockMs + phaseOffset;
-        const pose = computeWorkerMotionPose(mode, phaseMs, villager.state === UnitState.CARRYING);
-        sprite.setY?.(pose.offsetY);
-        sprite.setRotation?.(pose.rotation);
+        const cached = this.spritePoseCache.get(sprite);
+        if (!cached) {
+            this.spritePoseCache.set(sprite, { lastOffsetY: offsetY, lastRotation: rotation });
+            sprite.setY?.(offsetY);
+            sprite.setRotation?.(rotation);
+            return;
+        }
+        if (offsetY !== cached.lastOffsetY) {
+            cached.lastOffsetY = offsetY;
+            sprite.setY?.(offsetY);
+        }
+        if (rotation !== cached.lastRotation) {
+            cached.lastRotation = rotation;
+            sprite.setRotation?.(rotation);
+        }
     }
 
     private showCarryVisual(villager: VillagerData): void {
@@ -937,7 +1001,7 @@ export class VillagerSystem {
     private scanRaidThreats(elapsedMs: number): void {
         if (this.villagers.length === 0) return;
 
-        this.hostileUnits.length = 0;
+        let hostileCount = 0;
         const unitsGroup = this.context.entities?.getUnits?.();
         const children = unitsGroup?.getChildren?.();
         if (children && children.length > 0) {
@@ -951,9 +1015,19 @@ export class VillagerSystem {
                 const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
                 if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
                 if (typeof u.x !== 'number' || typeof u.y !== 'number' || !Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
-                this.hostileUnits.push({ x: u.x, y: u.y, owner });
+                let entry = this.hostileUnitPool[hostileCount];
+                if (!entry) {
+                    entry = { x: u.x, y: u.y, owner };
+                    this.hostileUnitPool.push(entry);
+                } else {
+                    entry.x = u.x;
+                    entry.y = u.y;
+                    entry.owner = owner;
+                }
+                this.hostileUnits[hostileCount++] = entry;
             }
         }
+        this.hostileUnits.length = hostileCount;
 
         if (this.hostileUnits.length === 0 && this.shelterStates.size === 0 && this.townBellOwners.size === 0) return;
 

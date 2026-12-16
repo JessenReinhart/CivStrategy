@@ -73,6 +73,8 @@ export interface ConvoyAmbushSiteSnapshot {
   readonly remainingMs: number;
 }
 
+const EMPTY_AMBUSH_SITES: readonly ConvoyAmbushSiteSnapshot[] = Object.freeze([]);
+
 interface ConvoyAmbushSite {
   routeId: string;
   owner: number;
@@ -730,6 +732,7 @@ export class LogisticsCartSystem {
   }
 
   public getActiveAmbushSites(nowMs?: number): ReadonlyArray<ConvoyAmbushSiteSnapshot> {
+    if (this.ambushSites.size === 0) return EMPTY_AMBUSH_SITES;
     const now = nowMs ?? this.getSimulationTimeMs();
     const out: ConvoyAmbushSiteSnapshot[] = [];
     for (const site of this.ambushSites.values()) {
@@ -744,7 +747,7 @@ export class LogisticsCartSystem {
         remainingMs,
       });
     }
-    return out;
+    return out.length === 0 ? EMPTY_AMBUSH_SITES : out;
   }
 
   private getSimulationTimeMs(): number {

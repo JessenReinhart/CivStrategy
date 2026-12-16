@@ -104,8 +104,8 @@ function createMockTreeEntity(
     x,
     y,
     visual: undefined as MockVisual | undefined,
-    getData: (key: string) => store.get(key),
-    setData: (key: string, val: unknown) => store.set(key, val),
+    getData: vi.fn((key: string) => store.get(key)),
+    setData: vi.fn((key: string, val: unknown) => store.set(key, val)),
   };
 }
 
@@ -160,7 +160,7 @@ function createMockScene(
       getSeasonalWindMultiplier: vi.fn(() => 1.2),
     },
     units: {
-      getChildren: vi.fn(() => []),
+      getChildren: vi.fn(() => [] as unknown[]),
     },
     uiCamera: { ignore: vi.fn() },
     worldLayer: { add: vi.fn() },
@@ -244,12 +244,68 @@ describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
     expect(stump.visual!.rotation).toBe(0);
     expect(goldMine.visual!.rotation).toBe(0);
 
-    // Advance time and verify rolling phase progresses
+    // Advance time and verify rolling phase progresses without querying getData on stumps/mines
+    stump.getData.mockClear();
+    goldMine.getData.mockClear();
+    treeA.getData.mockClear();
     culling.update(2500, 16);
     expect(treeA.visual!.rotation).not.toBe(rotA1);
     expect(stump.visual!.rotation).toBe(0);
     expect(goldMine.visual!.rotation).toBe(0);
+    expect(stump.getData).not.toHaveBeenCalled();
+    expect(goldMine.getData).not.toHaveBeenCalled();
+    expect(treeA.getData).not.toHaveBeenCalledWith('visualTexture');
   });
+
+  it('prunes chopped trees from the 60Hz swaying set and skips wind queries when only stumps/mines are visible', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const mine = createMockTreeEntity(180, 160, { visualTexture: 'mine', visualTint: 0xffd700 });
+    const { scene } = createMockScene(Season.SUMMER, [tree, mine]);
+    const culling = new CullingSystem(scene as never);
+
+    culling.update(1000, 250);
+    expect(scene.atmosphericSystem.getSeasonalWindMultiplier).toHaveBeenCalledTimes(1);
+
+    // Chop the living tree while it stays in view; next frame prunes it from swayingTrees
+    tree.setData('isChopped', true);
+    culling.update(1016, 16);
+    expect(scene.atmosphericSystem.getSeasonalWindMultiplier).toHaveBeenCalledTimes(2);
+
+    // Now only the mine and chopped tree remain -> wind sway short-circuits completely
+    culling.update(1032, 16);
+    expect(scene.atmosphericSystem.getSeasonalWindMultiplier).toHaveBeenCalledTimes(2);
+  });
+
+  it('tracks unit fade state without DataManager getData/setData churn on large-army instant culling', () => {
+    const { scene } = createMockScene(Season.SUMMER, []);
+    const visualGetData = vi.fn();
+    const visualSetData = vi.fn();
+    const unitVisual = Object.assign(createMockVisual(), {
+      x: 50,
+      y: 50,
+      visible: false,
+      alpha: 1,
+      getData: visualGetData,
+      setData: visualSetData,
+    });
+    // Build >120 units to trigger instantUnitCull fast path
+    const units = Array.from({ length: 125 }, (_, i) => ({
+      x: i === 0 ? 50 : 9000,
+      y: i === 0 ? 50 : 9000,
+      visual: i === 0 ? unitVisual : undefined,
+      getData: vi.fn((key: string) => (key === 'isoX' || key === 'isoY' ? (i === 0 ? 50 : 9000) : undefined)),
+    }));
+    scene.units.getChildren.mockReturnValue(units);
+
+    const culling = new CullingSystem(scene as never);
+    culling.update(1000, 250);
+
+    expect(unitVisual.visible).toBe(true);
+    expect(visualGetData).not.toHaveBeenCalled();
+    expect(visualSetData).not.toHaveBeenCalled();
+    expect(scene.tweens.add).not.toHaveBeenCalled();
+  });
+
   it('caches per-tree elevated isometric coordinates across pan exit and re-entry cycles (#716)', () => {
     const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
     const { scene } = createMockScene(Season.SUMMER, [tree]);

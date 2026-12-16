@@ -64,6 +64,7 @@ function makeFogHarness(options?: {
     setScale: vi.fn(() => visionBrush),
     setRotation: vi.fn(() => visionBrush),
     setPosition: vi.fn(() => visionBrush),
+    destroy: vi.fn(),
   };
   const fogCloudLayer: any = {
     setOrigin: vi.fn(() => fogCloudLayer),
@@ -72,6 +73,7 @@ function makeFogHarness(options?: {
     setTileScale: vi.fn(() => fogCloudLayer),
     setSize: vi.fn(() => fogCloudLayer),
     setTilePosition: vi.fn(() => fogCloudLayer),
+    destroy: vi.fn(),
   };
   const screenRT: any = {
     width: 320,
@@ -87,6 +89,7 @@ function makeFogHarness(options?: {
     draw: vi.fn(() => screenRT),
     erase: vi.fn(() => screenRT),
     resize: vi.fn(() => screenRT),
+    destroy: vi.fn(),
   };
   const exploredImage: any = {
     setOrigin: vi.fn(() => exploredImage),
@@ -94,6 +97,7 @@ function makeFogHarness(options?: {
     setScale: vi.fn(() => exploredImage),
     setPosition: vi.fn(() => exploredImage),
     setVisible: vi.fn(() => exploredImage),
+    destroy: vi.fn(),
   };
 
   let currentSeason = options?.season ?? Season.SPRING;
@@ -113,7 +117,7 @@ function makeFogHarness(options?: {
         scrollY: -360,
       },
     },
-    scale: { width: 1280, height: 720, on: vi.fn() },
+    scale: { width: 1280, height: 720, on: vi.fn(), off: vi.fn() },
     events: { on: vi.fn(), off: vi.fn() },
     textures: {
       exists: (k: string) => createdTextures.has(k),
@@ -157,6 +161,7 @@ function makeFogHarness(options?: {
     screenRT,
     fogCloudLayer,
     visionBrush,
+    exploredImage,
     exploredCanvas,
     setSeason: (s: Season) => {
       currentSeason = s;
@@ -332,5 +337,50 @@ describe('FogOfWarSystem (Living City Phase 5/7 atmosphere & caravan vision)', (
     expect(targetHarness.exploredCanvas.context.arc).toHaveBeenCalledTimes(0);
     expect(targetHarness.system.getProfileSnapshot().exploredStamps).toBe(0);
     expect(targetHarness.system.getProfileSnapshot().exploredRefreshed).toBe(false);
+  });
+
+  it('reuses profile snapshot in place and skips redundant screenRT scale/position writes during constant-zoom pans', () => {
+    const { system, scene, screenRT } = makeFogHarness();
+    screenRT.setScale.mockClear();
+    screenRT.setPosition.mockClear();
+
+    const snapBefore = system.getProfileSnapshot();
+    system.update();
+    expect(system.getProfileSnapshot()).toBe(snapBefore);
+
+    // At zoom 1, initial scale (4) and offset (0, 0) already match -> zero redundant RT transform calls
+    expect(screenRT.setScale).not.toHaveBeenCalled();
+    expect(screenRT.setPosition).not.toHaveBeenCalled();
+
+    // Panning at constant zoom skips RT scale/position writes
+    scene.cameras.main.scrollX += 200;
+    system.update();
+    expect(system.getProfileSnapshot()).toBe(snapBefore);
+    expect(screenRT.setScale).not.toHaveBeenCalled();
+    expect(screenRT.setPosition).not.toHaveBeenCalled();
+
+    // Changing zoom triggers exactly one RT scale + position update
+    scene.cameras.main.zoom = 0.5;
+    system.update();
+    expect(screenRT.setScale).toHaveBeenCalledTimes(1);
+    expect(screenRT.setPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys all owned Phaser GameObjects and guards post-destroy update() calls', () => {
+    const { system, screenRT, visionBrush, fogCloudLayer, exploredImage, exploredCanvas } = makeFogHarness();
+
+    system.destroy();
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
+    expect(exploredCanvas.destroy).toHaveBeenCalledTimes(1);
+    expect(visionBrush.destroy).toHaveBeenCalledTimes(1);
+    expect(fogCloudLayer.destroy).toHaveBeenCalledTimes(1);
+    expect(exploredImage.destroy).toHaveBeenCalledTimes(1);
+
+    // Idempotent second destroy and post-destroy update() are safe no-ops
+    screenRT.clear.mockClear();
+    system.destroy();
+    system.update();
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
+    expect(screenRT.clear).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { AnimalData, AnimalSpecies, Season, UnitState, GameUnit } from '../../types';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 import { MAP_WIDTH, MAP_HEIGHT, ANIMAL_SPECIES_STATS, SEASON_CONFIG } from '../../constants';
 import {
   computeUrbanAvoidanceVector,
@@ -31,6 +31,8 @@ const RESPAWN_THRESHOLD = 3;              // respawn when species drops below th
 const RESPAWN_URBAN_AVOID_ATTEMPTS = 8;   // bounded retries to keep respawns in wildlands
 const VISUAL_CULL_MARGIN = 120;
 const DEAD = 'dead' as UnitState;
+const SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+const MAX_WANDER_DEST_POOL = 128;
 
 const ALL_SPECIES: readonly AnimalSpecies[] = Object.values(AnimalSpecies);
 
@@ -94,6 +96,15 @@ export class AnimalSystem {
    */
   private readonly attackCooldowns = new WeakMap<AnimalData, number>();
   private readonly visualSyncState = new WeakMap<AnimalData, VisualSyncState>();
+  private readonly isoScratch: Point2D = { x: 0, y: 0 };
+  private readonly wanderDestPool: Phaser.Math.Vector2[] = [];
+  private readonly pendingDeathTimers = new Set<Phaser.Time.TimerEvent>();
+  private readonly speciesCountScratch: Record<AnimalSpecies, number> = {
+    [AnimalSpecies.DEER]: 0,
+    [AnimalSpecies.WOLF]: 0,
+    [AnimalSpecies.BOAR]: 0,
+    [AnimalSpecies.RABBIT]: 0,
+  };
 
   // ── Cached per-species ecology modifiers (recomputed only when season/hour changes) ──
   private cachedEcologySeason: Season | null = null;
@@ -105,6 +116,7 @@ export class AnimalSystem {
     // Deterministic species rolls: derive a dedicated stream from the map seed.
     const seed = this.context.state.getSnapshot().mapSeed ?? 0;
     this.rng = new Phaser.Math.RandomDataGenerator([((seed + 999) >>> 0).toString()]);
+    this.context.events?.once?.(SHUTDOWN_EVENT, this.destroy, this);
   }
 
   // ─── Public API ──────────────────────────────────────────────────────
@@ -155,6 +167,8 @@ export class AnimalSystem {
     if (len > 0) {
       const hour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
       const view = this.context.scene.cameras?.main?.worldView as ViewportBounds | undefined;
+      const terrainSystem = this.context.systems.getTerrainSystem();
+      const unitSpatialHash = this.context.entities.getUnitSpatialHash();
       const count = Math.min(len, MAX_PER_FRAME);
       for (let i = 0; i < count; i++) {
         const idx = (this.updateOffset + i) % len;
@@ -164,20 +178,20 @@ export class AnimalSystem {
 
         const ecology = this.getCachedEcology(animal.species, season, hour);
         if (animal.state === UnitState.WANDERING) {
-          this.updateWandering(animal, delta, ecology);
+          this.updateWandering(animal, delta, ecology, unitSpatialHash);
         } else {
           this.tickBreeding(animal, delta, breedRate);
           const species = animal.species;
           if (species === AnimalSpecies.WOLF) {
-            this.updateWolf(animal, delta, ecology);
+            this.updateWolf(animal, delta, ecology, unitSpatialHash);
           } else if (species === AnimalSpecies.BOAR) {
-            this.updateBoar(animal, delta, ecology);
+            this.updateBoar(animal, delta, ecology, unitSpatialHash);
           } else {
-            this.updatePrey(animal, delta, ecology);
+            this.updatePrey(animal, delta, ecology, unitSpatialHash);
           }
         }
 
-        this.syncVisual(animal, view);
+        this.syncVisual(animal, view, terrainSystem);
       }
       this.updateOffset = (this.updateOffset + count) % Math.max(len, 1);
     }
@@ -199,6 +213,7 @@ export class AnimalSystem {
   }
 
   public destroyAnimal(animal: AnimalData): void {
+    this.clearWanderDest(animal);
     const idx = this.animals.indexOf(animal);
     if (idx !== -1) this.animals.splice(idx, 1);
     if (animal.visual) {
@@ -214,12 +229,20 @@ export class AnimalSystem {
   }
 
   public destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
+    this.context.events?.off?.(SHUTDOWN_EVENT, this.destroy, this);
+    for (const timer of this.pendingDeathTimers) {
+      timer.remove?.(false);
+    }
+    this.pendingDeathTimers.clear();
     for (let i = 0; i < this.animals.length; i++) {
+      this.animals[i].wanderDest = undefined;
       this.animals[i].visual?.destroy?.();
       this.animals[i].visual = undefined;
     }
     this.animals = [];
+    this.wanderDestPool.length = 0;
   }
 
   // ─── Internal helpers ────────────────────────────────────────────────
@@ -250,17 +273,48 @@ export class AnimalSystem {
   }
 
   private setWanderDest(animal: AnimalData, tx: number, ty: number): void {
-    if (animal.wanderDest && typeof animal.wanderDest.set === 'function') {
-      animal.wanderDest.set(tx, ty);
+    const existing = animal.wanderDest;
+    if (existing) {
+      if (typeof existing.set === 'function') {
+        existing.set(tx, ty);
+      } else {
+        existing.x = tx;
+        existing.y = ty;
+      }
+      return;
+    }
+    const pooled = this.wanderDestPool.pop();
+    if (pooled) {
+      if (typeof pooled.set === 'function') {
+        pooled.set(tx, ty);
+      } else {
+        pooled.x = tx;
+        pooled.y = ty;
+      }
+      animal.wanderDest = pooled;
     } else {
       animal.wanderDest = new Phaser.Math.Vector2(tx, ty);
     }
   }
 
+  private clearWanderDest(animal: AnimalData): void {
+    const dest = animal.wanderDest;
+    if (!dest) return;
+    if (dest instanceof Phaser.Math.Vector2 && this.wanderDestPool.length < MAX_WANDER_DEST_POOL) {
+      this.wanderDestPool.push(dest);
+    }
+    animal.wanderDest = undefined;
+  }
+
   // ─── Prey (Deer / Rabbit) ────────────────────────────────────────────
 
-  private updatePrey(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
-    const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player');
+  private updatePrey(
+    animal: AnimalData,
+    delta: number,
+    ecology: WildlifeEcologyModifiers,
+    unitSpatialHash = this.context.entities.getUnitSpatialHash(),
+  ): void {
+    const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player', unitSpatialHash);
     if (threat) {
       this.startFleeing(animal, (threat as Phaser.GameObjects.Image).x, (threat as Phaser.GameObjects.Image).y);
       return;
@@ -273,7 +327,7 @@ export class AnimalSystem {
         const dy = animal.y - animal.wanderDest.y;
         if (dx * dx + dy * dy < WANDER_ARRIVE_DIST_SQ) {
           animal.state = UnitState.IDLE;
-          animal.wanderDest = undefined;
+          this.clearWanderDest(animal);
         }
       } else {
         animal.state = UnitState.IDLE;
@@ -314,9 +368,14 @@ export class AnimalSystem {
 
   // ─── Wolf ────────────────────────────────────────────────────────────
 
-  private updateWolf(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
+  private updateWolf(
+    animal: AnimalData,
+    delta: number,
+    ecology: WildlifeEcologyModifiers,
+    unitSpatialHash = this.context.entities.getUnitSpatialHash(),
+  ): void {
     // Attack player units in range
-    const playerTarget = this.findNearestUnit(animal, animal.attackRange, 'player');
+    const playerTarget = this.findNearestUnit(animal, animal.attackRange, 'player', unitSpatialHash);
     if (playerTarget) { this.attackUnitTarget(animal, playerTarget, delta); return; }
 
     // Hunt prey (widened at dusk/night and during Winter scarcity)
@@ -338,7 +397,7 @@ export class AnimalSystem {
     // wolf whose prey died stays frozen in ATTACKING forever and never moves again.
     if (animal.state === UnitState.CHASING || animal.state === UnitState.ATTACKING) {
       animal.state = UnitState.IDLE;
-      animal.wanderDest = undefined;
+      this.clearWanderDest(animal);
     }
     if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
@@ -347,14 +406,19 @@ export class AnimalSystem {
 
   // ─── Boar ────────────────────────────────────────────────────────────
 
-  private updateBoar(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
+  private updateBoar(
+    animal: AnimalData,
+    delta: number,
+    ecology: WildlifeEcologyModifiers,
+    unitSpatialHash = this.context.entities.getUnitSpatialHash(),
+  ): void {
     // Territorial: attack ANY non-neutral unit in range
-    const target = this.findNearestUnit(animal, animal.attackRange * ecology.huntRangeMult, 'nonNeutral');
+    const target = this.findNearestUnit(animal, animal.attackRange * ecology.huntRangeMult, 'nonNeutral', unitSpatialHash);
     if (target) { this.attackUnitTarget(animal, target, delta); return; }
 
     if (animal.state === UnitState.ATTACKING) {
       animal.state = UnitState.IDLE;
-      animal.wanderDest = undefined;
+      this.clearWanderDest(animal);
     }
     if (animal.state === UnitState.IDLE && Math.random() < WANDER_CHANCE * ecology.wanderChanceMult) {
       this.startWandering(animal);
@@ -448,12 +512,17 @@ export class AnimalSystem {
     animal.state = UnitState.WANDERING;
   }
 
-  private updateWandering(animal: AnimalData, delta: number, ecology: WildlifeEcologyModifiers): void {
+  private updateWandering(
+    animal: AnimalData,
+    delta: number,
+    ecology: WildlifeEcologyModifiers,
+    unitSpatialHash = this.context.entities.getUnitSpatialHash(),
+  ): void {
     if (!animal.wanderDest) { animal.state = UnitState.IDLE; return; }
 
     // Prey check for threats mid-walk
     if (animal.fearRange > 0) {
-      const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player');
+      const threat = this.findNearestUnit(animal, animal.fearRange * ecology.fearRangeMult, 'player', unitSpatialHash);
       if (threat) { this.startFleeing(animal, (threat as Phaser.GameObjects.Image).x, (threat as Phaser.GameObjects.Image).y); return; }
     }
 
@@ -462,7 +531,7 @@ export class AnimalSystem {
     const dy = animal.y - animal.wanderDest.y;
     if (dx * dx + dy * dy < WANDER_ARRIVE_DIST_SQ) {
       animal.state = UnitState.IDLE;
-      animal.wanderDest = undefined;
+      this.clearWanderDest(animal);
     }
   }
 
@@ -487,9 +556,11 @@ export class AnimalSystem {
    * 'nonNeutral' → owner !== -1 (for boar territorial aggression)
    */
   private findNearestUnit(
-    animal: AnimalData, range: number, filter: UnitFilter,
+    animal: AnimalData,
+    range: number,
+    filter: UnitFilter,
+    hash = this.context.entities.getUnitSpatialHash(),
   ): Phaser.GameObjects.GameObject | null {
-    const hash = this.context.entities.getUnitSpatialHash();
     if (!hash) return null;
 
     const nearby = hash.query(animal.x, animal.y, range);
@@ -572,10 +643,19 @@ export class AnimalSystem {
     if (breedRate <= 0) return; // Winter: no respawn
 
     const districts = this.getUrbanDistricts();
+    const counts = this.speciesCountScratch;
+    counts[AnimalSpecies.DEER] = 0;
+    counts[AnimalSpecies.WOLF] = 0;
+    counts[AnimalSpecies.BOAR] = 0;
+    counts[AnimalSpecies.RABBIT] = 0;
+    for (let i = 0; i < this.animals.length; i++) {
+      const a = this.animals[i];
+      if (a.hp > 0) counts[a.species]++;
+    }
 
     for (let i = 0; i < ALL_SPECIES.length; i++) {
       const species = ALL_SPECIES[i];
-      const count = this.countAliveBySpecies(species);
+      const count = counts[species];
       if (count >= RESPAWN_THRESHOLD) continue;
       if (count >= MAX_POPULATION[species]) continue;
 
@@ -620,7 +700,14 @@ export class AnimalSystem {
       );
     }
 
-    this.context.scene.time.delayedCall(DEATH_FADE_MS, () => {
+    let completed = false;
+    let timerRef: Phaser.Time.TimerEvent | undefined;
+    timerRef = this.context.scene.time.delayedCall(DEATH_FADE_MS, () => {
+      completed = true;
+      if (timerRef) {
+        this.pendingDeathTimers.delete(timerRef);
+        timerRef = undefined;
+      }
       if (this.destroyed) return;
       animal.visual?.setAlpha(0);
       this.destroyAnimal(animal);
@@ -629,6 +716,9 @@ export class AnimalSystem {
         this.context.systems.getFeedbackSystem()?.notifyAnimalDepleted(animal.species);
       }
     });
+    if (timerRef && !completed && !this.destroyed) {
+      this.pendingDeathTimers.add(timerRef);
+    }
   }
 
   // ─── Visuals ─────────────────────────────────────────────────────────
@@ -658,7 +748,7 @@ export class AnimalSystem {
     if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
     const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
-    const iso = toIsoElev(animal.x, animal.y, h);
+    const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
     visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
     const hitRadius = Math.max(stats.scaleX, stats.scaleY) * 0.5;
@@ -681,13 +771,17 @@ export class AnimalSystem {
     return visual;
   }
 
-  private syncVisual(animal: AnimalData, view?: ViewportBounds): void {
+  private syncVisual(
+    animal: AnimalData,
+    view?: ViewportBounds,
+    terrainSystem = this.context.systems.getTerrainSystem(),
+  ): void {
     if (!animal.visual) return;
 
     let state = this.visualSyncState.get(animal);
     if (!state) {
-      const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
-      const iso = toIsoElev(animal.x, animal.y, h);
+      const h = terrainSystem.getHeightAt(animal.x, animal.y);
+      const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
       state = {
         x: animal.x,
         y: animal.y,
@@ -699,8 +793,8 @@ export class AnimalSystem {
       };
       this.visualSyncState.set(animal, state);
     } else if (animal.x !== state.x || animal.y !== state.y) {
-      const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
-      const iso = toIsoElev(animal.x, animal.y, h);
+      const h = terrainSystem.getHeightAt(animal.x, animal.y);
+      const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
       state.x = animal.x;
       state.y = animal.y;
       state.isoX = iso.x;
