@@ -692,4 +692,58 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
         feedback.showDamageNumber(0, 0, 50, 'Hack');
         expect(addedTexts).toHaveLength(1);
     });
+
+    it('auto-destroys on scene SHUTDOWN, clears notifications/alerts, and guards post-destroy calls (#806)', () => {
+        const onceListeners = new Map<string, () => void>();
+        const { scene, feedback, addedTexts } = makeSceneWithCamera();
+        scene.events.once = vi.fn((event: string, fn: () => void) => {
+            onceListeners.set(event, fn);
+        });
+        const wired = new FeedbackSystem(scene);
+
+        // Populate notification, attack alert, and pooled VFX
+        wired.addNotification('Raid incoming', 'warning', 5000);
+        scene.time.now = 1_000;
+        expect(wired.reportPlayerUnderAttack('building', 2000, 2000, 'Farm')).not.toBeNull();
+        wired.showDamageNumber(0, 0, 25, 'Hack');
+        expect(wired.getNotifications().length).toBeGreaterThan(0);
+        expect(wired.getActiveAttackPings(1_500)).toHaveLength(1);
+        expect(addedTexts.length).toBeGreaterThan(0);
+
+        const shutdownFn = onceListeners.get('shutdown');
+        expect(shutdownFn).toBeDefined();
+        shutdownFn!();
+
+        expect(scene.events.off).toHaveBeenCalled();
+        expect(wired.getNotifications()).toHaveLength(0);
+        expect(wired.getActiveAttackPings(1_500)).toHaveLength(0);
+        expect(wired.getLatestAttackAlert()).toBeNull();
+        expect(wired.addNotification('After shutdown')).toBe(-1);
+        expect(wired.reportPlayerUnderAttack('building', 2500, 2500, 'Mill')).toBeNull();
+
+        feedback.destroy();
+    });
+
+    it('reuses active ping array and slot objects across steady-state minimap polls (#806)', () => {
+        const { scene, feedback } = makeSceneWithCamera();
+        scene.time.now = 1_000;
+        expect(feedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm')).not.toBeNull();
+
+        const firstPoll = feedback.getActiveAttackPings(2_000);
+        expect(firstPoll).toHaveLength(1);
+        const firstSlot = firstPoll[0];
+        expect(firstSlot.age).toBeCloseTo(1_000 / 8_000);
+
+        const secondPoll = feedback.getActiveAttackPings(5_000);
+        expect(secondPoll).toBe(firstPoll);
+        expect(secondPoll[0]).toBe(firstSlot);
+        expect(secondPoll[0].age).toBeCloseTo(4_000 / 8_000);
+
+        // Once expired, returns shared empty sentinel without allocating
+        const expired = feedback.getActiveAttackPings(20_000);
+        expect(expired).toHaveLength(0);
+        expect(feedback.getActiveAttackPings(21_000)).toBe(expired);
+
+        feedback.destroy();
+    });
 });
