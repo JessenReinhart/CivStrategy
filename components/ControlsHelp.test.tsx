@@ -64,4 +64,9 @@ describe('ControlsHelp', () => {
     expect(html).toContain('Realm &amp; Districts');
     expect(html).toContain('Workforce management');
   });
+
+  it('exports memoized ControlsHelp and ControlsHelpPanel with stable displayNames', () => {
+    expect(ControlsHelp.displayName).toBe('ControlsHelp');
+    expect(ControlsHelpPanel.displayName).toBe('ControlsHelpPanel');
+  });
 });
