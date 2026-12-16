@@ -58,6 +58,11 @@ export class BuildingManager {
     private wallDragStart: WallLinePoint | null = null;
     private wallDragPlan: WallLinePlan | null = null;
     private demolitionsInProgress = new WeakSet<Phaser.GameObjects.GameObject>();
+    private lastPreviewKey: string | null = null;
+    private lastHighlightKey: string | null = null;
+    private lastPreviewFeedbackText: string | null = null;
+    private lastPreviewFeedbackColor: string | null = null;
+    private demolishHoverVisual: Phaser.GameObjects.Container | null = null;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -75,8 +80,31 @@ export class BuildingManager {
     }
 
     public update() {
-        this.updatePlayerHouseConstruction();
-        this.updateRepairs();
+        const buildings = this.context.entities.getBuildings().getChildren();
+        let gameTime: number | undefined;
+        let craftedGoodsActive: boolean | undefined;
+
+        for (let i = 0; i < buildings.length; i++) {
+            const building = buildings[i];
+            if (building.getData('constructionComplete') === false) {
+                if (gameTime === undefined) {
+                    gameTime = this.context.state.getSnapshot().gameTime;
+                }
+                this.updateSinglePlayerHouseConstruction(building, gameTime);
+            }
+            if (building.active !== false && building.getData('repairing')) {
+                if (gameTime === undefined) {
+                    gameTime = this.context.state.getSnapshot().gameTime;
+                }
+                if (craftedGoodsActive === undefined) {
+                    craftedGoodsActive = hasActiveCraftedGoodsChain(
+                        this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
+                    );
+                }
+                this.updateSingleBuildingRepair(building, gameTime, craftedGoodsActive);
+            }
+        }
+
         if (this.isTerritoryDirty) {
             this.drawTerritory();
             this.isTerritoryDirty = false;
@@ -112,42 +140,54 @@ export class BuildingManager {
     }
 
     private updatePlayerHouseConstruction(): void {
-        for (const building of this.context.entities.getBuildings().getChildren()) {
+        const buildings = this.context.entities.getBuildings().getChildren();
+        let gameTime: number | undefined;
+        for (let i = 0; i < buildings.length; i++) {
+            const building = buildings[i];
             if (building.getData('constructionComplete') !== false) continue;
-            const def = building.getData('def') as BuildingDef | undefined;
-            if (!def || def.type !== BuildingType.HOUSE || building.getData('owner') !== 0) continue;
-
-            const completesAt = building.getData('constructionCompletesAt');
-            // Cycle 5 — progress bar: show fill fraction from remaining time.
-            const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
-            const prog = visual?.getData('constructionProgress') as Phaser.GameObjects.Container | undefined;
-            if (prog && !prog.visible) prog.setVisible(true);
-            if (prog && typeof completesAt === 'number' && Number.isFinite(completesAt)) {
-                // Legacy saves lack constructionStartedAt; skip fill (leave bar hidden) instead of a frozen fraction.
-                const startedAt = building.getData('constructionStartedAt') as number | undefined;
-                if (typeof startedAt !== 'number') { prog.setVisible(false); }
-                else {
-                const total = Math.max(1, completesAt - startedAt);
-                const done = Math.max(0, Math.min(1, 1 - (completesAt - this.context.state.getSnapshot().gameTime) / total));
-                const fill = prog.getByName('progFill') as Phaser.GameObjects.Rectangle | undefined;
-                if (fill) fill.scaleX = done;
-                }
+            if (gameTime === undefined) {
+                gameTime = this.context.state.getSnapshot().gameTime;
             }
-            if (typeof completesAt === 'number' && Number.isFinite(completesAt) && this.context.state.getSnapshot().gameTime >= completesAt) {
-                this.completePlayerHouseConstruction(building);
-            }
+            this.updateSinglePlayerHouseConstruction(building, gameTime);
         }
     }
 
-    private completePlayerHouseConstruction(building: Phaser.GameObjects.GameObject): void {
+    private updateSinglePlayerHouseConstruction(building: Phaser.GameObjects.GameObject, gameTime: number): void {
+        const def = building.getData('def') as BuildingDef | undefined;
+        if (!def || def.type !== BuildingType.HOUSE || building.getData('owner') !== 0) return;
+
+        const completesAt = building.getData('constructionCompletesAt');
+        // Cycle 5 — progress bar: show fill fraction from remaining time.
+        const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+        const prog = visual?.getData('constructionProgress') as Phaser.GameObjects.Container | undefined;
+        if (prog && !prog.visible) prog.setVisible(true);
+        if (prog && typeof completesAt === 'number' && Number.isFinite(completesAt)) {
+            // Legacy saves lack constructionStartedAt; skip fill (leave bar hidden) instead of a frozen fraction.
+            const startedAt = building.getData('constructionStartedAt') as number | undefined;
+            if (typeof startedAt !== 'number') {
+                prog.setVisible(false);
+            } else {
+                const total = Math.max(1, completesAt - startedAt);
+                const done = Math.max(0, Math.min(1, 1 - (completesAt - gameTime) / total));
+                const fill = prog.getByName('progFill') as Phaser.GameObjects.Rectangle | undefined;
+                if (fill) fill.scaleX = done;
+            }
+        }
+        if (typeof completesAt === 'number' && Number.isFinite(completesAt) && gameTime >= completesAt) {
+            this.completePlayerHouseConstruction(building, gameTime);
+        }
+    }
+
+    private completePlayerHouseConstruction(building: Phaser.GameObjects.GameObject, knownGameTime?: number): void {
         if (building.getData('constructionComplete') !== false) return;
         const def = building.getData('def') as BuildingDef | undefined;
         if (!def || def.type !== BuildingType.HOUSE || building.getData('owner') !== 0) return;
 
+        const snap = this.context.state.getSnapshot();
         building.setData('constructionComplete', true);
-        building.setData('constructionCompletesAt', this.context.state.getSnapshot().gameTime);
-        if (def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation + def.populationBonus);
-        if (def.happinessBonus) this.context.state.setHappiness(this.context.state.getSnapshot().happiness + def.happinessBonus);
+        building.setData('constructionCompletesAt', knownGameTime ?? snap.gameTime);
+        if (def.populationBonus) this.context.state.setMaxPopulation(snap.maxPopulation + def.populationBonus);
+        if (def.happinessBonus) this.context.state.setHappiness(snap.happiness + def.happinessBonus);
 
         const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
         visual?.setAlpha(1);
@@ -181,6 +221,10 @@ export class BuildingManager {
     public cancelBuildMode() {
         this.cancelWallDrag();
         this.previewBuildingType = null;
+        this.lastPreviewKey = null;
+        this.lastHighlightKey = null;
+        this.lastPreviewFeedbackText = null;
+        this.lastPreviewFeedbackColor = null;
         if (this.previewBuilding) {
             this.previewBuilding.destroy();
             this.previewBuilding = null;
@@ -222,16 +266,7 @@ export class BuildingManager {
             this.context.scene.input.setDefaultCursor('crosshair');
         } else {
             this.context.scene.input.setDefaultCursor('default');
-            this.context.entities.getBuildings().getChildren().forEach((b) => {
-                const visual = (b as any).visual as Phaser.GameObjects.Container; // eslint-disable-line @typescript-eslint/no-explicit-any
-                if (visual) {
-                    const highlight = visual.getData('demolishHighlight') as Phaser.GameObjects.Graphics;
-                    if (highlight) {
-                        highlight.destroy();
-                        visual.setData('demolishHighlight', null);
-                    }
-                }
-            });
+            this.clearDemolishHoverHighlight();
         }
     }
 
@@ -255,63 +290,71 @@ export class BuildingManager {
         const slopeInfo = this.context.systems.getTerrainSystem().getSlopeAt(cx, cy);
         const color = !validity.valid ? 0xff3b30 : (slopeInfo.slope > 0.1 ? 0xffaa00 : 0x39d353);
 
-        const graphics = this.previewBuilding.getAt(0) as Phaser.GameObjects.Graphics;
-        graphics.clear();
+        const previewKey = `${this.previewBuildingType}:${color}`;
+        if (this.lastPreviewKey !== previewKey) {
+            this.lastPreviewKey = previewKey;
+            const graphics = this.previewBuilding.getAt(0) as Phaser.GameObjects.Graphics;
+            graphics.clear();
 
-        if (def.effectRadius) {
-            const radius = def.effectRadius;
-            const wallHeight = 150; // Shorter height
-            const segments = 48; // More segments = smoother wall
+            if (def.effectRadius) {
+                const radius = def.effectRadius;
+                const wallHeight = 150; // Shorter height
+                const segments = 48; // More segments = smoother wall
 
-            // Draw vertical wall segments around the cylinder
-            for (let i = 0; i < segments; i++) {
-                const angle1 = (i / segments) * Math.PI * 2;
-                const angle2 = ((i + 1) / segments) * Math.PI * 2;
+                // Draw vertical wall segments around the cylinder
+                for (let i = 0; i < segments; i++) {
+                    const angle1 = (i / segments) * Math.PI * 2;
+                    const angle2 = ((i + 1) / segments) * Math.PI * 2;
 
-                // Bottom points (on the ellipse)
-                const x1 = Math.cos(angle1) * radius;
-                const y1 = Math.sin(angle1) * radius * 0.5;
-                const x2 = Math.cos(angle2) * radius;
-                const y2 = Math.sin(angle2) * radius * 0.5;
+                    // Bottom points (on the ellipse)
+                    const x1 = Math.cos(angle1) * radius;
+                    const y1 = Math.sin(angle1) * radius * 0.5;
+                    const x2 = Math.cos(angle2) * radius;
+                    const y2 = Math.sin(angle2) * radius * 0.5;
 
-                // Draw gradient wall segment (multiple layers for fade effect)
-                const fadeSteps = 5;
-                for (let s = 0; s < fadeSteps; s++) {
-                    const stepProgress = s / fadeSteps;
-                    const nextProgress = (s + 1) / fadeSteps;
-                    const stepAlpha = 0.2 * (1 - stepProgress);
+                    // Draw gradient wall segment (multiple layers for fade effect)
+                    const fadeSteps = 5;
+                    for (let s = 0; s < fadeSteps; s++) {
+                        const stepProgress = s / fadeSteps;
+                        const nextProgress = (s + 1) / fadeSteps;
+                        const stepAlpha = 0.2 * (1 - stepProgress);
 
-                    const stepY1 = y1 - wallHeight * stepProgress;
-                    const stepY2 = y2 - wallHeight * stepProgress;
-                    const nextY1 = y1 - wallHeight * nextProgress;
-                    const nextY2 = y2 - wallHeight * nextProgress;
+                        const stepY1 = y1 - wallHeight * stepProgress;
+                        const stepY2 = y2 - wallHeight * stepProgress;
+                        const nextY1 = y1 - wallHeight * nextProgress;
+                        const nextY2 = y2 - wallHeight * nextProgress;
 
-                    graphics.fillStyle(0xffd700, stepAlpha);
-                    graphics.beginPath();
-                    graphics.moveTo(x1, stepY1);
-                    graphics.lineTo(x2, stepY2);
-                    graphics.lineTo(x2, nextY2);
-                    graphics.lineTo(x1, nextY1);
-                    graphics.closePath();
-                    graphics.fillPath();
+                        graphics.fillStyle(0xffd700, stepAlpha);
+                        graphics.beginPath();
+                        graphics.moveTo(x1, stepY1);
+                        graphics.lineTo(x2, stepY2);
+                        graphics.lineTo(x2, nextY2);
+                        graphics.lineTo(x1, nextY1);
+                        graphics.closePath();
+                        graphics.fillPath();
+                    }
                 }
+
+                // Draw glowing ring at the base
+                graphics.lineStyle(3, 0xffd700, 0.8);
+                graphics.strokeEllipse(0, 0, radius * 2.02, radius * 1.01);
+                graphics.lineStyle(2, 0xffffcc, 1.0);
+                graphics.strokeEllipse(0, 0, radius * 2, radius);
             }
 
-            // Draw glowing ring at the base
-            graphics.lineStyle(3, 0xffd700, 0.8);
-            graphics.strokeEllipse(0, 0, radius * 2.02, radius * 1.01);
-            graphics.lineStyle(2, 0xffffcc, 1.0);
-            graphics.strokeEllipse(0, 0, radius * 2, radius);
+            this.context.systems.getEntityFactory().drawIsoBuilding(graphics, def, color, 0.5);
         }
 
-        if (!this.treeHighlightGraphics) {
-            this.treeHighlightGraphics = this.context.scene.add.graphics().setDepth(-4500);
-            this.context.scene.worldLayer.add(this.treeHighlightGraphics);
+        const highlightKey = `${this.previewBuildingType}:${cx}:${cy}`;
+        if (this.lastHighlightKey !== highlightKey) {
+            this.lastHighlightKey = highlightKey;
+            if (!this.treeHighlightGraphics) {
+                this.treeHighlightGraphics = this.context.scene.add.graphics().setDepth(-4500);
+                this.context.scene.worldLayer.add(this.treeHighlightGraphics);
+            }
+            this.treeHighlightGraphics.clear();
+            this.updateHighlights(cx, cy, def);
         }
-        this.treeHighlightGraphics.clear();
-        this.updateHighlights(cx, cy, def);
-
-        this.context.systems.getEntityFactory().drawIsoBuilding(graphics, def, color, 0.5);
 
         const farmYield = this.previewBuildingType === BuildingType.FARM && validity.valid
             ? FARM_TERRAIN_YIELD[this.context.systems.getTerrainSystem().getBiomeLabel(cx, cy)] ?? 1.0
@@ -327,26 +370,46 @@ export class BuildingManager {
                 strokeThickness: 2,
             }).setOrigin(0.5);
             this.previewBuilding.add(this.previewText);
+            this.lastPreviewFeedbackText = null;
+            this.lastPreviewFeedbackColor = null;
         }
-        this.previewText.setText(formatBuildingPlacementFeedback({
+        const feedbackText = formatBuildingPlacementFeedback({
             valid: validity.valid,
             reason: validity.reason,
             farmYield,
-        }));
-        this.previewText.setColor(validity.valid ? '#d1fae5' : '#fecaca');
+        });
+        const feedbackColor = validity.valid ? '#d1fae5' : '#fecaca';
+        if (this.lastPreviewFeedbackText !== feedbackText) {
+            this.lastPreviewFeedbackText = feedbackText;
+            this.previewText.setText(feedbackText);
+        }
+        if (this.lastPreviewFeedbackColor !== feedbackColor) {
+            this.lastPreviewFeedbackColor = feedbackColor;
+            this.previewText.setColor(feedbackColor);
+        }
         this.previewText.setPosition(0, -Math.max(42, def.height * 0.75));
-        this.previewText.setVisible(true);
+        if (!this.previewText.visible) {
+            this.previewText.setVisible(true);
+        }
     }
 
     private updateHighlights(cx: number, cy: number, def: BuildingDef) {
         if (this.previewBuildingType === BuildingType.LUMBER_CAMP) {
             const range = def.effectRadius || 200;
-            this.context.entities.getTrees().getChildren().forEach((t) => {
-                const tree = t as Phaser.GameObjects.Image;
+            const rangeSq = range * range;
+            const treeHash = this.context.entities.getTreeSpatialHash?.();
+            const candidates = treeHash?.query
+                ? treeHash.query(cx, cy, range)
+                : this.context.entities.getTrees().getChildren();
+            const terrainSystem = this.context.systems.getTerrainSystem();
+            for (let i = 0; i < candidates.length; i++) {
+                const tree = candidates[i] as Phaser.GameObjects.Image;
                 const tx = tree.x;
                 const ty = tree.y;
-                if (Phaser.Math.Distance.Between(cx, cy, tx, ty) <= range) {
-                    const isoT = toIsoElev(tx, ty, this.context.systems.getTerrainSystem().getHeightAt(tx, ty));
+                const dx = tx - cx;
+                const dy = ty - cy;
+                if (dx * dx + dy * dy <= rangeSq) {
+                    const isoT = toIsoElev(tx, ty, terrainSystem.getHeightAt(tx, ty));
 
                     // Draw glowing effect on tree
                     const glowRadius = 20;
@@ -376,7 +439,7 @@ export class BuildingManager {
                     this.treeHighlightGraphics.lineStyle(2, 0x86efac, 0.9);
                     this.treeHighlightGraphics.strokeEllipse(isoT.x, isoT.y, glowRadius * 1.2, glowRadius * 0.6);
                 }
-            });
+            }
         }
     }
 
@@ -655,16 +718,23 @@ export class BuildingManager {
 
         if (requireTerritory) {
             let inTerritory = false;
-            const buildings = this.context.entities.getBuildings()?.getChildren ? this.context.entities.getBuildings().getChildren() : [];
-            buildings.forEach((b) => {
-                if (b.getData('owner') !== owner) return;
+            const buildingsGroup = this.context.entities.getBuildings();
+            const buildings = buildingsGroup?.getChildren ? buildingsGroup.getChildren() : [];
+            for (let i = 0; i < buildings.length; i++) {
+                const b = buildings[i];
+                if (b.getData('owner') !== owner) continue;
                 const bDef = b.getData('def') as BuildingDef;
                 if (bDef && bDef.territoryRadius) {
-                    const dist = Phaser.Math.Distance.Between(x, y, (b as Phaser.GameObjects.Image).x, (b as Phaser.GameObjects.Image).y);
-                    if (dist <= bDef.territoryRadius) inTerritory = true;
+                    const img = b as Phaser.GameObjects.Image;
+                    const dx = x - img.x;
+                    const dy = y - img.y;
+                    if (dx * dx + dy * dy <= bDef.territoryRadius * bDef.territoryRadius) {
+                        inTerritory = true;
+                        break;
+                    }
                 }
-            });
-            const hasBuildings = this.context.entities.getBuildings()?.getLength ? this.context.entities.getBuildings().getLength() > 0 : buildings.length > 0;
+            }
+            const hasBuildings = buildingsGroup?.getLength ? buildingsGroup.getLength() > 0 : buildings.length > 0;
             if (!inTerritory && hasBuildings) return { valid: false, reason: "Outside Territory" };
         }
 
@@ -736,21 +806,23 @@ export class BuildingManager {
         }
 
         // Reject water (center + footprint corners)
+        const terrainSystem = this.context.systems.getTerrainSystem();
         const waterLevel = TERRAIN_CONFIG.WATER_LEVEL;
         const hw = def.width / 2;
         const hh = def.height / 2;
-        const samplePts: [number, number][] = [
-            [x, y],
-            [x - hw, y - hh],
-            [x + hw, y - hh],
-            [x - hw, y + hh],
-            [x + hw, y + hh],
-        ];
-        for (const [sx, sy] of samplePts) {
-            const height = this.context.systems.getTerrainSystem().getHeightAt(sx, sy);
-            if (height === NO_TERRAIN || !isTerrainValid(height) || height < waterLevel) {
-                return { valid: false, reason: "Cannot build outside map or on water" };
-            }
+        const hCenter = terrainSystem.getHeightAt(x, y);
+        const hTL = terrainSystem.getHeightAt(x - hw, y - hh);
+        const hTR = terrainSystem.getHeightAt(x + hw, y - hh);
+        const hBL = terrainSystem.getHeightAt(x - hw, y + hh);
+        const hBR = terrainSystem.getHeightAt(x + hw, y + hh);
+        if (
+            hCenter === NO_TERRAIN || !isTerrainValid(hCenter) || hCenter < waterLevel ||
+            hTL === NO_TERRAIN || !isTerrainValid(hTL) || hTL < waterLevel ||
+            hTR === NO_TERRAIN || !isTerrainValid(hTR) || hTR < waterLevel ||
+            hBL === NO_TERRAIN || !isTerrainValid(hBL) || hBL < waterLevel ||
+            hBR === NO_TERRAIN || !isTerrainValid(hBR) || hBR < waterLevel
+        ) {
+            return { valid: false, reason: "Cannot build outside map or on water" };
         }
 
         return { valid: true };
@@ -765,20 +837,27 @@ export class BuildingManager {
     }
 
 
-    public handleDemolishHover(pointer: Phaser.Input.Pointer) {
-        this.context.entities.getBuildings().getChildren().forEach((b) => {
-            const visual = (b as any).visual as Phaser.GameObjects.Container; // eslint-disable-line @typescript-eslint/no-explicit-any
-            if (visual) {
-                const highlight = visual.getData('demolishHighlight') as Phaser.GameObjects.Graphics;
-                if (highlight) {
-                    highlight.destroy();
-                    visual.setData('demolishHighlight', null);
-                }
+    private clearDemolishHoverHighlight(): void {
+        const prev = this.demolishHoverVisual;
+        if (prev) {
+            const highlight = prev.getData?.('demolishHighlight') as Phaser.GameObjects.Graphics | null | undefined;
+            if (highlight) {
+                highlight.destroy();
+                prev.setData('demolishHighlight', null);
             }
-        });
+            this.demolishHoverVisual = null;
+        }
+    }
 
+    public handleDemolishHover(pointer: Phaser.Input.Pointer) {
         const targets = this.context.scene.input.hitTestPointer(pointer);
         const buildingVisual = targets.find((obj) => obj.getData('building')) as Phaser.GameObjects.Container | undefined;
+
+        if (buildingVisual && buildingVisual === this.demolishHoverVisual) {
+            return;
+        }
+
+        this.clearDemolishHoverHighlight();
 
         if (buildingVisual) {
             const b = buildingVisual.getData('building');
@@ -791,6 +870,7 @@ export class BuildingManager {
                     this.context.systems.getEntityFactory().drawIsoBuilding(highlight, def, 0xff0000, 0.5);
                     buildingVisual.add(highlight);
                     buildingVisual.setData('demolishHighlight', highlight);
+                    this.demolishHoverVisual = buildingVisual;
                 }
             }
         }
@@ -828,6 +908,10 @@ export class BuildingManager {
 
         if (wasSelected) {
             this.context.systems.getInputManager().deselectBuilding();
+        }
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        if (this.demolishHoverVisual && (b as any).visual === this.demolishHoverVisual) {
+            this.clearDemolishHoverHighlight();
         }
 
         try {
@@ -1128,55 +1212,69 @@ export class BuildingManager {
     }
 
     private updateRepairs(): void {
+        const buildings = this.context.entities.getBuildings().getChildren();
+        let gameTime: number | undefined;
         let craftedGoodsActive: boolean | undefined;
 
-        for (const building of this.context.entities.getBuildings().getChildren()) {
+        for (let i = 0; i < buildings.length; i++) {
+            const building = buildings[i];
             if (building.active === false) continue;
             if (!building.getData('repairing')) continue;
 
-            const hp = building.getData('hp') as number;
-            const maxHp = building.getData('maxHp') as number;
-            const lastTick = building.getData('repairLastTick') as number;
-            const deltaMs = this.context.state.getSnapshot().gameTime - lastTick;
-            building.setData('repairLastTick', this.context.state.getSnapshot().gameTime);
-            if (deltaMs <= 0) continue;
-
+            if (gameTime === undefined) {
+                gameTime = this.context.state.getSnapshot().gameTime;
+            }
             if (craftedGoodsActive === undefined) {
                 craftedGoodsActive = hasActiveCraftedGoodsChain(
                     this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
                 );
             }
-            const pace = this.resolveReconstructionPace(building, craftedGoodsActive);
-            const def = building.getData('def') as BuildingDef;
-            const result = computeRepairTick({
-                hp, maxHp, cost: def.cost, resources: this.context.state.getSnapshot().resources,
-                deltaMs, durationMs: pace.effectiveDurationMs,
+            this.updateSingleBuildingRepair(building, gameTime, craftedGoodsActive);
+        }
+    }
+
+    private updateSingleBuildingRepair(
+        building: Phaser.GameObjects.GameObject,
+        gameTime: number,
+        craftedGoodsActive: boolean,
+    ): void {
+        const hp = building.getData('hp') as number;
+        const maxHp = building.getData('maxHp') as number;
+        const lastTick = building.getData('repairLastTick') as number;
+        const deltaMs = gameTime - lastTick;
+        building.setData('repairLastTick', gameTime);
+        if (deltaMs <= 0) return;
+
+        const pace = this.resolveReconstructionPace(building, craftedGoodsActive);
+        const def = building.getData('def') as BuildingDef;
+        const resources = this.context.state.getSnapshot().resources;
+        const result = computeRepairTick({
+            hp, maxHp, cost: def.cost, resources,
+            deltaMs, durationMs: pace.effectiveDurationMs,
+        });
+
+        if (result.hpDelta > 0) {
+            const newHp = Math.min(maxHp, hp + result.hpDelta);
+            building.setData('hp', newHp);
+            this.context.state.spendResources({
+                wood: Math.min(resources.wood, result.resourceDelta.wood),
+                food: Math.min(resources.food, result.resourceDelta.food),
+                gold: Math.min(resources.gold, result.resourceDelta.gold),
             });
 
-            if (result.hpDelta > 0) {
-                const newHp = Math.min(maxHp, hp + result.hpDelta);
-                building.setData('hp', newHp);
-                this.context.state.spendResources({
-                    wood: Math.min(this.context.state.getSnapshot().resources.wood, result.resourceDelta.wood),
-                    food: Math.min(this.context.state.getSnapshot().resources.food, result.resourceDelta.food),
-                    gold: Math.min(this.context.state.getSnapshot().resources.gold, result.resourceDelta.gold),
-                });
+            syncHealthBar(building as unknown as Parameters<typeof syncHealthBar>[0]);
+            this.context.systems.getEntityFactory?.()?.syncBuildingDamageVisual?.(building);
+        } else if (result.resourceStarved) {
+            this.warnRepairStalled(building, def, gameTime, resources);
+        }
 
-                syncHealthBar(building as unknown as Parameters<typeof syncHealthBar>[0]);
-                this.context.systems.getEntityFactory?.()?.syncBuildingDamageVisual?.(building);
-            } else if (result.resourceStarved) {
-                this.warnRepairStalled(building, def);
-            }
-
-            if (result.complete) {
-                building.setData('repairing', false);
-                building.setData('_healthWarned', false);
-                building.setData('repairStallWarnedAt', undefined);
-                const def2 = building.getData('def') as BuildingDef;
-                const rPos = building as Phaser.GameObjects.Rectangle;
-                this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def2?.name ?? 'Building', rPos.x, rPos.y);
-                this.context.systems.getEconomySystem?.()?.updateStats?.();
-            }
+        if (result.complete) {
+            building.setData('repairing', false);
+            building.setData('_healthWarned', false);
+            building.setData('repairStallWarnedAt', undefined);
+            const rPos = building as Phaser.GameObjects.Rectangle;
+            this.context.systems.getFeedbackSystem()?.notifyBuildingRepaired(def?.name ?? 'Building', rPos.x, rPos.y);
+            this.context.systems.getEconomySystem?.()?.updateStats?.();
         }
     }
 
@@ -1185,8 +1283,16 @@ export class BuildingManager {
      * with no HP movement and no explanation. Say what is missing, throttled so
      * a permanently starved building does not flood the floating-text layer.
      */
-    private warnRepairStalled(building: Phaser.GameObjects.GameObject, def: BuildingDef): void {
-        const gameTime = this.context.state.getSnapshot().gameTime;
+    private warnRepairStalled(
+        building: Phaser.GameObjects.GameObject,
+        def: BuildingDef,
+        knownGameTime?: number,
+        knownResources?: { wood: number; food: number; gold: number },
+    ): void {
+        const snap = knownGameTime === undefined || knownResources === undefined
+            ? this.context.state.getSnapshot()
+            : null;
+        const gameTime = knownGameTime ?? snap!.gameTime;
         const lastWarnedAt = building.getData('repairStallWarnedAt') as number | undefined;
         if (typeof lastWarnedAt === 'number' && gameTime - lastWarnedAt < REPAIR_STALL_FEEDBACK_INTERVAL_MS) return;
 
@@ -1194,7 +1300,7 @@ export class BuildingManager {
             hp: building.getData('hp') as number,
             maxHp: building.getData('maxHp') as number,
             cost: def.cost,
-            resources: this.context.state.getSnapshot().resources,
+            resources: knownResources ?? snap!.resources,
         });
         if (!shortfall) return;
 
@@ -1233,17 +1339,25 @@ export class BuildingManager {
 
         let regrownCount = 0;
         const regrowthChance = Math.min(1, SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].treeRegrowth);
-        this.context.entities.getTrees().getChildren().forEach((tObj: Phaser.GameObjects.GameObject) => {
-            const t = tObj as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+        const radius = def.effectRadius || 200;
+        const radiusSq = radius * radius;
+        const treeHash = this.context.entities.getTreeSpatialHash?.();
+        const treeCandidates = treeHash?.query
+            ? treeHash.query(b.x, b.y, radius)
+            : this.context.entities.getTrees().getChildren();
+        for (let i = 0; i < treeCandidates.length; i++) {
+            const t = treeCandidates[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             if (t.getData('isChopped') && !t.getData('isGoldMine')) {
-                if (Phaser.Math.Distance.Between(b.x, b.y, t.x, t.y) < (def.effectRadius || 200)) {
+                const dx = t.x - b.x;
+                const dy = t.y - b.y;
+                if (dx * dx + dy * dy < radiusSq) {
                     if (Math.random() < regrowthChance) {
                         this.context.systems.getEntityFactory().updateTreeVisual(t, false);
                         regrownCount++;
                     }
                 }
             }
-        });
+        }
 
         if (regrownCount > 0) {
             this.context.systems.getFeedbackSystem().showFloatingText(b.x, b.y, "Forest Regrown!", "#4ade80");

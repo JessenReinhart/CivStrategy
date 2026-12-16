@@ -2,6 +2,7 @@ import { EVENTS } from '../constants';
 import { UnitType } from '../types';
 import { createGameLoadFailureDetail, dispatchGameLoadProgress } from '../utils/gameLoading';
 import { bootstrapPlayerScene } from './bootstrap/PlayerSceneBootstrap';
+import { stripDevelopmentHotkeys } from './bootstrap/normalMatchHotkeys';
 import { MainScene } from './MainScene';
 import {
   getPlayerTrainingSelectedBuilding,
@@ -40,6 +41,9 @@ export class PlayerMainScene extends MainScene {
 
     void bootstrapPlayerScene(this)
       .then(() => {
+        // Hidden stress/debug keys (F3, I, F5/F6/F7) keep their bindings only in
+        // stress sessions; strip them before the normal match becomes playable.
+        stripDevelopmentHotkeys(this.input.keyboard, this.stressTestConfig);
         // Pause is a live-match state: only expose it once the world is playable,
         // and let it leave with the scene so it never lingers on the menu.
         installPauseControl(this);

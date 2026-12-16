@@ -75,38 +75,62 @@ const PRESET_BLOOM_SCALE: Record<PostFXQualityPreset, number> = {
  *   increasing `userMultiplier` (0..3) visibly boosts both glow intensity and
  *   halo radius (`offsetX`/`offsetY`).
  */
-export function resolveBloomParameters(input: BloomParametersInput): ResolvedBloomParameters {
-  const safeMultiplier = Number.isFinite(input.userMultiplier)
-    ? clamp(input.userMultiplier, 0, 3.0)
+/**
+ * Zero-allocation variant of `resolveBloomParameters` that writes directly into
+ * a caller-owned `out` object for 60Hz hot paths.
+ */
+export function resolveBloomParametersInto(
+  userMultiplier: number,
+  zoom: number,
+  timeMs: number | undefined,
+  preset: PostFXQualityPreset | undefined,
+  out: ResolvedBloomParameters,
+): ResolvedBloomParameters {
+  const safeMultiplier = Number.isFinite(userMultiplier)
+    ? clamp(userMultiplier, 0, 3.0)
     : 1.0;
 
   if (safeMultiplier <= BLOOM_OFF_EPSILON) {
-    return {
+    out.active = false;
+    out.strength = 0;
+    out.blurStrength = BLOOM_BLUR_STRENGTH;
+    out.offsetX = 0;
+    out.offsetY = 0;
+    return out;
+  }
+
+  const resolvedPreset = preset ?? 'high';
+  const effectiveIntensity = safeMultiplier * PRESET_BLOOM_SCALE[resolvedPreset];
+  const safeZoom = Number.isFinite(zoom) ? zoom : 1.0;
+  const zoomProgress = clamp((safeZoom - 0.5) / 1.5, 0, 1);
+  const zoomBoost = lerp(0.06, 0.0, zoomProgress);
+  const pulse = timeMs !== undefined ? Math.sin(timeMs * 0.002) * 0.015 : 0;
+
+  const strength = clamp(0.88 + effectiveIntensity * 0.28 + zoomBoost + pulse, 0.85, 1.85);
+  const offset = clamp(0.5 + effectiveIntensity * 0.75, 0.5, 2.75);
+
+  out.active = true;
+  out.strength = strength;
+  out.blurStrength = BLOOM_BLUR_STRENGTH;
+  out.offsetX = offset;
+  out.offsetY = offset;
+  return out;
+}
+
+export function resolveBloomParameters(input: BloomParametersInput): ResolvedBloomParameters {
+  return resolveBloomParametersInto(
+    input.userMultiplier,
+    input.zoom,
+    input.timeMs,
+    input.preset,
+    {
       active: false,
       strength: 0,
       blurStrength: BLOOM_BLUR_STRENGTH,
       offsetX: 0,
       offsetY: 0,
-    };
-  }
-
-  const preset = input.preset ?? 'high';
-  const effectiveIntensity = safeMultiplier * PRESET_BLOOM_SCALE[preset];
-  const safeZoom = Number.isFinite(input.zoom) ? input.zoom : 1.0;
-  const zoomProgress = clamp((safeZoom - 0.5) / 1.5, 0, 1);
-  const zoomBoost = lerp(0.06, 0.0, zoomProgress);
-  const pulse = input.timeMs !== undefined ? Math.sin(input.timeMs * 0.002) * 0.015 : 0;
-
-  const strength = clamp(0.88 + effectiveIntensity * 0.28 + zoomBoost + pulse, 0.85, 1.85);
-  const offset = clamp(0.5 + effectiveIntensity * 0.75, 0.5, 2.75);
-
-  return {
-    active: true,
-    strength,
-    blurStrength: BLOOM_BLUR_STRENGTH,
-    offsetX: offset,
-    offsetY: offset,
-  };
+    },
+  );
 }
 
 export interface ColorMatrixLike {

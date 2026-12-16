@@ -22,7 +22,9 @@ import type { StressUrlConfig } from './utils/stressUrlBootstrap';
 import {
   GAME_LOADING_EVENTS,
   INITIAL_GAME_LOAD_PROGRESS,
+  LOADING_WATCHDOG_TIMEOUT_MS,
   normalizeGameLoadProgress,
+  resolveLoadingTimeout,
 } from './utils/gameLoading';
 import Phaser from 'phaser';
 
@@ -195,15 +197,11 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!isGameLoading) return;
     const watchdog = window.setTimeout(() => {
-      setLoadStatus((previous) => previous.failed
-        ? previous
-        : {
-            ...previous,
-            failed: true,
-            detail: 'World generation timed out after 20 seconds. Return to the main menu and try again.',
-          });
-      setIsGameLoading(false);
-    }, 20000);
+      // Keep the loading screen mounted so the failed status can show its
+      // recovery panel; hiding the loader here would expose the game HUD over
+      // a world that never finished bootstrapping.
+      setLoadStatus(resolveLoadingTimeout);
+    }, LOADING_WATCHDOG_TIMEOUT_MS);
     return () => window.clearTimeout(watchdog);
   }, [isGameLoading]);
 

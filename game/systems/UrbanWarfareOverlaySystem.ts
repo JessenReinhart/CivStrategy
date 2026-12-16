@@ -5,6 +5,7 @@ import type { MainScene } from '../MainScene';
 import {
   evaluateReconstructionPace,
   hasActiveCraftedGoodsChain,
+  type ReconstructionContext,
 } from '../runtime/CivicReconstructionModel';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
@@ -70,9 +71,34 @@ export class UrbanWarfareOverlaySystem {
   private readonly nonPriorityIndices: number[] = [];
   // Cached static elevated isometric coordinates for buildings (buildings never move).
   private readonly buildingIsoCache = new WeakMap<BuildingLike, { x: number; y: number }>();
+  private activeTerrainForRoadSample?: ReturnType<NonNullable<GameContext<MainScene>['systems']['getTerrainSystem']>>;
+  private readonly boundGetRoadTierAt = (rx: number, ry: number): number => {
+    const terrain = this.activeTerrainForRoadSample;
+    if (!terrain) return 0;
+    if (typeof terrain.getRoadTierAt === 'function') {
+      return terrain.getRoadTierAt(rx, ry);
+    }
+    return terrain.emergentRoads?.getRoadTierAt?.(rx, ry) ?? 0;
+  };
+  private readonly reconstructionContextScratch: {
+    districtArchetype: ReconstructionContext['districtArchetype'];
+    districtStatus: ReconstructionContext['districtStatus'];
+    districtName: ReconstructionContext['districtName'];
+    roadTier: number;
+    craftedGoodsActive: boolean;
+    isUnderAttack: boolean;
+  } = {
+    districtArchetype: undefined,
+    districtStatus: undefined,
+    districtName: undefined,
+    roadTier: 0,
+    craftedGoodsActive: false,
+    isUnderAttack: false,
+  };
 
   constructor(ctx: GameContext | GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx) as unknown as GameContext<MainScene>;
+    this.context.events?.once?.('shutdown', this.destroy, this);
   }
 
   public getLastCueCount(): number {
@@ -118,6 +144,7 @@ export class UrbanWarfareOverlaySystem {
     maxY: number,
     terrain: ReturnType<NonNullable<GameContext<MainScene>['systems']['getTerrainSystem']>> | undefined,
     districtSystem: ReturnType<NonNullable<GameContext<MainScene>['systems']['getEmergentDistrictSystem']>> | undefined,
+    g: Phaser.GameObjects.Graphics,
   ): boolean {
     // isoX is elevation-invariant; reject horizontally off-screen units before probing terrain height.
     const isoX = u.x - u.y;
@@ -161,11 +188,6 @@ export class UrbanWarfareOverlaySystem {
     const marchStyle = resolveRoadMarchCueStyle(0, roadTier, isMoving, season);
 
     if (!auraStyle && !marchStyle) {
-      return false;
-    }
-
-    const g = this.ensureGraphics();
-    if (!g) {
       return false;
     }
 
@@ -361,6 +383,7 @@ export class UrbanWarfareOverlaySystem {
             maxY,
             terrain,
             districtSystem,
+            g,
           )
         ) {
           rendered++;
@@ -382,6 +405,7 @@ export class UrbanWarfareOverlaySystem {
             maxY,
             terrain,
             districtSystem,
+            g,
           )
         ) {
           rendered++;
@@ -400,7 +424,11 @@ export class UrbanWarfareOverlaySystem {
       const bMinY = hasViewBounds ? minY - BUILDING_VIEW_EXTRA_PADDING : -Infinity;
       const bMaxY = hasViewBounds ? maxY + BUILDING_VIEW_EXTRA_PADDING : Infinity;
 
-      let getRoadTierAt: ((rx: number, ry: number) => number) | null | undefined;
+      const hasRoadTierSampler =
+        typeof terrain?.getRoadTierAt === 'function' ||
+        typeof terrain?.emergentRoads?.getRoadTierAt === 'function';
+      this.activeTerrainForRoadSample = hasRoadTierSampler ? terrain : undefined;
+      const roadTierSampler = hasRoadTierSampler ? this.boundGetRoadTierAt : undefined;
       let craftedGoodsActive: boolean | undefined;
 
       for (let i = 0; i < buildings.length && civicRendered < MAX_CIVIC_BUILDING_CUES; i++) {
@@ -448,8 +476,6 @@ export class UrbanWarfareOverlaySystem {
 
         // 2a. Town Bell civic alarm beacon on Town Centers & Castles
         if (bellStyle) {
-          const g = this.ensureGraphics();
-          if (g) {
             const wave = computeTownBellWaveProgress(time, i);
             const waveAlpha = bellStyle.waveMaxAlpha * (1 - wave);
             const waveRx = bellStyle.radiusX + wave * bellStyle.waveExpansion;
@@ -490,7 +516,6 @@ export class UrbanWarfareOverlaySystem {
               g.strokePath();
             }
             drewForBuilding = true;
-          }
         }
 
         // 2b. Active urban reconstruction ring & progress bar
@@ -502,28 +527,19 @@ export class UrbanWarfareOverlaySystem {
               this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
             );
           }
-          if (getRoadTierAt === undefined) {
-            getRoadTierAt = terrain?.getRoadTierAt
-              ? (rx: number, ry: number) => terrain.getRoadTierAt(rx, ry)
-              : terrain?.emergentRoads?.getRoadTierAt
-                ? (rx: number, ry: number) => terrain.emergentRoads.getRoadTierAt(rx, ry)
-                : null;
-          }
           const district = districtSystem?.getDistrictAt?.(bx, by) ?? null;
-          const roadTier = sampleAdjacentRoadTier(bx, by, getRoadTierAt ?? undefined);
-          const pace = evaluateReconstructionPace({
-            districtArchetype: district?.archetype,
-            districtStatus: district?.status,
-            districtName: district?.name,
-            roadTier,
-            craftedGoodsActive,
-            isUnderAttack: b.getData('underAttack') === true,
-          });
+          const roadTier = sampleAdjacentRoadTier(bx, by, roadTierSampler);
+          const paceInput = this.reconstructionContextScratch;
+          paceInput.districtArchetype = district?.archetype;
+          paceInput.districtStatus = district?.status;
+          paceInput.districtName = district?.name;
+          paceInput.roadTier = roadTier;
+          paceInput.craftedGoodsActive = craftedGoodsActive;
+          paceInput.isUnderAttack = b.getData('underAttack') === true;
+          const pace = evaluateReconstructionPace(paceInput);
           const reconStyle = resolveReconstructionOverlayStyle(0, true, hp, maxHp, pace);
 
           if (reconStyle) {
-            const g = this.ensureGraphics();
-            if (g) {
               const def = buildingType ? BUILDINGS[buildingType] : undefined;
               const rx = Math.max(26, (def?.width ?? 64) * 0.48);
               const ry = Math.max(15, (def?.height ?? 64) * 0.28);
@@ -559,7 +575,6 @@ export class UrbanWarfareOverlaySystem {
                 }
               }
               drewForBuilding = true;
-            }
           }
         }
 
@@ -569,6 +584,7 @@ export class UrbanWarfareOverlaySystem {
       }
     }
 
+    this.activeTerrainForRoadSample = undefined;
     if (rendered > 0 || civicRendered > 0) {
       this.graphicsDirty = true;
     }
@@ -577,7 +593,10 @@ export class UrbanWarfareOverlaySystem {
   }
 
   public destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
+    this.context.events?.off?.('shutdown', this.destroy, this);
+    this.activeTerrainForRoadSample = undefined;
     this.graphics?.destroy();
     this.graphics = undefined;
     this.graphicsDirty = false;

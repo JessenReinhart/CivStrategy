@@ -17,13 +17,20 @@ import {
     type DensePlacementResult,
     type DenseSnapNeighbor,
 } from './buildingPlacementSnap';
-import { toIso } from '../utils/iso';
 import {
     evaluateUrbanPlacementContext,
     type PlacementContextRingTone,
 } from '../runtime/UrbanPlacementContextModel';
 import type { EmergentDistrict } from '../runtime/EmergentDistrictModel';
 import type { RealmOverview } from '../runtime/RealmSettlementModel';
+
+type MutableDenseSnapNeighbor = {
+    -readonly [K in keyof DenseSnapNeighbor]: DenseSnapNeighbor[K];
+};
+
+type ResolvedPlacementWithValidity = DensePlacementResult & {
+    validityKnown?: boolean;
+};
 
 /**
  * Adds the same textured building visual used by placed structures to the
@@ -34,15 +41,70 @@ export class SpriteGhostBuildingManager extends BuildingManager {
     private readonly ghostContext: GameContext<MainScene>;
     private readonly ghostScene: MainScene;
 
+    // Pooled neighbor buffers (reused across pointer-move frames to eliminate GC churn)
+    private snapNeighborScratch?: DenseSnapNeighbor[];
+    private snapNeighborPool?: MutableDenseSnapNeighbor[];
+
+    // Cached terrain samplers (avoids per-call closure allocations)
+    private cachedTerrainRef?: unknown;
+    private cachedHeightSampler?: ((x: number, y: number) => number) | undefined;
+    private cachedRoadTierSampler?: ((wx: number, wy: number) => number) | undefined;
+
+    // Cached preview child references & dirty-check state (avoids preview.list.find + redundant redraws/GPU uploads)
+    private cachedPreviewContainer?: Phaser.GameObjects.Container | null;
+    private ghostSprite?: Phaser.GameObjects.Image | null;
+    private districtRingGraphics?: Phaser.GameObjects.Graphics | null;
+    private frontageMarkerGraphics?: Phaser.GameObjects.Graphics | null;
+    private lastGhostTint?: number;
+    private lastGhostAlpha?: number;
+    private lastGhostFlipX?: boolean;
+    private lastAppliedUrbanCue?: string;
+    private lastDistrictRingTone?: PlacementContextRingTone;
+    private lastDistrictRingWidth?: number;
+    private lastDistrictRingHeight?: number;
+    private districtRingVisible?: boolean;
+    private lastFrontageRelX?: number;
+    private lastFrontageRelY?: number;
+    private lastFrontageTier?: number;
+    private frontageMarkerVisible?: boolean;
+
     constructor(scene: GameContext<MainScene> | MainScene) {
         super(scene);
         this.ghostContext = normalizeGameContext(scene);
         this.ghostScene = this.ghostContext.scene;
     }
 
+    private resetPreviewCaches(): void {
+        this.cachedPreviewContainer = this.previewBuilding ?? null;
+        this.ghostSprite = null;
+        this.districtRingGraphics = null;
+        this.frontageMarkerGraphics = null;
+        this.lastGhostTint = undefined;
+        this.lastGhostAlpha = undefined;
+        this.lastGhostFlipX = undefined;
+        this.lastAppliedUrbanCue = undefined;
+        this.lastDistrictRingTone = undefined;
+        this.lastDistrictRingWidth = undefined;
+        this.lastDistrictRingHeight = undefined;
+        this.districtRingVisible = false;
+        this.lastFrontageRelX = undefined;
+        this.lastFrontageRelY = undefined;
+        this.lastFrontageTier = undefined;
+        this.frontageMarkerVisible = false;
+    }
+
+    private syncPreviewContainerCache(): void {
+        if (this.cachedPreviewContainer !== (this.previewBuilding ?? null)) {
+            this.resetPreviewCaches();
+        }
+    }
+
     private collectSnapNeighbors(): DenseSnapNeighbor[] {
+        const scratch = (this.snapNeighborScratch ??= []);
+        const pool = (this.snapNeighborPool ??= []);
         const children = this.ghostScene?.buildings?.getChildren?.() ?? [];
-        const neighbors: DenseSnapNeighbor[] = [];
+        let count = 0;
+
         for (let i = 0; i < children.length; i++) {
             const b = children[i] as Phaser.GameObjects.GameObject & {
                 x?: number;
@@ -52,27 +114,64 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             if (!b || !b.active || typeof b.x !== 'number' || typeof b.y !== 'number') continue;
             const def = b.getData?.('def') as BuildingDef | undefined;
             if (!def) continue;
-            neighbors.push({
-                x: b.x,
-                y: b.y,
-                width: def.width,
-                height: def.height,
-                type: def.type,
-            });
+
+            let entry = pool[count];
+            if (!entry) {
+                entry = {
+                    x: b.x,
+                    y: b.y,
+                    width: def.width,
+                    height: def.height,
+                    type: def.type,
+                };
+                pool[count] = entry;
+            } else {
+                entry.x = b.x;
+                entry.y = b.y;
+                entry.width = def.width;
+                entry.height = def.height;
+                entry.type = def.type;
+            }
+            scratch[count] = entry;
+            count++;
         }
-        return neighbors;
+
+        scratch.length = count;
+        return scratch;
+    }
+
+    private syncTerrainSamplers(): void {
+        const terrain = this.ghostScene?.terrainSystem;
+        if (this.cachedTerrainRef === terrain) return;
+        this.cachedTerrainRef = terrain;
+
+        if (!terrain) {
+            this.cachedHeightSampler = undefined;
+            this.cachedRoadTierSampler = undefined;
+            return;
+        }
+
+        if (typeof terrain.getHeightInterpolated === 'function') {
+            this.cachedHeightSampler = (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+        } else if (typeof terrain.getHeightAt === 'function') {
+            this.cachedHeightSampler = (x: number, y: number) => terrain.getHeightAt(x, y);
+        } else {
+            this.cachedHeightSampler = undefined;
+        }
+
+        this.cachedRoadTierSampler = typeof terrain.getRoadTierAt === 'function'
+            ? (wx: number, wy: number) => terrain.getRoadTierAt(wx, wy)
+            : undefined;
     }
 
     private getTerrainHeightSampler(): ((x: number, y: number) => number) | undefined {
-        const terrain = this.ghostScene?.terrainSystem;
-        if (!terrain) return undefined;
-        if (typeof terrain.getHeightInterpolated === 'function') {
-            return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
-        }
-        if (typeof terrain.getHeightAt === 'function') {
-            return (x: number, y: number) => terrain.getHeightAt(x, y);
-        }
-        return undefined;
+        this.syncTerrainSamplers();
+        return this.cachedHeightSampler;
+    }
+
+    private getRoadTierSampler(): ((wx: number, wy: number) => number) | undefined {
+        this.syncTerrainSamplers();
+        return this.cachedRoadTierSampler;
     }
 
     private resolvePlacement(
@@ -80,7 +179,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         worldY: number,
         buildingType: BuildingType,
         neighbors: readonly DenseSnapNeighbor[] = this.collectSnapNeighbors(),
-    ): DensePlacementResult {
+    ): ResolvedPlacementWithValidity {
         const def = BUILDINGS[buildingType];
         const base = resolveCursorAlignedPlacement(
             worldX,
@@ -108,18 +207,69 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const managerValidity = this as unknown as {
             checkBuildValidity?: (x: number, y: number, type: BuildingType) => boolean;
         };
-        if (
-            typeof managerValidity.checkBuildValidity === 'function'
-            && !managerValidity.checkBuildValidity(snapped.centerX, snapped.centerY, buildingType)
-            && managerValidity.checkBuildValidity(base.centerX, base.centerY, buildingType)
-        ) {
-            return { ...base, snapped: false };
+        if (typeof managerValidity.checkBuildValidity === 'function') {
+            if (managerValidity.checkBuildValidity(snapped.centerX, snapped.centerY, buildingType)) {
+                return { ...snapped, validityKnown: true };
+            }
+            if (managerValidity.checkBuildValidity(base.centerX, base.centerY, buildingType)) {
+                return { ...base, snapped: false, validityKnown: true };
+            }
+            return { ...snapped, validityKnown: false };
         }
         return snapped;
     }
 
+    private getGhostSprite(preview: Phaser.GameObjects.Container): Phaser.GameObjects.Image | undefined {
+        const cached = this.ghostSprite;
+        if (cached && cached.active !== false) {
+            return cached;
+        }
+        const list = preview.list;
+        for (let i = 0; i < list.length; i++) {
+            const candidate = list[i] as Phaser.GameObjects.Image;
+            if (typeof candidate.getData === 'function' && candidate.getData('placementGhostSprite') === true) {
+                this.ghostSprite = candidate;
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    private getPreviewOverlayGraphics(
+        preview: Phaser.GameObjects.Container,
+        dataKey: 'placementDistrictRing' | 'placementFrontageMarker',
+    ): Phaser.GameObjects.Graphics | undefined {
+        const cached = dataKey === 'placementDistrictRing'
+            ? this.districtRingGraphics
+            : this.frontageMarkerGraphics;
+        if (cached) {
+            return cached;
+        }
+        const list = preview.list;
+        for (let i = 0; i < list.length; i++) {
+            const candidate = list[i] as Phaser.GameObjects.Graphics;
+            if (typeof candidate.getData === 'function' && candidate.getData(dataKey) === true) {
+                if (dataKey === 'placementDistrictRing') {
+                    this.districtRingGraphics = candidate;
+                } else {
+                    this.frontageMarkerGraphics = candidate;
+                }
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    public override cancelBuildMode(): void {
+        super.cancelBuildMode();
+        this.resetPreviewCaches();
+        if (this.snapNeighborScratch) this.snapNeighborScratch.length = 0;
+        if (this.snapNeighborPool) this.snapNeighborPool.length = 0;
+    }
+
     public override enterBuildMode(buildingType: BuildingType): void {
         super.enterBuildMode(buildingType);
+        this.resetPreviewCaches();
 
         const preview = this.previewBuilding;
         const config = BUILDING_SPRITE_VISUALS[buildingType];
@@ -137,6 +287,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         sprite.setAlpha(0.62);
         sprite.setData('placementGhostSprite', true);
         preview.add(sprite);
+        this.ghostSprite = sprite;
+        this.lastGhostAlpha = 0.62;
     }
 
     public override updatePreview(worldX: number, worldY: number): void {
@@ -150,10 +302,9 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         super.updatePreview(placement.inputWorldX, placement.inputWorldY);
 
         if (!this.previewBuilding) return;
-        const ghost = this.previewBuilding.list.find((child) => {
-            const candidate = child as Phaser.GameObjects.Image;
-            return typeof candidate.getData === 'function' && candidate.getData('placementGhostSprite') === true;
-        }) as Phaser.GameObjects.Image | undefined;
+        this.syncPreviewContainerCache();
+
+        const ghost = this.getGhostSprite(this.previewBuilding);
         if (!ghost) return;
 
         const def = BUILDINGS[this.previewBuildingType];
@@ -163,16 +314,19 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         let roadOrientation: BuildingRoadOrientation | null = null;
         if (ROAD_FACING_BUILDING_TYPES.has(this.previewBuildingType)) {
-            const terrain = this.ghostScene?.terrainSystem;
-            if (terrain && typeof terrain.getRoadTierAt === 'function') {
+            const roadTierSampler = this.getRoadTierSampler();
+            if (roadTierSampler) {
                 roadOrientation = resolveBuildingRoadOrientation(
                     placement.centerX,
                     placement.centerY,
                     def.width,
                     def.height,
-                    (wx, wy) => terrain.getRoadTierAt(wx, wy),
+                    roadTierSampler,
                 );
-                ghost.setFlipX?.(roadOrientation.flipX);
+                if (this.lastGhostFlipX !== roadOrientation.flipX) {
+                    this.lastGhostFlipX = roadOrientation.flipX;
+                    ghost.setFlipX?.(roadOrientation.flipX);
+                }
             }
         }
 
@@ -180,14 +334,24 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             checkBuildValidity(x: number, y: number, type: BuildingType): boolean;
             previewText?: Phaser.GameObjects.Text;
         };
-        const isValid = managerValidity.checkBuildValidity(
-            placement.centerX,
-            placement.centerY,
-            this.previewBuildingType,
-        );
+        const isValid = placement.validityKnown !== undefined
+            ? placement.validityKnown
+            : managerValidity.checkBuildValidity(
+                placement.centerX,
+                placement.centerY,
+                this.previewBuildingType,
+            );
 
-        ghost.setTint(isValid ? 0xffffff : 0xff5555);
-        ghost.setAlpha(isValid ? 0.62 : 0.76);
+        const nextTint = isValid ? 0xffffff : 0xff5555;
+        if (this.lastGhostTint !== nextTint) {
+            this.lastGhostTint = nextTint;
+            ghost.setTint(nextTint);
+        }
+        const nextAlpha = isValid ? 0.62 : 0.76;
+        if (this.lastGhostAlpha !== nextAlpha) {
+            this.lastGhostAlpha = nextAlpha;
+            ghost.setAlpha(nextAlpha);
+        }
 
         const districtSystem = this.ghostContext?.systems?.getEmergentDistrictSystem?.()
             ?? (this.ghostScene as {
@@ -223,22 +387,50 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 adjacentRoadTier: roadOrientation?.adjacentRoadTier ?? 0,
                 buildingType: this.previewBuildingType,
             });
-            const cueParts: string[] = [];
-            if (placementContext.label) cueParts.push(placementContext.label);
-            if (urbanCue) cueParts.push(urbanCue);
-            const combinedCue = cueParts.join(' · ');
+            const combinedCue = placementContext.label && urbanCue
+                ? `${placementContext.label} · ${urbanCue}`
+                : (placementContext.label || urbanCue || '');
 
-            if (combinedCue) {
-                const baseText = typeof managerValidity.previewText.text === 'string'
-                    ? managerValidity.previewText.text
-                    : 'Click to place';
-                if (baseText.endsWith(' · Click to place')) {
-                    const prefix = baseText.slice(0, -' · Click to place'.length);
-                    managerValidity.previewText.setText(`${prefix} · ${combinedCue} · Click to place`);
-                } else if (baseText === 'Click to place' || baseText === '') {
-                    managerValidity.previewText.setText(`${combinedCue} · Click to place`);
+            const currentText = typeof managerValidity.previewText.text === 'string'
+                ? managerValidity.previewText.text
+                : 'Click to place';
+
+            // Strip any previously appended urban cue so hover transitions never stack cues
+            // even when BuildingManager.updatePreview() skips redundant setText() uploads.
+            let baseText = currentText;
+            const prevCue = this.lastAppliedUrbanCue;
+            if (prevCue) {
+                const prevExact = `${prevCue} · Click to place`;
+                const prevSuffix = ` · ${prevExact}`;
+                if (baseText === prevExact) {
+                    baseText = 'Click to place';
+                } else if (baseText.endsWith(prevSuffix)) {
+                    baseText = `${baseText.slice(0, -prevSuffix.length)} · Click to place`;
                 }
             }
+
+            let nextText: string | null = null;
+            if (combinedCue) {
+                const exactWithCue = `${combinedCue} · Click to place`;
+                if (baseText.endsWith(' · Click to place')) {
+                    const prefix = baseText.slice(0, -' · Click to place'.length);
+                    nextText = `${prefix} · ${exactWithCue}`;
+                } else if (baseText === 'Click to place' || baseText === '') {
+                    nextText = exactWithCue;
+                }
+                this.lastAppliedUrbanCue = combinedCue;
+            } else if (prevCue && baseText !== currentText) {
+                nextText = baseText;
+                this.lastAppliedUrbanCue = undefined;
+            } else {
+                this.lastAppliedUrbanCue = undefined;
+            }
+
+            if (nextText !== null && nextText !== currentText) {
+                managerValidity.previewText.setText(nextText);
+            }
+        } else {
+            this.lastAppliedUrbanCue = undefined;
         }
     }
 
@@ -250,16 +442,15 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const preview = this.previewBuilding;
         if (!preview) return;
 
-        let ring = preview.list.find((child) => {
-            const candidate = child as Phaser.GameObjects.Graphics;
-            return typeof candidate.getData === 'function' && candidate.getData('placementDistrictRing') === true;
-        }) as Phaser.GameObjects.Graphics | undefined;
+        let ring = this.getPreviewOverlayGraphics(preview, 'placementDistrictRing');
 
         if (tone === 'none') {
-            if (ring) {
+            if (ring && this.districtRingVisible !== false) {
                 ring.clear();
                 ring.setVisible(false);
             }
+            this.districtRingVisible = false;
+            this.lastDistrictRingTone = 'none';
             return;
         }
 
@@ -268,16 +459,38 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             ring = this.ghostScene.add.graphics();
             ring.setData?.('placementDistrictRing', true);
             preview.add?.(ring);
+            this.districtRingGraphics = ring;
+            this.lastDistrictRingTone = undefined;
+            this.districtRingVisible = false;
         }
 
+        if (
+            this.districtRingVisible === true
+            && this.lastDistrictRingTone === tone
+            && this.lastDistrictRingWidth === width
+            && this.lastDistrictRingHeight === height
+        ) {
+            return;
+        }
+
+        this.lastDistrictRingTone = tone;
+        this.lastDistrictRingWidth = width;
+        this.lastDistrictRingHeight = height;
+        this.districtRingVisible = true;
+
         // Isometric diamond halo expanding slightly outside the building footprint.
+        // Inline toIso(x, y) = (x - y, (x + y) * 0.5) to avoid 4 object allocations per redraw.
         const pad = 10;
         const hw = width * 0.5 + pad;
         const hh = height * 0.5 + pad;
-        const north = toIso(-hw, -hh);
-        const east = toIso(hw, -hh);
-        const south = toIso(hw, hh);
-        const west = toIso(-hw, hh);
+        const northX = -hw + hh;
+        const northY = (-hw - hh) * 0.5;
+        const eastX = hw + hh;
+        const eastY = (hw - hh) * 0.5;
+        const southX = hw - hh;
+        const southY = (hw + hh) * 0.5;
+        const westX = -hw - hh;
+        const westY = (-hw + hh) * 0.5;
 
         const strokeColor = tone === 'danger'
             ? 0xf87171
@@ -289,10 +502,10 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         ring.clear();
         ring.lineStyle(2, strokeColor, strokeAlpha);
         ring.beginPath?.();
-        ring.moveTo?.(north.x, north.y);
-        ring.lineTo?.(east.x, east.y);
-        ring.lineTo?.(south.x, south.y);
-        ring.lineTo?.(west.x, west.y);
+        ring.moveTo?.(northX, northY);
+        ring.lineTo?.(eastX, eastY);
+        ring.lineTo?.(southX, southY);
+        ring.lineTo?.(westX, westY);
         ring.closePath?.();
         ring.strokePath?.();
         ring.setVisible(true);
@@ -306,16 +519,15 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const preview = this.previewBuilding;
         if (!preview) return;
 
-        let marker = preview.list.find((child) => {
-            const candidate = child as Phaser.GameObjects.Graphics;
-            return typeof candidate.getData === 'function' && candidate.getData('placementFrontageMarker') === true;
-        }) as Phaser.GameObjects.Graphics | undefined;
+        let marker = this.getPreviewOverlayGraphics(preview, 'placementFrontageMarker');
 
         if (!orientation || orientation.adjacentRoadTier <= 0) {
-            if (marker) {
+            if (marker && this.frontageMarkerVisible !== false) {
                 marker.clear();
                 marker.setVisible(false);
             }
+            this.frontageMarkerVisible = false;
+            this.lastFrontageTier = 0;
             return;
         }
 
@@ -324,12 +536,32 @@ export class SpriteGhostBuildingManager extends BuildingManager {
             marker = this.ghostScene.add.graphics();
             marker.setData?.('placementFrontageMarker', true);
             preview.add?.(marker);
+            this.frontageMarkerGraphics = marker;
+            this.frontageMarkerVisible = false;
+            this.lastFrontageTier = undefined;
         }
 
-        const centerIso = toIso(centerX, centerY);
-        const entranceIso = toIso(orientation.entrancePoint.x, orientation.entrancePoint.y);
-        const relX = entranceIso.x - centerIso.x;
-        const relY = entranceIso.y - centerIso.y;
+        // Inline toIso(entrance) - toIso(center)
+        const dWorldX = orientation.entrancePoint.x - centerX;
+        const dWorldY = orientation.entrancePoint.y - centerY;
+        const relX = dWorldX - dWorldY;
+        const relY = (dWorldX + dWorldY) * 0.5;
+        const tierBand = orientation.adjacentRoadTier >= 2 ? 2 : 1;
+
+        if (
+            this.frontageMarkerVisible === true
+            && this.lastFrontageTier === tierBand
+            && this.lastFrontageRelX === relX
+            && this.lastFrontageRelY === relY
+        ) {
+            return;
+        }
+
+        this.lastFrontageRelX = relX;
+        this.lastFrontageRelY = relY;
+        this.lastFrontageTier = tierBand;
+        this.frontageMarkerVisible = true;
+
         const len = Math.max(1, Math.hypot(relX, relY));
         const ux = relX / len;
         const uy = relY / len;
@@ -344,7 +576,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const rightX = relX - ux * 3 - px * 6;
         const rightY = relY - uy * 3 - py * 6;
 
-        const color = orientation.adjacentRoadTier >= 2 ? 0xfbbf24 : 0xe5e7eb;
+        const color = tierBand >= 2 ? 0xfbbf24 : 0xe5e7eb;
         marker.clear();
         marker.fillStyle(color, 0.92);
         marker.lineStyle(1.5, 0x111827, 0.85);

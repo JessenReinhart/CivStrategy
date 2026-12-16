@@ -29,6 +29,11 @@ export interface HearthCadence {
   readonly alphaMult: number;
 }
 
+export interface MutableHearthCadence {
+  intervalMs: number;
+  alphaMult: number;
+}
+
 export type ProsperityHearthTier = 'thriving' | 'neutral' | 'strained';
 
 export interface ProsperityHearthProfile {
@@ -335,12 +340,18 @@ export function tintHearthSmokeColor(
  * when diurnal hour, happiness, or active district raids are present, hearths stoke
  * livelier in thriving evening towns and quiet down in strained or besieged districts.
  */
-export function resolveDiurnalHearthCadence(
+/**
+ * Zero-allocation variant of `resolveDiurnalHearthCadence` that writes directly
+ * into a caller-owned `out` object and avoids `.toFixed()` string allocations
+ * on 60Hz hot paths.
+ */
+export function resolveDiurnalHearthCadenceInto(
   season: Season,
-  hour?: number,
-  happiness?: number,
-  underAttackDistrictCount?: number,
-): HearthCadence {
+  hour: number | undefined,
+  happiness: number | undefined,
+  underAttackDistrictCount: number | undefined,
+  out: MutableHearthCadence,
+): MutableHearthCadence {
   let baseIntervalMs: number;
   let baseAlphaMult: number;
 
@@ -374,10 +385,10 @@ export function resolveDiurnalHearthCadence(
 
     if (isEveningOrNight) {
       intervalMs = Math.round(baseIntervalMs * 0.82);
-      alphaMult = Number((baseAlphaMult * 1.15).toFixed(3));
+      alphaMult = Math.round(baseAlphaMult * 1.15 * 1000) / 1000;
     } else if (isMidday && season !== Season.WINTER) {
       intervalMs = Math.round(baseIntervalMs * 1.12);
-      alphaMult = Number((baseAlphaMult * 0.90).toFixed(3));
+      alphaMult = Math.round(baseAlphaMult * 0.90 * 1000) / 1000;
     }
   }
 
@@ -386,8 +397,25 @@ export function resolveDiurnalHearthCadence(
 
   if (prosperity.tier !== 'neutral' || raid.active) {
     intervalMs = Math.round(intervalMs * prosperity.intervalMult * raid.intervalMult);
-    alphaMult = Number((alphaMult * prosperity.alphaMult * raid.alphaMult).toFixed(3));
+    alphaMult = Math.round(alphaMult * prosperity.alphaMult * raid.alphaMult * 1000) / 1000;
   }
 
-  return { intervalMs, alphaMult };
+  out.intervalMs = intervalMs;
+  out.alphaMult = alphaMult;
+  return out;
+}
+
+export function resolveDiurnalHearthCadence(
+  season: Season,
+  hour?: number,
+  happiness?: number,
+  underAttackDistrictCount?: number,
+): HearthCadence {
+  return resolveDiurnalHearthCadenceInto(
+    season,
+    hour,
+    happiness,
+    underAttackDistrictCount,
+    { intervalMs: 270, alphaMult: 1.0 },
+  );
 }

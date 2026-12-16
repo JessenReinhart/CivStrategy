@@ -71,6 +71,28 @@ export const createGameLoadFailureDetail = (error: unknown): GameLoadProgressDet
   failed: true,
 });
 
+export const LOADING_WATCHDOG_TIMEOUT_MS = 20_000;
+export const LOADING_TIMEOUT_DETAIL =
+  'World generation timed out after 20 seconds. Return to the main menu and try again.';
+
+/**
+ * Marks a still-running load as failed when the watchdog expires. The failure
+ * panel renders inside the loading screen, so the caller must keep the loading
+ * flag set: clearing it unmounts the only recovery path and reveals the HUD
+ * over a world that never finished building.
+ */
+export const resolveLoadingTimeout = (
+  previous: GameLoadProgressDetail,
+): GameLoadProgressDetail => previous.failed
+  ? previous
+  : {
+      ...previous,
+      progress: Math.max(previous.progress, 0.99),
+      phase: 'World generation timed out',
+      detail: LOADING_TIMEOUT_DETAIL,
+      failed: true,
+    };
+
 export const dispatchGameLoadProgress = (detail: GameLoadProgressDetail): void => {
   window.dispatchEvent(new CustomEvent(GAME_LOADING_EVENTS.PROGRESS, { detail }));
 };

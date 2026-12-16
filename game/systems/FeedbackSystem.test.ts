@@ -631,8 +631,8 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
         scene.time.now = 4_500;
         expect(feedback.reportPlayerUnderAttack('building', -2000, 3000, 'Mill')).not.toBeNull();
 
-        const farmIso = toIso(2000, 2000);
-        const millIso = toIso(-2000, 3000);
+        const farmIso = toIsoElev(2000, 2000, 0.75);
+        const millIso = toIsoElev(-2000, 3000, 0.75);
 
         // First press at t = 5_000 -> newest alert (Mill)
         scene.time.now = 5_000;
@@ -653,5 +653,43 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
         scene.time.now = 20_000;
         expect(feedback.jumpToLatestAttackAlert()).toBe(true);
         expect(centerOn).toHaveBeenLastCalledWith(millIso.x, millIso.y);
+    });
+
+    it('skips terrain height interpolation once VFX pools reach capacity during large battles', () => {
+        const { scene, feedback, addedTexts } = makeSceneWithCamera();
+
+        // Saturate MAX_ACTIVE_TEXT (80)
+        for (let i = 0; i < 80; i++) {
+            feedback.showDamageNumber(0, 0, 10, 'Hack');
+        }
+        expect(addedTexts).toHaveLength(80);
+        expect(scene.terrainSystem.getHeightInterpolated).toHaveBeenCalledTimes(80);
+
+        // Additional hits while saturated must short-circuit before terrain height lookup
+        scene.terrainSystem.getHeightInterpolated.mockClear();
+        feedback.showDamageNumber(0, 0, 15, 'Pierce');
+        feedback.showDamageNumber(0, 0, 20, 'Crush');
+        expect(scene.terrainSystem.getHeightInterpolated).not.toHaveBeenCalled();
+        expect(addedTexts).toHaveLength(80);
+    });
+
+    it('ignores in-flight tween onComplete releases and new VFX calls after destroy()', () => {
+        const { feedback, addedTexts, addedTweens } = makeSceneWithCamera();
+
+        feedback.showDamageNumber(0, 0, 40, 'Hack');
+        expect(addedTexts).toHaveLength(1);
+        expect(addedTweens).toHaveLength(1);
+        const textObj = addedTexts[0];
+        textObj.setActive.mockClear();
+
+        feedback.destroy();
+
+        // In-flight tween finishing after destroy must not mutate destroyed display objects
+        expect(() => addedTweens[0].onComplete()).not.toThrow();
+        expect(textObj.setActive).not.toHaveBeenCalled();
+
+        // New VFX calls after destroy are clean no-ops
+        feedback.showDamageNumber(0, 0, 50, 'Hack');
+        expect(addedTexts).toHaveLength(1);
     });
 });
