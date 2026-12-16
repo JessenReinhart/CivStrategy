@@ -421,19 +421,19 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     expect(syncRoadCosts).not.toHaveBeenCalled();
     expect(refreshRoadFacingBuildings).not.toHaveBeenCalled();
 
-    // Road tier evolves -> triggers both pathfinder cost sync and building road-facing refresh
+    // Road tier evolves after 4s throttle window -> triggers both pathfinder cost sync and building road-facing refresh
     fakeStats.wornCells = 4;
-    fakeTerrain.updateEmergentRoads(5000);
+    fakeTerrain.updateEmergentRoads(9500);
     expect(syncRoadCosts).toHaveBeenCalledTimes(1);
     expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(1);
 
     // Within 4s throttle window -> skipped even if stats change
     fakeStats.dirtCells = 2;
-    fakeTerrain.updateEmergentRoads(7000);
+    fakeTerrain.updateEmergentRoads(11500);
     expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(1);
 
     // After 4s throttle window with changed tier signature -> refreshes again
-    fakeTerrain.updateEmergentRoads(9500);
+    fakeTerrain.updateEmergentRoads(14000);
     expect(refreshRoadFacingBuildings).toHaveBeenCalledTimes(2);
   });
 
