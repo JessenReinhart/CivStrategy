@@ -45,6 +45,8 @@ export class TerrainSystem {
   private lastAppliedTint = -1;
   private readonly seasonChangedHandler: (data?: { season?: Season }) => void;
   private lastMilitaryRoadStampMs = -MILITARY_ROAD_STAMP_INTERVAL_MS;
+  private readonly invCellSize = 1 / TERRAIN_CONFIG.CELL_SIZE;
+  private readonly slopeThresholdSq = TERRAIN_CONFIG.SLOPE_THRESHOLD * TERRAIN_CONFIG.SLOPE_THRESHOLD;
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
     this.context = normalizeGameContext(ctx);
@@ -156,8 +158,8 @@ export class TerrainSystem {
   }
 
   getHeightAt(wx: number, wy: number): number {
-    const gx = Math.floor(wx / TERRAIN_CONFIG.CELL_SIZE);
-    const gy = Math.floor(wy / TERRAIN_CONFIG.CELL_SIZE);
+    const gx = Math.floor(wx * this.invCellSize);
+    const gy = Math.floor(wy * this.invCellSize);
 
     if (gx < 0 || gx >= this.gridWidth || gy < 0 || gy >= this.gridHeight) {
       return NO_TERRAIN;
@@ -167,17 +169,10 @@ export class TerrainSystem {
   }
 
   getHeightInterpolated(wx: number, wy: number): number {
-    const at = this.getHeightAt(wx, wy);
-    if (!isTerrainValid(at) || at === NO_TERRAIN) {
-      return NO_TERRAIN;
-    }
-
-    const gx = wx / TERRAIN_CONFIG.CELL_SIZE;
-    const gy = wy / TERRAIN_CONFIG.CELL_SIZE;
+    const gx = wx * this.invCellSize;
+    const gy = wy * this.invCellSize;
     const gxi = Math.floor(gx);
     const gyi = Math.floor(gy);
-    const fx = gx - gxi;
-    const fy = gy - gyi;
 
     if (gxi < 0 || gxi >= this.gridWidth - 1 || gyi < 0 || gyi >= this.gridHeight - 1) {
       return NO_TERRAIN;
@@ -189,21 +184,40 @@ export class TerrainSystem {
     const h01 = this.heightGrid[idx + this.gridWidth];
     const h11 = this.heightGrid[idx + this.gridWidth + 1];
 
-    if (!isTerrainValid(h00) || !isTerrainValid(h10) || !isTerrainValid(h01) || !isTerrainValid(h11)) {
+    if (h00 === NO_TERRAIN || !isTerrainValid(h00) || !isTerrainValid(h10) || !isTerrainValid(h01) || !isTerrainValid(h11)) {
       return NO_TERRAIN;
     }
 
+    const fx = gx - gxi;
+    const fy = gy - gyi;
     // Bilinear interpolation
     const top = h00 * (1 - fx) + h10 * fx;
     const bottom = h01 * (1 - fx) + h11 * fx;
     return top * (1 - fy) + bottom * fy;
   }
 
+  /**
+   * Zero-allocation squared slope magnitude for hot-path threshold comparisons
+   * (avoids SlopeInfo object allocation and Math.sqrt).
+   */
+  private getSlopeSqAt(wx: number, wy: number): number {
+    const gxi = Math.floor(wx * this.invCellSize);
+    const gyi = Math.floor(wy * this.invCellSize);
+
+    if (gxi < 1 || gxi >= this.gridWidth - 1 || gyi < 1 || gyi >= this.gridHeight - 1) {
+      return 0;
+    }
+
+    const idx = gyi * this.gridWidth + gxi;
+    const hCenter = this.heightGrid[idx];
+    const dx = this.heightGrid[idx + 1] - hCenter;
+    const dy = this.heightGrid[idx + this.gridWidth] - hCenter;
+    return dx * dx + dy * dy;
+  }
+
   getSlopeAt(wx: number, wy: number): SlopeInfo {
-    const cx = wx / TERRAIN_CONFIG.CELL_SIZE;
-    const cy = wy / TERRAIN_CONFIG.CELL_SIZE;
-    const gxi = Math.floor(cx);
-    const gyi = Math.floor(cy);
+    const gxi = Math.floor(wx * this.invCellSize);
+    const gyi = Math.floor(wy * this.invCellSize);
 
     if (gxi < 1 || gxi >= this.gridWidth - 1 || gyi < 1 || gyi >= this.gridHeight - 1) {
       return { slope: 0, isBuildable: false };
@@ -211,12 +225,8 @@ export class TerrainSystem {
 
     const idx = gyi * this.gridWidth + gxi;
     const hCenter = this.heightGrid[idx];
-    const hRight = this.heightGrid[idx + 1];
-    const hBottom = this.heightGrid[idx + this.gridWidth];
-
-    // Slope magnitude from horizontal & vertical deltas
-    const dx = Math.abs(hRight - hCenter);
-    const dy = Math.abs(hBottom - hCenter);
+    const dx = this.heightGrid[idx + 1] - hCenter;
+    const dy = this.heightGrid[idx + this.gridWidth] - hCenter;
     const slope = Math.sqrt(dx * dx + dy * dy);
 
     return {
@@ -299,11 +309,11 @@ export class TerrainSystem {
     this.stampMilitaryRoadTraffic(gameTimeMs);
     this.emergentRoads.update(gameTimeMs);
     if (gameTimeMs - this.lastRoadCostSyncTime < 4000) return;
+    this.lastRoadCostSyncTime = gameTimeMs;
     const stats = this.emergentRoads.getStats();
     const signature = stats.wornCells + stats.dirtCells * 4096 + stats.pavedCells * 16777216;
     if (signature === this.lastRoadCostSyncSignature) return;
     this.lastRoadCostSyncSignature = signature;
-    this.lastRoadCostSyncTime = gameTimeMs;
     this.scene?.pathfinder?.syncRoadCosts?.(this);
     this.scene?.entityFactory?.refreshRoadFacingBuildings?.();
   }
@@ -338,13 +348,17 @@ export class TerrainSystem {
   getMovementModifier(wx: number, wy: number, unitType?: UnitType): number {
     const roadMult = this.emergentRoads.getRoadSpeedMultiplierAt(wx, wy);
     const activeSeason = this.getActiveSeason();
-    const roadTier = this.emergentRoads.getRoadTierAt?.(wx, wy) ?? (roadMult > 1 ? 1 : 0);
-    const weatherMult = unitType !== undefined
-      ? resolveMilitaryWeatherSpeedMultiplier(activeSeason, roadMult, unitType)
-      : computeSeasonalOffRoadMultiplier(activeSeason, roadTier);
+    let weatherMult: number;
+    if (unitType !== undefined) {
+      weatherMult = resolveMilitaryWeatherSpeedMultiplier(activeSeason, roadMult, unitType);
+    } else {
+      const roadTier = roadMult > 1
+        ? (this.emergentRoads.getRoadTierAt?.(wx, wy) ?? RoadTier.WORN_TRAIL)
+        : RoadTier.NONE;
+      weatherMult = computeSeasonalOffRoadMultiplier(activeSeason, roadTier);
+    }
     const surfaceMult = roadMult * weatherMult;
-    const slopeInfo = this.getSlopeAt(wx, wy);
-    if (slopeInfo.slope < TERRAIN_CONFIG.SLOPE_THRESHOLD) {
+    if (this.getSlopeSqAt(wx, wy) < this.slopeThresholdSq) {
       return surfaceMult; // Flat terrain — apply emergent road + seasonal surface/march modifiers
     }
 
@@ -998,8 +1012,8 @@ export class TerrainSystem {
    * Used for river crossing penalties.
    */
   isRiverAt(worldX: number, worldY: number): boolean {
-    const gx = Math.floor(worldX / TERRAIN_CONFIG.CELL_SIZE);
-    const gy = Math.floor(worldY / TERRAIN_CONFIG.CELL_SIZE);
+    const gx = Math.floor(worldX * this.invCellSize);
+    const gy = Math.floor(worldY * this.invCellSize);
     if (gx < 0 || gx >= this.gridWidth || gy < 0 || gy >= this.gridHeight) {
       return false;
     }
@@ -1055,15 +1069,14 @@ export class TerrainSystem {
     if (h === NO_TERRAIN || !isTerrainValid(h)) {
       return 'water';
     }
-    const CS = TERRAIN_CONFIG.CELL_SIZE;
-    const gx = Math.floor(wx / CS);
-    const gy = Math.floor(wy / CS);
+    const gx = Math.floor(wx * this.invCellSize);
+    const gy = Math.floor(wy * this.invCellSize);
 
     // Steep hillsides count as stone so trees/spawners skip cliffs.
-    const slope = this.getSlopeAt(wx, wy).slope;
     const lo = TERRAIN_CONFIG.CLIFF_SLOPE_START ?? 0.12;
     const hi = TERRAIN_CONFIG.CLIFF_SLOPE_FULL ?? 0.28;
-    if (slope >= (lo + hi) * 0.5) return 'stone';
+    const cliffMid = (lo + hi) * 0.5;
+    if (this.getSlopeSqAt(wx, wy) >= cliffMid * cliffMid) return 'stone';
 
     // Soft-blend match: pick dominant biome from height (same thresholds as bake).
     let idx = 0;

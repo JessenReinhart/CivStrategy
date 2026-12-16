@@ -8,7 +8,7 @@ vi.mock('phaser', () => ({
   },
 }));
 import { EVENTS, TERRAIN_CONFIG } from '../../constants';
-import { MapPreset, Season } from '../../types';
+import { MapPreset, Season, UnitType } from '../../types';
 import {
   TERRAIN_SEASON_TRANSITION_MS,
   WINTER_OFF_ROAD_SPEED_MULT,
@@ -232,5 +232,84 @@ describe('TerrainSystem', () => {
     expect(env.listeners.get(EVENTS.SEASON_CHANGED)?.size ?? 0).toBe(0);
     expect(env.destroySprite).toHaveBeenCalledTimes(1);
     expect(env.removeTexture).toHaveBeenCalledWith('_terrainTint');
+  });
+
+  it('strictly throttles emergentRoads.getStats() to every 4 seconds even when road signature is unchanged (#737)', () => {
+    const env = createMockScene();
+    const terrain = new TerrainSystem(env.scene as never, 320, 320, 11, MapPreset.STANDARD);
+    const getStatsSpy = vi.spyOn(terrain.emergentRoads, 'getStats').mockReturnValue({
+      wornCells: 3,
+      dirtCells: 1,
+      pavedCells: 0,
+      totalActiveCells: 4,
+      rebuildCount: 1,
+    });
+    vi.spyOn(terrain.emergentRoads, 'update').mockImplementation(() => undefined);
+
+    // First sync at t=0 runs getStats once and syncs pathfinder/buildings
+    terrain.updateEmergentRoads(0);
+    expect(getStatsSpy).toHaveBeenCalledTimes(1);
+    expect(env.scene.pathfinder.syncRoadCosts).toHaveBeenCalledTimes(1);
+
+    // At t=4000 with unchanged signature: getStats runs once, no pathfinder resync
+    terrain.updateEmergentRoads(4000);
+    expect(getStatsSpy).toHaveBeenCalledTimes(2);
+    expect(env.scene.pathfinder.syncRoadCosts).toHaveBeenCalledTimes(1);
+
+    // Subsequent frames within the next 4-second window (t=4016..7999) must NOT call getStats at 60 Hz
+    for (let t = 4016; t < 8000; t += 16) {
+      terrain.updateEmergentRoads(t);
+    }
+    expect(getStatsSpy).toHaveBeenCalledTimes(2);
+
+    // Next 4-second boundary (t=8000) checks stats again
+    terrain.updateEmergentRoads(8000);
+    expect(getStatsSpy).toHaveBeenCalledTimes(3);
+
+    terrain.destroy();
+  });
+
+  it('avoids getSlopeAt allocations and redundant getRoadTierAt lookups on hot-path getMovementModifier queries (#737)', () => {
+    const env = createMockScene({ season: Season.WINTER });
+    const terrain = new TerrainSystem(env.scene as never, 640, 640, 13, MapPreset.STANDARD);
+    const grid = terrain.getHeightMapData();
+    const { width } = terrain.getGridDimensions();
+    grid.fill(0.5);
+
+    const getSlopeAtSpy = vi.spyOn(terrain, 'getSlopeAt');
+    const getRoadTierSpy = vi.spyOn(terrain.emergentRoads, 'getRoadTierAt');
+    const getRoadSpeedSpy = vi.spyOn(terrain.emergentRoads, 'getRoadSpeedMultiplierAt');
+
+    const cs = TERRAIN_CONFIG.CELL_SIZE;
+    const flatX = 3 * cs + cs * 0.5;
+    const flatY = 3 * cs + cs * 0.5;
+
+    // Off-road civilian query: roadMult === 1 skips getRoadTierAt and getSlopeAt
+    getRoadSpeedSpy.mockReturnValue(1.0);
+    expect(terrain.getMovementModifier(flatX, flatY)).toBeCloseTo(WINTER_OFF_ROAD_SPEED_MULT, 5);
+    expect(getSlopeAtSpy).not.toHaveBeenCalled();
+    expect(getRoadTierSpy).not.toHaveBeenCalled();
+
+    // Military query on paved road: uses roadMult directly without calling getRoadTierAt or getSlopeAt
+    getRoadSpeedSpy.mockReturnValue(1.22);
+    const milMod = terrain.getMovementModifier(flatX, flatY, UnitType.CAVALRY);
+    expect(milMod).toBeGreaterThan(1.0);
+    expect(getSlopeAtSpy).not.toHaveBeenCalled();
+    expect(getRoadTierSpy).not.toHaveBeenCalled();
+
+    // Steep slope still applies uphill penalty accurately without calling getSlopeAt
+    for (let gy = 5; gy <= 8; gy++) {
+      for (let gx = 5; gx <= 8; gx++) {
+        grid[gy * width + gx] = 0.5 + (gx - 5) * 0.15 + (gy - 5) * 0.15;
+      }
+    }
+    getRoadSpeedSpy.mockReturnValue(1.0);
+    env.scene.currentSeason = Season.SPRING;
+    const slopeX = 6 * cs + cs * 0.25;
+    const slopeY = 6 * cs + cs * 0.25;
+    expect(terrain.getMovementModifier(slopeX, slopeY)).toBeCloseTo(TERRAIN_CONFIG.UPHILL_SPEED_PENALTY, 5);
+    expect(getSlopeAtSpy).not.toHaveBeenCalled();
+
+    terrain.destroy();
   });
 });
