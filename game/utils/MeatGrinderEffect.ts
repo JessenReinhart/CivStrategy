@@ -3,8 +3,8 @@
  * Subtle dust, brief camera tremor, audio is the primary feedback.
  */
 
-import Phaser from 'phaser';
-import { toIso } from './iso';
+import type Phaser from 'phaser';
+import { toIsoInto, type Point2D } from './iso';
 
 const CLASH_COOLDOWN_MS = 400;
 const CLASH_MAX_SHAKE_DISTANCE_PX = 500;
@@ -14,22 +14,79 @@ const CLASH_MIN_SHAKE_INTENSITY = 0.0012;
 /**
  * R22: cooldown/bloom state and the two particle emitters are owned per-scene
  * (WeakMap) instead of leaking through module globals. Emitters are pooled so
- * repeated clashes reuse them instead of creating/destroying particle systems.
+ * repeated clashes reuse them instead of creating/destroying particle systems,
+ * and cleaned up automatically on scene SHUTDOWN so restarted scenes never
+ * inherit destroyed emitters or a stuck bloom-pulse flag.
  */
 interface ClashEffectState {
     lastClashAt: number;
     bloomPulseActive: boolean;
+    bloomPulseTimer: Phaser.Time.TimerEvent | null;
     dust: Phaser.GameObjects.Particles.ParticleEmitter | null;
     sparks: Phaser.GameObjects.Particles.ParticleEmitter | null;
+    onShutdown: (() => void) | null;
 }
 
 const sceneStates = new WeakMap<Phaser.Scene, ClashEffectState>();
+const isoScratch: Point2D = { x: 0, y: 0 };
+
+function isEmitterAlive(
+    emitter: Phaser.GameObjects.Particles.ParticleEmitter | null,
+): emitter is Phaser.GameObjects.Particles.ParticleEmitter {
+    return Boolean(emitter && emitter.active !== false && emitter.scene);
+}
+
+/**
+ * Tear down cached clash particle emitters, pending bloom-pulse timers, and
+ * shutdown listeners for a scene. Safe to call multiple times or on a scene
+ * that never triggered a clash.
+ */
+export function resetMeatGrinderState(scene: Phaser.Scene | null | undefined): void {
+    if (!scene) return;
+    const state = sceneStates.get(scene);
+    if (!state) return;
+
+    sceneStates.delete(scene);
+
+    if (state.onShutdown) {
+        scene.events?.off?.('shutdown', state.onShutdown);
+        state.onShutdown = null;
+    }
+
+    if (state.bloomPulseTimer) {
+        state.bloomPulseTimer.remove?.(false);
+        state.bloomPulseTimer = null;
+    }
+    state.bloomPulseActive = false;
+    state.lastClashAt = 0;
+
+    if (isEmitterAlive(state.dust)) {
+        state.dust.destroy?.();
+    }
+    state.dust = null;
+
+    if (isEmitterAlive(state.sparks)) {
+        state.sparks.destroy?.();
+    }
+    state.sparks = null;
+}
 
 function getClashState(scene: Phaser.Scene): ClashEffectState {
     let state = sceneStates.get(scene);
     if (!state) {
-        state = { lastClashAt: 0, bloomPulseActive: false, dust: null, sparks: null };
+        const onShutdown = (): void => {
+            resetMeatGrinderState(scene);
+        };
+        state = {
+            lastClashAt: 0,
+            bloomPulseActive: false,
+            bloomPulseTimer: null,
+            dust: null,
+            sparks: null,
+            onShutdown,
+        };
         sceneStates.set(scene, state);
+        scene.events?.once?.('shutdown', onShutdown);
     }
     return state;
 }
@@ -39,7 +96,7 @@ function getClashState(scene: Phaser.Scene): ClashEffectState {
  * Returns 0 when the clash is outside maxDistancePx, or a smooth falloff
  * between CLASH_MIN_SHAKE_INTENSITY and CLASH_MAX_SHAKE_INTENSITY inside it.
  */
-function computeClashShakeIntensity(
+export function computeClashShakeIntensity(
     distancePx: number,
     maxDistancePx: number = CLASH_MAX_SHAKE_DISTANCE_PX,
 ): number {
@@ -64,20 +121,22 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
     }
     state.lastClashAt = now;
 
-    const iso = toIso(worldX, worldY);
+    const iso = toIsoInto(isoScratch, worldX, worldY);
 
     // 1. Distance-attenuated camera tremor — heavier at screen center, subtle near edges
-    const cam = scene.cameras.main;
-    const dx = iso.x - cam.scrollX - cam.width / 2;
-    const dy = iso.y - cam.scrollY - cam.height / 2;
-    const shakeIntensity = computeClashShakeIntensity(Math.hypot(dx, dy));
-    if (shakeIntensity > 0) {
-        cam.shake(200, shakeIntensity);
+    const cam = scene.cameras?.main;
+    if (cam) {
+        const dx = iso.x - cam.scrollX - cam.width / 2;
+        const dy = iso.y - cam.scrollY - cam.height / 2;
+        const shakeIntensity = computeClashShakeIntensity(Math.hypot(dx, dy));
+        if (shakeIntensity > 0) {
+            cam.shake(200, shakeIntensity);
+        }
     }
 
     // 2. Ground dust plume at clash point (uses 'smoke' texture)
-    if (scene.textures.exists('smoke')) {
-        if (!state.dust) {
+    if (scene.textures?.exists('smoke')) {
+        if (!isEmitterAlive(state.dust)) {
             state.dust = scene.add.particles(0, 0, 'smoke', {
                 speed: { min: 15, max: 40 },
                 angle: { min: 0, max: 360 },
@@ -93,7 +152,7 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
         state.dust.explode(8, iso.x, iso.y + 10);
 
         // Directional metallic clash sparks above the dust plume
-        if (!state.sparks) {
+        if (!isEmitterAlive(state.sparks)) {
             state.sparks = scene.add.particles(0, 0, 'smoke', {
                 speed: { min: 35, max: 85 },
                 angle: { min: 200, max: 340 },
@@ -117,10 +176,12 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
     if (anyScene.atmosphericSystem && !state.bloomPulseActive) {
         state.bloomPulseActive = true;
         anyScene.atmosphericSystem.setBloomIntensity(Math.min(2.0, anyScene.bloomIntensity + 0.3));
-        scene.time.delayedCall(600, () => {
+        state.bloomPulseTimer = scene.time?.delayedCall?.(600, () => {
+            state.bloomPulseTimer = null;
             state.bloomPulseActive = false;
-            anyScene.atmosphericSystem.setBloomIntensity(anyScene.bloomIntensity);
-        });
+            if (sceneStates.get(scene) !== state) return;
+            anyScene.atmosphericSystem?.setBloomIntensity?.(anyScene.bloomIntensity);
+        }) ?? null;
     }
 
     // 4. Audio — the primary feedback (sword clash + low thud)
