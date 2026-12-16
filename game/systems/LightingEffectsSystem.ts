@@ -104,12 +104,14 @@ interface RoadBrazierTarget extends RoadBrazierCandidate {
   readonly seed: number;
 }
 
-function hashRouteSeed(routeId: string, fallbackIndex: number): number {
+const MAX_ROUTE_SEED_CACHE = 256;
+
+function hashRouteSeedBase(routeId: string): number {
   let hash = 0;
   for (let i = 0; i < routeId.length; i++) {
     hash = ((hash << 5) - hash + routeId.charCodeAt(i)) | 0;
   }
-  return (Math.abs(hash) % 1000) * 0.017 + fallbackIndex * 0.13;
+  return (Math.abs(hash) % 1000) * 0.017;
 }
 
 const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightProfile>> = {
@@ -238,10 +240,25 @@ export class LightingEffectsSystem {
   private activeRaidFirelightCount = 0;
   private readonly roadBrazierPool: Phaser.GameObjects.Image[] = [];
   private readonly visibleRoadBraziers: RoadBrazierTarget[] = [];
+  private readonly scratchRoadBrazierCandidates: RoadBrazierCandidate[] = [];
   private activeRoadBrazierCount = 0;
   private readonly caravanLanternPool: Phaser.GameObjects.Image[] = [];
   private activeCaravanLanternCount = 0;
   private readonly generatedTextureKeys: string[] = [];
+  private readonly settlementTintCache = new Map<number, number>();
+  private lastTintSeason: Season | undefined = undefined;
+  private lastTintHappiness: number | undefined = undefined;
+  private hasTintCacheKey = false;
+  private readonly routeSeedCache = new Map<string, number>();
+  private lastSunViewLeft = Number.NaN;
+  private lastSunViewTop = Number.NaN;
+  private lastSunViewWidth = Number.NaN;
+  private lastSunViewHeight = Number.NaN;
+  private lastSunHour = Number.NaN;
+  private lastSunIntensity = Number.NaN;
+  private lastSunElevation = Number.NaN;
+  private lastSunAzimuthRad = Number.NaN;
+  private cachedHorizonEnergy = 0;
   private lastBonfireSync = Number.NEGATIVE_INFINITY;
   private masterVisible = true;
   private destroyed = false;
@@ -380,6 +397,46 @@ export class LightingEffectsSystem {
     timeMs = 0,
   ): void {
     const view = this.scene.cameras.main.worldView;
+    const sunChanged =
+      view.left !== this.lastSunViewLeft
+      || view.top !== this.lastSunViewTop
+      || view.width !== this.lastSunViewWidth
+      || view.height !== this.lastSunViewHeight
+      || state.hour !== this.lastSunHour
+      || state.sunIntensity !== this.lastSunIntensity
+      || state.sunElevation !== this.lastSunElevation
+      || state.sunAzimuthRad !== this.lastSunAzimuthRad;
+
+    if (!sunChanged) {
+      if (state.sunIntensity <= 0.001) return;
+      const secondaryRay = this.sunRays[1];
+      if (secondaryRay) {
+        const waterShimmer = calculateWaterSpecularShimmer(
+          state.hour,
+          state.sunIntensity,
+          state.sunElevation,
+          timeMs,
+        );
+        const secondaryRayAlpha = Math.min(
+          0.045,
+          this.cachedHorizonEnergy * 0.11 + waterShimmer.shimmerAlpha * 0.12,
+        );
+        secondaryRay
+          .setTint(waterShimmer.shimmerColor)
+          .setAlpha(secondaryRayAlpha);
+      }
+      return;
+    }
+
+    this.lastSunViewLeft = view.left;
+    this.lastSunViewTop = view.top;
+    this.lastSunViewWidth = view.width;
+    this.lastSunViewHeight = view.height;
+    this.lastSunHour = state.hour;
+    this.lastSunIntensity = state.sunIntensity;
+    this.lastSunElevation = state.sunElevation;
+    this.lastSunAzimuthRad = state.sunAzimuthRad;
+
     const style = calculateSunlightStyle(state.hour, state.sunIntensity, state.sunElevation);
     const centerX = view.left + view.width * 0.5;
     const centerY = view.top + view.height * 0.5;
@@ -432,6 +489,7 @@ export class LightingEffectsSystem {
     timeMs = 0,
   ): void {
     if (state.sunIntensity <= 0.001) {
+      this.cachedHorizonEnergy = 0;
       if (this.sunFlare.alpha !== 0) this.sunFlare.setAlpha(0);
       for (const ray of this.sunRays) {
         if (ray.alpha !== 0) ray.setAlpha(0);
@@ -441,14 +499,15 @@ export class LightingEffectsSystem {
 
     const horizonWarmth = 1 - Phaser.Math.Clamp(state.sunElevation, 0, 1);
     const horizonEnergy = state.sunIntensity * horizonWarmth;
+    this.cachedHorizonEnergy = horizonEnergy;
     const flareDistance = diagonal * 0.47;
     const flareX = centerX + sunDirectionX * flareDistance;
     const flareY = centerY + sunDirectionY * flareDistance;
-    const inwardAngle = Math.atan2(centerY - flareY, centerX - flareX);
-    const inwardX = Math.cos(inwardAngle);
-    const inwardY = Math.sin(inwardAngle);
-    const perpendicularX = -Math.sin(inwardAngle);
-    const perpendicularY = Math.cos(inwardAngle);
+    const inwardX = -sunDirectionX;
+    const inwardY = -sunDirectionY;
+    const inwardAngle = Math.atan2(inwardY, inwardX);
+    const perpendicularX = sunDirectionY;
+    const perpendicularY = -sunDirectionX;
     const flareAlpha = Math.min(0.13, horizonEnergy * 0.42);
 
     this.sunFlare
@@ -635,11 +694,11 @@ export class LightingEffectsSystem {
 
       const glow = calculateLanternGlow(timeMs, target.seed, target.profile.flicker);
       const image = this.getOrCreateSettlementLight(activeCount);
+      if (!image.visible) image.setVisible(true);
       image
-        .setVisible(true)
         .setPosition(target.visual.x, target.visual.y + target.profile.offsetY)
         .setDisplaySize(target.profile.width * glow.scale, target.profile.height * glow.scale)
-        .setTint(tintSettlementLightColor(target.profile.tint, season, happiness))
+        .setTint(this.getTintedSettlementColor(target.profile.tint, season, happiness))
         .setAlpha(baseAlpha * target.profile.alphaScale * glow.alpha * target.visual.alpha);
       activeCount++;
     }
@@ -693,8 +752,8 @@ export class LightingEffectsSystem {
 
       const flicker = calculateRaidFireFlicker(timeMs, target.seed, target.critical);
       const image = this.getOrCreateRaidFirelight(activeCount);
+      if (!image.visible) image.setVisible(true);
       image
-        .setVisible(true)
         .setPosition(target.visual.x, target.visual.y + target.offsetY)
         .setDisplaySize(target.width * flicker.scale, target.height * flicker.scale)
         .setTint(flicker.tint)
@@ -728,7 +787,8 @@ export class LightingEffectsSystem {
     const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
 
     const districtSystem = this.scene.getGameContext?.()?.systems?.getEmergentDistrictSystem?.();
-    const candidates: RoadBrazierCandidate[] = [];
+    const candidates = this.scratchRoadBrazierCandidates;
+    candidates.length = 0;
 
     emergentRoads.forEachActiveRoadCell((wx, wy) => {
       const h = this.scene.terrainSystem?.getHeightAt?.(wx, wy) ?? 0;
@@ -750,6 +810,7 @@ export class LightingEffectsSystem {
       ROAD_BRAZIER_MIN_SPACING_PX,
       MAX_ROAD_BRAZIERS,
     );
+    candidates.length = 0;
 
     for (let i = 0; i < selected.length; i++) {
       const cell = selected[i];
@@ -789,7 +850,7 @@ export class LightingEffectsSystem {
     }
 
     const raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true, season, happiness);
-    const peacefulTint = tintSettlementLightColor(ROAD_BRAZIER_PEACEFUL_TINT, season, happiness);
+    const peacefulTint = this.getTintedSettlementColor(ROAD_BRAZIER_PEACEFUL_TINT, season, happiness);
     let activeCount = 0;
     const count = Math.min(this.visibleRoadBraziers.length, MAX_ROAD_BRAZIERS);
 
@@ -800,8 +861,8 @@ export class LightingEffectsSystem {
 
       const glow = calculateLanternGlow(timeMs, target.seed, target.underAttack ? 0.65 : 0.40);
       const image = this.getOrCreateRoadBrazier(activeCount);
+      if (!image.visible) image.setVisible(true);
       image
-        .setVisible(true)
         .setPosition(target.isoX, target.isoY + ROAD_BRAZIER_OFFSET_Y)
         .setDisplaySize(ROAD_BRAZIER_WIDTH * glow.scale, ROAD_BRAZIER_HEIGHT * glow.scale)
         .setTint(target.underAttack ? ROAD_BRAZIER_RAID_TINT : peacefulTint)
@@ -865,15 +926,15 @@ export class LightingEffectsSystem {
       const iso = toIsoElev(cart.x, cart.y, h);
       if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) continue;
 
-      const seed = hashRouteSeed(cart.routeId, i);
+      const seed = this.getCachedRouteSeed(cart.routeId, i);
       const glow = calculateLanternGlow(timeMs, seed, 0.45);
       const tint = cart.cargo === 'military'
         ? CARAVAN_LANTERN_MILITARY_TINT
         : CARAVAN_LANTERN_TRADE_TINT;
 
       const image = this.getOrCreateCaravanLantern(activeCount);
+      if (!image.visible) image.setVisible(true);
       image
-        .setVisible(true)
         .setPosition(iso.x, iso.y + CARAVAN_LANTERN_OFFSET_Y)
         .setDisplaySize(CARAVAN_LANTERN_WIDTH * glow.scale, CARAVAN_LANTERN_HEIGHT * glow.scale)
         .setTint(tint)
@@ -936,13 +997,47 @@ export class LightingEffectsSystem {
       const width = Math.max(170, Math.abs(sprite.displayWidth) * 2.35) * torch.scale;
       const height = Math.max(105, Math.abs(sprite.displayHeight) * 1.25) * torch.scale;
 
+      if (!light.image.visible) light.image.setVisible(true);
       light.image
-        .setVisible(true)
         .setPosition(fireX, fireY)
         .setDisplaySize(width, height)
         .setTint(torch.tint)
         .setAlpha(baseAlpha * torch.alpha * visual.alpha);
     }
+  }
+
+  private getTintedSettlementColor(
+    baseTint: number,
+    season?: Season,
+    happiness?: number,
+  ): number {
+    if (
+      !this.hasTintCacheKey
+      || this.lastTintSeason !== season
+      || this.lastTintHappiness !== happiness
+    ) {
+      this.settlementTintCache.clear();
+      this.lastTintSeason = season;
+      this.lastTintHappiness = happiness;
+      this.hasTintCacheKey = true;
+    }
+    const cached = this.settlementTintCache.get(baseTint);
+    if (cached !== undefined) return cached;
+    const tinted = tintSettlementLightColor(baseTint, season, happiness);
+    this.settlementTintCache.set(baseTint, tinted);
+    return tinted;
+  }
+
+  private getCachedRouteSeed(routeId: string, fallbackIndex: number): number {
+    let base = this.routeSeedCache.get(routeId);
+    if (base === undefined) {
+      if (this.routeSeedCache.size >= MAX_ROUTE_SEED_CACHE) {
+        this.routeSeedCache.clear();
+      }
+      base = hashRouteSeedBase(routeId);
+      this.routeSeedCache.set(routeId, base);
+    }
+    return base + fallbackIndex * 0.13;
   }
 
   private findBonfireSprite(
@@ -996,10 +1091,13 @@ export class LightingEffectsSystem {
     for (const light of this.roadBrazierPool) light.destroy();
     this.roadBrazierPool.length = 0;
     this.visibleRoadBraziers.length = 0;
+    this.scratchRoadBrazierCandidates.length = 0;
     this.activeRoadBrazierCount = 0;
     for (const light of this.caravanLanternPool) light.destroy();
     this.caravanLanternPool.length = 0;
     this.activeCaravanLanternCount = 0;
+    this.settlementTintCache.clear();
+    this.routeSeedCache.clear();
 
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);

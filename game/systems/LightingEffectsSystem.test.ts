@@ -598,4 +598,107 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
 
     system.destroy();
   });
+
+  it('skips redundant sunlight geometry mutations on steady-state daytime frames while animating water shimmer', () => {
+    dayNightState = {
+      hour: 7.5,
+      sunIntensity: 0.72,
+      sunElevation: 0.28,
+      sunAzimuthRad: 0.42,
+      ambientAlpha: 0.12,
+    };
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    const [directionalShade, directionalLight, primaryRay, secondaryRay, sunFlare] = createdImages.slice(0, 5);
+    const clearAllSetters = (img: (typeof createdImages)[number]) => {
+      img.setPosition.mockClear();
+      img.setDisplaySize.mockClear();
+      img.setRotation.mockClear();
+      img.setTint.mockClear();
+      img.setAlpha.mockClear();
+    };
+    [directionalShade, directionalLight, primaryRay, secondaryRay, sunFlare].forEach(clearAllSetters);
+
+    // Steady-state daytime frames: camera and solar state unchanged
+    updateCallback?.(1016);
+    updateCallback?.(1032);
+
+    for (const staticSunImg of [directionalShade, directionalLight, primaryRay, sunFlare]) {
+      expect(staticSunImg.setPosition).not.toHaveBeenCalled();
+      expect(staticSunImg.setDisplaySize).not.toHaveBeenCalled();
+      expect(staticSunImg.setRotation).not.toHaveBeenCalled();
+      expect(staticSunImg.setTint).not.toHaveBeenCalled();
+      expect(staticSunImg.setAlpha).not.toHaveBeenCalled();
+    }
+
+    // Secondary ray still animates shimmer tint/alpha without redundant geometry setters
+    expect(secondaryRay.setTint).toHaveBeenCalledTimes(2);
+    expect(secondaryRay.setAlpha).toHaveBeenCalledTimes(2);
+    expect(secondaryRay.setPosition).not.toHaveBeenCalled();
+    expect(secondaryRay.setDisplaySize).not.toHaveBeenCalled();
+    expect(secondaryRay.setRotation).not.toHaveBeenCalled();
+
+    // Camera pan invalidates the cached solar geometry immediately
+    mockScene.cameras.main.worldView.left += 48;
+    updateCallback?.(1048);
+
+    expect(directionalLight.setPosition).toHaveBeenCalledTimes(1);
+    expect(directionalShade.setPosition).toHaveBeenCalledTimes(1);
+    expect(sunFlare.setPosition).toHaveBeenCalledTimes(1);
+    expect(primaryRay.setPosition).toHaveBeenCalledTimes(1);
+    expect(secondaryRay.setPosition).toHaveBeenCalledTimes(1);
+
+    system.destroy();
+  });
+
+  it('avoids redundant setVisible(true) calls on already-visible pooled and bonfire lights across steady-state night frames', () => {
+    buildings.push(
+      createMockBuilding({ type: BuildingType.BONFIRE, x: 200, y: 200, visualList: [createMockBonfireSprite()] }),
+      createMockBuilding({ type: BuildingType.TOWN_CENTER, x: 300, y: 260 }),
+      createMockBuilding({ type: BuildingType.HOUSE, x: 420, y: 310, hp: 20, maxHp: 100 }),
+    );
+    roadCells.push({ wx: 120, wy: 120, tier: RoadTier.PAVED_ROAD });
+    cartSnapshots.push({
+      routeId: 'route-steady-night',
+      owner: 0,
+      cargo: 'goods',
+      x: 150,
+      y: 200,
+      progress: 0.5,
+      returning: false,
+    });
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    const [directionalShade, directionalLight, primaryRay, secondaryRay, sunFlare] = createdImages.slice(0, 5);
+    const activeNightLights = createdImages.slice(5);
+    expect(activeNightLights.length).toBe(5);
+    for (const img of activeNightLights) {
+      expect(img.visible).toBe(true);
+      img.setVisible.mockClear();
+    }
+    for (const img of [directionalShade, directionalLight, primaryRay, secondaryRay, sunFlare]) {
+      img.setPosition.mockClear();
+      img.setAlpha.mockClear();
+    }
+
+    // Subsequent steady-state night frames should not re-call setVisible(true) or recompute sunlight
+    updateCallback?.(1016);
+    updateCallback?.(1032);
+    updateCallback?.(1048);
+
+    for (const img of activeNightLights) {
+      expect(img.visible).toBe(true);
+      expect(img.setVisible).not.toHaveBeenCalled();
+    }
+    for (const img of [directionalShade, directionalLight, primaryRay, secondaryRay, sunFlare]) {
+      expect(img.setPosition).not.toHaveBeenCalled();
+      expect(img.setAlpha).not.toHaveBeenCalled();
+    }
+
+    system.destroy();
+  });
 });
