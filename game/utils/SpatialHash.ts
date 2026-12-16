@@ -2,6 +2,21 @@
 // while staying well within JavaScript's 53-bit safe integer range (2^42 < 2^53).
 const CELL_OFFSET = 0x100000;
 const CELL_STRIDE = 0x200000;
+const MAX_INTERNED_CELL_KEYS = 4096;
+
+// Bounded string-key interning cache keyed by packed cell integer so hot-path
+// `entity.setData('spatialKey', ...)` updates reuse existing `'cx,cy'` strings.
+const internedCellKeys = new Map<number, string>();
+
+function getInternedCellKey(cx: number, cy: number, numKey: number): string {
+    let key = internedCellKeys.get(numKey);
+    if (key !== undefined) return key;
+    key = `${cx},${cy}`;
+    if (internedCellKeys.size < MAX_INTERNED_CELL_KEYS) {
+        internedCellKeys.set(numKey, key);
+    }
+    return key;
+}
 
 export class SpatialHash {
     private cellSize: number;
@@ -27,13 +42,6 @@ export class SpatialHash {
         return this.packCell(cx, cy);
     }
 
-    private getCellCoords(x: number, y: number): [number, number] {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-            return [0, 0];
-        }
-        return [Math.floor(x / this.cellSize), Math.floor(y / this.cellSize)];
-    }
-
     private getNumKey(x: number, y: number): number {
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
             return this.packCell(0, 0);
@@ -57,7 +65,11 @@ export class SpatialHash {
     }
 
     public insert(entity: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const [cx, cy] = this.getCellCoords(entity.x, entity.y);
+        const x = entity.x;
+        const y = entity.y;
+        const finite = Number.isFinite(x) && Number.isFinite(y);
+        const cx = finite ? Math.floor(x / this.cellSize) : 0;
+        const cy = finite ? Math.floor(y / this.cellSize) : 0;
         const numKey = this.packCell(cx, cy);
         let oldNumKey = this.entityNumKeys.get(entity);
         if (oldNumKey === undefined) {
@@ -76,7 +88,7 @@ export class SpatialHash {
         }
         bucket.add(entity);
         this.entityNumKeys.set(entity, numKey);
-        entity.setData('spatialKey', `${cx},${cy}`);
+        entity.setData('spatialKey', getInternedCellKey(cx, cy, numKey));
 
         // Phaser groups forget destroyed entities automatically, but this index does not.
         // Own the same lifecycle without touching GameObject data after Phaser tears it down.
@@ -114,10 +126,15 @@ export class SpatialHash {
         this.insert(entity);
     }
 
-    public query(x: number, y: number, radius: number): any[] { // eslint-disable-line @typescript-eslint/no-explicit-any
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
+    /**
+     * Zero-allocation query variant that clears and populates a caller-provided
+     * scratch array. Callers should clear `out.length = 0` after consuming results
+     * if the scratch array persists across frames.
+     */
+    public queryInto<T = any>(x: number, y: number, radius: number, out: T[]): T[] { // eslint-disable-line @typescript-eslint/no-explicit-any
+        out.length = 0;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return out;
         const r = Number.isFinite(radius) ? Math.max(0, radius) : 0;
-        const results: any[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
 
         // Calculate integer range of cells to check; nested loop visits each cell strictly once.
         const startX = Math.floor((x - r) / this.cellSize);
@@ -131,12 +148,21 @@ export class SpatialHash {
                 const bucket = this.buckets.get(rowBase + cy);
                 if (bucket) {
                     for (const entity of bucket) {
-                        results.push(entity);
+                        out.push(entity as T);
                     }
                 }
             }
         }
 
-        return results;
+        return out;
+    }
+
+    public query(x: number, y: number, radius: number): any[] { // eslint-disable-line @typescript-eslint/no-explicit-any
+        return this.queryInto(x, y, radius, []);
+    }
+
+    public clear(): void {
+        this.buckets.clear();
+        this.entityNumKeys = new WeakMap<object, number>();
     }
 }
