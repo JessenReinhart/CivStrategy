@@ -4,6 +4,7 @@ import { EVENTS } from '../../constants';
 import { BuildingDef, UnitType, VillagerData } from '../../types';
 import { MainScene } from '../MainScene';
 import { toCartesianElev, type TerrainHeightSampler } from '../utils/iso';
+import { isTextEntryTarget } from '../utils/textEntry';
 import { getVillagerCarryCommandPolicy } from './villagerCommandPolicy';
 import {
   IDLE_COUNT_PUBLISH_INTERVAL_MS,
@@ -13,13 +14,28 @@ import {
 } from './idleVillagers';
 
 const VILLAGER_PICK_RADIUS = 22;
+const VILLAGER_PICK_RADIUS_SQ = VILLAGER_PICK_RADIUS * VILLAGER_PICK_RADIUS;
 const VILLAGER_DIRECT_PICK_RADIUS = 8;
+const VILLAGER_DIRECT_PICK_RADIUS_SQ = VILLAGER_DIRECT_PICK_RADIUS * VILLAGER_DIRECT_PICK_RADIUS;
 const LEFT_DRAG_THRESHOLD = 5;
+const LEFT_DRAG_THRESHOLD_SQ = LEFT_DRAG_THRESHOLD * LEFT_DRAG_THRESHOLD;
 const GOLD_MINE_PICK_RADIUS = 28;
+const GOLD_MINE_PICK_RADIUS_SQ = GOLD_MINE_PICK_RADIUS * GOLD_MINE_PICK_RADIUS;
+
+const SCENE_UPDATE_EVENT = Phaser.Scenes?.Events?.UPDATE ?? 'update';
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
 
 type WorkforceBuilding = Phaser.GameObjects.Rectangle & {
   visual?: Phaser.GameObjects.Container;
 };
+
+function isTypingInTextEntry(event?: KeyboardEvent): boolean {
+  if (isTextEntryTarget(event?.target)) return true;
+  if (typeof document !== 'undefined' && isTextEntryTarget(document.activeElement)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Player-input owner for the civilian workforce.
@@ -30,8 +46,12 @@ type WorkforceBuilding = Phaser.GameObjects.Rectangle & {
  */
 export function installVillagerWorkforceInput(scene: MainScene): void {
   let selectedVillager: VillagerData | null = null;
-  let leftPointerStart: Phaser.Math.Vector2 | null = null;
+  let hasLeftPointerStart = false;
+  let leftPointerStartX = 0;
+  let leftPointerStartY = 0;
   let leftDragMoved = false;
+  let cachedTerrainRef: MainScene['terrainSystem'] | undefined;
+  let cachedTerrainHeightSampler: TerrainHeightSampler | undefined;
 
   const getPointerWorld = (pointer: Phaser.Input.Pointer) => (
     scene.cameras.main.getWorldPoint(pointer.x, pointer.y)
@@ -86,22 +106,25 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     emitWorkforceSelection();
   };
 
-  const findVillagerAtPointer = (pointer: Phaser.Input.Pointer): VillagerData | null => {
-    const world = getPointerWorld(pointer);
+  const findVillagerAtWorld = (worldX: number, worldY: number): { villager: VillagerData | null; distSq: number } => {
     let nearest: VillagerData | null = null;
-    let nearestDistance = VILLAGER_PICK_RADIUS;
+    let nearestDistSq = VILLAGER_PICK_RADIUS_SQ;
 
-    for (const villager of scene.villagerSystem.getVillagersByOwner(0)) {
+    const villagers = scene.villagerSystem.getVillagersByOwner(0);
+    for (let i = 0; i < villagers.length; i++) {
+      const villager = villagers[i];
       const visual = villager.visual;
       if (!visual?.active || !visual.visible) continue;
-      const distance = Phaser.Math.Distance.Between(world.x, world.y, visual.x, visual.y);
-      if (distance <= nearestDistance) {
+      const dx = worldX - visual.x;
+      const dy = worldY - visual.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq <= nearestDistSq) {
         nearest = villager;
-        nearestDistance = distance;
+        nearestDistSq = distSq;
       }
     }
 
-    return nearest;
+    return { villager: nearest, distSq: nearestDistSq };
   };
 
   const isAssignableWorkerBuilding = (building: WorkforceBuilding | undefined): building is WorkforceBuilding => {
@@ -110,20 +133,25 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     return Boolean(def?.workerNeeds && building.visual?.active && building.visual.visible);
   };
 
-  const findWorkerBuildingAtPointer = (pointer: Phaser.Input.Pointer): WorkforceBuilding | null => {
-    const directHit = scene.input.hitTestPointer(pointer)
-      .map((target) => target.getData?.('building') as WorkforceBuilding | undefined)
-      .find(isAssignableWorkerBuilding);
-    if (directHit) return directHit;
+  const findWorkerBuildingAtPointer = (
+    pointer: Phaser.Input.Pointer,
+    worldX: number,
+    worldY: number,
+  ): WorkforceBuilding | null => {
+    const hits = scene.input.hitTestPointer(pointer);
+    for (let i = 0; i < hits.length; i++) {
+      const candidate = hits[i].getData?.('building') as WorkforceBuilding | undefined;
+      if (isAssignableWorkerBuilding(candidate)) return candidate;
+    }
 
     // Building art is intentionally larger than its simulation footprint. If
     // Phaser misses the container hit area for one frame, keep a real click on
     // the visible owned worker building from degrading into a ground rally.
-    const world = getPointerWorld(pointer);
     let nearest: WorkforceBuilding | null = null;
     let nearestScore = Infinity;
-    for (const child of scene.buildings.getChildren()) {
-      const building = child as WorkforceBuilding;
+    const children = scene.buildings.getChildren();
+    for (let i = 0; i < children.length; i++) {
+      const building = children[i] as WorkforceBuilding;
       if (!isAssignableWorkerBuilding(building)) continue;
       const def = building.getData('def') as BuildingDef;
       const visual = building.visual!;
@@ -131,8 +159,8 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       const halfWidth = Math.max(18, def.width * 0.75);
       const upwardReach = Math.max(24, def.height);
       const downwardReach = Math.max(10, def.height * 0.35);
-      const dx = Math.abs(world.x - visual.x);
-      const dy = world.y - visual.y;
+      const dx = Math.abs(worldX - visual.x);
+      const dy = worldY - visual.y;
       if (dx > halfWidth || dy < -upwardReach || dy > downwardReach) continue;
 
       const normalizedY = dy < 0 ? Math.abs(dy) / upwardReach : dy / downwardReach;
@@ -148,19 +176,27 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   const getTerrainHeightSampler = (): TerrainHeightSampler | undefined => {
     const terrain = scene.terrainSystem;
-    if (!terrain) return undefined;
-    if (typeof terrain.getHeightInterpolated === 'function') {
-      return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+    if (terrain === cachedTerrainRef) {
+      return cachedTerrainHeightSampler;
     }
-    if (typeof terrain.getHeightAt === 'function') {
-      return (x: number, y: number) => terrain.getHeightAt(x, y);
+    cachedTerrainRef = terrain;
+    if (!terrain) {
+      cachedTerrainHeightSampler = undefined;
+    } else if (typeof terrain.getHeightInterpolated === 'function') {
+      cachedTerrainHeightSampler = (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+    } else if (typeof terrain.getHeightAt === 'function') {
+      cachedTerrainHeightSampler = (x: number, y: number) => terrain.getHeightAt(x, y);
+    } else {
+      cachedTerrainHeightSampler = undefined;
     }
-    return undefined;
+    return cachedTerrainHeightSampler;
   };
 
-  const findGoldMineAtPointer = (pointer: Phaser.Input.Pointer): (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null => {
-    const world = getPointerWorld(pointer);
-    const cart = toCartesianElev(world.x, world.y, getTerrainHeightSampler());
+  const findGoldMineAtWorld = (
+    worldX: number,
+    worldY: number,
+  ): (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null => {
+    const cart = toCartesianElev(worldX, worldY, getTerrainHeightSampler());
     const candidates = (
       scene.treeSpatialHash?.query?.(cart.x, cart.y, 128)
       ?? scene.trees?.getChildren?.()
@@ -168,16 +204,19 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     ) as Array<Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }>;
 
     let nearest: (Phaser.GameObjects.Image & { visual?: Phaser.GameObjects.Image }) | null = null;
-    let nearestDistance = GOLD_MINE_PICK_RADIUS;
+    let nearestDistSq = GOLD_MINE_PICK_RADIUS_SQ;
 
-    for (const candidate of candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
       if (!candidate?.active || !candidate.getData?.('isGoldMine') || candidate.getData?.('isDepleted')) continue;
       const visual = candidate.visual;
       if (!visual?.active || !visual.visible) continue;
-      const distance = Phaser.Math.Distance.Between(world.x, world.y, visual.x, visual.y);
-      if (distance <= nearestDistance) {
+      const dx = worldX - visual.x;
+      const dy = worldY - visual.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq <= nearestDistSq) {
         nearest = candidate;
-        nearestDistance = distance;
+        nearestDistSq = distSq;
       }
     }
 
@@ -186,13 +225,17 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   const handleLeftPointerDown = (pointer: Phaser.Input.Pointer) => {
     if (pointer.button !== 0) return;
-    leftPointerStart = new Phaser.Math.Vector2(pointer.x, pointer.y);
+    hasLeftPointerStart = true;
+    leftPointerStartX = pointer.x;
+    leftPointerStartY = pointer.y;
     leftDragMoved = false;
   };
 
   const handleLeftPointerMove = (pointer: Phaser.Input.Pointer) => {
-    if (!leftPointerStart || leftDragMoved) return;
-    if (Phaser.Math.Distance.Between(leftPointerStart.x, leftPointerStart.y, pointer.x, pointer.y) <= LEFT_DRAG_THRESHOLD) return;
+    if (!hasLeftPointerStart || leftDragMoved) return;
+    const dx = pointer.x - leftPointerStartX;
+    const dy = pointer.y - leftPointerStartY;
+    if (dx * dx + dy * dy <= LEFT_DRAG_THRESHOLD_SQ) return;
 
     leftDragMoved = true;
     // Drag selection belongs to InputManager. Release any prior workforce-only
@@ -202,23 +245,25 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   const handleLeftPointerUp = (pointer: Phaser.Input.Pointer) => {
     if (pointer.button !== 0) return;
-    const wasDrag = leftDragMoved || Boolean(
-      leftPointerStart
-      && Phaser.Math.Distance.Between(leftPointerStart.x, leftPointerStart.y, pointer.x, pointer.y) > LEFT_DRAG_THRESHOLD
-    );
-    leftPointerStart = null;
+    const dx = pointer.x - leftPointerStartX;
+    const dy = pointer.y - leftPointerStartY;
+    const wasDrag = leftDragMoved || (hasLeftPointerStart && dx * dx + dy * dy > LEFT_DRAG_THRESHOLD_SQ);
+    hasLeftPointerStart = false;
     leftDragMoved = false;
     if (wasDrag) return;
     if (scene.buildingManager.isDemolishMode || scene.buildingManager.previewBuildingType) return;
 
     const targets = scene.input.hitTestPointer(pointer);
-    const hitsMilitaryUnit = targets.some((target) => Boolean(target.getData?.('unit')));
-    const candidate = findVillagerAtPointer(pointer);
+    let hitsMilitaryUnit = false;
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].getData?.('unit')) {
+        hitsMilitaryUnit = true;
+        break;
+      }
+    }
     const world = getPointerWorld(pointer);
-    const directVillagerHit = Boolean(
-      candidate?.visual
-      && Phaser.Math.Distance.Between(world.x, world.y, candidate.visual.x, candidate.visual.y) <= VILLAGER_DIRECT_PICK_RADIUS
-    );
+    const { villager: candidate, distSq } = findVillagerAtWorld(world.x, world.y);
+    const directVillagerHit = Boolean(candidate?.visual && distSq <= VILLAGER_DIRECT_PICK_RADIUS_SQ);
 
     // Civilians use a proximity pick rather than Phaser's interactive unit hit
     // target. A military hit normally wins an ambiguous overlap, but a click on
@@ -252,8 +297,8 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       return;
     }
 
-    const building = findWorkerBuildingAtPointer(pointer);
     const world = getPointerWorld(pointer);
+    const building = findWorkerBuildingAtPointer(pointer, world.x, world.y);
 
     if (building) {
       const carryPolicy = getVillagerCarryCommandPolicy(selectedVillager, building);
@@ -284,7 +329,7 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       return;
     }
 
-    const goldMine = findGoldMineAtPointer(pointer);
+    const goldMine = findGoldMineAtWorld(world.x, world.y);
     if (goldMine) {
       const carryPolicy = getVillagerCarryCommandPolicy(selectedVillager, goldMine);
       if (carryPolicy === 'keep-current') {
@@ -341,9 +386,15 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   // Slot 2 is a control group once the player binds one; the idle finder only owns the bare key.
   const handleIdleVillagerHotkey = (event?: KeyboardEvent) => {
-    if (event?.ctrlKey || event?.metaKey || event?.shiftKey) return;
+    if (isTypingInTextEntry(event)) return;
+    if (event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.altKey) return;
     if (scene.inputManager.hasControlGroup?.(2)) return;
     selectNextIdleVillager();
+  };
+
+  const handleEscapeHotkey = (event?: KeyboardEvent) => {
+    if (isTypingInTextEntry(event)) return;
+    clearWorkforceAndEmit();
   };
 
   let idleCountElapsed = IDLE_COUNT_PUBLISH_INTERVAL_MS;
@@ -360,28 +411,35 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
   scene.input.on('pointerup', handleLeftPointerUp);
   scene.input.on('pointerdown', handleRightPointerDown);
   scene.game.events.on('clear-selection', clearWorkforceAndEmit);
-  keyboard?.on('keydown-ESC', clearWorkforceAndEmit);
+  keyboard?.on('keydown-ESC', handleEscapeHotkey);
   keyboard?.on('keydown-TWO', handleIdleVillagerHotkey);
-  window.addEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
-  scene.events.on?.(Phaser.Scenes.Events.UPDATE, publishIdleCount);
-  // Load replaces live villager objects. Capture the player event before React
-  // forwards it to Phaser so workforce ownership is released before replacement.
-  window.addEventListener('load-game', clearWorkforceAndEmit, { capture: true });
+  if (typeof window !== 'undefined') {
+    window.addEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
+    // Load replaces live villager objects. Capture the player event before React
+    // forwards it to Phaser so workforce ownership is released before replacement.
+    window.addEventListener('load-game', clearWorkforceAndEmit, { capture: true });
+  }
+  scene.events.on?.(SCENE_UPDATE_EVENT, publishIdleCount);
 
-  scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-    leftPointerStart = null;
+  scene.events.once(SCENE_SHUTDOWN_EVENT, () => {
+    hasLeftPointerStart = false;
     leftDragMoved = false;
+    lastIdleSelectedId = null;
+    cachedTerrainRef = undefined;
+    cachedTerrainHeightSampler = undefined;
     clearWorkforceSelection();
     scene.input.off('pointerdown', handleLeftPointerDown);
     scene.input.off('pointermove', handleLeftPointerMove);
     scene.input.off('pointerup', handleLeftPointerUp);
     scene.input.off('pointerdown', handleRightPointerDown);
     scene.game.events.off('clear-selection', clearWorkforceAndEmit);
-    keyboard?.off('keydown-ESC', clearWorkforceAndEmit);
+    keyboard?.off('keydown-ESC', handleEscapeHotkey);
     keyboard?.off('keydown-TWO', handleIdleVillagerHotkey);
-    window.removeEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
-    scene.events.off?.(Phaser.Scenes.Events.UPDATE, publishIdleCount);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(SELECT_IDLE_VILLAGER_EVENT, selectNextIdleVillager);
+      window.removeEventListener('load-game', clearWorkforceAndEmit, { capture: true });
+    }
+    scene.events.off?.(SCENE_UPDATE_EVENT, publishIdleCount);
     publishIdleVillagerCount(0);
-    window.removeEventListener('load-game', clearWorkforceAndEmit, { capture: true });
   });
 }
