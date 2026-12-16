@@ -8,7 +8,7 @@ import {
   computeTreeSwayRotation,
   resolveTreeSeasonalTint,
 } from '../runtime/SeasonalFoliageModel';
-import { toIso, toIsoElev, toCartesian } from '../utils/iso';
+import { toIsoElev } from '../utils/iso';
 
 /** Tree logic entity with optional pooled visual (set by this system). */
 type TreeEntity = Phaser.GameObjects.Image & {
@@ -26,6 +26,7 @@ type Fadeable = Phaser.GameObjects.GameObject &
   Phaser.GameObjects.Components.Alpha &
   Phaser.GameObjects.Components.Transform & {
     fadeTween?: Phaser.Tweens.Tween;
+    fadeState?: 'in' | 'out';
   };
 
 type UnitEntity = Phaser.GameObjects.GameObject & {
@@ -57,13 +58,18 @@ export class CullingSystem {
     return this.context.scene;
   }
   private visibleTrees: Set<Phaser.GameObjects.GameObject> = new Set();
+  // Subset of visibleTrees that are living canopy trees (excludes stumps, mines, rocks from 60Hz sway).
+  private swayingTrees: Set<TreeEntity> = new Set();
   // Reusable scratch set for per-pass tree visibility (avoids Set allocation every camera pan).
   private treesInView: Set<Phaser.GameObjects.GameObject> = new Set();
+  // Static elevated isometric coordinates cached per tree entity across pan exit/re-entry cycles.
+  private readonly treeIsoCache = new WeakMap<TreeEntity, { x: number; y: number }>();
   private cullTimer = 0;
   private lastScrollX = 0;
   private lastScrollY = 0;
   private lastZoom = 0;
   private lastAppliedSeason: Season | undefined;
+  private destroyed = false;
   // R14: reusable view frustum / far cull / building cull bounds (no per-tick Rectangle allocation).
   private viewBounds = new Phaser.Geom.Rectangle();
   private farBounds = new Phaser.Geom.Rectangle();
@@ -71,12 +77,17 @@ export class CullingSystem {
   // R21: precomputed sway phase table (single lookup per visible tree per frame).
   private swayPhases = new Float32Array(SWAY_TABLE_SIZE);
 
+  private readonly handleSceneShutdown = (): void => {
+    this.destroy();
+  };
+
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
     this.lastAppliedSeason = this.getActiveSeason();
     for (let i = 0; i < SWAY_TABLE_SIZE; i++) {
       this.swayPhases[i] = Math.sin(i * 0.0245436926) * 0.05;
     }
+    this.scene.events?.once?.('shutdown', this.handleSceneShutdown);
   }
 
   private getActiveSeason(): Season | undefined {
@@ -94,16 +105,36 @@ export class CullingSystem {
     });
   }
 
+  private getTreeIsoPosition(tree: TreeEntity): { x: number; y: number } {
+    let cached = this.treeIsoCache.get(tree);
+    if (!cached) {
+      cached = toIsoElev(tree.x, tree.y, this.scene.terrainSystem.getHeightAt(tree.x, tree.y));
+      this.treeIsoCache.set(tree, cached);
+    }
+    return cached;
+  }
+
+  private trackSwayEligibility(tree: TreeEntity): void {
+    const texture = tree.getData('visualTexture') || 'tree';
+    if (texture === 'tree' && !tree.getData('isChopped')) {
+      this.swayingTrees.add(tree);
+    } else {
+      this.swayingTrees.delete(tree);
+    }
+  }
+
   private refreshVisibleTreeTints(season: Season | undefined): void {
-    this.visibleTrees.forEach(treeObj => {
+    for (const treeObj of this.visibleTrees) {
       const tree = treeObj as TreeEntity;
       const visual = tree.visual;
-      if (!visual || !visual.active) return;
+      if (!visual || !visual.active) continue;
       visual.setTint(this.resolveVisualTint(tree, season));
-    });
+    }
   }
 
   update(time: number, delta: number) {
+    if (this.destroyed) return;
+
     const activeSeason = this.getActiveSeason();
     const seasonChanged = activeSeason !== this.lastAppliedSeason;
     if (seasonChanged) {
@@ -141,8 +172,8 @@ export class CullingSystem {
     if (visual.fadeTween) {
       visual.fadeTween.stop();
       visual.fadeTween = undefined;
+      this.scene.tweens.killTweensOf(visual);
     }
-    this.scene.tweens.killTweensOf(visual);
   }
 
   private fadeInTree(visual: TreeVisual) {
@@ -172,8 +203,6 @@ export class CullingSystem {
     visual.setActive(false);
     visual.setAlpha(1);
     visual.setRotation(0);
-    tree.setData('fadingOut', false);
-    tree.setData('fadingIn', false);
     this.scene.treeVisuals.killAndHide(visual);
   }
 
@@ -190,8 +219,9 @@ export class CullingSystem {
     if (!this.isFadeable(obj)) return;
     const visual = obj;
 
-    const fadingOut = visual.getData('fadingOut') === true;
-    const fadingIn = visual.getData('fadingIn') === true;
+    const fadeState = visual.fadeState;
+    const fadingOut = fadeState === 'out';
+    const fadingIn = fadeState === 'in';
     const currentlyShown = visual.visible && visual.alpha > 0.05 && !fadingOut;
 
     if (shouldShow === currentlyShown && !fadingOut && !fadingIn) {
@@ -200,10 +230,9 @@ export class CullingSystem {
     }
 
     if (instant) {
-      if (visual.fadeTween || fadingIn || fadingOut) {
+      if (visual.fadeTween || fadeState) {
         this.stopFade(visual);
-        visual.setData('fadingIn', false);
-        visual.setData('fadingOut', false);
+        visual.fadeState = undefined;
       }
       if (visual.alpha !== 1) visual.setAlpha(1);
       if (visual.visible !== shouldShow) visual.setVisible(shouldShow);
@@ -213,8 +242,7 @@ export class CullingSystem {
     this.stopFade(visual);
 
     if (shouldShow) {
-      visual.setData('fadingOut', false);
-      visual.setData('fadingIn', true);
+      visual.fadeState = 'in';
       if (!visual.visible || visual.alpha < 0.05) {
         visual.setAlpha(0);
         visual.setVisible(true);
@@ -226,12 +254,11 @@ export class CullingSystem {
         ease: 'Sine.easeOut',
         onComplete: () => {
           visual.fadeTween = undefined;
-          visual.setData('fadingIn', false);
+          visual.fadeState = undefined;
         },
       });
     } else {
-      visual.setData('fadingIn', false);
-      visual.setData('fadingOut', true);
+      visual.fadeState = 'out';
       visual.fadeTween = this.scene.tweens.add({
         targets: visual,
         alpha: 0,
@@ -239,7 +266,7 @@ export class CullingSystem {
         ease: 'Sine.easeIn',
         onComplete: () => {
           visual.fadeTween = undefined;
-          visual.setData('fadingOut', false);
+          visual.fadeState = undefined;
           visual.setVisible(false);
           visual.setAlpha(1);
         },
@@ -257,10 +284,16 @@ export class CullingSystem {
     const isoBottomRightX = view.right + padding;
     const isoBottomRightY = view.bottom + padding;
 
-    const c1 = toCartesian(isoTopLeftX, isoTopLeftY);
-    const c2 = toCartesian(isoBottomRightX, isoBottomRightY);
-    const c3 = toCartesian(isoBottomRightX, isoTopLeftY);
-    const c4 = toCartesian(isoTopLeftX, isoBottomRightY);
+    const halfLeftX = isoTopLeftX * 0.5;
+    const halfRightX = isoBottomRightX * 0.5;
+    const c1x = isoTopLeftY + halfLeftX;
+    const c1y = isoTopLeftY - halfLeftX;
+    const c2x = isoBottomRightY + halfRightX;
+    const c2y = isoBottomRightY - halfRightX;
+    const c3x = isoTopLeftY + halfRightX;
+    const c3y = isoTopLeftY - halfRightX;
+    const c4x = isoBottomRightY + halfLeftX;
+    const c4y = isoBottomRightY - halfLeftX;
 
     this.viewBounds.setTo(
       view.x - padding,
@@ -270,14 +303,14 @@ export class CullingSystem {
     );
     const cullBounds = this.viewBounds;
 
-    const minX = Math.min(c1.x, c2.x, c3.x, c4.x);
-    const maxX = Math.max(c1.x, c2.x, c3.x, c4.x);
-    const minY = Math.min(c1.y, c2.y, c3.y, c4.y);
-    const maxY = Math.max(c1.y, c2.y, c3.y, c4.y);
+    const minX = Math.min(c1x, c2x, c3x, c4x);
+    const maxX = Math.max(c1x, c2x, c3x, c4x);
+    const minY = Math.min(c1y, c2y, c3y, c4y);
+    const maxY = Math.max(c1y, c2y, c3y, c4y);
 
-    const midX = (minX + maxX) / 2;
-    const midY = (minY + maxY) / 2;
-    const searchRadius = Math.max(maxX - minX, maxY - minY) / 2;
+    const midX = (minX + maxX) * 0.5;
+    const midY = (minY + maxY) * 0.5;
+    const searchRadius = Math.max(maxX - minX, maxY - minY) * 0.5;
 
     const candidates = this.scene.treeSpatialHash.query(midX, midY, searchRadius);
     const activeSeason = this.lastAppliedSeason;
@@ -286,26 +319,28 @@ export class CullingSystem {
     treesInView.clear();
     for (let i = 0; i < candidates.length; i++) {
       const tree = candidates[i] as TreeEntity;
-      const isoPos = toIso(tree.x, tree.y);
-      if (cullBounds.contains(isoPos.x, isoPos.y)) {
+      const isoX = tree.x - tree.y;
+      const isoY = (tree.x + tree.y) * 0.5;
+      if (cullBounds.contains(isoX, isoY)) {
         treesInView.add(tree);
       }
     }
 
-    // Exiting: fade out then return to pool
-    this.visibleTrees.forEach(treeObj => {
+    // Exiting: release pooled visual immediately
+    for (const treeObj of this.visibleTrees) {
       if (!treesInView.has(treeObj)) {
         const tree = treeObj as TreeEntity;
         if (tree.visual) {
           this.fadeOutAndRelease(tree, tree.visual);
         }
         this.visibleTrees.delete(treeObj);
+        this.swayingTrees.delete(tree);
       }
-    });
+    }
 
     // Entering: acquire + fade in
-    treesInView.forEach(treeObj => {
-      if (this.visibleTrees.has(treeObj)) return;
+    for (const treeObj of treesInView) {
+      if (this.visibleTrees.has(treeObj)) continue;
 
       const tree = treeObj as TreeEntity;
 
@@ -315,7 +350,8 @@ export class CullingSystem {
         tree.visual.setTint(this.resolveVisualTint(tree, activeSeason));
         this.fadeInTree(tree.visual);
         this.visibleTrees.add(treeObj);
-        return;
+        this.trackSwayEligibility(tree);
+        continue;
       }
 
       let visual = this.scene.treeVisuals.getFirstDead(false) as TreeVisual | null;
@@ -325,7 +361,7 @@ export class CullingSystem {
         if (this.scene.worldLayer) this.scene.worldLayer.add(visual);
       }
 
-      const iso = toIsoElev(tree.x, tree.y, this.scene.terrainSystem.getHeightAt(tree.x, tree.y));
+      const iso = this.getTreeIsoPosition(tree);
       visual.setPosition(iso.x, iso.y);
       visual.setDepth(iso.y);
       visual.setTexture(tree.getData('visualTexture') || 'tree');
@@ -337,7 +373,8 @@ export class CullingSystem {
       tree.visual = visual;
       this.fadeInTree(visual);
       this.visibleTrees.add(treeObj);
-    });
+      this.trackSwayEligibility(tree);
+    }
 
     // Buildings: viewport frustum culling with generous padding for tall roofs and shadows.
     // Only toggles `visible` (preserving construction alpha / damage visuals).
@@ -381,42 +418,59 @@ export class CullingSystem {
     for (let i = 0; i < units.length; i++) {
       const uObj = units[i];
       const unit = uObj as UnitEntity;
-      const squad = uObj.getData('squadContainer') as Fadeable | undefined;
-      const squadVisible = squad && this.isFadeable(squad) && squad.visible;
-      const visualVisible = unit.visual && this.isFadeable(unit.visual) && unit.visual.visible;
+      const rawSquad = uObj.getData('squadContainer');
+      const squad = this.isFadeable(rawSquad) ? rawSquad : null;
+      const visual = this.isFadeable(unit.visual) ? unit.visual : null;
 
       // Skip if both are already hidden and position is far from viewport
-      if (!squadVisible && !visualVisible) {
+      if (!(squad && squad.visible) && !(visual && visual.visible)) {
         const ux = uObj.getData('isoX') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).x;
         const uy = uObj.getData('isoY') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).y;
         if (!farBounds.contains(ux, uy)) continue;
       }
 
-      if (unit.visual) {
-        this.fadeToggle(unit.visual, cullBounds.contains(unit.visual.x, unit.visual.y), instantUnitCull);
+      if (visual) {
+        this.fadeToggle(visual, cullBounds.contains(visual.x, visual.y), instantUnitCull);
       }
-      if (squad && this.isFadeable(squad)) {
+      if (squad) {
         this.fadeToggle(squad, cullBounds.contains(squad.x, squad.y), instantUnitCull);
       }
     }
   }
 
   private animateTrees(time: number) {
+    if (this.swayingTrees.size === 0) return;
+
     const windMult = this.scene.atmosphericSystem?.getSeasonalWindMultiplier?.() ?? 1;
     const base = Math.sin(time * 0.0005);
     const gust = Math.sin(time * 0.002 * windMult) * (0.3 * windMult);
     const frameSway = (base + gust) * 0.05 * (0.7 + 0.3 * windMult);
 
-    this.visibleTrees.forEach(treeObj => {
-      if (treeObj.getData('isChopped')) return;
-      const texture = treeObj.getData('visualTexture') || 'tree';
-      if (texture !== 'tree') return;
-      const tree = treeObj as TreeEntity;
+    for (const tree of this.swayingTrees) {
+      if (tree.getData('isChopped')) {
+        this.swayingTrees.delete(tree);
+        continue;
+      }
       const visual = tree.visual;
       if (visual && visual.visible) {
         const idx = computeTreeSwayPhaseIndex(tree.x, tree.y, time, windMult, SWAY_TABLE_SIZE);
         visual.setRotation(computeTreeSwayRotation(frameSway, this.swayPhases[idx], windMult));
       }
-    });
+    }
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.scene.events?.off?.('shutdown', this.handleSceneShutdown);
+    for (const treeObj of this.visibleTrees) {
+      const tree = treeObj as TreeEntity;
+      if (tree.visual) {
+        this.stopFade(tree.visual);
+      }
+    }
+    this.visibleTrees.clear();
+    this.swayingTrees.clear();
+    this.treesInView.clear();
   }
 }

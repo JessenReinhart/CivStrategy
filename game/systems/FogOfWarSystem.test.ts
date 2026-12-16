@@ -18,6 +18,9 @@ import { FogOfWarSystem } from './FogOfWarSystem';
 function makeCanvasTextureMock() {
   const ctx: any = {
     createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => ({
+      data: new Uint8ClampedArray(w * h * 4),
+    })),
     putImageData: vi.fn(),
     clearRect: vi.fn(),
     createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
@@ -40,6 +43,8 @@ function makeCanvasTextureMock() {
 function makeFogHarness(options?: {
   season?: Season;
   timeOfDay?: number;
+  mapWidth?: number;
+  mapHeight?: number;
   units?: any[];
   buildings?: any[];
   caravans?: Array<{
@@ -53,12 +58,13 @@ function makeFogHarness(options?: {
   }>;
   inForest?: (x: number, y: number) => boolean;
 }) {
-  const createdTextures = new Set<string>();
+  const createdTextures = new Map<string, ReturnType<typeof makeCanvasTextureMock>>();
   const visionBrush: any = {
     setOrigin: vi.fn(() => visionBrush),
     setScale: vi.fn(() => visionBrush),
     setRotation: vi.fn(() => visionBrush),
     setPosition: vi.fn(() => visionBrush),
+    destroy: vi.fn(),
   };
   const fogCloudLayer: any = {
     setOrigin: vi.fn(() => fogCloudLayer),
@@ -67,6 +73,7 @@ function makeFogHarness(options?: {
     setTileScale: vi.fn(() => fogCloudLayer),
     setSize: vi.fn(() => fogCloudLayer),
     setTilePosition: vi.fn(() => fogCloudLayer),
+    destroy: vi.fn(),
   };
   const screenRT: any = {
     width: 320,
@@ -82,6 +89,7 @@ function makeFogHarness(options?: {
     draw: vi.fn(() => screenRT),
     erase: vi.fn(() => screenRT),
     resize: vi.fn(() => screenRT),
+    destroy: vi.fn(),
   };
   const exploredImage: any = {
     setOrigin: vi.fn(() => exploredImage),
@@ -89,6 +97,7 @@ function makeFogHarness(options?: {
     setScale: vi.fn(() => exploredImage),
     setPosition: vi.fn(() => exploredImage),
     setVisible: vi.fn(() => exploredImage),
+    destroy: vi.fn(),
   };
 
   let currentSeason = options?.season ?? Season.SPRING;
@@ -96,6 +105,8 @@ function makeFogHarness(options?: {
 
   const scene: any = {
     currentSeason,
+    mapWidth: options?.mapWidth ?? 2048,
+    mapHeight: options?.mapHeight ?? 2048,
     mapPixelSize: 4000,
     cameras: {
       main: {
@@ -106,14 +117,15 @@ function makeFogHarness(options?: {
         scrollY: -360,
       },
     },
-    scale: { width: 1280, height: 720, on: vi.fn() },
+    scale: { width: 1280, height: 720, on: vi.fn(), off: vi.fn() },
     events: { on: vi.fn(), off: vi.fn() },
     textures: {
       exists: (k: string) => createdTextures.has(k),
       remove: (k: string) => createdTextures.delete(k),
       createCanvas: (k: string) => {
-        createdTextures.add(k);
-        return makeCanvasTextureMock();
+        const mock = makeCanvasTextureMock();
+        createdTextures.set(k, mock);
+        return mock;
       },
     },
     make: {
@@ -142,12 +154,15 @@ function makeFogHarness(options?: {
   };
 
   const system = new FogOfWarSystem(scene);
+  const exploredCanvas = createdTextures.get('fog-explored-mask')!;
   return {
     scene,
     system,
     screenRT,
     fogCloudLayer,
     visionBrush,
+    exploredImage,
+    exploredCanvas,
     setSeason: (s: Season) => {
       currentSeason = s;
       scene.currentSeason = s;
@@ -231,5 +246,141 @@ describe('FogOfWarSystem (Living City Phase 5/7 atmosphere & caravan vision)', (
       dayBldg.visionBrush.setScale.mock.calls[0][0],
       5,
     );
+  });
+
+  it('skips redundant explored-mask Canvas2D stamps and WebGL refresh() uploads for stationary entities and camera pans (#695)', () => {
+    const unit = {
+      x: 400,
+      y: 400,
+      unitType: UnitType.HOPLITE,
+      getData: (k: string) => (k === 'owner' ? 0 : undefined),
+    };
+    const building = {
+      x: 600,
+      y: 600,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 250 } : undefined),
+    };
+
+    const { system, scene, exploredCanvas, fogCloudLayer } = makeFogHarness({
+      units: [unit],
+      buildings: [building],
+    });
+
+    // Clear init calls so we measure only update() activity
+    exploredCanvas.refresh.mockClear();
+    exploredCanvas.context.arc.mockClear();
+    exploredCanvas.context.save.mockClear();
+    exploredCanvas.context.restore.mockClear();
+    fogCloudLayer.setSize.mockClear();
+
+    // First update: reveals both entities in a single batched Canvas2D save/restore and refreshes once
+    system.update();
+    expect(exploredCanvas.refresh).toHaveBeenCalledTimes(1);
+    expect(exploredCanvas.context.arc).toHaveBeenCalledTimes(2);
+    expect(exploredCanvas.context.save).toHaveBeenCalledTimes(1);
+    expect(exploredCanvas.context.restore).toHaveBeenCalledTimes(1);
+    expect(fogCloudLayer.setSize).toHaveBeenCalledTimes(0);
+    expect(system.getProfileSnapshot().exploredStamps).toBe(2);
+    expect(system.getProfileSnapshot().exploredRefreshed).toBe(true);
+
+    // Subsequent updates (simulating 60 FPS camera pans) with stationary entities:
+    // zero Canvas2D stamps and zero WebGL texture uploads
+    scene.cameras.main.scrollX += 120;
+    system.update();
+    scene.cameras.main.scrollY += 80;
+    system.update();
+
+    expect(exploredCanvas.refresh).toHaveBeenCalledTimes(1);
+    expect(exploredCanvas.context.arc).toHaveBeenCalledTimes(2);
+    expect(system.getProfileSnapshot().exploredStamps).toBe(0);
+    expect(system.getProfileSnapshot().exploredRefreshed).toBe(false);
+
+    // Moving the unit into unexplored terrain triggers a single new stamp and refresh
+    unit.x = 1200;
+    unit.y = 400;
+    system.update();
+    expect(exploredCanvas.refresh).toHaveBeenCalledTimes(2);
+    expect(exploredCanvas.context.arc).toHaveBeenCalledTimes(3);
+    expect(system.getProfileSnapshot().exploredStamps).toBe(1);
+    expect(system.getProfileSnapshot().exploredRefreshed).toBe(true);
+  });
+
+  it('round-trips serializeExplored()/restoreExplored() without getImageData readback and skips re-stamping restored areas (#695)', () => {
+    const sourceBuilding = {
+      x: 700,
+      y: 700,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 400 } : undefined),
+    };
+    const innerBuilding = {
+      x: 700,
+      y: 700,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 150 } : undefined),
+    };
+
+    const sourceHarness = makeFogHarness({ buildings: [sourceBuilding] });
+    sourceHarness.system.update();
+
+    const serialized = sourceHarness.system.serializeExplored();
+    expect(serialized).not.toBeNull();
+    // Serializes directly from exploredCells without stalling on ctx.getImageData()
+    expect(sourceHarness.exploredCanvas.context.getImageData).not.toHaveBeenCalled();
+
+    const targetHarness = makeFogHarness({ buildings: [innerBuilding] });
+    expect(targetHarness.system.restoreExplored(serialized)).toBe(true);
+
+    targetHarness.exploredCanvas.refresh.mockClear();
+    targetHarness.exploredCanvas.context.arc.mockClear();
+
+    // Building strictly inside already-restored territory triggers zero redundant stamps or GPU uploads
+    targetHarness.system.update();
+    expect(targetHarness.exploredCanvas.refresh).toHaveBeenCalledTimes(0);
+    expect(targetHarness.exploredCanvas.context.arc).toHaveBeenCalledTimes(0);
+    expect(targetHarness.system.getProfileSnapshot().exploredStamps).toBe(0);
+    expect(targetHarness.system.getProfileSnapshot().exploredRefreshed).toBe(false);
+  });
+
+  it('reuses profile snapshot in place and skips redundant screenRT scale/position writes during constant-zoom pans', () => {
+    const { system, scene, screenRT } = makeFogHarness();
+    screenRT.setScale.mockClear();
+    screenRT.setPosition.mockClear();
+
+    const snapBefore = system.getProfileSnapshot();
+    system.update();
+    expect(system.getProfileSnapshot()).toBe(snapBefore);
+
+    // At zoom 1, initial scale (4) and offset (0, 0) already match -> zero redundant RT transform calls
+    expect(screenRT.setScale).not.toHaveBeenCalled();
+    expect(screenRT.setPosition).not.toHaveBeenCalled();
+
+    // Panning at constant zoom skips RT scale/position writes
+    scene.cameras.main.scrollX += 200;
+    system.update();
+    expect(system.getProfileSnapshot()).toBe(snapBefore);
+    expect(screenRT.setScale).not.toHaveBeenCalled();
+    expect(screenRT.setPosition).not.toHaveBeenCalled();
+
+    // Changing zoom triggers exactly one RT scale + position update
+    scene.cameras.main.zoom = 0.5;
+    system.update();
+    expect(screenRT.setScale).toHaveBeenCalledTimes(1);
+    expect(screenRT.setPosition).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys all owned Phaser GameObjects and guards post-destroy update() calls', () => {
+    const { system, screenRT, visionBrush, fogCloudLayer, exploredImage, exploredCanvas } = makeFogHarness();
+
+    system.destroy();
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
+    expect(exploredCanvas.destroy).toHaveBeenCalledTimes(1);
+    expect(visionBrush.destroy).toHaveBeenCalledTimes(1);
+    expect(fogCloudLayer.destroy).toHaveBeenCalledTimes(1);
+    expect(exploredImage.destroy).toHaveBeenCalledTimes(1);
+
+    // Idempotent second destroy and post-destroy update() are safe no-ops
+    screenRT.clear.mockClear();
+    system.destroy();
+    system.update();
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
+    expect(screenRT.clear).not.toHaveBeenCalled();
   });
 });

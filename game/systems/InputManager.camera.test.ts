@@ -16,6 +16,7 @@ vi.mock('../MainScene', () => ({ MainScene: class MainScene {} }));
 
 import { InputManager } from './InputManager';
 import { CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN } from './CameraSmoothing';
+import { ControlGroupRegistry } from './controlGroups';
 
 type FakeCamera = {
     zoom: number;
@@ -187,5 +188,54 @@ describe('InputManager smoothed camera', () => {
         manager.update(16);
         expect(camera.zoom).toBe(1); // pending zoom target discarded
         expect(zoomOf(manager).zoom).toBe(1);
+    });
+
+    it('short-circuits idle camera updates and prunes selection/control groups in place without allocations (#739)', () => {
+        const setZoom = vi.fn();
+        const camera = makeCamera({ setZoom });
+        const manager = makeManager(camera);
+
+        const u1 = { active: true, unitType: 'pikesman' };
+        const u2 = { active: true, unitType: 'archer' };
+        const selectedArr = [u1, u2];
+        manager.selectedUnits = selectedArr as never;
+
+        const registry = new ControlGroupRegistry<{ active: boolean; unitType: string }>();
+        registry.assign(1, [u1, u2]);
+        (manager as unknown as { controlGroups: typeof registry }).controlGroups = registry;
+        const emitSpy = vi.spyOn(manager as unknown as { emitSelectionChanged(): void }, 'emitSelectionChanged').mockImplementation(() => undefined);
+        const publishSpy = vi.spyOn(manager as unknown as { publishControlGroups(): void }, 'publishControlGroups').mockImplementation(() => undefined);
+
+        // Steady-state idle frames: selectedUnits array identity is preserved, no events emitted, no camera zoom writes
+        for (let i = 0; i < 10; i++) {
+            manager.update(16);
+        }
+        expect(manager.selectedUnits).toBe(selectedArr);
+        expect(manager.selectedUnits).toHaveLength(2);
+        expect(emitSpy).not.toHaveBeenCalled();
+        expect(publishSpy).not.toHaveBeenCalled();
+        expect(setZoom).not.toHaveBeenCalled();
+
+        // When u1 dies, both selectedUnits and control group slot 1 compact in place and emit once
+        u1.active = false;
+        manager.update(16);
+        expect(manager.selectedUnits).toBe(selectedArr);
+        expect(manager.selectedUnits).toEqual([u2]);
+        expect(emitSpy).toHaveBeenCalledTimes(1);
+        expect(publishSpy).toHaveBeenCalledTimes(1);
+        expect(registry.summaries()).toEqual([{ slot: 1, count: 1, leadType: 'archer' }]);
+
+        // Subsequent frame with remaining living unit does not re-emit
+        manager.update(16);
+        expect(emitSpy).toHaveBeenCalledTimes(1);
+        expect(publishSpy).toHaveBeenCalledTimes(1);
+
+        // When last unit dies, group slot 1 is removed cleanly
+        u2.active = false;
+        manager.update(16);
+        expect(manager.selectedUnits).toHaveLength(0);
+        expect(registry.summaries()).toEqual([]);
+        expect(emitSpy).toHaveBeenCalledTimes(2);
+        expect(publishSpy).toHaveBeenCalledTimes(2);
     });
 });

@@ -269,6 +269,18 @@ export class EmergentRoadSystem {
   private readonly rows: number;
   private readonly heatGrid: Float32Array;
   private readonly tierGrid: Uint8Array;
+  /** Tri-state static walkability cache: 0 = unknown, 1 = blocked, 2 = walkable. */
+  private readonly walkableCache: Uint8Array;
+  /** Cached world-space elevated iso coordinates per cell (terrain height is static). */
+  private readonly cellIsoX: Float32Array;
+  private readonly cellIsoY: Float32Array;
+  private readonly cellProjected: Uint8Array;
+  /** Sparse list of cell indices with heat > 0 for O(active) decay, minimap iteration, and serialization. */
+  private readonly activeCells: number[] = [];
+  private readonly inActiveCells: Uint8Array;
+  private wornCellCount = 0;
+  private dirtCellCount = 0;
+  private pavedCellCount = 0;
   private readonly lastActorPos = new WeakMap<object, { x: number; y: number }>();
 
   private lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
@@ -298,6 +310,7 @@ export class EmergentRoadSystem {
   private pavedPattern: CanvasPattern | null = null;
 
   private readonly handleSceneUpdate = (): void => {
+    if (this.destroyed) return;
     const scene = this.context.scene as { isPaused?: boolean; gameTime?: number } | undefined;
     if (!scene || scene.isPaused) return;
     this.update(typeof scene.gameTime === 'number' ? scene.gameTime : 0);
@@ -322,6 +335,11 @@ export class EmergentRoadSystem {
     const totalCells = this.cols * this.rows;
     this.heatGrid = new Float32Array(totalCells);
     this.tierGrid = new Uint8Array(totalCells);
+    this.walkableCache = new Uint8Array(totalCells);
+    this.cellIsoX = new Float32Array(totalCells);
+    this.cellIsoY = new Float32Array(totalCells);
+    this.cellProjected = new Uint8Array(totalCells);
+    this.inActiveCells = new Uint8Array(totalCells);
 
     const events = this.context.scene?.events;
     events?.on?.('update', this.handleSceneUpdate);
@@ -340,6 +358,27 @@ export class EmergentRoadSystem {
     const h = this.terrain.getHeightAt(cx, cy);
     if (!isTerrainValid(h) || h < this.terrain.getWaterLevel()) return false;
     return this.terrain.getSlopeAt(cx, cy).isBuildable;
+  }
+
+  private isWalkableCellIndex(idx: number, cx: number, cy: number): boolean {
+    const cached = this.walkableCache[idx];
+    if (cached !== 0) return cached === 2;
+    const walkable = this.isWalkableCellCenter(cx, cy);
+    this.walkableCache[idx] = walkable ? 2 : 1;
+    return walkable;
+  }
+
+  private setCellTier(idx: number, nextTier: RoadTier): void {
+    const prevTier = this.tierGrid[idx] as RoadTier;
+    if (prevTier === nextTier) return;
+    if (prevTier === RoadTier.WORN_TRAIL) this.wornCellCount--;
+    else if (prevTier === RoadTier.DIRT_ROAD) this.dirtCellCount--;
+    else if (prevTier === RoadTier.PAVED_ROAD) this.pavedCellCount--;
+
+    this.tierGrid[idx] = nextTier;
+    if (nextTier === RoadTier.WORN_TRAIL) this.wornCellCount++;
+    else if (nextTier === RoadTier.DIRT_ROAD) this.dirtCellCount++;
+    else if (nextTier === RoadTier.PAVED_ROAD) this.pavedCellCount++;
   }
 
   private getCurrentAge(): Age {
@@ -376,20 +415,29 @@ export class EmergentRoadSystem {
     const idx = this.getCellIndex(wx, wy);
     if (idx < 0) return false;
 
+    // Saturated paved cells cannot gain further heat or change tier.
+    if (this.heatGrid[idx] >= MAX_CELL_HEAT && this.tierGrid[idx] === RoadTier.PAVED_ROAD) {
+      return false;
+    }
+
     const gx = idx % this.cols;
     const gy = (idx - gx) / this.cols;
     const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
     const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-    if (!this.isWalkableCellCenter(cx, cy)) return false;
+    if (!this.isWalkableCellIndex(idx, cx, cy)) return false;
 
     const nextHeat = Math.min(MAX_CELL_HEAT, this.heatGrid[idx] + amount);
     this.heatGrid[idx] = nextHeat;
+    if (nextHeat > 0 && this.inActiveCells[idx] === 0) {
+      this.inActiveCells[idx] = 1;
+      this.activeCells.push(idx);
+    }
 
     const age = ageOverride ?? this.getCurrentAge();
     const prevTier = this.tierGrid[idx] as RoadTier;
     const nextTier = resolveRoadTierForHeat(nextHeat, age);
     if (nextTier !== prevTier) {
-      this.tierGrid[idx] = nextTier;
+      this.setCellTier(idx, nextTier);
       this.dirtyVisuals = true;
       if (nextTier > prevTier) {
         this.noteCellPromotion(cx, cy, nextTier);
@@ -462,6 +510,7 @@ export class EmergentRoadSystem {
    * Throttled update hook called from TerrainSystem / scene update.
    */
   public update(gameTimeMs: number): void {
+    if (this.destroyed) return;
     const scene = this.context.scene;
     if ((scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig) return;
 
@@ -553,31 +602,44 @@ export class EmergentRoadSystem {
     const age = ageOverride ?? this.getCurrentAge();
     const season = seasonOverride ?? this.getCurrentSeason();
     const trailDecay = resolveSeasonalTrailDecay(season, WORN_TRAIL_DECAY);
-    const len = this.heatGrid.length;
-    for (let i = 0; i < len; i++) {
-      const heat = this.heatGrid[i];
-      if (heat <= 0) continue;
+    for (let k = this.activeCells.length - 1; k >= 0; k--) {
+      const idx = this.activeCells[k];
+      const heat = this.heatGrid[idx];
+      if (heat <= 0) {
+        const lastIdx = this.activeCells.length - 1;
+        if (k !== lastIdx) this.activeCells[k] = this.activeCells[lastIdx];
+        this.activeCells.pop();
+        this.inActiveCells[idx] = 0;
+        continue;
+      }
 
-      const prevTier = this.tierGrid[i] as RoadTier;
+      const prevTier = this.tierGrid[idx] as RoadTier;
       let nextHeat = heat;
       if (prevTier <= RoadTier.WORN_TRAIL) {
         nextHeat = Math.max(0, heat - trailDecay);
-        this.heatGrid[i] = nextHeat;
+        this.heatGrid[idx] = nextHeat;
       }
 
       const nextTier = resolveRoadTierForHeat(nextHeat, age);
       if (nextTier !== prevTier) {
-        this.tierGrid[i] = nextTier;
+        this.setCellTier(idx, nextTier);
         this.dirtyVisuals = true;
         if (nextTier > prevTier) {
-          const gx = i % this.cols;
-          const gy = (i - gx) / this.cols;
+          const gx = idx % this.cols;
+          const gy = (idx - gx) / this.cols;
           this.noteCellPromotion(
             gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5,
             gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5,
             nextTier,
           );
         }
+      }
+
+      if (nextHeat <= 0 && nextTier === RoadTier.NONE) {
+        const lastIdx = this.activeCells.length - 1;
+        if (k !== lastIdx) this.activeCells[k] = this.activeCells[lastIdx];
+        this.activeCells.pop();
+        this.inActiveCells[idx] = 0;
       }
     }
 
@@ -645,14 +707,17 @@ export class EmergentRoadSystem {
 
   public serializeState(): SerializedEmergentRoads {
     const cells: [number, number][] = [];
-    for (let i = 0; i < this.heatGrid.length; i++) {
-      const heat = this.heatGrid[i];
+    for (let k = 0; k < this.activeCells.length; k++) {
+      const idx = this.activeCells[k];
+      const heat = this.heatGrid[idx];
       if (heat < ROAD_HEAT_THRESHOLDS.WORN_TRAIL) continue;
-      cells.push([i, Math.round(heat * 100) / 100]);
+      cells.push([idx, Math.round(heat * 100) / 100]);
     }
     if (cells.length > MAX_SERIALIZED_ROAD_CELLS) {
       cells.sort((a, b) => (b[1] - a[1]) || (a[0] - b[0]));
       cells.length = MAX_SERIALIZED_ROAD_CELLS;
+    } else if (cells.length > 1) {
+      cells.sort((a, b) => a[0] - b[0]);
     }
     return {
       cellSize: ROAD_CELL_SIZE,
@@ -671,6 +736,11 @@ export class EmergentRoadSystem {
   public restoreState(state: SerializedEmergentRoads | undefined, ageOverride?: Age): boolean {
     this.heatGrid.fill(0);
     this.tierGrid.fill(RoadTier.NONE);
+    this.activeCells.length = 0;
+    this.inActiveCells.fill(0);
+    this.wornCellCount = 0;
+    this.dirtCellCount = 0;
+    this.pavedCellCount = 0;
     this.lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
     this.lastDecayTimeMs = 0;
     this.dirtyVisuals = false;
@@ -711,11 +781,15 @@ export class EmergentRoadSystem {
       const gy = (idx - gx) / this.cols;
       const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
       const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-      if (!this.isWalkableCellCenter(cx, cy)) continue;
+      if (!this.isWalkableCellIndex(idx, cx, cy)) continue;
 
       const heat = Math.min(MAX_CELL_HEAT, rawHeat);
       this.heatGrid[idx] = heat;
-      this.tierGrid[idx] = resolveRoadTierForHeat(heat, age);
+      if (this.inActiveCells[idx] === 0) {
+        this.inActiveCells[idx] = 1;
+        this.activeCells.push(idx);
+      }
+      this.setCellTier(idx, resolveRoadTierForHeat(heat, age));
       restoredAny = true;
     }
 
@@ -726,20 +800,11 @@ export class EmergentRoadSystem {
   }
 
   public getStats(): EmergentRoadStats {
-    let wornCells = 0;
-    let dirtCells = 0;
-    let pavedCells = 0;
-    for (let i = 0; i < this.tierGrid.length; i++) {
-      const t = this.tierGrid[i] as RoadTier;
-      if (t === RoadTier.WORN_TRAIL) wornCells++;
-      else if (t === RoadTier.DIRT_ROAD) dirtCells++;
-      else if (t === RoadTier.PAVED_ROAD) pavedCells++;
-    }
     return {
-      wornCells,
-      dirtCells,
-      pavedCells,
-      totalActiveCells: wornCells + dirtCells + pavedCells,
+      wornCells: this.wornCellCount,
+      dirtCells: this.dirtCellCount,
+      pavedCells: this.pavedCellCount,
+      totalActiveCells: this.wornCellCount + this.dirtCellCount + this.pavedCellCount,
       rebuildCount: this.rebuildCount,
     };
   }
@@ -849,11 +914,21 @@ export class EmergentRoadSystem {
     minTier: RoadTier = RoadTier.WORN_TRAIL,
   ): void {
     const halfCell = ROAD_CELL_SIZE * 0.5;
-    for (let i = 0; i < this.tierGrid.length; i++) {
-      const tier = this.tierGrid[i] as RoadTier;
+    if (minTier <= RoadTier.NONE) {
+      for (let i = 0; i < this.tierGrid.length; i++) {
+        const tier = this.tierGrid[i] as RoadTier;
+        const gx = i % this.cols;
+        const gy = (i - gx) / this.cols;
+        visitor(gx * ROAD_CELL_SIZE + halfCell, gy * ROAD_CELL_SIZE + halfCell, tier);
+      }
+      return;
+    }
+    for (let k = 0; k < this.activeCells.length; k++) {
+      const idx = this.activeCells[k];
+      const tier = this.tierGrid[idx] as RoadTier;
       if (tier < minTier) continue;
-      const gx = i % this.cols;
-      const gy = (i - gx) / this.cols;
+      const gx = idx % this.cols;
+      const gy = (idx - gx) / this.cols;
       visitor(gx * ROAD_CELL_SIZE + halfCell, gy * ROAD_CELL_SIZE + halfCell, tier);
     }
   }
@@ -1137,16 +1212,16 @@ export class EmergentRoadSystem {
   ): void {
     if (plazas.length === 0) return;
     ctx.fillStyle = style;
+    ctx.beginPath();
     for (let i = 0; i < plazas.length; i++) {
       const q = plazas[i];
-      ctx.beginPath();
       ctx.moveTo(q.x0, q.y0);
       ctx.lineTo(q.x1, q.y1);
       ctx.lineTo(q.x2, q.y2);
       ctx.lineTo(q.x3, q.y3);
       ctx.closePath();
-      ctx.fill();
     }
+    ctx.fill();
   }
 
   public rebuildVisualLayers(seasonOverride?: Season): void {
@@ -1163,12 +1238,26 @@ export class EmergentRoadSystem {
     const canvasH = Math.max(1, Math.ceil(this.fullHeight * this.rasterScale));
     ctx.clearRect(0, 0, canvasW, canvasH);
 
+    const totalActiveCells = this.wornCellCount + this.dirtCellCount + this.pavedCellCount;
+    if (totalActiveCells === 0) {
+      this.roadCanvasTex.refresh?.();
+      return;
+    }
+
+    const originX = this.originX;
+    const originY = this.originY;
     const projectCell = (gx: number, gy: number): { x: number; y: number } => {
-      const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-      const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-      const h = this.terrain.getHeightAt(cx, cy);
-      const iso = toIsoElev(cx, cy, isTerrainValid(h) ? h : 0);
-      return { x: iso.x - this.originX, y: iso.y - this.originY };
+      const idx = gy * this.cols + gx;
+      if (this.cellProjected[idx] === 0) {
+        const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+        const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+        const h = this.terrain.getHeightAt(cx, cy);
+        const iso = toIsoElev(cx, cy, isTerrainValid(h) ? h : 0);
+        this.cellIsoX[idx] = iso.x;
+        this.cellIsoY[idx] = iso.y;
+        this.cellProjected[idx] = 1;
+      }
+      return { x: this.cellIsoX[idx] - originX, y: this.cellIsoY[idx] - originY };
     };
 
     ctx.save();
@@ -1182,26 +1271,30 @@ export class EmergentRoadSystem {
     }
 
     // 2. Dirt roads (sleek compacted earth with seasonal verge & cart-track highlight)
-    const dirt = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.DIRT_ROAD, projectCell);
-    if (dirt.strokes.length > 0 || dirt.plazas.length > 0) {
-      const dirtFill: string | CanvasPattern = this.dirtPattern ?? palette.dirtFallback;
-      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, palette.dirtVerge);
-      this.fillPlazas(ctx, dirt.plazas, dirtFill);
-      this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD], dirtFill);
-      this.strokePrimitives(ctx, dirt.strokes, 5, palette.dirtTrackHighlight);
+    if (this.dirtCellCount + this.pavedCellCount > 0) {
+      const dirt = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.DIRT_ROAD, projectCell);
+      if (dirt.strokes.length > 0 || dirt.plazas.length > 0) {
+        const dirtFill: string | CanvasPattern = this.dirtPattern ?? palette.dirtFallback;
+        this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, palette.dirtVerge);
+        this.fillPlazas(ctx, dirt.plazas, dirtFill);
+        this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD], dirtFill);
+        this.strokePrimitives(ctx, dirt.strokes, 5, palette.dirtTrackHighlight);
+      }
     }
 
     // 3. Paved Roman cobblestone roads (crisp curb + flagstones + optional seasonal frost/rain glaze)
-    const paved = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.PAVED_ROAD, projectCell);
-    if (paved.strokes.length > 0 || paved.plazas.length > 0) {
-      const pavedFill: string | CanvasPattern = this.pavedPattern ?? palette.pavedFallback;
-      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, palette.pavedVerge);
-      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 4, palette.pavedCurb);
-      this.fillPlazas(ctx, paved.plazas, pavedFill);
-      this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], pavedFill);
-      if (palette.pavedWeatherGlaze) {
-        this.fillPlazas(ctx, paved.plazas, palette.pavedWeatherGlaze);
-        this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], palette.pavedWeatherGlaze);
+    if (this.pavedCellCount > 0) {
+      const paved = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.PAVED_ROAD, projectCell);
+      if (paved.strokes.length > 0 || paved.plazas.length > 0) {
+        const pavedFill: string | CanvasPattern = this.pavedPattern ?? palette.pavedFallback;
+        this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, palette.pavedVerge);
+        this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 4, palette.pavedCurb);
+        this.fillPlazas(ctx, paved.plazas, pavedFill);
+        this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], pavedFill);
+        if (palette.pavedWeatherGlaze) {
+          this.fillPlazas(ctx, paved.plazas, palette.pavedWeatherGlaze);
+          this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD], palette.pavedWeatherGlaze);
+        }
       }
     }
 

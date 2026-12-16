@@ -489,4 +489,319 @@ describe('ProceduralSoundSystem — Living City spatial soundscape', () => {
         expect(distressedWinter.state.burningBuildingCount).toBe(0);
         expect(distressedWinter.state.hearthCrackleGain).toBeGreaterThan(0);
     });
+
+    it('wires VillagerSystem Town Bell alarm hush and building repairing flag into live soundscape (#689)', () => {
+        recorder.edges = [];
+        recorder.nodes = new Set();
+        recorder.createdThisCall = new Set();
+        recorder.masterGain = null;
+        recorder.destination = null;
+        (globalThis as any).window = { AudioContext: makeAudioContext };
+        (globalThis as any).Phaser = {
+            Math: { Clamp: (v: number, min: number, max: number) => Math.min(max, Math.max(min, v)) },
+        };
+
+        let townBellActive = false;
+        let repairing = false;
+        let hour = 5.95;
+
+        const buildings = [
+            {
+                active: true,
+                x: 0,
+                y: 0,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Town Center', maxHp: 500 };
+                    if (k === 'hp') return 500;
+                    if (k === 'maxHp') return 500;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: 30,
+                y: 10,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Market', maxHp: 200 };
+                    if (k === 'hp') return 200;
+                    if (k === 'maxHp') return 200;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: -25,
+                y: 15,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'House', maxHp: 100 };
+                    if (k === 'hp') return 35;
+                    if (k === 'maxHp') return 100;
+                    if (k === 'repairing') return repairing;
+                    return undefined;
+                },
+            },
+        ];
+
+        const fakeScene: any = {
+            peacefulMode: false,
+            cameras: { main: { scrollX: -400, scrollY: -300, width: 800, height: 600, zoom: 1.05 } },
+            buildings: { getChildren: () => buildings },
+            ambientPopulationSystem: {
+                getPanicStats: () => ({ activeCount: 40, panickingCount: 0, shelteredCount: 0 }),
+                getCitizenCount: () => 40,
+            },
+            dayNightSystem: { getState: () => ({ hour }) },
+            villagerSystem: { isTownBellActive: (faction: number) => faction === 0 && townBellActive },
+            isPaused: false,
+            gameSpeed: 1,
+        };
+
+        const fakeCtx: any = {
+            scene: fakeScene,
+            entities: { getBuildings: () => fakeScene.buildings },
+            systems: {
+                getAmbientSystem: () => fakeScene.ambientPopulationSystem,
+                getDayNightSystem: () => fakeScene.dayNightSystem,
+                getVillagerSystem: () => fakeScene.villagerSystem,
+            },
+            state: {
+                getSnapshot: () => ({ isPaused: false, gameSpeed: 1 }),
+            },
+        };
+
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        const bellSpy = vi.spyOn(sound, 'playCivicBell');
+        const malletSpy = vi.spyOn(sound, 'playWorkshopMallet');
+
+        sound.startAmbientWind();
+        sound.update(200);
+        sound.update(200);
+        const calmGain = sound.getLivingCitySoundscapeState()!.marketMurmurGain;
+        expect(calmGain).toBeGreaterThan(0.15);
+
+        // Ring Town Bell across dawn -> hushes murmur and tolls alarm (not dawn)
+        townBellActive = true;
+        hour = 6.1;
+        sound.update(200);
+        sound.update(200);
+        const alarmState = sound.getLivingCitySoundscapeState()!;
+        expect(alarmState.marketMurmurGain).toBeLessThan(calmGain * 0.25);
+        expect(alarmState.workshopSource).toBeNull();
+        expect(bellSpy).toHaveBeenCalledWith(0, 0, 'alarm');
+        expect(bellSpy).not.toHaveBeenCalledWith(0, 0, 'dawn');
+
+        // Clear Town Bell at night and start urban reconstruction on the damaged house
+        townBellActive = false;
+        hour = 23.0;
+        repairing = true;
+        for (let i = 0; i < 20; i++) {
+            sound.update(200);
+        }
+        const repairState = sound.getLivingCitySoundscapeState()!;
+        expect(repairState.repairingBuildingCount).toBe(1);
+        expect(repairState.workshopSource?.kind).toBe('timber');
+        expect(malletSpy).toHaveBeenCalled();
+
+        sound.destroy();
+    });
+});
+
+describe('ProceduralSoundSystem — Hot-Path & Lifecycle Optimizations (perf)', () => {
+    function makeLivingCityContext(options?: { paused?: boolean; buildingX?: number }) {
+        const stateRef = {
+            paused: options?.paused ?? false,
+            buildingX: options?.buildingX ?? 40,
+        };
+        const buildings = [
+            {
+                active: true,
+                get x() { return stateRef.buildingX; },
+                y: 20,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'Market', maxHp: 200 };
+                    if (k === 'hp') return 200;
+                    if (k === 'maxHp') return 200;
+                    return undefined;
+                },
+            },
+            {
+                active: true,
+                x: -30,
+                y: 10,
+                getData: (k: string) => {
+                    if (k === 'def') return { type: 'House', maxHp: 100 };
+                    if (k === 'hp') return 35;
+                    if (k === 'maxHp') return 100;
+                    return undefined;
+                },
+            },
+        ];
+        const fakeScene: any = {
+            peacefulMode: false,
+            cameras: { main: { scrollX: -400, scrollY: -300, width: 800, height: 600, zoom: 1.0 } },
+            buildings: { getChildren: () => buildings },
+            ambientPopulationSystem: {
+                getPanicStats: () => ({ activeCount: 30, panickingCount: 0, shelteredCount: 0 }),
+                getCitizenCount: () => 30,
+            },
+            dayNightSystem: { getState: () => ({ hour: 12 }) },
+            villagerSystem: { isTownBellActive: () => false },
+        };
+        const fakeCtx: any = {
+            scene: fakeScene,
+            entities: { getBuildings: () => fakeScene.buildings },
+            systems: {
+                getAmbientSystem: () => fakeScene.ambientPopulationSystem,
+                getDayNightSystem: () => fakeScene.dayNightSystem,
+                getVillagerSystem: () => fakeScene.villagerSystem,
+            },
+            state: {
+                getSnapshot: () => ({ isPaused: stateRef.paused, gameSpeed: stateRef.paused ? 0 : 1 }),
+            },
+        };
+        return { fakeCtx, stateRef };
+    }
+
+    it('caches wind, city murmur, and fire crackle AudioBuffers across mute/unmute restarts', () => {
+        const { fakeCtx } = makeLivingCityContext();
+        const sound = new ProceduralSoundSystem(fakeCtx);
+
+        sound.startAmbientWind();
+        const audioCtx = (sound as any).ctx;
+        const firstWindBuf = (sound as any).windBuffer;
+        const firstMurmurBuf = (sound as any).cityMurmurBuffer;
+        const firstFireBuf = (sound as any).fireCrackleBuffer;
+        expect(firstWindBuf).toBeTruthy();
+        expect(firstMurmurBuf).toBeTruthy();
+        expect(firstFireBuf).toBeTruthy();
+
+        const createBufferSpy = vi.spyOn(audioCtx, 'createBuffer');
+        sound.setMuted(true);
+        sound.setMuted(false);
+        sound.startAmbientWind();
+
+        expect(createBufferSpy).not.toHaveBeenCalled();
+        expect((sound as any).windNode.buffer).toBe(firstWindBuf);
+        expect((sound as any).cityMurmurNode.buffer).toBe(firstMurmurBuf);
+        expect((sound as any).fireCrackleNode.buffer).toBe(firstFireBuf);
+
+        sound.destroy();
+        expect((sound as any).windBuffer).toBeNull();
+        expect((sound as any).cityMurmurBuffer).toBeNull();
+        expect((sound as any).fireCrackleBuffer).toBeNull();
+    });
+
+    it('disconnects all wind and Living City bed nodes cleanly on stopAmbientWind()', () => {
+        const { fakeCtx } = makeLivingCityContext();
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        sound.startAmbientWind();
+
+        const bedFields = [
+            'windNode',
+            'windFilter',
+            'windLfo',
+            'windLfoGain',
+            'windGain',
+            'cityMurmurNode',
+            'cityMurmurFilter',
+            'cityMurmurLfo',
+            'cityMurmurLfoGain',
+            'cityMurmurGain',
+            'fireCrackleNode',
+            'fireCrackleFilter',
+            'fireCrackleGain',
+        ] as const;
+
+        const disconnectSpies = bedFields.map((field) => {
+            const node = (sound as any)[field];
+            expect(node).toBeTruthy();
+            const spy = vi.fn();
+            node.disconnect = spy;
+            return { field, spy };
+        });
+
+        sound.stopAmbientWind();
+
+        for (const { field, spy } of disconnectSpies) {
+            expect(spy, `${field} should be disconnected`).toHaveBeenCalledTimes(1);
+            expect((sound as any)[field], `${field} should be nulled`).toBeNull();
+        }
+        sound.destroy();
+    });
+
+    it('reuses pooled AmbienceBuildingSample objects with exact inline iso coordinates across ticks', () => {
+        const { fakeCtx } = makeLivingCityContext({ buildingX: 40 });
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        sound.startAmbientWind();
+
+        sound.update(200);
+        sound.update(200);
+        const firstScratch = (sound as any).buildingSampleScratch;
+        expect(firstScratch).toHaveLength(2);
+        const sample0Ref = firstScratch[0];
+        const sample1Ref = firstScratch[1];
+        expect(sample0Ref.isoX).toBe(40 - 20);
+        expect(sample0Ref.isoY).toBe((40 + 20) * 0.5);
+        expect(sample1Ref.isoX).toBe(-30 - 10);
+        expect(sample1Ref.isoY).toBe((-30 + 10) * 0.5);
+
+        sound.update(200);
+        sound.update(200);
+        const secondScratch = (sound as any).buildingSampleScratch;
+        expect(secondScratch[0]).toBe(sample0Ref);
+        expect(secondScratch[1]).toBe(sample1Ref);
+
+        sound.destroy();
+        expect((sound as any).buildingSamplePool).toHaveLength(0);
+    });
+
+    it('deduplicates linearRampToValueAtTime calls on steady-state active and repeated paused ticks', () => {
+        const { fakeCtx, stateRef } = makeLivingCityContext({ paused: false });
+        const sound = new ProceduralSoundSystem(fakeCtx);
+        sound.startAmbientWind();
+
+        const murmurRampSpy = vi.spyOn((sound as any).cityMurmurGain.gain, 'linearRampToValueAtTime');
+        const fireRampSpy = vi.spyOn((sound as any).fireCrackleGain.gain, 'linearRampToValueAtTime');
+
+        // First active sample ramps from initial NaN cache
+        sound.update(200);
+        sound.update(200);
+        expect(murmurRampSpy).toHaveBeenCalledTimes(1);
+        expect(fireRampSpy).toHaveBeenCalledTimes(1);
+
+        // Steady-state ticks with unchanged state skip redundant ramps
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        expect(murmurRampSpy).toHaveBeenCalledTimes(1);
+        expect(fireRampSpy).toHaveBeenCalledTimes(1);
+
+        // Transition to paused ramps once to 0, then skips subsequent paused ticks
+        stateRef.paused = true;
+        sound.update(200);
+        sound.update(200);
+        expect(murmurRampSpy).toHaveBeenCalledTimes(2);
+        expect(fireRampSpy).toHaveBeenCalledTimes(2);
+        expect(murmurRampSpy).toHaveBeenLastCalledWith(0, expect.any(Number));
+        expect(fireRampSpy).toHaveBeenLastCalledWith(0, expect.any(Number));
+
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        sound.update(200);
+        expect(murmurRampSpy).toHaveBeenCalledTimes(2);
+        expect(fireRampSpy).toHaveBeenCalledTimes(2);
+
+        // Resuming ramps back up once
+        stateRef.paused = false;
+        sound.update(200);
+        sound.update(200);
+        expect(murmurRampSpy).toHaveBeenCalledTimes(3);
+        expect(fireRampSpy).toHaveBeenCalledTimes(3);
+
+        sound.destroy();
+    });
 });

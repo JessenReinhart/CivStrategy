@@ -170,7 +170,7 @@ export function ensureSpriteStackTextures(
   spec: SpriteStackSpec,
   factionAccentColor?: number,
 ): boolean {
-  if (!scene?.textures?.createCanvas || !scene.textures.exists) {
+  if (!scene?.textures?.createCanvas || !scene.textures.exists || spec.slices.length === 0) {
     return false;
   }
 
@@ -280,13 +280,15 @@ export function ensureSpriteStackTextures(
  *
  * Manages a ground contact shadow plus `N` stacked `Phaser.GameObjects.Image`
  * layers inside a lightweight container. Rotating the stack updates only `rotation`
- * on each slice image (zero allocations per frame).
+ * on each slice image (zero allocations per frame), and transform/depth/alpha
+ * setters deduplicate unchanged values to avoid redundant 60Hz container writes.
  */
 export class SpriteStackInstance {
   private readonly scene: SpriteStackSceneLike;
   private readonly container: Phaser.GameObjects.Container;
   private readonly scaleMultiplier: number;
   private spec: SpriteStackSpec;
+  private foreshortenY: number;
   private factionAccentColor?: number;
   private shadow: Phaser.GameObjects.Image | Phaser.GameObjects.Ellipse | null = null;
   private slicePlane: Phaser.GameObjects.Container | null = null;
@@ -294,6 +296,10 @@ export class SpriteStackInstance {
   private layerShadeTints: number[] = [];
   private isoAngle: number;
   private tintOverride: number | null = null;
+  private lastX: number;
+  private lastY: number;
+  private lastDepth = Number.NaN;
+  private lastAlpha = Number.NaN;
   private destroyed = false;
 
   constructor(
@@ -305,17 +311,20 @@ export class SpriteStackInstance {
     this.scene = scene;
     this.container = container;
     this.spec = spec;
+    this.foreshortenY = this.computeForeshortenY();
     this.factionAccentColor = options.factionAccentColor;
     this.scaleMultiplier =
       typeof options.scaleMultiplier === 'number' && options.scaleMultiplier > 0
         ? options.scaleMultiplier
         : 1;
     this.isoAngle = normalizeAngle(options.initialIsoAngle ?? spec.defaultIsoAngle ?? 0);
+    this.lastX = typeof container.x === 'number' ? container.x : Number.NaN;
+    this.lastY = typeof container.y === 'number' ? container.y : Number.NaN;
 
     this.buildVisualLayers();
   }
 
-  private getForeshortenY(): number {
+  private computeForeshortenY(): number {
     return this.spec.isoForeshortenY > 0.05
       ? this.spec.isoForeshortenY
       : DEFAULT_ISO_FORESHORTEN_Y;
@@ -337,8 +346,7 @@ export class SpriteStackInstance {
     this.layerShadeTints.length = 0;
   }
 
-  private isAtlasModeActive(): boolean {
-    const atlasKey = getStackAtlasTextureKey(this.spec.id, this.factionAccentColor);
+  private isAtlasModeActive(atlasKey: string): boolean {
     const firstSliceKey = getSliceTextureKey(this.spec.id, 0, this.factionAccentColor);
     if (!this.scene.textures?.exists?.(atlasKey)) return false;
     if (this.scene.textures.exists(firstSliceKey)) return false;
@@ -354,7 +362,7 @@ export class SpriteStackInstance {
 
     if (!this.scene.add?.image) return;
     const atlasKey = getStackAtlasTextureKey(this.spec.id, this.factionAccentColor);
-    const useAtlas = this.isAtlasModeActive();
+    const useAtlas = this.isAtlasModeActive(atlasKey);
     const invSuper = 1 / SLICE_BAKE_SUPERSAMPLE;
 
     if (this.spec.shadow) {
@@ -385,7 +393,7 @@ export class SpriteStackInstance {
     }
 
     const layouts = computeSliceLayouts(this.spec);
-    const foreshorten = this.getForeshortenY();
+    const foreshorten = this.foreshortenY;
     const planeAngle = isoAngleToSlicePlaneAngle(this.isoAngle, foreshorten);
 
     // Apply isometric Y-foreshortening on a parent plane container AFTER each slice's
@@ -452,6 +460,7 @@ export class SpriteStackInstance {
       return false;
     }
     this.spec = nextSpec;
+    this.foreshortenY = this.computeForeshortenY();
     this.factionAccentColor = nextAccent;
     this.buildVisualLayers();
     return true;
@@ -465,7 +474,7 @@ export class SpriteStackInstance {
     }
     this.isoAngle = normalized;
     const targetRotation = this.slicePlane
-      ? isoAngleToSlicePlaneAngle(normalized, this.getForeshortenY())
+      ? isoAngleToSlicePlaneAngle(normalized, this.foreshortenY)
       : normalized;
     for (let i = 0; i < this.layers.length; i++) {
       this.layers[i].rotation = targetRotation;
@@ -493,12 +502,17 @@ export class SpriteStackInstance {
   }
 
   public setPosition(x: number, y: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (this.lastX === x && this.lastY === y) return;
+    this.lastX = x;
+    this.lastY = y;
     this.container.setPosition(x, y);
   }
 
   public setDepth(depth: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(depth)) return;
+    if (this.lastDepth === depth) return;
+    this.lastDepth = depth;
     if (typeof this.container.setDepth === 'function') {
       this.container.setDepth(depth);
     }
@@ -512,7 +526,9 @@ export class SpriteStackInstance {
   }
 
   public setAlpha(alpha: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(alpha)) return;
+    if (this.lastAlpha === alpha) return;
+    this.lastAlpha = alpha;
     if (typeof this.container.setAlpha === 'function') {
       this.container.setAlpha(alpha);
     }

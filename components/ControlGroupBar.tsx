@@ -9,7 +9,7 @@ const recallGroup = (slot: number) => {
  * Bound control groups, one chip per occupied slot. Clicking a chip recalls the group exactly
  * like pressing its number; double-clicking also jumps the camera (same double-tap rule).
  */
-export const ControlGroupBar: React.FC<{ summaries: ControlGroupSummary[] }> = ({ summaries }) => {
+export const ControlGroupBar: React.FC<{ summaries: ControlGroupSummary[] }> = React.memo(({ summaries }) => {
     if (summaries.length === 0) return null;
     return (
         <div className="flex flex-wrap gap-1 max-w-[12rem]" data-testid="control-group-bar" aria-label="Control groups">
@@ -31,4 +31,5 @@ export const ControlGroupBar: React.FC<{ summaries: ControlGroupSummary[] }> = (
             ))}
         </div>
     );
-};
+});
+ControlGroupBar.displayName = 'ControlGroupBar';

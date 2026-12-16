@@ -4,6 +4,7 @@ import {
     decodeExploredMemory,
     encodeExploredMemory,
     isoToMaskPixel,
+    markExploredDisk,
     maskDrawTransform,
 } from './fogExploredMemory';
 
@@ -59,6 +60,34 @@ describe('fog explored memory layout', () => {
         expect(layout.width).toBeGreaterThan(0);
         expect(layout.height).toBeGreaterThan(0);
         expect(layout.scale).toBeGreaterThan(0);
+    });
+});
+
+describe('markExploredDisk', () => {
+    it('returns true only when newly unexplored texels are revealed and false on repeated/sub-disk stamps (#695)', () => {
+        const layout = computeExploredMaskLayout(2048, 2048);
+        const explored = new Uint8Array(layout.width * layout.height);
+
+        // First stamp reveals new terrain
+        expect(markExploredDisk(explored, layout, 0, 500, 200)).toBe(true);
+        // Identical stamp reveals nothing new
+        expect(markExploredDisk(explored, layout, 0, 500, 200)).toBe(false);
+        // Smaller stamp inside the already-explored circle reveals nothing new
+        expect(markExploredDisk(explored, layout, 20, 510, 100)).toBe(false);
+        // Moving into unexplored ground reveals new texels
+        expect(markExploredDisk(explored, layout, 300, 500, 200)).toBe(true);
+        // Repeating at the new position reveals nothing new
+        expect(markExploredDisk(explored, layout, 300, 500, 200)).toBe(false);
+    });
+
+    it('returns false for out-of-bounds or invalid inputs (#695)', () => {
+        const layout = computeExploredMaskLayout(1024, 1024);
+        const explored = new Uint8Array(layout.width * layout.height);
+
+        expect(markExploredDisk(explored, layout, 0, 200, 0)).toBe(false);
+        expect(markExploredDisk(explored, layout, Number.NaN, 200, 100)).toBe(false);
+        expect(markExploredDisk(explored, layout, 99999, 99999, 50)).toBe(false);
+        expect(markExploredDisk(new Uint8Array(4), layout, 0, 200, 100)).toBe(false);
     });
 });
 

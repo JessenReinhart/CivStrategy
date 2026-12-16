@@ -1059,4 +1059,184 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
 
     sys.destroy();
   });
+
+  it('skips tacticalOverlay.clear() on consecutive idle frames and clears immediately when cues disappear (#721)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const escort = {
+      active: true,
+      x: 5000,
+      y: 5000,
+      unitType: 'Legion',
+      getData: (key: string) => (key === 'owner' ? 0 : key === 'hp' ? 100 : key === 'unitType' ? 'Legion' : undefined),
+    };
+    const units = [escort];
+    const mockOverlay = {
+      setDepth: vi.fn(),
+      clear: vi.fn(),
+      fillStyle: vi.fn(),
+      fillEllipse: vi.fn(),
+      lineStyle: vi.fn(),
+      strokeEllipse: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const env = makeMockContext({ buildings: [farm, tc], units });
+    (env.ctx.scene.add as unknown as { graphics: ReturnType<typeof vi.fn> }).graphics = vi.fn(() => mockOverlay);
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+
+    // Consecutive idle frames with no escort aura and no ambush sites must not call clear()
+    sys.step(16, 16);
+    sys.step(16, 32);
+    sys.step(16, 48);
+    expect(mockOverlay.clear).toHaveBeenCalledTimes(0);
+
+    // Move escort next to cart and trigger raid scan at t=500ms, then draw escort aura at t=516ms
+    const snap = sys.getActiveCartSnapshots()[0];
+    escort.x = snap.x;
+    escort.y = snap.y;
+    sys.step(16, 500);
+    sys.step(16, 516);
+    expect(mockOverlay.strokeEllipse).toHaveBeenCalled();
+    expect(mockOverlay.clear).toHaveBeenCalledTimes(0);
+
+    // Next active frame clears the previous aura before redrawing
+    sys.step(16, 532);
+    expect(mockOverlay.clear).toHaveBeenCalledTimes(1);
+
+    // Remove escort and trigger scan at t=1000ms
+    units.length = 0;
+    sys.step(16, 1000);
+    const clearsAfterScan = mockOverlay.clear.mock.calls.length;
+    sys.step(16, 1016); // clears stale aura, draws nothing -> tacticalOverlayDirty becomes false
+    expect(mockOverlay.clear).toHaveBeenCalledTimes(clearsAfterScan + 1);
+
+    // Subsequent idle frames must NOT call clear() again
+    sys.step(16, 1032);
+    sys.step(16, 1048);
+    expect(mockOverlay.clear).toHaveBeenCalledTimes(clearsAfterScan + 1);
+
+    sys.destroy();
+  });
+
+  it('rejects horizontally off-screen carts before querying terrain.getHeightAt() (#721)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const getHeightAt = vi.fn(() => 0.4);
+    const env = makeMockContext({
+      buildings: [farm, tc],
+      viewRect: { x: 4000, y: -1000, width: 1200, height: 1200 },
+    });
+    const baseTerrain = env.ctx.systems.getTerrainSystem();
+    (env.ctx.systems as unknown as { getTerrainSystem: () => unknown }).getTerrainSystem = () => ({
+      ...baseTerrain,
+      getHeightAt,
+    });
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+
+    // Cart isoX is near -100..260, well outside worldView.x = 4000..5200 -> 0 getHeightAt calls
+    sys.step(16, 16);
+    sys.step(16, 32);
+    expect(getHeightAt).toHaveBeenCalledTimes(0);
+
+    // Pan camera over cart -> getHeightAt is now queried
+    const camView = env.scene.cameras.main.worldView;
+    camView.x = -500;
+    camView.y = -500;
+    sys.step(16, 48);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+
+    sys.destroy();
+  });
+
+  it('caches static ambush site terrain elevation across frames (#721)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const raider = {
+      active: true,
+      x: 100,
+      y: 200,
+      unitType: 'Cavalry',
+      getData: (key: string) => (key === 'owner' ? 1 : key === 'hp' ? 100 : key === 'unitType' ? 'Cavalry' : undefined),
+    };
+    const getHeightAt = vi.fn(() => 0.3);
+    const mockOverlay = {
+      setDepth: vi.fn(),
+      clear: vi.fn(),
+      fillStyle: vi.fn(),
+      fillEllipse: vi.fn(),
+      lineStyle: vi.fn(),
+      strokeEllipse: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const env = makeMockContext({ buildings: [farm, tc], units: [raider] });
+    (env.ctx.scene.add as unknown as { graphics: ReturnType<typeof vi.fn> }).graphics = vi.fn(() => mockOverlay);
+    const baseTerrain = env.ctx.systems.getTerrainSystem();
+    (env.ctx.systems as unknown as { getTerrainSystem: () => unknown }).getTerrainSystem = () => ({
+      ...baseTerrain,
+      getHeightAt,
+    });
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+    const cartBefore = sys.getActiveCartSnapshots()[0];
+    raider.x = cartBefore.x;
+    raider.y = cartBefore.y;
+
+    // Trigger raid at t=500ms -> cart becomes disrupted and ambush site is created
+    sys.step(16, 500);
+    expect(sys.getActiveAmbushSites(500)).toHaveLength(1);
+
+    // Reset spy; while disrupted, only the ambush site renders across 5 frames
+    getHeightAt.mockClear();
+    for (let f = 1; f <= 5; f++) {
+      sys.step(16, 500 + f * 16);
+    }
+
+    // Ambush site projection is cached after the first frame (1 call instead of 5)
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+    expect(mockOverlay.strokeEllipse).toHaveBeenCalledTimes(5);
+
+    sys.destroy();
+  });
+
+  it('skips lateral road-probe queries near route endpoints where envelope < 0.05 (#721)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(460, 200, 0, BuildingType.TOWN_CENTER);
+    const roadMultiplierFn = vi.fn(() => 1.0);
+    const env = makeMockContext({ buildings: [farm, tc], roadMultiplierFn });
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+
+    // First route starts at deterministic progress = 0 (sin(0) = 0 < 0.05)
+    // A tiny 1ms step keeps t < 0.01 -> only the 1 speed lookup in step() should run, not 3 extra lateral probes
+    roadMultiplierFn.mockClear();
+    sys.step(1, 1);
+    expect(roadMultiplierFn).toHaveBeenCalledTimes(1);
+
+    // Advance cart into mid-corridor (sin(pi * t) >= 0.05) -> 1 speed lookup + 3 lateral probes = 4 calls
+    sys.step(1000, 1001);
+    roadMultiplierFn.mockClear();
+    sys.step(16, 1017);
+    expect(roadMultiplierFn).toHaveBeenCalledTimes(4);
+
+    sys.destroy();
+  });
+
+  it('reuses a shared frozen empty array in getActiveAmbushSites() when no ambush sites are active (#785)', () => {
+    const env = makeMockContext({ buildings: [] });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    const first = sys.getActiveAmbushSites(1000);
+    const second = sys.getActiveAmbushSites(2000);
+    expect(first).toHaveLength(0);
+    expect(first).toBe(second);
+    expect(Object.isFrozen(first)).toBe(true);
+
+    sys.destroy();
+  });
 });

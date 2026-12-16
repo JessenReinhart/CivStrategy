@@ -4,7 +4,7 @@ import { AmbientRole, BuildingType, MapMode, Season, UnitType } from '../../type
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIso, toIsoElev } from '../utils/iso';
+import { toIsoElevInto, toIsoInto, type Point2D } from '../utils/iso';
 import { WORLD_CHARACTER_SCALE } from '../worldScale';
 import { applyNearestTextureFilter, disableCanvasAntialiasing } from '../utils/crispSpriteTexture';
 import { CIVILIAN_ATLAS_DATA_URI, CIVILIAN_ATLAS_META } from '../../assets/textures/generated/civilianAtlasData';
@@ -32,7 +32,9 @@ const OFFSCREEN_POS = -100000;
 const VIEW_PADDING = 96;
 const NEARBY_ANCHOR_DISTANCE = 320;
 const LOD_NEAR_DISTANCE = 900;
+const LOD_NEAR_DISTANCE_SQ = LOD_NEAR_DISTANCE * LOD_NEAR_DISTANCE;
 const LOD_MID_DISTANCE = 1800;
+const LOD_MID_DISTANCE_SQ = LOD_MID_DISTANCE * LOD_MID_DISTANCE;
 const THREAT_SCAN_MS = 400;
 const THREAT_RADIUS = 220;
 const THREAT_RADIUS_SQ = THREAT_RADIUS * THREAT_RADIUS;
@@ -98,6 +100,7 @@ interface AmbientCitizen {
   isMoving: boolean;
   lastStrideRot: number;
   lastStrideScaleY: number;
+  positionDirty: boolean;
 }
 
 interface AnchorConfig {
@@ -114,11 +117,27 @@ const ROLE_TINTS: Record<AmbientRole, number[]> = {
   [AmbientRole.FARMER]: [0xffffff, 0xf4f6e8, 0xedf2e2, 0xf8f3e4],
 };
 
-function distanceBetween(x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x1 - x2;
-  const dy = y1 - y2;
-  return Math.sqrt(dx * dx + dy * dy);
-}
+const SEASONAL_TEMPO_WINTER = Object.freeze({ speedMultiplier: 0.86, pauseBonus: 0.08 });
+const SEASONAL_TEMPO_AUTUMN = Object.freeze({ speedMultiplier: 1.05, pauseBonus: -0.02 });
+const SEASONAL_TEMPO_SPRING = Object.freeze({ speedMultiplier: 1.02, pauseBonus: 0 });
+const SEASONAL_TEMPO_DEFAULT = Object.freeze({ speedMultiplier: 1.0, pauseBonus: 0 });
+
+const ANCHOR_CONFIGS: Partial<Record<BuildingType, AnchorConfig>> = {
+  [BuildingType.TOWN_CENTER]: { weight: 18, radius: 92, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } },
+  [BuildingType.HOUSE]: { weight: 8, radius: 54, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
+  [BuildingType.MARKET]: { weight: 18, radius: 100, profile: { jitterRadius: 34, pauseChance: 0.25, retargetMs: [900, 2200] } },
+  [BuildingType.SMALL_PARK]: { weight: 10, radius: 78, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
+  [BuildingType.TAVERN]: { weight: 12, radius: 76, profile: { jitterRadius: 46, pauseChance: 0.22, retargetMs: [1600, 3600] } },
+  [BuildingType.BATHHOUSE]: { weight: 13, radius: 88, profile: { jitterRadius: 56, pauseChance: 0.20, retargetMs: [2000, 4400] } },
+  [BuildingType.AMPHITHEATER]: { weight: 16, radius: 104, profile: { jitterRadius: 68, pauseChance: 0.20, retargetMs: [2200, 4800] } },
+  [BuildingType.BONFIRE]: { weight: 8, radius: 64, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
+  [BuildingType.CATHEDRAL]: { weight: 14, radius: 96, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } },
+  [BuildingType.CASTLE]: { weight: 6, radius: 112, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
+  [BuildingType.BARRACKS]: { weight: 5, radius: 76, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
+  [BuildingType.FARM]: { weight: 3, radius: 72, profile: { jitterRadius: 60, pauseChance: 0.05, retargetMs: [2600, 5200] } },
+  [BuildingType.LUMBER_CAMP]: { weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
+  [BuildingType.HUNTERS_LODGE]: { weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
+};
 
 /**
  * O(1) local road-corridor steering for decorative civilians (zero pathfinder cost).
@@ -347,14 +366,14 @@ export function getSeasonalActivityTempo(season?: Season): {
 } {
   switch (season) {
     case Season.WINTER:
-      return { speedMultiplier: 0.86, pauseBonus: 0.08 };
+      return SEASONAL_TEMPO_WINTER;
     case Season.AUTUMN:
-      return { speedMultiplier: 1.05, pauseBonus: -0.02 };
+      return SEASONAL_TEMPO_AUTUMN;
     case Season.SPRING:
-      return { speedMultiplier: 1.02, pauseBonus: 0 };
+      return SEASONAL_TEMPO_SPRING;
     case Season.SUMMER:
     default:
-      return { speedMultiplier: 1.0, pauseBonus: 0 };
+      return SEASONAL_TEMPO_DEFAULT;
   }
 }
 
@@ -384,6 +403,14 @@ export class AmbientPopulationSystem {
   private frameCounter = 0;
   private destroyed = false;
   private readonly steerDir = { x: 0, y: 0 };
+  private readonly isoScratch: Point2D = { x: 0, y: 0 };
+  private readonly dryPointScratch: Point2D = { x: 0, y: 0 };
+  private readonly townBellInput = {
+    townBellActive: false,
+    wasTownBellActive: false,
+    isSheltered: false,
+    hasLocalThreat: false,
+  };
   private readonly nearbyIndexScratch: number[] = [];
   private readonly nearbyWeightScratch: number[] = [];
   private readonly sampleRoadTier = (wx: number, wy: number): number =>
@@ -693,13 +720,29 @@ export class AmbientPopulationSystem {
     const view = cam.worldView;
     const cameraCenterX = view.centerX;
     const cameraCenterY = view.centerY;
+    const viewLeft = view.left - VIEW_PADDING;
+    const viewRight = view.right + VIEW_PADDING;
+    const viewTop = view.top - VIEW_PADDING;
+    const viewBottom = view.bottom + VIEW_PADDING;
     const rawSun = dtSeconds > 0
       ? (
           this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
         ).dayNightSystem?.getState?.().sunIntensity
       : undefined;
-    const seasonalSpeedMult = getSeasonalActivityTempo(this.scene.currentSeason).speedMultiplier;
-    const prosperityProfile = resolveProsperityCrowdProfile(this.scene.happiness);
+    const hasSun = typeof rawSun === 'number';
+    const clampedSun = hasSun ? Math.max(0, Math.min(1, rawSun)) : 1;
+    const nightFactor = clampedSun >= 0.75 ? 0 : (0.75 - clampedSun) / 0.75;
+    const seasonalProsperitySpeedMult =
+      getSeasonalActivityTempo(this.scene.currentSeason).speedMultiplier *
+      resolveProsperityCrowdProfile(this.scene.happiness).speedMultiplier;
+    const civilianBaseSpeedMult =
+      (hasSun ? (clampedSun >= 0.75 ? 1.0 : 1 - nightFactor * 0.20) : 1.0) * seasonalProsperitySpeedMult;
+    const workerBaseSpeedMult =
+      (hasSun ? (clampedSun >= 0.75 ? 1.0 : 1 - nightFactor * 0.32) : 1.0) * seasonalProsperitySpeedMult;
+    const merchantBaseSpeedMult =
+      (hasSun ? (clampedSun >= 0.75 ? 1.05 : 1 - nightFactor * 0.25) : 1.0) * seasonalProsperitySpeedMult;
+    const farmerBaseSpeedMult =
+      (hasSun ? (clampedSun >= 0.75 ? 1.05 : 1 - nightFactor * 0.32) : 1.0) * seasonalProsperitySpeedMult;
     const terrain = this.scene.terrainSystem;
     const hasRoadTierProbe = typeof terrain?.getRoadTierAt === 'function';
     const hasRoadSpeedProbe = typeof terrain?.getRoadSpeedMultiplierAt === 'function';
@@ -714,6 +757,10 @@ export class AmbientPopulationSystem {
     const playerTownBellActive = this.isTownBellActive(0);
     const prevPlayerTownBellActive = this.wasPlayerTownBellActive;
     this.wasPlayerTownBellActive = playerTownBellActive;
+    const bellInput = this.townBellInput;
+    const isoScratch = this.isoScratch;
+    const frameMod2 = this.frameCounter % 2;
+    const frameMod4 = this.frameCounter % 4;
 
     for (let i = 0; i < this.desiredCitizenCount; i++) {
       const citizen = this.citizens[i];
@@ -723,14 +770,15 @@ export class AmbientPopulationSystem {
       const wasTownBellActive = citizen.owner === 0 ? prevPlayerTownBellActive : false;
 
       if (citizen.shelteredUntil > 0) {
-        citizen.sprite.setVisible(false);
+        if (citizen.sprite.visible) {
+          citizen.sprite.setVisible(false);
+        }
         const hasLocalThreat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ) !== null;
-        const bellAction = evaluateAmbientTownBellAction({
-          townBellActive,
-          wasTownBellActive,
-          isSheltered: true,
-          hasLocalThreat,
-        });
+        bellInput.townBellActive = townBellActive;
+        bellInput.wasTownBellActive = wasTownBellActive;
+        bellInput.isSheltered = true;
+        bellInput.hasLocalThreat = hasLocalThreat;
+        const bellAction = evaluateAmbientTownBellAction(bellInput);
         if (bellAction === 'hold_shelter') {
           continue;
         }
@@ -738,17 +786,17 @@ export class AmbientPopulationSystem {
           citizen.shelteredUntil = 0;
           citizen.panicking = false;
           citizen.shelterAnchorIndex = -1;
+          citizen.positionDirty = true;
           this.assignTarget(citizen, now);
         }
         continue;
       }
 
-      const unshelteredBellAction = evaluateAmbientTownBellAction({
-        townBellActive,
-        wasTownBellActive,
-        isSheltered: false,
-        hasLocalThreat: false,
-      });
+      bellInput.townBellActive = townBellActive;
+      bellInput.wasTownBellActive = wasTownBellActive;
+      bellInput.isSheltered = false;
+      bellInput.hasLocalThreat = false;
+      const unshelteredBellAction = evaluateAmbientTownBellAction(bellInput);
 
       if (unshelteredBellAction === 'seek_shelter') {
         const threat = this.threatCount > 0
@@ -786,21 +834,25 @@ export class AmbientPopulationSystem {
 
       // Cull before the terrain lookup: cartesian -> iso is cheap, heightmap
       // sampling is not. Inactive/off-screen bobs live far outside the viewport.
-      const flatIso = toIso(citizen.x, citizen.y);
+      toIsoInto(isoScratch, citizen.x, citizen.y);
       if (
-        flatIso.x < view.left - VIEW_PADDING ||
-        flatIso.x > view.right + VIEW_PADDING ||
-        flatIso.y < view.top - VIEW_PADDING ||
-        flatIso.y > view.bottom + VIEW_PADDING
+        isoScratch.x < viewLeft ||
+        isoScratch.x > viewRight ||
+        isoScratch.y < viewTop ||
+        isoScratch.y > viewBottom
       ) {
-        citizen.sprite.setVisible(false);
+        if (citizen.sprite.visible) {
+          citizen.sprite.setVisible(false);
+        }
         continue;
       }
 
-      const screenDistance = distanceBetween(flatIso.x, flatIso.y, cameraCenterX, cameraCenterY);
+      const camDx = isoScratch.x - cameraCenterX;
+      const camDy = isoScratch.y - cameraCenterY;
+      const screenDistSq = camDx * camDx + camDy * camDy;
       let tier = 2;
-      if (screenDistance < LOD_NEAR_DISTANCE) tier = 0;
-      else if (screenDistance < LOD_MID_DISTANCE) tier = 1;
+      if (screenDistSq < LOD_NEAR_DISTANCE_SQ) tier = 0;
+      else if (screenDistSq < LOD_MID_DISTANCE_SQ) tier = 1;
       if (citizen.tier !== tier) {
         citizen.tier = tier;
         this.applyTextureForTier(citizen);
@@ -808,10 +860,11 @@ export class AmbientPopulationSystem {
 
       let shouldMove = true;
       if (!citizen.panicking) {
-        if (tier === 1 && this.frameCounter % 2 !== 0) shouldMove = false;
-        if (tier === 2 && this.frameCounter % 4 !== 0) shouldMove = false;
+        if (tier === 1 && frameMod2 !== 0) shouldMove = false;
+        if (tier === 2 && frameMod4 !== 0) shouldMove = false;
       }
 
+      let moved = false;
       if (shouldMove) {
         const dx = citizen.targetX - citizen.x;
         const dy = citizen.targetY - citizen.y;
@@ -831,7 +884,10 @@ export class AmbientPopulationSystem {
               : now + SHELTER_MIN_DURATION_MS + Math.random() * (SHELTER_MAX_DURATION_MS - SHELTER_MIN_DURATION_MS);
             citizen.panicking = false;
             citizen.isMoving = false;
-            citizen.sprite.setVisible(false);
+            citizen.positionDirty = true;
+            if (citizen.sprite.visible) {
+              citizen.sprite.setVisible(false);
+            }
             continue;
           }
           const threat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ);
@@ -847,11 +903,26 @@ export class AmbientPopulationSystem {
           citizen.isMoving = false;
           this.assignTarget(citizen, now);
         } else if (dtSeconds > 0 && distSq > 0.0001) {
-          const baseSpeedMult = citizen.panicking
-            ? PANIC_SPEED_MULTIPLIER
-            : (typeof rawSun === 'number'
-              ? this.getDaylightActivityTempo(rawSun, citizen.role).speedMultiplier
-              : 1.0) * seasonalSpeedMult * prosperityProfile.speedMultiplier;
+          let baseSpeedMult: number;
+          if (citizen.panicking) {
+            baseSpeedMult = PANIC_SPEED_MULTIPLIER;
+          } else {
+            switch (citizen.role) {
+              case AmbientRole.FARMER:
+                baseSpeedMult = farmerBaseSpeedMult;
+                break;
+              case AmbientRole.MERCHANT:
+                baseSpeedMult = merchantBaseSpeedMult;
+                break;
+              case AmbientRole.WORKER:
+                baseSpeedMult = workerBaseSpeedMult;
+                break;
+              case AmbientRole.CIVILIAN:
+              default:
+                baseSpeedMult = civilianBaseSpeedMult;
+                break;
+            }
+          }
           const rawRoadMult = hasRoadSpeedProbe ? terrain.getRoadSpeedMultiplierAt(citizen.x, citizen.y) : 1.0;
           const roadSpeedMult = Number.isFinite(rawRoadMult) && rawRoadMult > 0 ? rawRoadMult : 1.0;
           const distance = Math.sqrt(distSq);
@@ -870,8 +941,12 @@ export class AmbientPopulationSystem {
             moveDirY = steered.y;
           }
           const step = Math.min(distance, citizen.speed * baseSpeedMult * roadSpeedMult * dtSeconds);
-          citizen.x += moveDirX * step;
-          citizen.y += moveDirY * step;
+          if (step > 0) {
+            citizen.x += moveDirX * step;
+            citizen.y += moveDirY * step;
+            moved = true;
+            citizen.positionDirty = true;
+          }
           citizen.isMoving = step > 0.001;
           if (citizen.isMoving && tier <= 1) {
             const strideRate = citizen.panicking ? AMBIENT_PANIC_STRIDE_RATE : AMBIENT_CALM_STRIDE_RATE;
@@ -890,15 +965,18 @@ export class AmbientPopulationSystem {
         }
       }
 
-      if (!citizen.panicking && tier === 2 && this.frameCounter % 4 !== 0) {
+      if (!citizen.panicking && tier === 2 && frameMod4 !== 0) {
         // Far tier: keep previous position, skip height sampling.
         continue;
       }
 
-      const height = this.scene.terrainSystem.getHeightAt(citizen.x, citizen.y);
-      const iso = toIsoElev(citizen.x, citizen.y, height);
-      citizen.sprite.setPosition(iso.x, iso.y);
-      citizen.sprite.setDepth(iso.y);
+      if (moved || citizen.positionDirty || !citizen.sprite.visible) {
+        const height = terrain.getHeightAt(citizen.x, citizen.y);
+        toIsoElevInto(isoScratch, citizen.x, citizen.y, height);
+        citizen.sprite.setPosition(isoScratch.x, isoScratch.y);
+        citizen.sprite.setDepth(isoScratch.y);
+        citizen.positionDirty = false;
+      }
       const strideRot = resolveCitizenStrideRotation(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
       const strideScaleY = resolveCitizenStrideScaleY(citizen.walkPhase, tier, citizen.panicking, citizen.isMoving);
       if (Math.abs(strideRot - citizen.lastStrideRot) > 0.0005) {
@@ -916,16 +994,15 @@ export class AmbientPopulationSystem {
   }
 
   private applyTextureForTier(citizen: AmbientCitizen): void {
-    if (citizen.tier === 0) {
-      citizen.frameKey = `${citizen.role}.near`;
-      citizen.sprite.setFrame(citizen.frameKey);
-    } else if (citizen.tier === 1) {
-      citizen.frameKey = `${citizen.role}.mid`;
-      citizen.sprite.setFrame(citizen.frameKey);
-    } else {
-      citizen.frameKey = `${citizen.role}.far`;
-      citizen.sprite.setFrame(citizen.frameKey);
-    }
+    const nextFrame =
+      citizen.tier === 0
+        ? `${citizen.role}.near`
+        : citizen.tier === 1
+          ? `${citizen.role}.mid`
+          : `${citizen.role}.far`;
+    if (citizen.frameKey === nextFrame) return;
+    citizen.frameKey = nextFrame;
+    citizen.sprite.setFrame(nextFrame);
   }
 
   private refreshAnchors(): void {
@@ -1005,6 +1082,7 @@ export class AmbientPopulationSystem {
         isMoving: false,
         lastStrideRot: 0,
         lastStrideScaleY: 1,
+        positionDirty: true,
       };
       this.citizens.push(citizen);
     }
@@ -1072,6 +1150,7 @@ export class AmbientPopulationSystem {
     citizen.y = point.y;
     citizen.targetX = point.x;
     citizen.targetY = point.y;
+    citizen.positionDirty = true;
     this.assignTarget(citizen, now);
   }
 
@@ -1083,8 +1162,13 @@ export class AmbientPopulationSystem {
       anchorIndex = this.pickNearbyAnchor(citizen);
     }
 
-    const anchor = this.anchors[anchorIndex] ?? this.anchors[this.pickWeightedAnchor()];
-    citizen.anchorIndex = this.anchors.indexOf(anchor);
+    let resolvedIndex = anchorIndex;
+    if (resolvedIndex < 0 || resolvedIndex >= this.anchors.length) {
+      resolvedIndex = this.pickWeightedAnchor();
+    }
+    const anchor = this.anchors[resolvedIndex];
+    if (!anchor) return;
+    citizen.anchorIndex = resolvedIndex;
     citizen.owner = anchor.owner;
     citizen.role = this.roleForAnchor(anchor.type);
     this.applyTextureForTier(citizen);
@@ -1328,14 +1412,19 @@ export class AmbientPopulationSystem {
     return this.anchors.length - 1;
   }
 
-  private pickDryPoint(anchor: AmbientAnchor): { x: number; y: number } {
+  private pickDryPoint(anchor: AmbientAnchor): Point2D {
     const terrain = this.scene.terrainSystem;
     const waterLevel = terrain.getWaterLevel();
     const hasRoadProbe = typeof terrain?.getRoadTierAt === 'function';
     const config = this.getAnchorConfig(anchor.type);
     const profile = config?.profile;
-    let fallbackDry: { x: number; y: number } | null = null;
-    let bestRoadPoint: { x: number; y: number } | null = null;
+    const out = this.dryPointScratch;
+    let hasFallback = false;
+    let fallbackX = 0;
+    let fallbackY = 0;
+    let hasBestRoad = false;
+    let bestRoadX = 0;
+    let bestRoadY = 0;
     let bestRoadTier = 0;
 
     for (let attempt = 0; attempt < 6; attempt++) {
@@ -1350,22 +1439,40 @@ export class AmbientPopulationSystem {
       }
       if (terrain.getHeightAt(x, y) > waterLevel + 0.01) {
         if (!hasRoadProbe) {
-          return { x, y };
+          out.x = x;
+          out.y = y;
+          return out;
         }
         const roadTier = terrain.getRoadTierAt(x, y);
         if (roadTier >= 2) {
-          return { x, y };
+          out.x = x;
+          out.y = y;
+          return out;
         }
         if (roadTier > bestRoadTier) {
           bestRoadTier = roadTier;
-          bestRoadPoint = { x, y };
+          bestRoadX = x;
+          bestRoadY = y;
+          hasBestRoad = true;
         }
-        if (!fallbackDry) {
-          fallbackDry = { x, y };
+        if (!hasFallback) {
+          fallbackX = x;
+          fallbackY = y;
+          hasFallback = true;
         }
       }
     }
-    return bestRoadPoint ?? fallbackDry ?? { x: anchor.x, y: anchor.y };
+    if (hasBestRoad) {
+      out.x = bestRoadX;
+      out.y = bestRoadY;
+    } else if (hasFallback) {
+      out.x = fallbackX;
+      out.y = fallbackY;
+    } else {
+      out.x = anchor.x;
+      out.y = anchor.y;
+    }
+    return out;
   }
 
   private pickCitizenTint(role: AmbientRole, owner: number): number {
@@ -1390,38 +1497,7 @@ export class AmbientPopulationSystem {
   }
 
   private getAnchorConfig(type: BuildingType): AnchorConfig | null {
-    switch (type) {
-      case BuildingType.TOWN_CENTER:
-        return { weight: 18, radius: 92, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } };
-      case BuildingType.HOUSE:
-        return { weight: 8, radius: 54, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
-      case BuildingType.MARKET:
-        return { weight: 18, radius: 100, profile: { jitterRadius: 34, pauseChance: 0.25, retargetMs: [900, 2200] } };
-      case BuildingType.SMALL_PARK:
-        return { weight: 10, radius: 78, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
-      case BuildingType.TAVERN:
-        return { weight: 12, radius: 76, profile: { jitterRadius: 46, pauseChance: 0.22, retargetMs: [1600, 3600] } };
-      case BuildingType.BATHHOUSE:
-        return { weight: 13, radius: 88, profile: { jitterRadius: 56, pauseChance: 0.20, retargetMs: [2000, 4400] } };
-      case BuildingType.AMPHITHEATER:
-        return { weight: 16, radius: 104, profile: { jitterRadius: 68, pauseChance: 0.20, retargetMs: [2200, 4800] } };
-      case BuildingType.BONFIRE:
-        return { weight: 8, radius: 64, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
-      case BuildingType.CATHEDRAL:
-        return { weight: 14, radius: 96, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } };
-      case BuildingType.CASTLE:
-        return { weight: 6, radius: 112, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } };
-      case BuildingType.BARRACKS:
-        return { weight: 5, radius: 76, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } };
-      case BuildingType.FARM:
-        return { weight: 3, radius: 72, profile: { jitterRadius: 60, pauseChance: 0.05, retargetMs: [2600, 5200] } };
-      case BuildingType.LUMBER_CAMP:
-      case BuildingType.HUNTERS_LODGE:
-        return { weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } };
-      case BuildingType.WALL:
-      default:
-        return null;
-    }
+    return ANCHOR_CONFIGS[type] ?? null;
   }
 
   public destroy(): void {

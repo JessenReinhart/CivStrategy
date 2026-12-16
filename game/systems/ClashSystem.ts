@@ -6,7 +6,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { EVENTS } from '../../constants';
-import { triggerMeatGrinder } from '../utils/MeatGrinderEffect';
+import { resetMeatGrinderState, triggerMeatGrinder } from '../utils/MeatGrinderEffect';
 
 export interface ClashAlert {
     x: number;
@@ -18,9 +18,14 @@ export class ClashSystem {
     private readonly context: GameContext<MainScene>;
     private static readonly MAX_ALERTS = 16;
     private static activeAlerts: ClashAlert[] = [];
+    private destroyed = false;
 
     private readonly clashStartHandler = (data: { x: number; y: number }): void => {
         this.handleClash(data.x, data.y);
+    };
+
+    private readonly handleSceneShutdown = (): void => {
+        this.destroy();
     };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -30,6 +35,7 @@ export class ClashSystem {
 
     private registerListeners(): void {
         this.context.events.on(EVENTS.CLASH_START, this.clashStartHandler);
+        this.context.scene?.events?.once?.('shutdown', this.handleSceneShutdown);
     }
 
     private handleClash(x: number, y: number): void {
@@ -45,11 +51,12 @@ export class ClashSystem {
     }
 
     public static getActiveClashAlerts(currentTimeMs: number, maxAgeMs: number = 3000): ClashAlert[] {
+        if (this.activeAlerts.length === 0) return [];
         return this.activeAlerts.filter(alert => (currentTimeMs - alert.timestamp) <= maxAgeMs);
     }
 
     public static clearClashAlerts(): void {
-        this.activeAlerts = [];
+        this.activeAlerts.length = 0;
     }
 
     update(): void {
@@ -57,9 +64,17 @@ export class ClashSystem {
     }
 
     /**
-     * Remove only this system's CLASH_START listener so other event consumers survive teardown.
+     * Idempotent teardown: remove only this system's CLASH_START and SHUTDOWN
+     * listeners, reset per-scene clash VFX state, and clear stale match alerts.
      */
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
         this.context.events.off(EVENTS.CLASH_START, this.clashStartHandler);
+        this.context.scene?.events?.off?.('shutdown', this.handleSceneShutdown);
+        if (this.context.scene) {
+            resetMeatGrinderState(this.context.scene);
+        }
+        ClashSystem.clearClashAlerts();
     }
 }

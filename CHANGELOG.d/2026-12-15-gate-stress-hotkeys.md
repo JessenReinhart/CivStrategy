@@ -1,0 +1,1 @@
+- fix(input): keep hidden stress/debug hotkeys (F3 debug overlay, I unit indicators, F5/F6/F7 unit spawns) out of normal matches; the player scene strips those bootstrap bindings before a normal match becomes playable and keeps them only in stress sessions, so a stray F6 no longer hands the player 1000 free units and orders them at the enemy base.

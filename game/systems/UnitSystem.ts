@@ -39,6 +39,7 @@ const COMBAT_UNIT_TYPES: UnitType[] = [
     UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.LEGION,
     UnitType.SLINGER, UnitType.AXEMAN, UnitType.HOPLITE, UnitType.CHARIOT, UnitType.RAM,
 ];
+const COMBAT_UNIT_TYPE_SET: ReadonlySet<UnitType> = new Set(COMBAT_UNIT_TYPES);
 const FLOW_FIELD_THRESHOLD = 12;     // min units to trigger flow field instead of individual paths
 const FLOW_STEER_INTERVAL = 80;    // ms between flow direction updates per unit
 const MAX_ENGAGE_PER_TARGET = 3;    // max friendly units engaging the same enemy before spread kicks in
@@ -151,6 +152,10 @@ export class UnitSystem {
     private separationFrame: number = 0;
     // E4: monotonic token for stale async path-request cancellation.
     private nextPendingPathId: number = 1;
+    // Reusable snapshot buffer for 60Hz update() (avoids spreading getChildren() every frame).
+    private readonly unitSnapshotScratch: GameUnit[] = [];
+    private pathGraphicsDirty = false;
+    private debugGraphicsDirty = false;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx) as unknown as GameContext<MainScene>;
@@ -160,6 +165,13 @@ export class UnitSystem {
     private updateSelectionRingColor(unit: GameUnit): void {
         const visual = unit.visual as Phaser.GameObjects.Container;
         if (!visual) return;
+        const unitVisualCache = unit as unknown as {
+            _lastHpBarVisible?: boolean;
+            _lastRingColor?: number;
+            _lastRingAlpha?: number;
+            _lastAnimState?: UnitState;
+            _lastAnimWalking?: boolean;
+        };
         const ring = visual.getData('selectionRing') as Phaser.GameObjects.Ellipse | undefined;
         const owner = unit.getData('owner') as number;
         const state = unit.state as UnitState;
@@ -167,27 +179,38 @@ export class UnitSystem {
         const hp = unit.getData('hp') as number;
         const maxHp = unit.getData('maxHp') as number;
         const hpBar = visual.getData('hpBar') as Phaser.GameObjects.Container | undefined;
-        if (hpBar) hpBar.setVisible(Boolean(unit.isSelected || hp < maxHp || inContact));
+        if (hpBar) {
+            const showHpBar = Boolean(unit.isSelected || hp < maxHp || inContact);
+            if (unitVisualCache._lastHpBarVisible !== showHpBar) {
+                unitVisualCache._lastHpBarVisible = showHpBar;
+                hpBar.setVisible(showHpBar);
+            }
+        }
         if (!ring) return;
+        const hasActivePath = Boolean(unit.path && unit.pathStep < unit.path.length);
         let color: number;
         if (inContact) {
             color = 0xEF4444;
-        } else if (unit.path && unit.pathStep < unit.path.length) {
+        } else if (hasActivePath) {
             color = 0xF59E0B;
         } else {
             color = owner === 0 ? 0x4ADE80 : 0xEF4444;
         }
-        ring.setFillStyle(color, inContact ? 0.8 : 0.5);
+        const alpha = inContact ? 0.8 : 0.5;
+        if (unitVisualCache._lastRingColor !== color || unitVisualCache._lastRingAlpha !== alpha) {
+            unitVisualCache._lastRingColor = color;
+            unitVisualCache._lastRingAlpha = alpha;
+            ring.setFillStyle(color, alpha);
+        }
         // Cycle 5 — walk/attack state animation: a lightweight bob + tilt on
         // the visual container driven off UnitState, zero new game objects.
         // Stress-mode units skip this (batched DOT blitter owns them).
-        const body = unit.body as { velocity?: { x: number; y: number } } | null;
-        const speed = body?.velocity ? Math.hypot(body.velocity.x, body.velocity.y) : 0;
-        const walking = speed > 12 || (unit.path && unit.pathStep < unit.path.length);
-        const animKey = `${unit.state}:${walking}`;
-        if ((unit as unknown as { _animKey?: string })._animKey !== animKey) {
-          (unit as unknown as { _animKey?: string })._animKey = animKey;
-          const visual = unit.visual as Phaser.GameObjects.Container;
+        const vel = (unit.body as { velocity?: { x: number; y: number } } | null)?.velocity;
+        const speedSq = vel ? vel.x * vel.x + vel.y * vel.y : 0;
+        const walking = speedSq > 144 || hasActivePath;
+        if (unitVisualCache._lastAnimState !== state || unitVisualCache._lastAnimWalking !== walking) {
+          unitVisualCache._lastAnimState = state;
+          unitVisualCache._lastAnimWalking = walking;
           const sprite = (visual?.list as Phaser.GameObjects.GameObject[] | undefined)?.find(
             (g) => (g as Phaser.GameObjects.Image).texture !== undefined && g.type === 'Image',
           ) as Phaser.GameObjects.Image | undefined;
@@ -228,12 +251,30 @@ export class UnitSystem {
 
     // ─── Main Update ──────────────────────────────────────────────────────
     public update(time: number, _delta: number): void {
-        // E7: take a stable snapshot copy so unit deaths/removals during the
-        // bucket loop cannot shift indices or grow `updateIndex` past the array.
-        const allUnits = [...this.context.entities.getUnits().getChildren()] as unknown as GameUnit[];
-        const unitCount = allUnits.length;
+        // E7: copy into a reusable snapshot buffer so unit deaths/removals during the
+        // bucket loop cannot shift indices or grow `updateIndex` past the array, with
+        // zero per-frame array allocation.
+        const rawUnits = this.context.entities.getUnits().getChildren();
+        const unitCount = rawUnits.length;
         if (this.updateIndex >= unitCount) this.updateIndex = 0;
-        if (unitCount === 0) return;
+        if (unitCount === 0) {
+            this.unitSnapshotScratch.length = 0;
+            if (this.pathGraphicsDirty) {
+                this.pathGraphics.clear();
+                this.pathGraphicsDirty = false;
+            }
+            if (this.debugGraphicsDirty) {
+                this.debugGraphics.clear();
+                this.debugGraphicsDirty = false;
+            }
+            return;
+        }
+        const allUnits = this.unitSnapshotScratch;
+        allUnits.length = unitCount;
+        for (let i = 0; i < unitCount; i++) {
+            allUnits[i] = rawUnits[i] as unknown as GameUnit;
+        }
+        const snapshot = this.context.state.getSnapshot();
 
 
         if (this.context.scene.stressTestConfig) {
@@ -243,8 +284,8 @@ export class UnitSystem {
         // Active stress benchmark: orbital paths ONLY in peaceful mode (no combat).
         // In combat stress mode, units use normal physics/pathfinding/liquid steering.
         if (this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies) {
-            const centerX = this.context.state.getSnapshot().mapWidth * 0.5;
-            const centerY = this.context.state.getSnapshot().mapHeight * 0.5;
+            const centerX = snapshot.mapWidth * 0.5;
+            const centerY = snapshot.mapHeight * 0.5;
             const phaseTime = time * 0.00035;
             for (let i = 0; i < unitCount; i++) {
                 const unit = allUnits[i];
@@ -290,11 +331,12 @@ export class UnitSystem {
         const end = Math.min(start + bucketSize, unitCount);
 
         const peacefulStress = !!this.context.scene.stressTestConfig && !this.context.scene.stressTestConfig.enableEnemies;
+        const peacefulMode = snapshot.peacefulMode === true;
         if (!peacefulStress) {
             for (let i = start; i < end; i++) {
                 const unit = allUnits[i];
                 if (!unit) continue;
-                this.updateUnitLogicTimed(unit, time);
+                this.updateUnitLogicTimed(unit, time, peacefulMode);
                 this.applyLiquidSteering(unit, time);
             }
         }
@@ -317,22 +359,24 @@ export class UnitSystem {
 
         // Path rendering: only for small groups (<500) or debug mode
         // Fix 1: Gate drawUnitPaths to prevent O(n) iteration waste
-        if (!peacefulStress && (unitCount < 500 || this.context.state.getSnapshot().debugMode)) {
+        if (!peacefulStress && (unitCount < 500 || snapshot.debugMode)) {
             this.drawUnitPaths(time);
-        } else {
+        } else if (this.pathGraphicsDirty) {
             this.pathGraphics.clear();
+            this.pathGraphicsDirty = false;
         }
-        if (this.context.state.getSnapshot().debugMode) {
+        if (snapshot.debugMode) {
             this.drawDebugLines();
-        } else {
+        } else if (this.debugGraphicsDirty) {
             this.debugGraphics.clear();
+            this.debugGraphicsDirty = false;
         }
     }
 
     /**
      * Update a single unit's logic with time-based throttling.
      */
-    private updateUnitLogicTimed(unit: GameUnit, time: number): void {
+    private updateUnitLogicTimed(unit: GameUnit, time: number, peacefulMode?: boolean): void {
         const body = unit.body as Phaser.Physics.Arcade.Body;
         if (!body) return;
 
@@ -344,7 +388,8 @@ export class UnitSystem {
         if (unit.flowTarget && unit.state !== UnitState.ATTACK_MOVE && unit.state !== UnitState.CHASING && unit.state !== UnitState.ATTACKING) return;
 
         // Failsafe: peaceful mode forces enemy units to stop
-        if (this.context.state.getSnapshot().peacefulMode === true && unit.getData('owner') !== 0) {
+        const isPeaceful = peacefulMode ?? (this.context.state.getSnapshot().peacefulMode === true);
+        if (isPeaceful && unit.getData('owner') !== 0) {
             if (unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING) {
                 unit.state = UnitState.IDLE;
                 unit.target = null;
@@ -551,7 +596,14 @@ if (spatialHash) {
         // Store force for SquadSystem per-soldier deformation (scaled to px offset)
         // Divide by force scale to convert velocity-space force to visual displacement
         const DEFORMATION_SCALE = 0.15;
-        unit.modifiedOffset = { x: forceX * DEFORMATION_SCALE, y: forceY * DEFORMATION_SCALE };
+        const offsetX = forceX * DEFORMATION_SCALE;
+        const offsetY = forceY * DEFORMATION_SCALE;
+        if (unit.modifiedOffset) {
+            unit.modifiedOffset.x = offsetX;
+            unit.modifiedOffset.y = offsetY;
+        } else {
+            unit.modifiedOffset = { x: offsetX, y: offsetY };
+        }
 
         // 3. Velocity alignment — smooth toward neighbor average.
         // Previously gated on `this.separationFrame === 0`, which starved alignment
@@ -680,7 +732,7 @@ if (spatialHash) {
 
             for (const unitObj of units) {
                 const unit = unitObj as unknown as GameUnit;
-                if (!COMBAT_UNIT_TYPES.includes(unit.unitType) || !unit.flowTarget) continue;
+                if (!COMBAT_UNIT_TYPE_SET.has(unit.unitType) || !unit.flowTarget) continue;
                 unit.setData('attackMoveFlowTarget', { x: unit.flowTarget.x, y: unit.flowTarget.y });
                 unit.setData('attackMoveFlowField', unit.getData('_flowField'));
                 unit.setData('attackMove', true);
@@ -692,7 +744,7 @@ if (spatialHash) {
 
             for (const unitObj of units) {
                 const unit = unitObj as unknown as GameUnit;
-                if (!COMBAT_UNIT_TYPES.includes(unit.unitType) || !unit.path || unit.path.length < 2) continue;
+                if (!COMBAT_UNIT_TYPE_SET.has(unit.unitType) || !unit.path || unit.path.length < 2) continue;
                 unit.setData('attackMovePath', unit.path.map((point) => new Phaser.Math.Vector2(point.x, point.y)));
                 unit.setData('attackMove', true);
                 unit.setData('_lastScan', 0);
@@ -999,7 +1051,7 @@ if (spatialHash) {
             const u = obj as unknown as GameUnit;
             if (u.active === false) continue;
             const unitType = (u.getData?.('unitType') as UnitType | undefined) ?? u.unitType;
-            if (!COMBAT_UNIT_TYPES.includes(unitType)) continue;
+            if (!COMBAT_UNIT_TYPE_SET.has(unitType)) continue;
             u.setData('formation', type);
             squadSystem?.applyFormation?.(obj, type);
         }
@@ -1021,7 +1073,7 @@ if (spatialHash) {
             }
 
 
-            if (COMBAT_UNIT_TYPES.includes(unit.unitType)) {
+            if (COMBAT_UNIT_TYPE_SET.has(unit.unitType)) {
                 this.clearTransientCommandState(unit);
                 unit.target = target as Phaser.GameObjects.Image;
                 unit.state = UnitState.CHASING;
@@ -1091,7 +1143,7 @@ if (spatialHash) {
         unit.setData('_lastScan', this.context.scene.time.now);
 
 
-        const isCombatUnit = COMBAT_UNIT_TYPES.includes(unit.unitType);
+        const isCombatUnit = COMBAT_UNIT_TYPE_SET.has(unit.unitType);
         if (!isCombatUnit) return;
 
         const stance = unit.getData('stance') as UnitStance || UnitStance.DEFENSIVE;
@@ -2140,63 +2192,86 @@ if (spatialHash) {
 
     // ─── Debug Rendering ───────────────────────────────────────────────────
     private drawDebugLines(): void {
-        this.debugGraphics.clear();
-        for (const u of this.context.entities.getUnits().getChildren() as unknown as GameUnit[]) {
-            const startIso = toIsoElev(u.x, u.y, this.context.systems.getTerrainSystem().getHeightAt(u.x, u.y));
+        if (this.debugGraphicsDirty) {
+            this.debugGraphics.clear();
+        }
+        let drewAny = false;
+        const terrain = this.context.systems.getTerrainSystem();
+        const units = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
+        for (let i = 0; i < units.length; i++) {
+            const u = units[i];
+            const hasTarget = Boolean(u.target && u.target.scene);
+            const hasPath = Boolean(u.path && u.path.length > 0);
+            if (!hasTarget && !hasPath) continue;
 
-            if (u.target && u.target.scene) {
+            const startIso = toIsoElev(u.x, u.y, terrain.getHeightAt(u.x, u.y));
+            if (hasTarget) {
                 const tgt = u.target as Phaser.GameObjects.Image;
-                const endIso = toIsoElev(tgt.x, tgt.y, this.context.systems.getTerrainSystem().getHeightAt(tgt.x, tgt.y));
+                const endIso = toIsoElev(tgt.x, tgt.y, terrain.getHeightAt(tgt.x, tgt.y));
                 this.debugGraphics.lineStyle(2, 0xff0000, 0.7);
                 this.debugGraphics.beginPath();
                 this.debugGraphics.moveTo(startIso.x, startIso.y);
                 this.debugGraphics.lineTo(endIso.x, endIso.y);
                 this.debugGraphics.strokePath();
+                drewAny = true;
             }
 
-            if (u.path && u.path.length > 0) {
-                const dest = u.path[u.path.length - 1];
-                const endIso = toIsoElev(dest.x, dest.y, this.context.systems.getTerrainSystem().getHeightAt(dest.x, dest.y));
+            if (hasPath) {
+                const dest = u.path![u.path!.length - 1];
+                const endIso = toIsoElev(dest.x, dest.y, terrain.getHeightAt(dest.x, dest.y));
                 this.debugGraphics.lineStyle(1, 0xffffff, 0.5);
                 this.debugGraphics.beginPath();
                 this.debugGraphics.moveTo(startIso.x, startIso.y);
                 this.debugGraphics.lineTo(endIso.x, endIso.y);
                 this.debugGraphics.strokePath();
+                drewAny = true;
             }
         }
+        this.debugGraphicsDirty = drewAny;
     }
 
     private drawUnitPaths(time: number): void {
-        this.pathGraphics.clear();
-        const terrain = this.context.systems.getTerrainSystem?.();
-        for (const u of this.context.entities.getUnits().getChildren() as unknown as GameUnit[]) {
-            const isPlayerUnit = u.getData('owner') === 0;
-            const isSelectable = COMBAT_UNIT_TYPES.includes(u.unitType);
+        const units = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
+        let terrain: ReturnType<NonNullable<typeof this.context.systems.getTerrainSystem>> | undefined;
+        let drewAny = false;
+        const fadeDuration = 1500;
+        for (let idx = 0; idx < units.length; idx++) {
+            const u = units[idx];
+            if (!u.path || !u.pathCreatedAt) continue;
+            const age = time - u.pathCreatedAt;
+            if (age >= fadeDuration || u.path.length <= u.pathStep) continue;
+            if (u.getData('owner') !== 0) continue;
+            if (!COMBAT_UNIT_TYPE_SET.has(u.unitType)) continue;
 
-            if (isPlayerUnit && isSelectable && u.path && u.pathCreatedAt) {
-                const age = time - u.pathCreatedAt;
-                const fadeDuration = 1500;
-                if (age < fadeDuration && u.path.length > u.pathStep) {
-                    const alpha = Phaser.Math.Clamp(1 - (age / fadeDuration), 0, 1);
-                    let maxRoadTier = terrain?.getRoadTierAt?.(u.x, u.y) ?? 0;
-                    this.pathGraphics.beginPath();
-                    const startIso = toIsoElev(u.x, u.y, terrain?.getHeightAt(u.x, u.y) ?? 0);
-                    this.pathGraphics.moveTo(startIso.x, startIso.y);
-                    for (let i = u.pathStep; i < u.path.length; i++) {
-                        const pt = u.path[i];
-                        const ptRoadTier = terrain?.getRoadTierAt?.(pt.x, pt.y) ?? 0;
-                        if (ptRoadTier > maxRoadTier) maxRoadTier = ptRoadTier;
-                        const iso = toIsoElev(pt.x, pt.y, terrain?.getHeightAt(pt.x, pt.y) ?? 0);
-                        this.pathGraphics.lineTo(iso.x, iso.y);
-                    }
-                    const pathColor = resolvePathOverlayColor(maxRoadTier);
-                    this.pathGraphics.lineStyle(2, pathColor, alpha);
-                    this.pathGraphics.strokePath();
-                    this.pathGraphics.lineStyle(6, pathColor, alpha * 0.3);
-                    this.pathGraphics.strokePath();
+            if (!drewAny) {
+                if (this.pathGraphicsDirty) {
+                    this.pathGraphics.clear();
                 }
+                terrain = this.context.systems.getTerrainSystem?.();
+                drewAny = true;
             }
+            const alpha = Phaser.Math.Clamp(1 - (age / fadeDuration), 0, 1);
+            let maxRoadTier = terrain?.getRoadTierAt?.(u.x, u.y) ?? 0;
+            this.pathGraphics.beginPath();
+            const startIso = toIsoElev(u.x, u.y, terrain?.getHeightAt(u.x, u.y) ?? 0);
+            this.pathGraphics.moveTo(startIso.x, startIso.y);
+            for (let i = u.pathStep; i < u.path.length; i++) {
+                const pt = u.path[i];
+                const ptRoadTier = terrain?.getRoadTierAt?.(pt.x, pt.y) ?? 0;
+                if (ptRoadTier > maxRoadTier) maxRoadTier = ptRoadTier;
+                const iso = toIsoElev(pt.x, pt.y, terrain?.getHeightAt(pt.x, pt.y) ?? 0);
+                this.pathGraphics.lineTo(iso.x, iso.y);
+            }
+            const pathColor = resolvePathOverlayColor(maxRoadTier);
+            this.pathGraphics.lineStyle(2, pathColor, alpha);
+            this.pathGraphics.strokePath();
+            this.pathGraphics.lineStyle(6, pathColor, alpha * 0.3);
+            this.pathGraphics.strokePath();
         }
+        if (!drewAny && this.pathGraphicsDirty) {
+            this.pathGraphics.clear();
+        }
+        this.pathGraphicsDirty = drewAny;
     }
 
     // ─── Unit Abilities ─────────────────────────────────────────────────────

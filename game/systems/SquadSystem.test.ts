@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SquadSystem, SoldierState } from './SquadSystem';
-import { UnitType, UnitState, GameUnit } from '../../types';
+import { UnitType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
+import { toIsoElev } from '../utils/iso';
+import { UNIT_STATS } from '../../constants';
 
 // Mock Phaser math and utilities
 vi.mock('phaser', () => {
@@ -16,6 +18,11 @@ vi.mock('phaser', () => {
 
     return {
         default: {
+            Scenes: {
+                Events: {
+                    SHUTDOWN: 'shutdown',
+                },
+            },
             Math: {
                 Vector2: MockVector2,
                 Linear: (a: number, b: number, t: number) => a + (b - a) * t,
@@ -59,9 +66,11 @@ function createMockSprite() {
             sprite.active = a;
             return sprite;
         }),
+        isTinted: false,
         clearTint: vi.fn(() => sprite),
         setOrigin: vi.fn(() => sprite),
         setScale: vi.fn(() => sprite),
+        destroy: vi.fn(),
     };
     return sprite;
 }
@@ -128,6 +137,7 @@ function createMockBlitter() {
             return bob;
         }),
         setDepth: vi.fn(),
+        destroy: vi.fn(),
     };
 }
 
@@ -409,6 +419,237 @@ describe('SquadSystem', () => {
             unit.x = 1440;
             squadSystem.update(16.6);
             expect(unit.getData('squadLod')).toBe(1);
+        });
+    });
+
+    describe('Task 5: 60 Hz hot-path optimization & parity', () => {
+        it('sets blitter depths once in constructor instead of every update frame', () => {
+            const blitters: any[] = [];
+            mockScene.add.blitter = () => {
+                const b = createMockBlitter();
+                blitters.push(b);
+                return b;
+            };
+
+            const squadSystem = new SquadSystem(mockScene);
+            expect(blitters).toHaveLength(2);
+            expect(blitters[0].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[0].setDepth).toHaveBeenCalledWith(-10000);
+            expect(blitters[1].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[1].setDepth).toHaveBeenCalledWith(-9999);
+
+            const unit = createMockUnit({ x: 100, y: 100 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+
+            // Still called only once (from constructor)
+            expect(blitters[0].setDepth).toHaveBeenCalledTimes(1);
+            expect(blitters[1].setDepth).toHaveBeenCalledTimes(1);
+        });
+
+        it('batches owner marker fillStyle once per squad instead of once per soldier', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 8 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.update(16.6);
+
+            const container = unit.getData('squadContainer') as any;
+            const gfx = container.getAt(container.length - 1);
+            expect(gfx.fillStyle).toHaveBeenCalledTimes(1);
+            expect(gfx.fillStyle).toHaveBeenCalledWith(0x3b82f6, 0.9);
+            expect(gfx.fillEllipse).toHaveBeenCalledTimes(8);
+        });
+
+        it('hoists formationAngle lookup outside the per-soldier loop in updateSoldierModes', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 6, formationAngle: 0 });
+            (unit as any).target = { x: 200, y: 100 };
+
+            const getDataSpy = vi.spyOn(unit, 'getData');
+            squadSystem.updateSoldierModes(unit);
+
+            const angleLookups = getDataSpy.mock.calls.filter(([k]) => k === 'formationAngle');
+            expect(angleLookups).toHaveLength(1);
+
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            // Front-rank soldiers (offset.x > 0, toward target at +x) enter COMBAT
+            expect(soldiers.some((s) => s.mode === SoldierSteeringMode.COMBAT)).toBe(true);
+            // Rear-rank soldiers (offset.x <= 0) stay in FORMATION with positive crowdPush
+            expect(soldiers.some((s) => s.mode === SoldierSteeringMode.FORMATION && (s.crowdPush ?? 0) > 0)).toBe(true);
+        });
+
+        it('syncPositions matches toIsoElev coordinates and depth with zero allocation', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            terrainHeights.interpolated = 0.85;
+            const unit = createMockUnit({ x: 240, y: 115 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.syncPositions();
+
+            const expected = toIsoElev(240, 115, 0.85);
+            const container = unit.getData('squadContainer') as any;
+            expect(container.setPosition).toHaveBeenCalledWith(expected.x, expected.y);
+            expect(container.setDepth).toHaveBeenCalledWith(expected.y);
+        });
+
+        it('reuses camCenterScratch across frames and shares syncPositions height cache with update()', () => {
+            const passedTargets: any[] = [];
+            mockScene.cameras.main.getWorldPoint = vi.fn((_x: number, _y: number, out?: any) => {
+                passedTargets.push(out);
+                if (out) {
+                    out.x = 0;
+                    out.y = 0;
+                    return out;
+                }
+                return { x: 0, y: 0 };
+            });
+
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 240, y: 115, squadSize: 2 });
+            mockScene.units.getChildren = () => [unit];
+
+            squadSystem.syncPositions();
+            const container = unit.getData('squadContainer') as any;
+            expect(container.setPosition).toHaveBeenCalledTimes(1);
+            expect(container.setDepth).toHaveBeenCalledTimes(1);
+            expect(mockScene.terrainSystem.getHeightInterpolated).toHaveBeenCalledTimes(1);
+
+            // Second stationary syncPositions skips terrain lookup, setPosition, and setDepth
+            squadSystem.syncPositions();
+            expect(container.setPosition).toHaveBeenCalledTimes(1);
+            expect(container.setDepth).toHaveBeenCalledTimes(1);
+            expect(mockScene.terrainSystem.getHeightInterpolated).toHaveBeenCalledTimes(1);
+
+            // update() reuses syncPositions commander iso cache & passes the same scratch Vector2
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+            expect(passedTargets).toHaveLength(2);
+            expect(passedTargets[0]).toBeDefined();
+            expect(passedTargets[0]).toBe(passedTargets[1]);
+
+            // Moving the unit invalidates the sync cache and updates container immediately
+            unit.x = 260;
+            squadSystem.syncPositions();
+            expect(container.setPosition).toHaveBeenCalledTimes(2);
+            expect(container.setDepth).toHaveBeenCalledTimes(2);
+        });
+
+        it('skips redundant Graphics, sprite, roleIcon, and squadLod churn for stationary squads and redraws on selection change', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const fullSquadSize = UNIT_STATS[UnitType.PIKESMAN].squadSize;
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: fullSquadSize });
+            const roleIcon = {
+                scaleX: 1,
+                scaleY: 1,
+                y: 0,
+                visible: true,
+                setScale: vi.fn(function (this: any, s: number) { this.scaleX = s; this.scaleY = s; return this; }),
+                setY: vi.fn(function (this: any, y: number) { this.y = y; return this; }),
+                setVisible: vi.fn(function (this: any, v: boolean) { this.visible = v; return this; }),
+            };
+            unit.setData('squadRoleIcon', roleIcon);
+
+            // Pre-converge soldiers to their exact formation targets so squad is stationary
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            for (const s of soldiers) {
+                s.x = unit.x + s.offset.x;
+                s.y = unit.y + s.offset.y;
+                s.z = 0;
+            }
+            mockScene.units.getChildren = () => [unit];
+
+            const setDataSpy = vi.spyOn(unit, 'setData');
+            const container = unit.getData('squadContainer') as any;
+            const gfx = container.getAt(container.length - 1);
+            const sprites = unit.getData('soldierSprites') as any[];
+
+            // Frame 1: initial draw populates gfx, sprites, roleIcon, and squadLod
+            squadSystem.update(16.6);
+            expect(gfx.clear).toHaveBeenCalledTimes(1);
+            expect(gfx.fillEllipse).toHaveBeenCalledTimes(fullSquadSize);
+            expect(roleIcon.setScale).toHaveBeenCalledTimes(1);
+            expect(roleIcon.setY).toHaveBeenCalledTimes(1);
+            const heightCallsAfterFrame1 = mockScene.terrainSystem.getHeightInterpolated.mock.calls.length;
+
+            // Frames 2 & 3: completely stationary -> zero Graphics, terrain, sprite, roleIcon, or squadLod churn
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+            expect(gfx.clear).toHaveBeenCalledTimes(1);
+            expect(gfx.fillEllipse).toHaveBeenCalledTimes(fullSquadSize);
+            expect(sprites[0].setPosition).toHaveBeenCalledTimes(1);
+            expect(sprites[0].setFlipX).toHaveBeenCalledTimes(1);
+            expect(roleIcon.setScale).toHaveBeenCalledTimes(1);
+            expect(roleIcon.setY).toHaveBeenCalledTimes(1);
+            expect(mockScene.terrainSystem.getHeightInterpolated).toHaveBeenCalledTimes(heightCallsAfterFrame1);
+            const lodWrites = setDataSpy.mock.calls.filter(([k]) => k === 'squadLod');
+            expect(lodWrites).toHaveLength(1);
+
+            // Toggling selection immediately redraws Graphics with the selection ellipse
+            unit.isSelected = true;
+            squadSystem.update(16.6);
+            expect(gfx.clear).toHaveBeenCalledTimes(2);
+            expect(gfx.strokeEllipse).toHaveBeenCalledTimes(1);
+        });
+
+        it('destroys blitters and pooled sprites on SHUTDOWN, is idempotent, and guards post-destroy calls', () => {
+            const blitters: any[] = [];
+            const createdSprites: any[] = [];
+            const listeners = new Map<string, Set<(...args: any[]) => void>>();
+
+            mockScene.add.blitter = () => {
+                const b = createMockBlitter();
+                blitters.push(b);
+                return b;
+            };
+            mockScene.add.sprite = () => {
+                const s = createMockSprite();
+                createdSprites.push(s);
+                return s;
+            };
+            mockScene.add.image = () => ({
+                setScale: vi.fn().mockReturnThis(),
+                setVisible: vi.fn().mockReturnThis(),
+            });
+            mockScene.add.graphics = () => createMockGraphics();
+            mockScene.events = {
+                once: vi.fn((event: string, fn: (...args: any[]) => void, ctx?: any) => {
+                    const bound = ctx ? fn.bind(ctx) : fn;
+                    if (!listeners.has(event)) listeners.set(event, new Set());
+                    listeners.get(event)!.add(bound);
+                }),
+                off: vi.fn(),
+            };
+
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, type: UnitType.PIKESMAN });
+            squadSystem.createSquad(unit as any, UnitType.PIKESMAN, 0);
+            mockScene.units.getChildren = () => [unit];
+
+            // Trigger SHUTDOWN event
+            const shutdownHandlers = listeners.get('shutdown');
+            expect(shutdownHandlers && shutdownHandlers.size).toBe(1);
+            for (const fn of shutdownHandlers!) fn();
+
+            expect(blitters[0].destroy).toHaveBeenCalledTimes(1);
+            expect(blitters[1].destroy).toHaveBeenCalledTimes(1);
+            expect(createdSprites.length).toBeGreaterThan(0);
+            const destroyedPooled = createdSprites.filter((s) => s.destroy.mock.calls.length === 1);
+            expect(destroyedPooled.length).toBeGreaterThan(0);
+
+            // Idempotent second destroy() does not double-destroy blitters
+            squadSystem.destroy();
+            expect(blitters[0].destroy).toHaveBeenCalledTimes(1);
+            expect(blitters[1].destroy).toHaveBeenCalledTimes(1);
+
+            // Post-destroy syncPositions() and update() are safe no-ops
+            mockScene.terrainSystem.getHeightInterpolated.mockClear();
+            squadSystem.syncPositions();
+            squadSystem.update(16.6);
+            expect(mockScene.terrainSystem.getHeightInterpolated).not.toHaveBeenCalled();
         });
     });
 });
