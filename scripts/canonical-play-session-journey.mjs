@@ -730,8 +730,9 @@ try {
   evidence.attackAlertSetup = await page.evaluate(async () => {
     const scene = window.__civStrategyGame.scene.getScene('MainScene');
     const { house } = window.__canonicalPlaySessionProbe;
-    const { toIso } = await import('/game/utils/iso.ts');
-    const houseIso = toIso(house.x, house.y);
+    const { toIsoElev } = await import('/game/utils/iso.ts');
+    const houseHeight = scene.terrainSystem?.getHeightInterpolated?.(house.x, house.y) ?? 0;
+    const houseIso = toIsoElev(house.x, house.y, houseHeight);
     const camera = scene.cameras.main;
     for (const [dx, dy] of [[1800, 0], [-1800, 0], [0, 1200], [0, -1200], [1400, 900], [-1400, -900]]) {
       camera.centerOn(houseIso.x + dx, houseIso.y + dy);
