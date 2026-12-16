@@ -5,7 +5,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { MapMode, Season, UnitType } from '../../types';
 import { UNIT_VISION } from '../../constants';
-import { toIso } from '../utils/iso';
+import { toIsoInto } from '../utils/iso';
 import { ROAD_CELL_SIZE, RoadTier } from './EmergentRoadSystem';
 import type { SettlementStatus } from '../runtime/RealmSettlementModel';
 import {
@@ -59,9 +59,18 @@ export class MinimapSystem {
     private cachedZoom = -1;
     private cachedWidth = -1;
     private cachedHeight = -1;
-    // Reusable scratch points to eliminate per-entity worldToMini() object allocations
+    // Reusable scratch points to eliminate per-entity/per-frame object allocations
     private readonly scratchMiniPos = { x: 0, y: 0 };
     private readonly scratchMiniPos2 = { x: 0, y: 0 };
+    private readonly scratchIsoPos = { x: 0, y: 0 };
+    // Plain Vector2Like keeps MinimapSystem headless-compatible while satisfying Camera.getWorldPoint(x, y, out)
+    private readonly scratchWorldPoint = { x: 0, y: 0 } as Phaser.Math.Vector2;
+    // Reusable road-cell visitor state to avoid per-refresh closure allocation
+    private roadDrawScalar = 0;
+    private roadDrawCellSize = 0;
+    private roadDrawHalfSize = 0;
+    private roadDrawLastTier: RoadTier | -1 = -1;
+    private roadDrawDrewAny = false;
     // Viewport quad dirty-tracking to skip idle 60 Hz viewportGraphics clears & redraws
     private viewportDrawn = false;
     private lastViewportHadPulses = false;
@@ -77,7 +86,11 @@ export class MinimapSystem {
     private fogRT: Phaser.GameObjects.RenderTexture;
     private fogBrush: Phaser.GameObjects.Graphics;
     private isDragging = false;
+    private destroyed = false;
     private documentContextMenu: ((event: MouseEvent) => void) | null = null;
+    private readonly onSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -136,6 +149,10 @@ export class MinimapSystem {
 
         // 5. Input handling for click-to-move
         this.setupInput();
+
+        // 6. Auto-cleanup on scene shutdown to prevent leaked input/DOM listeners & GPU resources
+        const events = this.context.scene.events ?? this.context.events;
+        events?.once?.('shutdown', this.onSceneShutdown);
     }
 
     public refreshStaticLayer() {
@@ -230,6 +247,7 @@ export class MinimapSystem {
     }
 
     public update() {
+        if (this.destroyed) return;
         // Screen-space placement and camera viewport must follow the camera every frame.
         // Only the expensive minimap content redraw remains throttled below.
         this.updateLayout();
@@ -441,36 +459,44 @@ export class MinimapSystem {
         }
     }
 
+    private readonly visitRoadCell = (wx: number, wy: number, tier: RoadTier): void => {
+        const pos = this.scratchMiniPos;
+        this.worldToMiniInto(pos, wx, wy, this.roadDrawScalar);
+        if (!this.isInBoundsXY(pos.x, pos.y)) return;
+
+        if (tier !== this.roadDrawLastTier) {
+            if (tier === RoadTier.PAVED_ROAD) {
+                this.livingCityGraphics.fillStyle(0xe7e0d2, 0.88);
+            } else if (tier === RoadTier.DIRT_ROAD) {
+                this.livingCityGraphics.fillStyle(0xc29b63, 0.65);
+            } else {
+                this.livingCityGraphics.fillStyle(0xa89468, 0.35);
+            }
+            this.roadDrawLastTier = tier;
+        }
+        this.livingCityGraphics.fillRect(
+            pos.x - this.roadDrawHalfSize,
+            pos.y - this.roadDrawHalfSize,
+            this.roadDrawCellSize,
+            this.roadDrawCellSize,
+        );
+        this.roadDrawDrewAny = true;
+    };
+
     private drawEmergentRoads(scalar: number) {
         const emergentRoads = this.context.systems.getTerrainSystem?.()?.emergentRoads;
         if (!emergentRoads || typeof emergentRoads.forEachActiveRoadCell !== 'function') return;
 
         this.livingCityGraphics.clear();
-        const cellSize = Math.max(1.5, ROAD_CELL_SIZE * scalar);
-        const halfSize = cellSize * 0.5;
-        let drewAny = false;
-        let lastTier: RoadTier | -1 = -1;
-        const pos = this.scratchMiniPos;
+        this.roadDrawScalar = scalar;
+        this.roadDrawCellSize = Math.max(1.5, ROAD_CELL_SIZE * scalar);
+        this.roadDrawHalfSize = this.roadDrawCellSize * 0.5;
+        this.roadDrawLastTier = -1;
+        this.roadDrawDrewAny = false;
 
-        emergentRoads.forEachActiveRoadCell((wx, wy, tier) => {
-            this.worldToMiniInto(pos, wx, wy, scalar);
-            if (!this.isInBoundsXY(pos.x, pos.y)) return;
+        emergentRoads.forEachActiveRoadCell(this.visitRoadCell);
 
-            if (tier !== lastTier) {
-                if (tier === RoadTier.PAVED_ROAD) {
-                    this.livingCityGraphics.fillStyle(0xe7e0d2, 0.88);
-                } else if (tier === RoadTier.DIRT_ROAD) {
-                    this.livingCityGraphics.fillStyle(0xc29b63, 0.65);
-                } else {
-                    this.livingCityGraphics.fillStyle(0xa89468, 0.35);
-                }
-                lastTier = tier;
-            }
-            this.livingCityGraphics.fillRect(pos.x - halfSize, pos.y - halfSize, cellSize, cellSize);
-            drewAny = true;
-        });
-
-        if (drewAny) {
+        if (this.roadDrawDrewAny) {
             this.renderTexture.draw(this.livingCityGraphics, 0, 0);
         }
     }
@@ -623,7 +649,7 @@ export class MinimapSystem {
             if (this.isInBoundsXY(pos.x, pos.y)) {
                 const def = build.getData('def');
                 // Use territory or vision radius
-                const range = (def.territoryRadius || def.visionRadius || 200) * scalar;
+                const range = (def?.territoryRadius || def?.visionRadius || 200) * scalar;
                 this.fogBrush.fillCircle(pos.x, pos.y, range);
             }
         }
@@ -634,21 +660,25 @@ export class MinimapSystem {
 
     private drawViewport(scalar: number) {
         const cam = this.context.scene.cameras.main;
-        const tl = cam.getWorldPoint(0, 0);
-        const tr = cam.getWorldPoint(cam.width, 0);
-        const bl = cam.getWorldPoint(0, cam.height);
-        const br = cam.getWorldPoint(cam.width, cam.height);
-
         const pos = this.scratchMiniPos;
+        const wp = this.scratchWorldPoint;
+
+        const tl = cam.getWorldPoint(0, 0, wp) ?? wp;
         this.worldToMiniInto(pos, tl.y + tl.x * 0.5, tl.y - tl.x * 0.5, scalar);
         const tlX = pos.x;
         const tlY = pos.y;
+
+        const tr = cam.getWorldPoint(cam.width, 0, wp) ?? wp;
         this.worldToMiniInto(pos, tr.y + tr.x * 0.5, tr.y - tr.x * 0.5, scalar);
         const trX = pos.x;
         const trY = pos.y;
+
+        const br = cam.getWorldPoint(cam.width, cam.height, wp) ?? wp;
         this.worldToMiniInto(pos, br.y + br.x * 0.5, br.y - br.x * 0.5, scalar);
         const brX = pos.x;
         const brY = pos.y;
+
+        const bl = cam.getWorldPoint(0, cam.height, wp) ?? wp;
         this.worldToMiniInto(pos, bl.y + bl.x * 0.5, bl.y - bl.x * 0.5, scalar);
         const blX = pos.x;
         const blY = pos.y;
@@ -664,36 +694,37 @@ export class MinimapSystem {
         const ambushSites = logistics?.getActiveAmbushSites?.();
         const isTownBellActive = Boolean(this.context.scene.villagerSystem?.isTownBellActive?.(0));
 
-        // Determine if any live animated overlay is active this frame
-        let hasLivePulses = Boolean(
+        // Single-pass check for persistent animated overlays (avoids redundant .some() closures)
+        let hasPersistentPulses = Boolean(
             (attackPings && attackPings.length > 0)
-            || isTownBellActive
-            || this.activeMovePing !== null,
+            || isTownBellActive,
         );
-        if (!hasLivePulses && districts && districts.length > 0) {
+        if (!hasPersistentPulses && districts && districts.length > 0) {
             for (let i = 0; i < districts.length; i++) {
                 if (resolveDistrictMinimapStyle(districts[i].archetype, districts[i].status).pulseAlert) {
-                    hasLivePulses = true;
+                    hasPersistentPulses = true;
                     break;
                 }
             }
         }
-        if (!hasLivePulses && settlements && settlements.length > 0) {
+        if (!hasPersistentPulses && settlements && settlements.length > 0) {
             for (let i = 0; i < settlements.length; i++) {
                 if (resolveSettlementPulseStyle(settlements[i].status).pulseAlert) {
-                    hasLivePulses = true;
+                    hasPersistentPulses = true;
                     break;
                 }
             }
         }
-        if (!hasLivePulses && ambushSites && ambushSites.length > 0) {
+        if (!hasPersistentPulses && ambushSites && ambushSites.length > 0) {
             for (let i = 0; i < ambushSites.length; i++) {
                 if (ambushSites[i].owner === 0) {
-                    hasLivePulses = true;
+                    hasPersistentPulses = true;
                     break;
                 }
             }
         }
+
+        const hasLivePulses = hasPersistentPulses || this.activeMovePing !== null;
 
         const cornersUnchanged = this.viewportDrawn
             && tlX === this.lastVpTlX && tlY === this.lastVpTlY
@@ -737,12 +768,7 @@ export class MinimapSystem {
         const movePingStillActive = this.drawMoveOrderPing(scalar, now);
 
         // If the only active pulse was a move ping that just expired, clear the flag cleanly
-        this.lastViewportHadPulses = movePingStillActive
-            || Boolean(attackPings && attackPings.length > 0)
-            || isTownBellActive
-            || Boolean(districts?.some((d) => resolveDistrictMinimapStyle(d.archetype, d.status).pulseAlert))
-            || Boolean(settlements?.some((s) => resolveSettlementPulseStyle(s.status).pulseAlert))
-            || Boolean(ambushSites?.some((site) => site.owner === 0));
+        this.lastViewportHadPulses = movePingStillActive || hasPersistentPulses;
     }
 
     private drawTownBellPulse(
@@ -971,6 +997,7 @@ export class MinimapSystem {
     }
 
     private handleDocumentContextMenu(event: MouseEvent) {
+        if (this.destroyed) return;
         const game = this.pageToGamePoint(event.clientX, event.clientY);
         if (!game) return;
         if (!this.isPointerOnMinimap({ x: game.x, y: game.y } as Phaser.Input.Pointer)) return;
@@ -1018,7 +1045,7 @@ export class MinimapSystem {
     }
 
     private onPointerDown(pointer: Phaser.Input.Pointer) {
-        if (!this.isPointerOnMinimap(pointer)) return;
+        if (this.destroyed || !this.isPointerOnMinimap(pointer)) return;
         if (pointer.rightButtonDown()) {
             this.commandSelectionAt(pointer.x, pointer.y, pointer.event?.shiftKey === true);
             return;
@@ -1060,6 +1087,7 @@ export class MinimapSystem {
     }
 
     private onPointerMove(pointer: Phaser.Input.Pointer) {
+        if (this.destroyed) return;
         if (this.isDragging && pointer.isDown) {
             this.moveCameraToMinimapPos(pointer.x, pointer.y);
         }
@@ -1072,7 +1100,7 @@ export class MinimapSystem {
     private moveCameraToMinimapPos(screenX: number, screenY: number) {
         const mini = this.screenToMinimap(screenX, screenY);
         const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
-        const iso = toIso(worldPos.x, worldPos.y);
+        const iso = toIsoInto(this.scratchIsoPos, worldPos.x, worldPos.y);
         // Direct minimap drag stays instant; cancel any in-flight eased pan so
         // the scripted motion does not fight the drag.
         this.context.scene.inputManager?.cancelCameraMotion?.();
@@ -1080,12 +1108,17 @@ export class MinimapSystem {
     }
 
     public destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.isDragging = false;
         this.activeMovePing = null;
         this.viewportDrawn = false;
         this.lastViewportHadPulses = false;
-        this.context.scene.input.off('pointerdown', this.onPointerDown, this);
-        this.context.scene.input.off('pointermove', this.onPointerMove, this);
-        this.context.scene.input.off('pointerup', this.onPointerUp, this);
+        const events = this.context.scene.events ?? this.context.events;
+        events?.off?.('shutdown', this.onSceneShutdown);
+        this.context.scene.input?.off?.('pointerdown', this.onPointerDown, this);
+        this.context.scene.input?.off?.('pointermove', this.onPointerMove, this);
+        this.context.scene.input?.off?.('pointerup', this.onPointerUp, this);
         const ownerDocument = this.context.scene.game?.canvas?.ownerDocument;
         if (this.documentContextMenu && ownerDocument?.removeEventListener) {
             ownerDocument.removeEventListener('contextmenu', this.documentContextMenu, true);

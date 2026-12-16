@@ -1,7 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { AudioSettingsPanel } from './AudioSettings';
+import { AudioSettings, AudioSettingsPanel } from './AudioSettings';
+import { GraphicsQualityControl } from './GraphicsQualityControl';
 import { DEFAULT_AUDIO_SETTINGS } from '../game/systems/audioSettings';
 
 const renderPanel = (
@@ -37,5 +38,20 @@ describe('AudioSettingsPanel', () => {
 
   it('keeps the close control labelled for screen readers', () => {
     expect(renderPanel()).toContain('aria-label="Close audio settings"');
+  });
+
+  it('exports memoized AudioSettings, AudioSettingsPanel, and GraphicsQualityControl with stable displayNames (#791)', () => {
+    expect(AudioSettings.displayName).toBe('AudioSettings');
+    expect(AudioSettingsPanel.displayName).toBe('AudioSettingsPanel');
+    expect(GraphicsQualityControl.displayName).toBe('GraphicsQualityControl');
+
+    const gfxMarkup = renderToStaticMarkup(
+      <GraphicsQualityControl status={{ setting: 'auto', level: 'high', reason: 'default' }} />,
+    );
+    expect(gfxMarkup).toContain('role="radiogroup"');
+    expect(gfxMarkup).toContain('Auto');
+    expect(gfxMarkup).toContain('High');
+    expect(gfxMarkup).toContain('Low');
+    expect(renderToStaticMarkup(<GraphicsQualityControl status={null} />)).toBe('');
   });
 });

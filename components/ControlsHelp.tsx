@@ -1,10 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { CONTROLS_HELP_EVENT } from '../utils/controlsHelpEvent';
+import { resolveControlsHelpKeyAction } from '../utils/controlsHelpHotkey';
 import { installControlsSheetKeyboardGuard } from '../utils/controlsSheetKeyboardGuard';
 import { CONTROL_SECTIONS } from './controlsHelpContent';
 
-export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const dispatchControlsHelpToggle = () => {
+  window.dispatchEvent(new CustomEvent(CONTROLS_HELP_EVENT));
+};
+
+export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = React.memo(({ onClose }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
 
   // The sheet sits over a live match whose keyboard listeners live on window.
@@ -71,14 +76,24 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = ({ onClose }
     </div>
   </div>
   );
-};
+});
+ControlsHelpPanel.displayName = 'ControlsHelpPanel';
 
 /**
  * Rendered for the whole match. F4 is handled here rather than in the Phaser
  * keyboard plugin so the sheet still opens while the scene is slow to boot.
  */
-export const ControlsHelp: React.FC = () => {
+export const ControlsHelp: React.FC = React.memo(() => {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
+
+  const handleClose = useCallback(() => {
+    setOpen(false);
+  }, []);
 
   useEffect(() => {
     const toggle = () => setOpen((previous) => !previous);
@@ -88,16 +103,17 @@ export const ControlsHelp: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'F4') {
+      const action = resolveControlsHelpKeyAction(event, openRef.current);
+      if (action === 'toggle') {
         event.preventDefault();
         setOpen((previous) => !previous);
-      } else if (event.key === 'Escape' && open) {
+      } else if (action === 'close') {
         setOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+  }, []);
 
   return (
     <>
@@ -106,13 +122,14 @@ export const ControlsHelp: React.FC = () => {
         data-testid="controls-help-button"
         aria-label="Controls"
         title="Controls (F4)"
-        onClick={() => window.dispatchEvent(new CustomEvent(CONTROLS_HELP_EVENT))}
+        onClick={dispatchControlsHelpToggle}
         className="hud-surface fixed right-2.5 top-2.5 z-40 flex h-8 items-center gap-1.5 rounded-md border border-white/10 px-2 text-[10px] uppercase tracking-wide text-stone-300 transition-colors hover:border-amber-400/60 hover:text-amber-200"
       >
         <Keyboard size={13} />
         <span className="font-mono">F4</span>
       </button>
-      {open && <ControlsHelpPanel onClose={() => setOpen(false)} />}
+      {open && <ControlsHelpPanel onClose={handleClose} />}
     </>
   );
-};
+});
+ControlsHelp.displayName = 'ControlsHelp';

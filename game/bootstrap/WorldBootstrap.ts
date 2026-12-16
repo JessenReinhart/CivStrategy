@@ -20,6 +20,7 @@ import { DayNightSystem } from '../systems/DayNightSystem';
 import { LightingEffectsSystem } from '../systems/LightingEffectsSystem';
 import { VillagerSystem } from '../systems/VillagerSystem';
 import { StrongholdWorkforceSystem } from '../systems/StrongholdWorkforceSystem';
+import { installVillagerWorkforceInput } from '../systems/VillagerWorkforceInput';
 import { AnimalSystem } from '../systems/AnimalSystem';
 import { AmbientPopulationSystem } from '../systems/AmbientPopulationSystem';
 import { ContextualPropSystem } from '../systems/ContextualPropSystem';
@@ -151,6 +152,7 @@ export class WorldBootstrap {
     new LightingEffectsSystem(scene);
     scene.villagerSystem = new VillagerSystem(ctx);
     installLegacyVillagerSpawnBridge(scene);
+    installVillagerWorkforceInput(scene);
     new StrongholdWorkforceSystem(scene);
     scene.animalSystem = new AnimalSystem(ctx);
     // Render-only civilian crowd. It self-registers with scene UPDATE/SHUTDOWN
