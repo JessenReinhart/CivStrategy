@@ -208,7 +208,7 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(mockGraphics.setVisible).toHaveBeenLastCalledWith(false);
     });
 
-    it('displays district synergy cue and reuses the diegetic isometric ring when hovering inside a matching district', () => {
+    it('displays district synergy cue and reuses the diegetic isometric ring without redundant redraws when hovering inside a matching district', () => {
         const ringData = new Map<string, unknown>();
         const mockRing = {
             clear: vi.fn(),
@@ -267,13 +267,13 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
 
         const cursorIso = toIso(200, 200);
         manager.updatePreview(cursorIso.x, cursorIso.y);
-        // Hover again to verify the pooled ring graphics object is reused (not recreated).
+        // Hover again to verify the pooled ring graphics object is reused and redundant redraws are skipped.
         previewText.text = 'Click to place';
         manager.updatePreview(cursorIso.x, cursorIso.y);
 
         expect(addGraphics).toHaveBeenCalledTimes(1);
         expect(mockRing.lineStyle).toHaveBeenCalledWith(2, 0xfbbf24, 0.78);
-        expect(mockRing.strokePath).toHaveBeenCalledTimes(2);
+        expect(mockRing.strokePath).toHaveBeenCalledTimes(1);
         expect(mockRing.setVisible).toHaveBeenLastCalledWith(true);
         expect(previewText.setText).toHaveBeenLastCalledWith('In Grand Market · District synergy · Click to place');
 
@@ -344,5 +344,103 @@ describe('SpriteGhostBuildingManager placement feedback', () => {
         expect(mockRing.lineStyle).toHaveBeenCalledWith(2, 0x38bdf8, 0.78);
         expect(mockRing.setVisible).toHaveBeenLastCalledWith(true);
         expect(previewText.setText).toHaveBeenLastCalledWith('Founds Border Fort · Click to place');
+    });
+});
+
+describe('SpriteGhostBuildingManager — Hot-Path Optimizations (#758)', () => {
+    it('reuses pooled DenseSnapNeighbor entries across updatePreview calls without reallocating', () => {
+        const existingHouse = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const { manager } = makePreviewManager(true, { buildings: [existingHouse] });
+        const cursorIso = toIso(154, 116);
+
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        const scratch1 = (manager as unknown as { snapNeighborScratch: unknown[] }).snapNeighborScratch;
+        const entry0 = scratch1[0];
+        expect(scratch1).toHaveLength(1);
+
+        existingHouse.x = 128;
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        const scratch2 = (manager as unknown as { snapNeighborScratch: Array<{ x: number }> }).snapNeighborScratch;
+        expect(scratch2).toBe(scratch1);
+        expect(scratch2[0]).toBe(entry0);
+        expect(scratch2[0].x).toBe(128);
+    });
+
+    it('invokes checkBuildValidity once (not twice) when magnetic snap succeeds', () => {
+        const existingHouse = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const { manager, checkBuildValidity } = makePreviewManager(true, { buildings: [existingHouse] });
+        const cursorIso = toIso(154, 116);
+
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        expect(checkBuildValidity).toHaveBeenCalledTimes(1);
+        expect(checkBuildValidity).toHaveBeenCalledWith(144, 112, BuildingType.HOUSE);
+    });
+
+    it('deduplicates ghost setters, frontage chevron redraws, and previewText GPU uploads on repeated hover', () => {
+        const markerData = new Map<string, unknown>();
+        const mockFrontage = {
+            clear: vi.fn(),
+            fillStyle: vi.fn(),
+            lineStyle: vi.fn(),
+            fillTriangle: vi.fn(),
+            strokeTriangle: vi.fn(),
+            setVisible: vi.fn(),
+            getData: vi.fn((k: string) => markerData.get(k)),
+            setData: vi.fn((k: string, v: unknown) => { markerData.set(k, v); return mockFrontage; }),
+        };
+        const previewText = {
+            text: 'Click to place',
+            setText: vi.fn((next: string) => { previewText.text = next; return previewText; }),
+        };
+        const existingHouse = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const { manager, ghost, checkBuildValidity } = makePreviewManager(true, {
+            buildings: [existingHouse],
+            getRoadTierAt: (wx, wy) => (wx > 170 && Math.abs(wy - 112) < 16 ? 3 : 0),
+        });
+        const mAny = manager as unknown as {
+            ghostScene: { add?: { graphics: ReturnType<typeof vi.fn> } };
+            previewBuilding: { add?: ReturnType<typeof vi.fn>; list: unknown[] };
+            previewText: typeof previewText;
+        };
+        mAny.ghostScene.add = { graphics: vi.fn(() => mockFrontage) };
+        mAny.previewBuilding.add = vi.fn((obj: unknown) => mAny.previewBuilding.list.push(obj));
+        mAny.previewText = previewText;
+
+        const cursorIso = toIso(154, 116);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+
+        // Steady-state hover should not re-apply tint/alpha/flipX, redraw chevron, or re-append/re-upload previewText
+        expect(ghost.setTint).toHaveBeenCalledTimes(1);
+        expect(ghost.setAlpha).toHaveBeenCalledTimes(1);
+        expect(ghost.setFlipX).toHaveBeenCalledTimes(1);
+        expect(mockFrontage.clear).toHaveBeenCalledTimes(1);
+        expect(mockFrontage.fillTriangle).toHaveBeenCalledTimes(1);
+        expect(previewText.setText).toHaveBeenCalledTimes(1);
+        expect(previewText.text).toBe('Paved road frontage · Flush block · Click to place');
+
+        // Repeated invalid hover clears/hides frontage once, then skips redundant hidden clears
+        checkBuildValidity.mockReturnValue(false);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        expect(mockFrontage.clear).toHaveBeenCalledTimes(2);
+        expect(mockFrontage.setVisible).toHaveBeenCalledTimes(2);
+        expect(mockFrontage.setVisible).toHaveBeenLastCalledWith(false);
     });
 });

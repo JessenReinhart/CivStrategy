@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Phaser from 'phaser';
 import { Bell, BellRing } from 'lucide-react';
 
@@ -28,7 +28,7 @@ export interface TownBellBadgeViewProps {
  * Visible whenever the player selects their Town Center, while the alarm is
  * actively ringing, or while villagers are actively sheltering from a raid.
  */
-export const TownBellBadgeView: React.FC<TownBellBadgeViewProps> = ({
+export const TownBellBadgeView: React.FC<TownBellBadgeViewProps> = React.memo(({
   snapshot,
   isPlayerTownCenterSelected,
   onToggle,
@@ -83,9 +83,10 @@ export const TownBellBadgeView: React.FC<TownBellBadgeViewProps> = ({
       </button>
     </div>
   );
-};
+});
+TownBellBadgeView.displayName = 'TownBellBadgeView';
 
-export const TownBellControl: React.FC<TownBellControlProps> = ({
+export const TownBellControl: React.FC<TownBellControlProps> = React.memo(({
   gameInstance,
   selectedBuildingType,
   selectedBuildingOwner,
@@ -95,7 +96,13 @@ export const TownBellControl: React.FC<TownBellControlProps> = ({
   useEffect(() => {
     const handleSnapshot = (next: TownBellSnapshot) => {
       if (!next) return;
-      setSnapshot(next);
+      setSnapshot((prev) =>
+        prev.active === next.active
+        && prev.shelteredCount === next.shelteredCount
+        && prev.hasStronghold === next.hasStronghold
+          ? prev
+          : next,
+      );
     };
 
     gameInstance.events.on(TOWN_BELL_EVENTS.SNAPSHOT, handleSnapshot);
@@ -109,9 +116,9 @@ export const TownBellControl: React.FC<TownBellControlProps> = ({
   const isPlayerTownCenterSelected =
     selectedBuildingType === BuildingType.TOWN_CENTER && selectedBuildingOwner === 0;
 
-  const handleToggle = () => {
+  const handleToggle = useCallback(() => {
     gameInstance.events.emit(TOWN_BELL_EVENTS.TOGGLE, { owner: 0 });
-  };
+  }, [gameInstance]);
 
   return (
     <TownBellBadgeView
@@ -120,4 +127,5 @@ export const TownBellControl: React.FC<TownBellControlProps> = ({
       onToggle={handleToggle}
     />
   );
-};
+});
+TownBellControl.displayName = 'TownBellControl';

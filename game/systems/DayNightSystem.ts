@@ -38,6 +38,10 @@ const AMBIENT_CITIZEN_HEIGHT_SCALE = 0.46;
 const CONTACT_SHADOW_KEY = 'day-night-contact-shadow';
 const SHADOW_BUFFER_PREFIX = 'day-night-shadow-buffer-';
 const SHADOW_RGB = '8, 12, 18';
+const SHADOW_SOLID_FILL = `rgb(${SHADOW_RGB})`;
+const SHADOW_GRAD_STOP_0 = `rgba(${SHADOW_RGB}, 1)`;
+const SHADOW_GRAD_STOP_MID = `rgba(${SHADOW_RGB}, 0.64)`;
+const SHADOW_GRAD_STOP_END = `rgba(${SHADOW_RGB}, 0)`;
 
 type BuildingWithVisual = Phaser.GameObjects.GameObject & {
   visual?: Phaser.GameObjects.Container;
@@ -119,6 +123,11 @@ export class DayNightSystem {
   private readonly ambientOverlay: Phaser.GameObjects.Rectangle;
   private readonly generatedTextureKeys: string[] = [];
   private readonly shadowEmitterProfiles = new Map<string, ShadowEmitterProfile>();
+  private readonly shadowEmitterProfilesByConfig = new Map<BuildingSpriteVisualConfig, Map<string, ShadowEmitterProfile>>();
+  private readonly buildingProjectionCache = new Map<number, ReturnType<typeof calculateShadowProjection>>();
+  private lastBlobRotation = Number.NaN;
+  private lastBlobCos = 1;
+  private lastBlobSin = 0;
   private currentBufferIndex = 0;
   private previousBufferIndex = 1;
   private crossfadeStartedAt = Number.NEGATIVE_INFINITY;
@@ -327,13 +336,24 @@ export class DayNightSystem {
   ): ShadowEmitterProfile {
     if (config.shadowEmitterOverride) return config.shadowEmitterOverride;
 
-    const cacheKey = this.emitterCacheKey(config, textureKey);
-    const cached = this.shadowEmitterProfiles.get(cacheKey);
-    if (cached) return cached;
+    let configCache = this.shadowEmitterProfilesByConfig.get(config);
+    if (configCache) {
+      const fastHit = configCache.get(textureKey);
+      if (fastHit) return fastHit;
+    }
 
-    const detected = this.detectEmitterFromTexture(config, textureKey);
-    const profile = detected ?? this.createEmitterFallback(config);
-    this.shadowEmitterProfiles.set(cacheKey, profile);
+    const cacheKey = this.emitterCacheKey(config, textureKey);
+    let profile = this.shadowEmitterProfiles.get(cacheKey);
+    if (!profile) {
+      const detected = this.detectEmitterFromTexture(config, textureKey);
+      profile = detected ?? this.createEmitterFallback(config);
+      this.shadowEmitterProfiles.set(cacheKey, profile);
+    }
+    if (!configCache) {
+      configCache = new Map<string, ShadowEmitterProfile>();
+      this.shadowEmitterProfilesByConfig.set(config, configCache);
+    }
+    configCache.set(textureKey, profile);
     return profile;
   }
 
@@ -584,6 +604,11 @@ export class DayNightSystem {
     layout: ShadowBufferLayout,
     state: Readonly<DayNightState>,
   ): void {
+    const canProjectBuildings =
+      state.shadowAlpha > MIN_VISIBLE_SHADOW_ALPHA && state.shadowLength > 0;
+    if (canProjectBuildings) {
+      this.buildingProjectionCache.clear();
+    }
     for (const building of this.scene.buildings.getChildren()) {
       if (!building.active || building.getData('hp') <= 0) continue;
 
@@ -613,13 +638,17 @@ export class DayNightSystem {
       );
       this.lastStampedBuildingContacts++;
 
-      if (state.shadowAlpha <= MIN_VISIBLE_SHADOW_ALPHA || state.shadowLength <= 0) continue;
+      if (!canProjectBuildings) continue;
 
-      const projection = calculateShadowProjection({
-        shadowAngleRad: state.shadowAngleRad,
-        shadowLength: state.shadowLength,
-        shadowHeightScale: config.shadowHeightScale,
-      });
+      let projection = this.buildingProjectionCache.get(config.shadowHeightScale);
+      if (!projection) {
+        projection = calculateShadowProjection({
+          shadowAngleRad: state.shadowAngleRad,
+          shadowLength: state.shadowLength,
+          shadowHeightScale: config.shadowHeightScale,
+        });
+        this.buildingProjectionCache.set(config.shadowHeightScale, projection);
+      }
 
       this.stampBuildingProjection(
         buffer,
@@ -807,7 +836,9 @@ export class DayNightSystem {
       shadowHeightScale: UNIT_SHADOW_HEIGHT_SCALE,
     });
 
-    for (const villager of this.scene.villagerSystem?.getAllVillagers() ?? []) {
+    const villagers = this.scene.villagerSystem?.getAllVillagers();
+    if (villagers) {
+      for (const villager of villagers) {
       const visual = villager.visual;
       if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
       if (!this.contains(layout, visual.x, visual.y)) continue;
@@ -822,6 +853,7 @@ export class DayNightSystem {
         unitProjection,
         state.shadowAlpha * visual.alpha * UNIT_PROJECTED_ALPHA_SCALE,
       );
+      }
     }
 
     for (const unitObject of this.scene.units.getChildren()) {
@@ -864,23 +896,25 @@ export class DayNightSystem {
       );
     }
 
-    const ambientProjection = calculateShadowProjection({
-      shadowAngleRad: state.shadowAngleRad,
-      shadowLength: state.shadowLength,
-      shadowHeightScale: AMBIENT_CITIZEN_HEIGHT_SCALE,
-    });
-    this.scene.ambientSystem?.forEachVisibleCitizen((x, y, alpha) => {
-      if (!this.contains(layout, x, y)) return;
-      this.stampUnitProjection(
-        buffer,
-        layout,
-        x,
-        y + 1,
-        2.5,
-        ambientProjection,
-        state.shadowAlpha * alpha * AMBIENT_CITIZEN_ALPHA_SCALE,
-      );
-    });
+    if (this.scene.ambientSystem) {
+      const ambientProjection = calculateShadowProjection({
+        shadowAngleRad: state.shadowAngleRad,
+        shadowLength: state.shadowLength,
+        shadowHeightScale: AMBIENT_CITIZEN_HEIGHT_SCALE,
+      });
+      this.scene.ambientSystem.forEachVisibleCitizen((x, y, alpha) => {
+        if (!this.contains(layout, x, y)) return;
+        this.stampUnitProjection(
+          buffer,
+          layout,
+          x,
+          y + 1,
+          2.5,
+          ambientProjection,
+          state.shadowAlpha * alpha * AMBIENT_CITIZEN_ALPHA_SCALE,
+        );
+      });
+    }
   }
 
   private stampUnitProjection(
@@ -1035,8 +1069,8 @@ export class DayNightSystem {
     const top = layout.top;
     const fillAlpha = Phaser.Math.Clamp(alpha * 0.88, 0, 0.65);
 
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = `rgba(${SHADOW_RGB}, ${fillAlpha})`;
+    ctx.globalAlpha = fillAlpha;
+    ctx.fillStyle = SHADOW_SOLID_FILL;
     ctx.beginPath();
     ctx.moveTo((x0 - left) * scale, (y0 - top) * scale);
     ctx.lineTo((x1 - left) * scale, (y1 - top) * scale);
@@ -1078,16 +1112,16 @@ export class DayNightSystem {
     const dy = endY - startY;
     const gradientLength2 = dx * dx + dy * dy;
 
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = rootAlpha;
 
     if (gradientLength2 > 0.001) {
       const gradient = ctx.createLinearGradient(startX, startY, endX, endY);
-      gradient.addColorStop(0, `rgba(${SHADOW_RGB}, ${rootAlpha})`);
-      gradient.addColorStop(0.55, `rgba(${SHADOW_RGB}, ${rootAlpha * 0.64})`);
-      gradient.addColorStop(1, `rgba(${SHADOW_RGB}, 0)`);
+      gradient.addColorStop(0, SHADOW_GRAD_STOP_0);
+      gradient.addColorStop(0.55, SHADOW_GRAD_STOP_MID);
+      gradient.addColorStop(1, SHADOW_GRAD_STOP_END);
       ctx.fillStyle = gradient;
     } else {
-      ctx.fillStyle = `rgba(${SHADOW_RGB}, ${rootAlpha})`;
+      ctx.fillStyle = SHADOW_SOLID_FILL;
     }
 
     ctx.beginPath();
@@ -1152,8 +1186,13 @@ export class DayNightSystem {
     const drawH = height * scale;
     const cx = (worldX - layout.left) * scale;
     const cy = (worldY - layout.top) * scale;
-    const cos = Math.cos(rotation);
-    const sin = Math.sin(rotation);
+    if (rotation !== this.lastBlobRotation) {
+      this.lastBlobRotation = rotation;
+      this.lastBlobCos = Math.cos(rotation);
+      this.lastBlobSin = Math.sin(rotation);
+    }
+    const cos = this.lastBlobCos;
+    const sin = this.lastBlobSin;
 
     ctx.globalAlpha = alpha;
     ctx.setTransform(cos, sin, -sin, cos, cx, cy);
@@ -1179,6 +1218,8 @@ export class DayNightSystem {
     this.ambientOverlay.destroy();
     this.contactShadowSource = null;
     this.shadowEmitterProfiles.clear();
+    this.shadowEmitterProfilesByConfig.clear();
+    this.buildingProjectionCache.clear();
 
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);

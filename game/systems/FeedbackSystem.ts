@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIso, toIsoElev } from '../utils/iso';
+import { toIsoElev } from '../utils/iso';
 import { EVENTS } from '../../constants';
 import { AttackAlertLog, attackAlertMessage, type AttackAlert, type AttackAlertKind } from './attackAlerts';
 import { formatSeasonTransitionMessage, resolveUrbanEventLocation } from '../runtime/RealmFeedbackLocationModel';
@@ -100,6 +100,11 @@ export class FeedbackSystem {
             for (const object of pool) object.destroy();
             pool.length = 0;
         }
+        this.activeText = 0;
+        this.activeSpark = 0;
+        this.activeFloatingText = 0;
+        this.activeDeathRing = 0;
+        this.activeDeathFlash = 0;
     }
 
     addNotification(
@@ -256,8 +261,14 @@ export class FeedbackSystem {
     getActiveAttackPings(now: number): Array<AttackAlert & { age: number }> {
         const duration = this.attackAlerts.pingDurationMs;
         const active = this.attackAlerts.activePings(now);
-        if (active.length === 0) return FeedbackSystem.NO_ATTACK_PINGS;
-        return active.map((alert) => ({ ...alert, age: (now - alert.raisedAt) / duration }));
+        const len = active.length;
+        if (len === 0) return FeedbackSystem.NO_ATTACK_PINGS;
+        const pings = new Array<AttackAlert & { age: number }>(len);
+        for (let i = 0; i < len; i++) {
+            const alert = active[i];
+            pings[i] = { ...alert, age: (now - alert.raisedAt) / duration };
+        }
+        return pings;
     }
 
     /** Center the main camera on cartesian (x, y), accounting for terrain elevation. */
@@ -281,7 +292,7 @@ export class FeedbackSystem {
     }
 
     /**
-     * Center the main camera on the most recent attack alert.
+     * Center the main camera on the most recent attack alert (accounting for terrain elevation).
      * When multiple fronts have active raid alerts, pressing Backspace repeatedly within a short
      * window cycles newest-first through active alerts and wraps around.
      */
@@ -312,21 +323,20 @@ export class FeedbackSystem {
 
         this.lastAlertJumpId = target.id;
         this.lastAlertJumpAt = now;
-        const iso = toIso(target.x, target.y);
-        cam.centerOn(iso.x, iso.y);
-        return true;
+        return this.focusLocation(target.x, target.y);
     }
 
     private isOnScreen(x: number, y: number): boolean {
         const view = this.context.scene.cameras?.main?.worldView;
         if (!view || view.width <= 0 || view.height <= 0) return false;
-        const iso = toIso(x, y);
+        const isoX = x - y;
+        const isoY = (x + y) * 0.5;
         // Hits right at the screen edge are easy to miss behind HUD chrome, so
         // only the inner part of the view counts as "seen".
         const marginX = view.width * 0.08;
         const marginY = view.height * 0.1;
-        return iso.x >= view.x + marginX && iso.x <= view.right - marginX
-            && iso.y >= view.y + marginY && iso.y <= view.bottom - marginY;
+        return isoX >= view.x + marginX && isoX <= view.right - marginX
+            && isoY >= view.y + marginY && isoY <= view.bottom - marginY;
     }
 
     /**
@@ -336,10 +346,11 @@ export class FeedbackSystem {
     private isWorldPointNearView(x: number, y: number): boolean {
         const view = this.context.scene.cameras?.main?.worldView;
         if (!view || view.width <= 0 || view.height <= 0) return true;
-        const iso = toIso(x, y);
+        const isoX = x - y;
+        const isoY = (x + y) * 0.5;
         const m = FeedbackSystem.VFX_CULL_MARGIN;
-        return iso.x >= view.x - m && iso.x <= view.right + m
-            && iso.y >= view.y - m && iso.y <= view.bottom + m;
+        return isoX >= view.x - m && isoX <= view.right + m
+            && isoY >= view.y - m && isoY <= view.bottom + m;
     }
 
     /** Notify the player of an AI taunt with personality context. */
@@ -350,53 +361,86 @@ export class FeedbackSystem {
     // ── Pool helpers ──────────────────────────────────────────────────────
 
     private acquireText(): Phaser.GameObjects.Text | null {
-        if (this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT) return null;
+        if (this.destroyed || this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT) return null;
         const text = this.textPool.pop() ?? this.context.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '16px', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 });
         this.activeText++;
         text.setActive(true).setVisible(true).setAlpha(1).setScale(1);
         return text;
     }
-    private releaseText(text: Phaser.GameObjects.Text): void { text.setActive(false).setVisible(false).setAlpha(0); this.activeText = Math.max(0, this.activeText - 1); if (this.textPool.length < FeedbackSystem.MAX_POOL_TEXT) this.textPool.push(text); }
+    private releaseText(text: Phaser.GameObjects.Text): void {
+        if (this.destroyed) return;
+        text.setActive(false).setVisible(false).setAlpha(0);
+        this.activeText = Math.max(0, this.activeText - 1);
+        if (this.textPool.length < FeedbackSystem.MAX_POOL_TEXT) this.textPool.push(text);
+    }
     private acquireSpark(): Phaser.GameObjects.Arc | null {
-        if (this.activeSpark >= FeedbackSystem.MAX_ACTIVE_SPARK) return null;
+        if (this.destroyed || this.activeSpark >= FeedbackSystem.MAX_ACTIVE_SPARK) return null;
         const spark = this.sparkPool.pop() ?? this.context.scene.add.circle(0, 0, 3, 0xffffff, 1);
-        this.activeSpark++; spark.setActive(true).setVisible(true).setAlpha(1).setScale(1); return spark;
+        this.activeSpark++;
+        spark.setActive(true).setVisible(true).setAlpha(1).setScale(1);
+        return spark;
     }
-    private releaseSpark(spark: Phaser.GameObjects.Arc): void { spark.setActive(false).setVisible(false).setAlpha(0); this.activeSpark = Math.max(0, this.activeSpark - 1); if (this.sparkPool.length < FeedbackSystem.MAX_POOL_SPARK) this.sparkPool.push(spark); }
+    private releaseSpark(spark: Phaser.GameObjects.Arc): void {
+        if (this.destroyed) return;
+        spark.setActive(false).setVisible(false).setAlpha(0);
+        this.activeSpark = Math.max(0, this.activeSpark - 1);
+        if (this.sparkPool.length < FeedbackSystem.MAX_POOL_SPARK) this.sparkPool.push(spark);
+    }
     private acquireFloatingText(): Phaser.GameObjects.Text | null {
-        if (this.activeFloatingText >= FeedbackSystem.MAX_ACTIVE_FLOATING_TEXT) return null;
+        if (this.destroyed || this.activeFloatingText >= FeedbackSystem.MAX_ACTIVE_FLOATING_TEXT) return null;
         const text = this.floatingTextPool.pop() ?? this.context.scene.add.text(0, 0, '', { fontFamily: 'Arial', fontSize: '14px', stroke: '#000000', strokeThickness: 3 });
-        this.activeFloatingText++; text.setActive(true).setVisible(true).setAlpha(1).setScale(1); return text;
+        this.activeFloatingText++;
+        text.setActive(true).setVisible(true).setAlpha(1).setScale(1);
+        return text;
     }
-    private releaseFloatingText(text: Phaser.GameObjects.Text): void { text.setActive(false).setVisible(false).setAlpha(0); this.activeFloatingText = Math.max(0, this.activeFloatingText - 1); if (this.floatingTextPool.length < FeedbackSystem.MAX_POOL_FLOATING_TEXT) this.floatingTextPool.push(text); }
+    private releaseFloatingText(text: Phaser.GameObjects.Text): void {
+        if (this.destroyed) return;
+        text.setActive(false).setVisible(false).setAlpha(0);
+        this.activeFloatingText = Math.max(0, this.activeFloatingText - 1);
+        if (this.floatingTextPool.length < FeedbackSystem.MAX_POOL_FLOATING_TEXT) this.floatingTextPool.push(text);
+    }
     private acquireDeathRing(): Phaser.GameObjects.Arc | null {
-        if (this.activeDeathRing >= FeedbackSystem.MAX_ACTIVE_DEATH_RING) return null;
+        if (this.destroyed || this.activeDeathRing >= FeedbackSystem.MAX_ACTIVE_DEATH_RING) return null;
         const ring = this.deathRingPool.pop() ?? this.context.scene.add.circle(0, 0, 8, 0xffffff, 0.6);
-        this.activeDeathRing++; ring.setActive(true).setVisible(true).setAlpha(0.6).setScale(1); return ring;
+        this.activeDeathRing++;
+        ring.setActive(true).setVisible(true).setAlpha(0.6).setScale(1);
+        return ring;
     }
-    private releaseDeathRing(ring: Phaser.GameObjects.Arc): void { ring.setActive(false).setVisible(false).setAlpha(0); this.activeDeathRing = Math.max(0, this.activeDeathRing - 1); if (this.deathRingPool.length < FeedbackSystem.MAX_POOL_DEATH_RING) this.deathRingPool.push(ring); }
+    private releaseDeathRing(ring: Phaser.GameObjects.Arc): void {
+        if (this.destroyed) return;
+        ring.setActive(false).setVisible(false).setAlpha(0);
+        this.activeDeathRing = Math.max(0, this.activeDeathRing - 1);
+        if (this.deathRingPool.length < FeedbackSystem.MAX_POOL_DEATH_RING) this.deathRingPool.push(ring);
+    }
     private acquireDeathFlash(): Phaser.GameObjects.Arc | null {
-        if (this.activeDeathFlash >= FeedbackSystem.MAX_ACTIVE_DEATH_FLASH) return null;
+        if (this.destroyed || this.activeDeathFlash >= FeedbackSystem.MAX_ACTIVE_DEATH_FLASH) return null;
         const flash = this.deathFlashPool.pop() ?? this.context.scene.add.circle(0, 0, 12, 0xffffff, 0.8);
-        this.activeDeathFlash++; flash.setActive(true).setVisible(true).setAlpha(0.8).setScale(1); return flash;
+        this.activeDeathFlash++;
+        flash.setActive(true).setVisible(true).setAlpha(0.8).setScale(1);
+        return flash;
     }
-    private releaseDeathFlash(flash: Phaser.GameObjects.Arc): void { flash.setActive(false).setVisible(false).setAlpha(0); this.activeDeathFlash = Math.max(0, this.activeDeathFlash - 1); if (this.deathFlashPool.length < FeedbackSystem.MAX_POOL_DEATH_FLASH) this.deathFlashPool.push(flash); }
+    private releaseDeathFlash(flash: Phaser.GameObjects.Arc): void {
+        if (this.destroyed) return;
+        flash.setActive(false).setVisible(false).setAlpha(0);
+        this.activeDeathFlash = Math.max(0, this.activeDeathFlash - 1);
+        if (this.deathFlashPool.length < FeedbackSystem.MAX_POOL_DEATH_FLASH) this.deathFlashPool.push(flash);
+    }
 
     // ── Damage feedback ──────────────────────────────────────────────────
 
     showDamageNumber(x: number, y: number, damage: number, damageType?: string): void {
-        if (!this.isWorldPointNearView(x, y)) return;
-        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        if (this.destroyed || this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT || !this.isWorldPointNearView(x, y)) return;
         const text = this.acquireText();
         if (!text) return;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
+        const iso = toIsoElev(x, y, h);
         text.setText(`-${damage}`).setColor(damageType ? (FeedbackSystem.DAMAGE_COLOR_MAP[damageType] || '#ef4444') : '#ef4444');
         text.setPosition(iso.x + Phaser.Math.Between(-15, 15), iso.y - 30).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 80, alpha: 0, duration: 1200, onComplete: () => this.releaseText(text) });
     }
 
     showHitSpark(x: number, y: number, damageType?: string): void {
-        if (!this.isWorldPointNearView(x, y)) return;
+        if (this.destroyed || this.activeSpark >= FeedbackSystem.MAX_ACTIVE_SPARK || !this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const color = damageType ? (FeedbackSystem.SPARK_COLOR_MAP[damageType] ?? 0xff4444) : 0xffffff;
@@ -413,7 +457,7 @@ export class FeedbackSystem {
      * every damaging hit tactically legible at game zoom. Pool-backed; no-op at capacity.
      */
     showHitFlash(x: number, y: number): void {
-        if (!this.isWorldPointNearView(x, y)) return;
+        if (this.destroyed || this.activeDeathFlash >= FeedbackSystem.MAX_ACTIVE_DEATH_FLASH || !this.isWorldPointNearView(x, y)) return;
         const ring = this.acquireDeathFlash();
         if (!ring) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
@@ -426,11 +470,11 @@ export class FeedbackSystem {
     // ── Floating text ────────────────────────────────────────────────────
 
     showFloatingText(x: number, y: number, message: string, color: string = '#ffffff'): void {
-        if (!this.isWorldPointNearView(x, y)) return;
-        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        if (this.destroyed || this.activeFloatingText >= FeedbackSystem.MAX_ACTIVE_FLOATING_TEXT || !this.isWorldPointNearView(x, y)) return;
         const text = this.acquireFloatingText();
         if (!text) return;
+        const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
+        const iso = toIsoElev(x, y, h);
         text.setText(message).setColor(color);
         text.setPosition(iso.x, iso.y - 50).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
@@ -440,7 +484,13 @@ export class FeedbackSystem {
     }
 
     showDeathEffect(x: number, y: number, color: number = 0xff4444): void {
-        if (!this.isWorldPointNearView(x, y)) return;
+        if (
+            this.destroyed
+            || (this.activeDeathRing >= FeedbackSystem.MAX_ACTIVE_DEATH_RING && this.activeDeathFlash >= FeedbackSystem.MAX_ACTIVE_DEATH_FLASH)
+            || !this.isWorldPointNearView(x, y)
+        ) {
+            return;
+        }
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
         const iso = toIsoElev(x, y, h);
         const ring = this.acquireDeathRing();

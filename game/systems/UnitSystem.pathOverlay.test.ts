@@ -103,4 +103,51 @@ describe('UnitSystem movement path overlay', () => {
         expect(pathGraphics.strokePath).not.toHaveBeenCalled();
         expect(getHeightAt).not.toHaveBeenCalled();
     });
+
+    it('skips idle pathGraphics.clear calls and clears once when paths expire (#741)', () => {
+        const pathGraphics = makeGraphics();
+        const unit = {
+            x: 120,
+            y: 80,
+            unitType: UnitType.PIKESMAN,
+            path: null as Array<{ x: number; y: number }> | null,
+            pathStep: 0,
+            pathCreatedAt: 0,
+            getData: vi.fn((key: string) => key === 'owner' ? 0 : undefined),
+        };
+        const getHeightAt = vi.fn(() => TERRAIN_CONFIG.WATER_LEVEL + 0.25);
+        const scene = {
+            add: { graphics: vi.fn(() => pathGraphics) },
+            units: { getChildren: () => [unit] },
+            terrainSystem: { getHeightAt },
+            entities: { getUnits: () => ({ getChildren: () => [unit] }) },
+            systems: { getTerrainSystem: () => ({ getHeightAt }) },
+        } as unknown as MainScene;
+        const system = new UnitSystem(scene);
+        const drawPaths = (system as unknown as { drawUnitPaths(time: number): void }).drawUnitPaths.bind(system);
+
+        // Idle frames with no path do not clear graphics or query unit data
+        drawPaths(1000);
+        drawPaths(1016);
+        expect(pathGraphics.clear).not.toHaveBeenCalled();
+        expect(unit.getData).not.toHaveBeenCalled();
+
+        // Active path draws once (no prior dirty state to clear yet)
+        unit.path = [{ x: 140, y: 100 }];
+        unit.pathCreatedAt = 1000;
+        drawPaths(1100);
+        expect(pathGraphics.clear).toHaveBeenCalledTimes(0);
+        expect(pathGraphics.strokePath).toHaveBeenCalled();
+
+        // Next active frame clears previous frame before redrawing
+        drawPaths(1116);
+        expect(pathGraphics.clear).toHaveBeenCalledTimes(1);
+
+        // Path expires (age >= 1500): clears once, then stays silent on subsequent idle frames
+        drawPaths(3000);
+        expect(pathGraphics.clear).toHaveBeenCalledTimes(2);
+        drawPaths(3016);
+        drawPaths(3032);
+        expect(pathGraphics.clear).toHaveBeenCalledTimes(2);
+    });
 });

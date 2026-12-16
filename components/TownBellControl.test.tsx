@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { TownBellBadgeView } from './TownBellControl';
+import { TownBellBadgeView, TownBellControl } from './TownBellControl';
 
 describe('TownBellControl (Living City #667)', () => {
   it('renders nothing when calm, no villagers are sheltering, and player Town Center is not selected', () => {
@@ -52,5 +52,10 @@ describe('TownBellControl (Living City #667)', () => {
     );
     expect(html).toContain('Town Bell');
     expect(html).toContain('2 Sheltered');
+  });
+
+  it('exports memoized TownBellControl and TownBellBadgeView with stable displayNames', () => {
+    expect(TownBellControl.displayName).toBe('TownBellControl');
+    expect(TownBellBadgeView.displayName).toBe('TownBellBadgeView');
   });
 });

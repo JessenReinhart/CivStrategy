@@ -287,4 +287,47 @@ describe('SpriteStackRenderer', () => {
     expect(stack.getSpecId()).toBe(CART_WOOD_STACK_SPEC.id);
     expect(stack.getLayerCount()).toBe(computeSliceLayouts(CART_WOOD_STACK_SPEC).length);
   });
+
+  it('deduplicates unchanged 60Hz setPosition, setDepth, and setAlpha calls and ignores non-finite values', () => {
+    const { scene, createdContainers } = createMockScene();
+    const stack = createSpriteStack(scene, CART_FOOD_STACK_SPEC, { x: 120, y: 80 })!;
+    const rootContainer = createdContainers[0];
+
+    // Initial coordinates already match container (120, 80) -> skipped
+    stack.setPosition(120, 80);
+    expect(rootContainer.setPosition).not.toHaveBeenCalled();
+
+    // New coordinates fire once; repeated identical calls are skipped
+    stack.setPosition(150, 95);
+    stack.setPosition(150, 95);
+    stack.setPosition(Number.NaN, 95);
+    stack.setPosition(150, Number.POSITIVE_INFINITY);
+    expect(rootContainer.setPosition).toHaveBeenCalledTimes(1);
+    expect(rootContainer.setPosition).toHaveBeenCalledWith(150, 95);
+
+    // Depth updates fire only when changed and ignore non-finite values
+    stack.setDepth(420);
+    stack.setDepth(420);
+    stack.setDepth(Number.NaN);
+    expect(rootContainer.setDepth).toHaveBeenCalledTimes(1);
+    expect(rootContainer.setDepth).toHaveBeenCalledWith(420);
+    stack.setDepth(435);
+    expect(rootContainer.setDepth).toHaveBeenCalledTimes(2);
+
+    // Alpha updates fire only when changed and ignore non-finite values
+    stack.setAlpha(0.75);
+    stack.setAlpha(0.75);
+    stack.setAlpha(Number.NaN);
+    expect(rootContainer.setAlpha).toHaveBeenCalledTimes(1);
+    expect(rootContainer.setAlpha).toHaveBeenCalledWith(0.75);
+    stack.setAlpha(1);
+    expect(rootContainer.setAlpha).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns false cleanly when a spec has zero slices', () => {
+    const { scene, createCanvas } = createMockScene();
+    const emptySpec = { ...CART_FOOD_STACK_SPEC, id: 'empty_test_spec', slices: [] };
+    expect(ensureSpriteStackTextures(scene, emptySpec)).toBe(false);
+    expect(createCanvas).not.toHaveBeenCalled();
+  });
 });

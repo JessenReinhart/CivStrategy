@@ -61,4 +61,70 @@ describe('UnitSystem selection-ring readability', () => {
         expect(hpBar.setVisible.mock.calls[1][0]).toBe(true);
         expect(ring.setFillStyle.mock.calls[1]).toEqual([0xEF4444, 0.8]);
     });
+
+    it('deduplicates steady-state hpBar/ring updates and reuses modifiedOffset in place (#741)', () => {
+        const hpBar = { setVisible: vi.fn() };
+        const ring = { setFillStyle: vi.fn().mockReturnThis() };
+        const scene = {
+            add: { graphics: vi.fn(() => ({ clear: vi.fn(), setDepth: vi.fn().mockReturnThis() })) },
+            units: { getChildren: () => [] },
+            terrainSystem: { getHeightAt: () => TERRAIN_CONFIG.WATER_LEVEL + 0.1 },
+            liquidCombat: {
+                enabled: true,
+                getPressure: () => ({ dirX: 1, dirY: 0, force: 10 }),
+                getContactForce: () => ({ bx: 0, by: 0, lx: 0, ly: 0 }),
+                applyAlignment: vi.fn(),
+            },
+        } as unknown as MainScene;
+        const unit = {
+            x: 100,
+            y: 60,
+            unitType: UnitType.PIKESMAN,
+            path: null as null,
+            pathStep: 0,
+            pathCreatedAt: 0,
+            isSelected: false,
+            state: UnitState.IDLE,
+            modifiedOffset: undefined as { x: number; y: number } | undefined,
+            getData: (key: string) => {
+                if (key === 'owner') return 0;
+                if (key === 'hp') return 100;
+                if (key === 'maxHp') return 100;
+                if (key === 'spatialKey') return '1,1';
+                return undefined;
+            },
+            visual: { getData: (key: string) => key === 'hpBar' ? hpBar : key === 'selectionRing' ? ring : undefined },
+            body: { enable: true, velocity: { x: 0, y: 0 } },
+        };
+        const system = new UnitSystem(scene);
+        const internals = system as unknown as {
+            updateSelectionRingColor(u: GameUnit): void;
+            applyLiquidSteering(u: GameUnit, time: number): void;
+        };
+
+        // 5 identical steady-state calls only write hpBar and ring once
+        for (let i = 0; i < 5; i++) {
+            internals.updateSelectionRingColor(unit as unknown as GameUnit);
+        }
+        expect(hpBar.setVisible).toHaveBeenCalledTimes(1);
+        expect(ring.setFillStyle).toHaveBeenCalledTimes(1);
+
+        // Changing selection toggles hpBar once without touching ring style
+        unit.isSelected = true;
+        internals.updateSelectionRingColor(unit as unknown as GameUnit);
+        internals.updateSelectionRingColor(unit as unknown as GameUnit);
+        expect(hpBar.setVisible).toHaveBeenCalledTimes(2);
+        expect(hpBar.setVisible).toHaveBeenLastCalledWith(true);
+        expect(ring.setFillStyle).toHaveBeenCalledTimes(1);
+
+        // Liquid steering reuses the same modifiedOffset object across frames
+        unit.state = UnitState.CHASING;
+        internals.applyLiquidSteering(unit as unknown as GameUnit, 100);
+        const firstOffset = unit.modifiedOffset;
+        expect(firstOffset).toEqual({ x: 1.5, y: 0 });
+
+        internals.applyLiquidSteering(unit as unknown as GameUnit, 116);
+        expect(unit.modifiedOffset).toBe(firstOffset);
+        expect(unit.modifiedOffset).toEqual({ x: 1.5, y: 0 });
+    });
 });

@@ -1,10 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 
+let vector2Allocations = 0;
+
 vi.mock('phaser', () => {
     class MockVector2 {
         x: number;
         y: number;
         constructor(x = 0, y = 0) {
+            vector2Allocations++;
             this.x = x;
             this.y = y;
         }
@@ -63,12 +66,15 @@ describe('FormationSystem', () => {
             expect(sumY).toBeCloseTo(0, 5);
         });
 
-        it('returns pure canonical local offsets centered at centroid for WEDGE formation', () => {
+        it('returns pure canonical local offsets centered at centroid for WEDGE formation with single-pass Vector2 allocation', () => {
             const count = 6;
             const spacing = 10;
+            vector2Allocations = 0;
             const offsets = FormationSystem.getFormationOffsets(FormationType.WEDGE, count, spacing);
 
             expect(offsets.length).toBe(count);
+            // Exactly 1 Vector2 per unit (in-place centroid recentering, no double-allocation)
+            expect(vector2Allocations).toBe(count);
             const sumX = offsets.reduce((acc, o) => acc + o.x, 0);
             const sumY = offsets.reduce((acc, o) => acc + o.y, 0);
             expect(sumX).toBeCloseTo(0, 5);
@@ -83,6 +89,21 @@ describe('FormationSystem', () => {
             expect(offsets.length).toBe(count);
             expect(offsets[0].x).toBe(0);
             expect(offsets[0].y).toBe(0);
+        });
+
+        it('returns empty arrays safely for non-positive counts across all formation types', () => {
+            const allTypes = [
+                FormationType.BOX,
+                FormationType.LINE,
+                FormationType.CIRCLE,
+                FormationType.SKIRMISH,
+                FormationType.WEDGE,
+            ];
+            for (const type of allTypes) {
+                expect(FormationSystem.getFormationOffsets(type, 0, 10)).toEqual([]);
+                expect(FormationSystem.getFormationOffsets(type, -3, 10)).toEqual([]);
+            }
+            expect(FormationSystem.rotateFormationOffsets([], Math.PI / 2)).toEqual([]);
         });
     });
 

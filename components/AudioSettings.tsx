@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX, X } from 'lucide-react';
 import type Phaser from 'phaser';
 import {
@@ -10,6 +10,10 @@ import {
   type AudioSettings as AudioSettingsValue,
   type SoundSystemLike,
 } from '../game/systems/audioSettings';
+import {
+  shouldCloseAudioPopoverOnKeyDown,
+  shouldCloseAudioPopoverOnPointerDown,
+} from '../utils/audioSettingsPopover';
 
 type SceneWithAudio = Phaser.Scene & { proceduralSound?: SoundSystemLike };
 
@@ -21,11 +25,27 @@ type SceneWithAudio = Phaser.Scene & { proceduralSound?: SoundSystemLike };
 const SYNC_RETRY_MS = 250;
 const SYNC_MAX_ATTEMPTS = 40;
 
+const handleAudioSettingsChange = (patch: Partial<AudioSettingsValue>): void => {
+  publishAudioSettings({ ...currentAudioSettings(), ...patch });
+};
+
+function applySettingsToGame(
+  gameInstance: Phaser.Game | null,
+  settings: AudioSettingsValue,
+): boolean {
+  if (!gameInstance) return false;
+  const scene = gameInstance.scene.getScene('MainScene') as SceneWithAudio | null;
+  const sound = scene?.proceduralSound;
+  if (!sound) return false;
+  applyAudioSettingsToSoundSystem(sound, settings);
+  return true;
+}
+
 export const AudioSettingsPanel: React.FC<{
   settings: AudioSettingsValue;
   onChange: (patch: Partial<AudioSettingsValue>) => void;
   onClose: () => void;
-}> = ({ settings, onChange, onClose }) => {
+}> = React.memo(({ settings, onChange, onClose }) => {
   const gainPercent = Math.round(settings.volume * 100);
   return (
     <div
@@ -96,51 +116,81 @@ export const AudioSettingsPanel: React.FC<{
       </p>
     </div>
   );
-};
+});
+AudioSettingsPanel.displayName = 'AudioSettingsPanel';
 
 /**
  * Mounted for the whole match: a speaker chip at the top right keeps mute one
  * click away during play, and the panel carries the master slider. The setting
  * is per device, so it also governs menu clicks before a game exists.
  */
-export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = ({ gameInstance }) => {
+export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = React.memo(({ gameInstance }) => {
   const [settings, setSettings] = useState<AudioSettingsValue>(() => currentAudioSettings());
   const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<AudioSettingsValue>(settings);
 
   useEffect(() => subscribeAudioSettings(setSettings), []);
 
+  // Push slider/mute changes immediately without restarting the scene-boot retry interval.
   useEffect(() => {
-    if (!gameInstance) return;
-    let attempts = 0;
-    let timer = 0;
-    const apply = (): boolean => {
-      const scene = gameInstance.scene.getScene('MainScene') as SceneWithAudio | null;
-      const sound = scene?.proceduralSound;
-      if (!sound) return false;
-      applyAudioSettingsToSoundSystem(sound, settings);
-      return true;
-    };
-    if (apply()) return;
-    timer = window.setInterval(() => {
-      attempts += 1;
-      if (apply() || attempts >= SYNC_MAX_ATTEMPTS) window.clearInterval(timer);
-    }, SYNC_RETRY_MS);
-    return () => window.clearInterval(timer);
+    settingsRef.current = settings;
+    applySettingsToGame(gameInstance, settings);
   }, [gameInstance, settings]);
 
-  const change = (patch: Partial<AudioSettingsValue>) => {
-    publishAudioSettings({ ...settings, ...patch });
-  };
+  // Retry once per game instance while MainScene finishes booting its sound system.
+  useEffect(() => {
+    if (!gameInstance) return;
+    if (applySettingsToGame(gameInstance, settingsRef.current)) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (applySettingsToGame(gameInstance, settingsRef.current) || attempts >= SYNC_MAX_ATTEMPTS) {
+        window.clearInterval(timer);
+      }
+    }, SYNC_RETRY_MS);
+    return () => window.clearInterval(timer);
+  }, [gameInstance]);
+
+  // Dismiss the open popover on Escape or clicking outside; attach listeners only while open.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (shouldCloseAudioPopoverOnKeyDown(event, true)) {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (shouldCloseAudioPopoverOnPointerDown(containerRef.current, event.target, true)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open]);
+
+  const handleToggleOpen = useCallback(() => {
+    setOpen((previous) => !previous);
+  }, []);
+
+  const handleClose = useCallback(() => {
+    setOpen(false);
+  }, []);
 
   return (
-    <div className="fixed right-2.5 top-[46px] z-40">
+    <div ref={containerRef} className="fixed right-2.5 top-[46px] z-40">
       <button
         type="button"
         data-testid="audio-settings-button"
         aria-label="Audio settings"
         aria-expanded={open}
         title="Audio settings (volume, mute)"
-        onClick={() => setOpen((previous) => !previous)}
+        onClick={handleToggleOpen}
         className="hud-surface flex h-8 items-center gap-1.5 rounded-md border border-white/10 px-2 text-[10px] uppercase tracking-wide text-stone-300 transition-colors hover:border-amber-400/60 hover:text-amber-200"
       >
         {settings.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
@@ -151,11 +201,12 @@ export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = ({ 
         <div className="relative">
           <AudioSettingsPanel
             settings={settings}
-            onChange={change}
-            onClose={() => setOpen(false)}
+            onChange={handleAudioSettingsChange}
+            onClose={handleClose}
           />
         </div>
       )}
     </div>
   );
-};
+});
+AudioSettings.displayName = 'AudioSettings';

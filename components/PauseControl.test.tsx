@@ -1,7 +1,11 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { PauseIndicator } from './PauseControl';
+import { PauseControl, PauseIndicator } from './PauseControl';
+import { ControlGroupBar } from './ControlGroupBar';
+import { ArmyButton } from './ArmyButton';
+import { IdleVillagerButton } from './IdleVillagerButton';
+import { GameTimeIndicator } from './GameTimeIndicator';
 
 describe('PauseIndicator', () => {
   it('renders nothing outside a live match', () => {
@@ -28,5 +32,14 @@ describe('PauseIndicator', () => {
     expect(html).toContain('Resume');
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-live="polite"');
+  });
+
+  it('exports memoized HUD control components with stable displayNames', () => {
+    expect(PauseControl.displayName).toBe('PauseControl');
+    expect(PauseIndicator.displayName).toBe('PauseIndicator');
+    expect(ControlGroupBar.displayName).toBe('ControlGroupBar');
+    expect(ArmyButton.displayName).toBe('ArmyButton');
+    expect(IdleVillagerButton.displayName).toBe('IdleVillagerButton');
+    expect(GameTimeIndicator.displayName).toBe('GameTimeIndicator');
   });
 });

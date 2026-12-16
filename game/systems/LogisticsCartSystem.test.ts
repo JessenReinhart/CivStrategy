@@ -1226,4 +1226,17 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
 
     sys.destroy();
   });
+
+  it('reuses a shared frozen empty array in getActiveAmbushSites() when no ambush sites are active (#785)', () => {
+    const env = makeMockContext({ buildings: [] });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    const first = sys.getActiveAmbushSites(1000);
+    const second = sys.getActiveAmbushSites(2000);
+    expect(first).toHaveLength(0);
+    expect(first).toBe(second);
+    expect(Object.isFrozen(first)).toBe(true);
+
+    sys.destroy();
+  });
 });
