@@ -64,6 +64,30 @@ export interface LogisticsStats {
   readonly productionChains: ProductionChainSummary;
 }
 
+export interface ActiveCartSnapshot {
+  readonly routeId: string;
+  readonly owner: number;
+  readonly cargo: SupplyCargoType;
+  readonly x: number;
+  readonly y: number;
+  readonly progress: number;
+  readonly returning: boolean;
+  readonly escorted: boolean;
+  readonly escortCount: number;
+}
+
+interface MutableActiveCartSnapshot {
+  routeId: string;
+  owner: number;
+  cargo: SupplyCargoType;
+  x: number;
+  y: number;
+  progress: number;
+  returning: boolean;
+  escorted: boolean;
+  escortCount: number;
+}
+
 export interface ConvoyAmbushSiteSnapshot {
   readonly routeId: string;
   readonly owner: number;
@@ -73,7 +97,18 @@ export interface ConvoyAmbushSiteSnapshot {
   readonly remainingMs: number;
 }
 
+interface MutableConvoyAmbushSiteSnapshot {
+  routeId: string;
+  owner: number;
+  x: number;
+  y: number;
+  isRegional: boolean;
+  remainingMs: number;
+}
+
+const EMPTY_ACTIVE_CART_SNAPSHOTS: readonly ActiveCartSnapshot[] = Object.freeze([]);
 const EMPTY_AMBUSH_SITES: readonly ConvoyAmbushSiteSnapshot[] = Object.freeze([]);
+const EMPTY_DISRUPTED_ROUTE_IDS: ReadonlySet<string> = new Set<string>();
 
 interface ConvoyAmbushSite {
   routeId: string;
@@ -393,6 +428,32 @@ function findNearestNode(
   return best ? { node: best, distance: bestDist } : null;
 }
 
+function findNearestNodeFromTwo(
+  origin: SupplyBuildingNode,
+  primary: readonly SupplyBuildingNode[],
+  secondary: readonly SupplyBuildingNode[],
+): { node: SupplyBuildingNode; distance: number } | null {
+  let best: SupplyBuildingNode | null = null;
+  let bestDist = Infinity;
+  for (let listIdx = 0; listIdx < 2; listIdx++) {
+    const candidates = listIdx === 0 ? primary : secondary;
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      if (cand === origin) continue;
+      const d = dist(origin.x, origin.y, cand.x, cand.y);
+      if (d < ROUTE_MIN_DISTANCE || d > ROUTE_MAX_DISTANCE) continue;
+      if (
+        d < bestDist
+        || (Math.abs(d - bestDist) < 0.01 && best && (cand.x < best.x || (cand.x === best.x && cand.y < best.y)))
+      ) {
+        bestDist = d;
+        best = cand;
+      }
+    }
+  }
+  return best ? { node: best, distance: bestDist } : null;
+}
+
 /**
  * Pure deterministic supply-chain route derivation from live settlement buildings.
  *
@@ -424,18 +485,45 @@ export function deriveSupplyRoutes(
     const owned = byOwner.get(owner)!;
     owned.sort((a, b) => (a.x - b.x) || (a.y - b.y) || a.type.localeCompare(b.type));
 
-    const townCenters = owned.filter((b) => b.type === BuildingType.TOWN_CENTER);
-    const markets = owned.filter((b) => b.type === BuildingType.MARKET);
-    const cathedrals = owned.filter((b) => b.type === BuildingType.CATHEDRAL);
-    const barracks = owned.filter((b) => b.type === BuildingType.BARRACKS);
-    const castles = owned.filter((b) => b.type === BuildingType.CASTLE);
-    const farmsAndHunters = owned.filter(
-      (b) => b.type === BuildingType.FARM || b.type === BuildingType.HUNTERS_LODGE,
-    );
-    const lumberCamps = owned.filter((b) => b.type === BuildingType.LUMBER_CAMP);
+    const townCenters: SupplyBuildingNode[] = [];
+    const markets: SupplyBuildingNode[] = [];
+    const cathedrals: SupplyBuildingNode[] = [];
+    const barracks: SupplyBuildingNode[] = [];
+    const castles: SupplyBuildingNode[] = [];
+    const farmsAndHunters: SupplyBuildingNode[] = [];
+    const lumberCamps: SupplyBuildingNode[] = [];
 
-    const hubs = [...townCenters, ...markets];
-    if (hubs.length === 0) continue;
+    for (let i = 0; i < owned.length; i++) {
+      const b = owned[i];
+      switch (b.type) {
+        case BuildingType.TOWN_CENTER:
+          townCenters.push(b);
+          break;
+        case BuildingType.MARKET:
+          markets.push(b);
+          break;
+        case BuildingType.CATHEDRAL:
+          cathedrals.push(b);
+          break;
+        case BuildingType.BARRACKS:
+          barracks.push(b);
+          break;
+        case BuildingType.CASTLE:
+          castles.push(b);
+          break;
+        case BuildingType.FARM:
+        case BuildingType.HUNTERS_LODGE:
+          farmsAndHunters.push(b);
+          break;
+        case BuildingType.LUMBER_CAMP:
+          lumberCamps.push(b);
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (townCenters.length === 0 && markets.length === 0) continue;
 
     const seen = new Set<string>();
     const routes: SupplyRoute[] = [];
@@ -486,23 +574,24 @@ export function deriveSupplyRoutes(
     }
 
     // 2. Timber chain: Lumber Camp -> Town Center or Barracks
-    const timberSinks = [...townCenters, ...barracks];
     for (const camp of lumberCamps) {
-      const target = findNearestNode(camp, timberSinks);
+      const target = findNearestNodeFromTwo(camp, townCenters, barracks);
       if (target) pushRoute('wood', camp, target.node, target.distance);
     }
 
     // 3. Trade goods chain: Market -> Town Center or Cathedral
-    const civicSinks = [...townCenters, ...cathedrals];
     for (const market of markets) {
-      const target = findNearestNode(market, civicSinks);
+      const target = findNearestNodeFromTwo(market, townCenters, cathedrals);
       if (target) pushRoute('goods', market, target.node, target.distance);
     }
 
     // 4. Military supply chain: Town Center / Market -> Barracks / Castle
-    const militarySinks = [...barracks, ...castles];
-    for (const garrison of militarySinks) {
-      const source = findNearestNode(garrison, hubs);
+    for (const garrison of barracks) {
+      const source = findNearestNodeFromTwo(garrison, townCenters, markets);
+      if (source) pushRoute('military', source.node, garrison, source.distance);
+    }
+    for (const garrison of castles) {
+      const source = findNearestNodeFromTwo(garrison, townCenters, markets);
       if (source) pushRoute('military', source.node, garrison, source.distance);
     }
 
@@ -580,6 +669,11 @@ export class LogisticsCartSystem {
   private readonly raiderPool: RaiderUnitPoint[] = [];
   private readonly syncExistingById = new Map<string, CartAgent>();
   private readonly syncNextRouteIds = new Set<string>();
+  private readonly activeCartSnapshotScratch: MutableActiveCartSnapshot[] = [];
+  private readonly activeCartSnapshotPool: MutableActiveCartSnapshot[] = [];
+  private readonly activeAmbushSnapshotScratch: MutableConvoyAmbushSiteSnapshot[] = [];
+  private readonly activeAmbushSnapshotPool: MutableConvoyAmbushSiteSnapshot[] = [];
+  private readonly activeDisruptedRouteIdScratch = new Set<string>();
   private readonly bellEvalInput = {
     townBellActive: false,
     escortCount: 0,
@@ -688,66 +782,80 @@ export class LogisticsCartSystem {
     return this.dustPuffs.length;
   }
 
-  public getActiveCartSnapshots(): ReadonlyArray<{
-    routeId: string;
-    owner: number;
-    cargo: SupplyCargoType;
-    x: number;
-    y: number;
-    progress: number;
-    returning: boolean;
-    escorted: boolean;
-    escortCount: number;
-  }> {
+  public getActiveCartSnapshots(): ReadonlyArray<ActiveCartSnapshot> {
+    if (this.carts.length === 0) return EMPTY_ACTIVE_CART_SNAPSHOTS;
     const now = this.getSimulationTimeMs();
-    const out: Array<{
-      routeId: string;
-      owner: number;
-      cargo: SupplyCargoType;
-      x: number;
-      y: number;
-      progress: number;
-      returning: boolean;
-      escorted: boolean;
-      escortCount: number;
-    }> = [];
+    const out = this.activeCartSnapshotScratch;
+    const pool = this.activeCartSnapshotPool;
+    out.length = 0;
+    let count = 0;
     for (let i = 0; i < this.carts.length; i++) {
       const c = this.carts[i];
       if (!c.active) continue;
       if ((this.disruptedUntil.get(c.routeId) ?? 0) > now) continue;
       if (c.sheltered) continue;
-      out.push({
-        routeId: c.routeId,
-        owner: c.owner,
-        cargo: c.cargo,
-        x: c.x,
-        y: c.y,
-        progress: c.progress,
-        returning: c.returning,
-        escorted: c.escortCount > 0,
-        escortCount: c.escortCount,
-      });
+      let entry = pool[count];
+      if (!entry) {
+        entry = {
+          routeId: c.routeId,
+          owner: c.owner,
+          cargo: c.cargo,
+          x: c.x,
+          y: c.y,
+          progress: c.progress,
+          returning: c.returning,
+          escorted: c.escortCount > 0,
+          escortCount: c.escortCount,
+        };
+        pool.push(entry);
+      } else {
+        entry.routeId = c.routeId;
+        entry.owner = c.owner;
+        entry.cargo = c.cargo;
+        entry.x = c.x;
+        entry.y = c.y;
+        entry.progress = c.progress;
+        entry.returning = c.returning;
+        entry.escorted = c.escortCount > 0;
+        entry.escortCount = c.escortCount;
+      }
+      out[count++] = entry;
     }
-    return out;
+    return count === 0 ? EMPTY_ACTIVE_CART_SNAPSHOTS : out;
   }
 
   public getActiveAmbushSites(nowMs?: number): ReadonlyArray<ConvoyAmbushSiteSnapshot> {
     if (this.ambushSites.size === 0) return EMPTY_AMBUSH_SITES;
     const now = nowMs ?? this.getSimulationTimeMs();
-    const out: ConvoyAmbushSiteSnapshot[] = [];
+    const out = this.activeAmbushSnapshotScratch;
+    const pool = this.activeAmbushSnapshotPool;
+    out.length = 0;
+    let count = 0;
     for (const site of this.ambushSites.values()) {
       const remainingMs = site.untilMs - now;
       if (remainingMs <= 0) continue;
-      out.push({
-        routeId: site.routeId,
-        owner: site.owner,
-        x: site.x,
-        y: site.y,
-        isRegional: site.isRegional,
-        remainingMs,
-      });
+      let entry = pool[count];
+      if (!entry) {
+        entry = {
+          routeId: site.routeId,
+          owner: site.owner,
+          x: site.x,
+          y: site.y,
+          isRegional: site.isRegional,
+          remainingMs,
+        };
+        pool.push(entry);
+      } else {
+        entry.routeId = site.routeId;
+        entry.owner = site.owner;
+        entry.x = site.x;
+        entry.y = site.y;
+        entry.isRegional = site.isRegional;
+        entry.remainingMs = remainingMs;
+      }
+      out[count++] = entry;
     }
-    return out.length === 0 ? EMPTY_AMBUSH_SITES : out;
+    return count === 0 ? EMPTY_AMBUSH_SITES : out;
   }
 
   private getSimulationTimeMs(): number {
@@ -1720,12 +1828,14 @@ export class LogisticsCartSystem {
   }
 
   public getDisruptedRouteIds(nowMs?: number): ReadonlySet<string> {
+    if (this.disruptedUntil.size === 0) return EMPTY_DISRUPTED_ROUTE_IDS;
     const now = nowMs ?? this.getSimulationTimeMs();
-    const activeIds = new Set<string>();
+    const activeIds = this.activeDisruptedRouteIdScratch;
+    activeIds.clear();
     for (const [routeId, until] of this.disruptedUntil) {
       if (until > now) activeIds.add(routeId);
     }
-    return activeIds;
+    return activeIds.size === 0 ? EMPTY_DISRUPTED_ROUTE_IDS : activeIds;
   }
 
   public serializeState(nowMs?: number): SerializedLogisticsState {
@@ -1812,6 +1922,7 @@ export class LogisticsCartSystem {
     if (this.destroyed) return;
     this.destroyed = true;
     this.scene?.events?.off?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    this.scene?.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
     for (let i = 0; i < this.carts.length; i++) {
       this.carts[i].stack?.destroy();
     }
@@ -1823,6 +1934,11 @@ export class LogisticsCartSystem {
     this.raiderPool.length = 0;
     this.syncExistingById.clear();
     this.syncNextRouteIds.clear();
+    this.activeCartSnapshotScratch.length = 0;
+    this.activeCartSnapshotPool.length = 0;
+    this.activeAmbushSnapshotScratch.length = 0;
+    this.activeAmbushSnapshotPool.length = 0;
+    this.activeDisruptedRouteIdScratch.clear();
     this.disruptedUntil.clear();
     this.ambushSites.clear();
     this.lastDeliveryFeedbackByDest.clear();
