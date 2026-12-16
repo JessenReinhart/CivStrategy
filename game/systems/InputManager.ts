@@ -14,6 +14,7 @@ import {
 } from './armySelection';
 import { addAbilityWindowListener } from '../../utils/abilityWindowListener';
 import { toCartesianElev, toIsoElev, type TerrainHeightSampler } from '../utils/iso';
+import { isTextEntryTarget } from '../utils/textEntry';
 import {
     ControlGroupRegistry,
     RECALL_CONTROL_GROUP_EVENT,
@@ -39,10 +40,24 @@ import {
     scrollForZoomStep,
 } from './CameraSmoothing';
 
-/** Hotkeys must not fire while the player types into a HUD text field. */
-function isTextEntryTarget(target: EventTarget | null | undefined): boolean {
-    if (!target || typeof HTMLElement === 'undefined') return false;
-    return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
+/** True when a keyboard event or current focus belongs to a text-entry field. */
+function isTypingInTextEntry(event?: { target?: EventTarget | null }): boolean {
+    if (isTextEntryTarget(event?.target)) return true;
+    if (typeof document !== 'undefined' && isTextEntryTarget(document.activeElement)) {
+        return true;
+    }
+    return false;
+}
+
+/** True when browser/OS modifier chords (Ctrl/Cmd/Alt) are held on an unmodified hotkey. */
+function hasModifierKey(event?: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }): boolean {
+    return Boolean(event?.ctrlKey || event?.metaKey || event?.altKey);
+}
+
+function createWindowEvent(name: string): Event {
+    return typeof CustomEvent !== 'undefined' ? new CustomEvent(name) : new Event(name);
 }
 
 type ArmyMember = Phaser.GameObjects.GameObject & {
@@ -96,6 +111,20 @@ export class InputManager {
     /** AoE-style command mode: press F, then left-click a destination. */
     private attackMoveArmed = false;
     private controlGroups = new ControlGroupRegistry<GameUnit>();
+    private destroyed = false;
+    private readonly handleShutdown = (): void => {
+        this.destroy();
+    };
+    private selectionScratchSet = new Set<Phaser.GameObjects.GameObject>();
+    private cachedTerrainRef: unknown = undefined;
+    private cachedTerrainHeightSampler: TerrainHeightSampler | undefined = undefined;
+    private wheelHandler: ((pointer: Phaser.Input.Pointer, gameObjects: Phaser.GameObjects.GameObject[], deltaX: number, deltaY: number, deltaZ: number) => void) | null = null;
+    private filterSelectionHandler: ((type: UnitType) => void) | null = null;
+    private clearSelectionHandler: (() => void) | null = null;
+    private selectWholeArmyHandler: EventListener | null = null;
+    private recallControlGroupHandler: EventListener | null = null;
+    private removeAbilityListener: (() => void) | null = null;
+    private keyboardBindings: Array<{ event: string; handler: (event?: KeyboardEvent) => void }> = [];
 
     private setAttackMoveArmed(armed: boolean): void {
         const wasArmed = this.attackMoveArmed;
@@ -138,52 +167,153 @@ export class InputManager {
         this.setupInputs();
     }
 
+    private bindKeyboard(
+        kb: Phaser.Input.Keyboard.KeyboardPlugin,
+        event: string,
+        handler: (evt?: KeyboardEvent) => void,
+    ): void {
+        kb.on(event, handler);
+        this.keyboardBindings.push({ event, handler });
+    }
+
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+
+        this.context.events?.off?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+
+        const input = this.context.scene?.input;
+        if (input?.off) {
+            input.off('pointerdown', this.handlePointerDown, this);
+            input.off('pointermove', this.handlePointerMove, this);
+            input.off('pointerup', this.handlePointerUp, this);
+            if (this.wheelHandler) {
+                input.off('wheel', this.wheelHandler);
+            }
+        }
+        this.wheelHandler = null;
+
+        const kb = input?.keyboard;
+        if (kb?.off && this.keyboardBindings) {
+            for (let i = 0; i < this.keyboardBindings.length; i++) {
+                const binding = this.keyboardBindings[i];
+                kb.off(binding.event, binding.handler);
+            }
+        }
+        if (this.keyboardBindings) this.keyboardBindings.length = 0;
+
+        const gameEvents = this.context.scene?.game?.events;
+        if (gameEvents?.off) {
+            if (this.filterSelectionHandler) {
+                gameEvents.off('filter-selection', this.filterSelectionHandler);
+            }
+            if (this.clearSelectionHandler) {
+                gameEvents.off('clear-selection', this.clearSelectionHandler);
+            }
+        }
+        this.filterSelectionHandler = null;
+        this.clearSelectionHandler = null;
+
+        if (typeof window !== 'undefined') {
+            if (this.selectWholeArmyHandler) {
+                window.removeEventListener(SELECT_ARMY_EVENT, this.selectWholeArmyHandler);
+            }
+            if (this.recallControlGroupHandler) {
+                window.removeEventListener(RECALL_CONTROL_GROUP_EVENT, this.recallControlGroupHandler);
+            }
+        }
+        this.selectWholeArmyHandler = null;
+        this.recallControlGroupHandler = null;
+
+        this.removeAbilityListener?.();
+        this.removeAbilityListener = null;
+
+        if (this.attackMoveArmed) {
+            this.attackMoveArmed = false;
+            input?.setDefaultCursor?.('default');
+        }
+
+        this.selectionGraphics?.destroy?.();
+        this.rightDragGraphics?.destroy?.();
+
+        this.selectedUnits = [];
+        this.selectedBuilding = null;
+        this.rightDragPoints = [];
+        this.isDragging = false;
+        this.isRightDragging = false;
+        this.isWallDragging = false;
+        this.dragMoved = false;
+        this.rightDragMoved = false;
+        this.selectionScratchSet?.clear?.();
+        this.controlGroups?.clear?.();
+        this.cachedTerrainRef = undefined;
+        this.cachedTerrainHeightSampler = undefined;
+
+        publishArmyCount(0);
+        publishControlGroupSummaries([]);
+    }
+
     private setupInputs() {
+        this.context.events?.once?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+
         this.context.scene.input.on('pointerdown', this.handlePointerDown, this);
         this.context.scene.input.on('pointermove', this.handlePointerMove, this);
         this.context.scene.input.on('pointerup', this.handlePointerUp, this);
-        this.context.scene.input.on('wheel', (pointer: Phaser.Input.Pointer, _gameObjects: Phaser.GameObjects.GameObject[], _deltaX: number, deltaY: number, _deltaZ: number) => {
+        this.wheelHandler = (
+            pointer: Phaser.Input.Pointer,
+            _gameObjects: Phaser.GameObjects.GameObject[],
+            _deltaX: number,
+            deltaY: number,
+            _deltaZ: number,
+        ) => {
             this.handleZoom(deltaY, pointer?.x, pointer?.y);
-        });
+        };
+        this.context.scene.input.on('wheel', this.wheelHandler);
 
-        this.context.scene.game.events.on('filter-selection', (type: UnitType) => {
+        this.filterSelectionHandler = (type: UnitType) => {
             this.filterSelectionByType(type);
-        });
+        };
+        this.context.scene.game.events.on('filter-selection', this.filterSelectionHandler);
 
-        this.context.scene.game.events.on('clear-selection', () => {
+        this.clearSelectionHandler = () => {
             this.clearSelection();
             this.deselectBuilding();
-        });
+        };
+        this.context.scene.game.events.on('clear-selection', this.clearSelectionHandler);
 
-        // â”€â”€ Keyboard Shortcuts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        // ── Keyboard Shortcuts ────────────────────────────────────────────
         const kb = this.context.scene.input.keyboard;
         if (!kb) return;
 
         // F — arm attack-move. The next LMB places an aggressive move order. (WASD stays reserved for camera pan.)
-        kb.on('keydown-F', () => {
+        this.bindKeyboard(kb, 'keydown-F', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             if (this.selectedUnits.length > 0 && !this.context.systems.getBuildingManager().previewBuildingType) {
                 this.setAttackMoveArmed(true);
             }
         });
 
         // X — Stop selected units: clears orders, sets state IDLE (WASD stays reserved for camera pan.)
-        kb.on('keydown-X', () => {
+        this.bindKeyboard(kb, 'keydown-X', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
                 this.context.systems.getUnitSystem().commandStop(this.selectedUnits);
             }
         });
 
-        // H â€” Hold position for selected units: hold ground, attack in range without chasing
-        kb.on('keydown-H', () => {
+        // H — Hold position for selected units: hold ground, attack in range without chasing
+        this.bindKeyboard(kb, 'keydown-H', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
                 this.context.systems.getUnitSystem().commandHoldPosition(this.selectedUnits);
             }
         });
 
-        // ESC â€” Deselect all / cancel build mode
-        kb.on('keydown-ESC', () => {
+        // ESC — Deselect all / cancel build mode
+        this.bindKeyboard(kb, 'keydown-ESC', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             if (this.context.systems.getBuildingManager().isDemolishMode) {
                 this.context.scene.game.events.emit(EVENTS.TOGGLE_DEMOLISH, false);
             } else if (this.context.systems.getBuildingManager().previewBuildingType) {
@@ -193,35 +323,37 @@ export class InputManager {
             this.clearSelection();
             this.deselectBuilding();
             this.cancelAttackMove();
-
         });
 
-        // Space â€” Pause / unpause (explicit state, not `gameSpeed = 0`)
-        kb.on('keydown-SPACE', () => {
+        // Space — Pause / unpause (explicit state, not `gameSpeed = 0`)
+        this.bindKeyboard(kb, 'keydown-SPACE', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             this.context.scene.togglePause();
         });
 
         // Backspace — jump the camera to the most recent "under attack" alert
-        kb.on('keydown-BACKSPACE', (event?: KeyboardEvent) => {
-            const target = event?.target;
-            if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+        this.bindKeyboard(kb, 'keydown-BACKSPACE', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             this.context.systems.getFeedbackSystem?.()?.jumpToLatestAttackAlert();
         });
 
         // F1 — Select all player military units in viewport
-        kb.on('keydown-F1', (event?: KeyboardEvent) => {
+        this.bindKeyboard(kb, 'keydown-F1', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             event?.preventDefault?.();
             const cam = this.context.scene.cameras.main;
             const rect = new Phaser.Geom.Rectangle(cam.scrollX, cam.scrollY, cam.width / cam.zoom, cam.height / cam.zoom);
             this.clearSelection();
             this.deselectBuilding();
-            this.getPlayerArmy().forEach((u) => {
+            const army = this.getPlayerArmy();
+            for (let i = 0; i < army.length; i++) {
+                const u = army[i];
                 const visual = u.visual;
                 if (visual && rect.contains(visual.x, visual.y)) {
                     u.setSelected(true);
                     this.selectedUnits.push(u);
                 }
-            });
+            }
             this.emitSelectionChanged();
         });
 
@@ -236,10 +368,11 @@ export class InputManager {
             if (!alreadySelected) {
                 this.clearSelection();
                 this.deselectBuilding();
-                army.forEach((u) => {
+                for (let i = 0; i < army.length; i++) {
+                    const u = army[i];
                     u.setSelected(true);
                     this.selectedUnits.push(u);
-                });
+                }
                 this.emitSelectionChanged();
                 this.context.systems.getProceduralSound().playUIClick();
                 return;
@@ -247,18 +380,17 @@ export class InputManager {
             const focus = controlGroupFocusPoint(army);
             if (focus) this.focusCameraOn(focus.x, focus.y);
         };
-        kb.on('keydown-F2', (event?: KeyboardEvent) => {
-            if (isTextEntryTarget(event?.target)) return;
+        this.bindKeyboard(kb, 'keydown-F2', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             event?.preventDefault?.();
             selectWholeArmy();
         });
-        window.addEventListener(SELECT_ARMY_EVENT, selectWholeArmy);
-        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-            window.removeEventListener(SELECT_ARMY_EVENT, selectWholeArmy);
-            publishArmyCount(0);
-        });
+        this.selectWholeArmyHandler = selectWholeArmy as EventListener;
+        if (typeof window !== 'undefined') {
+            window.addEventListener(SELECT_ARMY_EVENT, this.selectWholeArmyHandler);
+        }
 
-        // 2 â€” Select all idle villagers
+        // 2 — Select all idle villagers
         const selectIdleVillagers = () => {
             // Selection and camera focus belong to VillagerWorkforceInput; this only reports the count.
             const idle = this.context.systems.getVillagerSystem().getIdleVillagers(0);
@@ -272,8 +404,8 @@ export class InputManager {
         const digitKeyNames = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE'];
         digitKeyNames.forEach((name, index) => {
             const slot = index + 1;
-            kb.on(`keydown-${name}`, (event: KeyboardEvent) => {
-                if (isTextEntryTarget(event?.target)) return;
+            this.bindKeyboard(kb, `keydown-${name}`, (event?: KeyboardEvent) => {
+                if (isTypingInTextEntry(event) || event?.altKey) return;
                 if (event?.ctrlKey || event?.metaKey) {
                     event.preventDefault?.();
                     this.saveControlGroup(slot);
@@ -296,29 +428,32 @@ export class InputManager {
             const slot = Number(e.detail?.slot);
             if (Number.isInteger(slot)) this.selectControlGroup(slot);
         }) as EventListener;
-        window.addEventListener(RECALL_CONTROL_GROUP_EVENT, onRecallFromHud);
-        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-            window.removeEventListener(RECALL_CONTROL_GROUP_EVENT, onRecallFromHud);
-            this.controlGroups.clear();
-            publishControlGroupSummaries([]);
+        this.recallControlGroupHandler = onRecallFromHud;
+        if (typeof window !== 'undefined') {
+            window.addEventListener(RECALL_CONTROL_GROUP_EVENT, onRecallFromHud);
+        }
+
+        // B — Toggle build menu
+        this.bindKeyboard(kb, 'keydown-B', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(createWindowEvent('toggle-build-menu'));
+            }
         });
 
-        // B â€” Toggle build menu
-        kb.on('keydown-B', () => {
-            window.dispatchEvent(new CustomEvent('toggle-build-menu'));
-        });
-
-        // Delete â€” Demolish selected building
-        kb.on('keydown-DELETE', () => {
+        // Delete — Demolish selected building
+        this.bindKeyboard(kb, 'keydown-DELETE', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
             if (this.selectedBuilding) {
                 this.context.scene.game.events.emit(EVENTS.DEMOLISH_SELECTED);
             }
         });
 
-        // Q â€” Activate ability for selected units
-        kb.on('keydown-Q', () => {
-            for (const unitObj of this.selectedUnits) {
-                const unit = unitObj as unknown as GameUnit;
+        // Q — Activate ability for selected units
+        this.bindKeyboard(kb, 'keydown-Q', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            for (let i = 0; i < this.selectedUnits.length; i++) {
+                const unit = this.selectedUnits[i] as unknown as GameUnit;
                 if (unit.unitType && UNIT_ABILITIES[unit.unitType as UnitType]) {
                     this.context.systems.getUnitSystem().activateAbility(unit);
                 }
@@ -326,16 +461,17 @@ export class InputManager {
         });
 
         // Listen for ability activation from UI button and release the global listener with the scene.
-        const removeAbilityListener = addAbilityWindowListener(window, ((e: CustomEvent) => {
-            const unitType = e.detail as UnitType;
-            for (const unitObj of this.selectedUnits) {
-                const unit = unitObj as unknown as GameUnit;
-                if (unit.unitType === unitType) {
-                    this.context.systems.getUnitSystem().activateAbility(unit);
+        if (typeof window !== 'undefined') {
+            this.removeAbilityListener = addAbilityWindowListener(window, ((e: CustomEvent) => {
+                const unitType = e.detail as UnitType;
+                for (let i = 0; i < this.selectedUnits.length; i++) {
+                    const unit = this.selectedUnits[i] as unknown as GameUnit;
+                    if (unit.unitType === unitType) {
+                        this.context.systems.getUnitSystem().activateAbility(unit);
+                    }
                 }
-            }
-        }) as EventListener);
-        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, removeAbilityListener);
+            }) as EventListener);
+        }
     }
 
     /** Player-owned combat units across the whole map (never villagers or animals). */
@@ -358,12 +494,16 @@ export class InputManager {
     }
 
     public update(delta: number) {
+        if (this.destroyed) return;
         this.armyCountElapsed += delta;
         if (this.armyCountElapsed >= ARMY_COUNT_PUBLISH_INTERVAL_MS) {
             this.armyCountElapsed = 0;
             publishArmyCount(this.countPlayerArmy());
         }
         this.pruneInactiveSelectedUnits();
+        if (this.selectedBuilding && this.selectedBuilding.active === false) {
+            this.deselectBuilding();
+        }
         // Optional chaining: lightweight test doubles build the manager via Object.create.
         if (this.controlGroups?.pruneInactive()) this.publishControlGroups();
         this.handleCameraMovement(delta);
@@ -437,10 +577,11 @@ export class InputManager {
         const cam = this.context.scene.cameras.main;
         const cursors = this.context.scene.cursors;
         const wasd = this.context.scene.wasd;
-        const left = Boolean(cursors?.left?.isDown || wasd?.A?.isDown);
-        const right = Boolean(cursors?.right?.isDown || wasd?.D?.isDown);
-        const up = Boolean(cursors?.up?.isDown || wasd?.W?.isDown);
-        const down = Boolean(cursors?.down?.isDown || wasd?.S?.isDown);
+        const typingInText = isTypingInTextEntry();
+        const left = !typingInText && Boolean(cursors?.left?.isDown || wasd?.A?.isDown);
+        const right = !typingInText && Boolean(cursors?.right?.isDown || wasd?.D?.isDown);
+        const up = !typingInText && Boolean(cursors?.up?.isDown || wasd?.W?.isDown);
+        const down = !typingInText && Boolean(cursors?.down?.isDown || wasd?.S?.isDown);
         const hasPanInput = left || right || up || down;
 
         // A scripted focus pan owns the scroll until it finishes; a fresh
@@ -531,14 +672,23 @@ export class InputManager {
 
     private getTerrainHeightSampler(): TerrainHeightSampler | undefined {
         const terrain = this.context.systems?.getTerrainSystem?.();
-        if (!terrain) return undefined;
+        if (!terrain) {
+            this.cachedTerrainRef = undefined;
+            this.cachedTerrainHeightSampler = undefined;
+            return undefined;
+        }
+        if (terrain === this.cachedTerrainRef) {
+            return this.cachedTerrainHeightSampler;
+        }
+        this.cachedTerrainRef = terrain;
         if (typeof terrain.getHeightInterpolated === 'function') {
-            return (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+            this.cachedTerrainHeightSampler = (x: number, y: number) => terrain.getHeightInterpolated(x, y);
+        } else if (typeof terrain.getHeightAt === 'function') {
+            this.cachedTerrainHeightSampler = (x: number, y: number) => terrain.getHeightAt(x, y);
+        } else {
+            this.cachedTerrainHeightSampler = undefined;
         }
-        if (typeof terrain.getHeightAt === 'function') {
-            return (x: number, y: number) => terrain.getHeightAt(x, y);
-        }
-        return undefined;
+        return this.cachedTerrainHeightSampler;
     }
 
     private handlePointerDown(pointer: Phaser.Input.Pointer) {
@@ -595,9 +745,10 @@ export class InputManager {
         } else {
             // DOUBLE CLICK DETECTION
             const now = this.context.scene.time.now;
-            const dist = this.lastClickPos.distance(new Phaser.Math.Vector2(pointer.x, pointer.y));
+            const clickDx = pointer.x - this.lastClickPos.x;
+            const clickDy = pointer.y - this.lastClickPos.y;
 
-            if (now - this.lastClickTime < 300 && dist < 10) {
+            if (now - this.lastClickTime < 300 && clickDx * clickDx + clickDy * clickDy < 100) {
                 this.handleDoubleClick(pointer);
                 this.isDragging = false;
                 return;
@@ -823,22 +974,26 @@ export class InputManager {
         let enemyEntity = enemyUnitVisual?.getData('unit') ?? enemyBuildingVisual?.getData('building');
 
         if (!enemyEntity) {
-            const candidates = this.context.entities.getUnits().getChildren()
-                .map((child) => child as unknown as GameUnit)
-                .filter((unit) => unit.getData('owner') !== 0 && unit.active);
+            const allUnits = this.context.entities.getUnits().getChildren();
             const camera = this.context.scene.cameras.main;
+            const terrainSystem = this.context.systems.getTerrainSystem();
             let nearestEnemy: GameUnit | null = null;
-            let nearestDistance = 20 / Math.max(0.1, camera.zoom);
+            const maxRadius = 20 / Math.max(0.1, camera.zoom);
+            let nearestDistSq = maxRadius * maxRadius;
 
-            for (const unit of candidates) {
+            for (let i = 0; i < allUnits.length; i++) {
+                const unit = allUnits[i] as unknown as GameUnit;
+                if (!unit.active || unit.getData('owner') === 0) continue;
                 // Simulation x/y is authoritative. The container is only a rendered projection and
                 // can be stale for a culled/bucketed squad, so derive the clickable position here.
-                const height = this.context.systems.getTerrainSystem().getHeightAt(unit.x, unit.y);
+                const height = terrainSystem.getHeightAt(unit.x, unit.y);
                 const projected = toIsoElev(unit.x, unit.y, height);
-                const distance = Phaser.Math.Distance.Between(pointerWorld.x, pointerWorld.y, projected.x, projected.y - 10);
-                if (distance <= nearestDistance) {
+                const dx = pointerWorld.x - projected.x;
+                const dy = pointerWorld.y - (projected.y - 10);
+                const distSq = dx * dx + dy * dy;
+                if (distSq <= nearestDistSq) {
                     nearestEnemy = unit;
-                    nearestDistance = distance;
+                    nearestDistSq = distSq;
                 }
             }
             enemyEntity = nearestEnemy;
@@ -898,7 +1053,11 @@ export class InputManager {
             this.context.entities.getUnitSpatialHash?.()?.remove?.(unit);
             unit.active = false;
             this.context.entities.getUnits().remove(unit, true, true);
-            this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
+        }
+
+        if (garrisonedCount > 0) {
+            const currentPop = this.context.state.getSnapshot().population;
+            this.context.state.setPopulation(Math.max(0, currentPop - garrisonedCount));
         }
 
         this.selectedUnits = [];
@@ -995,23 +1154,35 @@ export class InputManager {
             this.clearSelection();
             this.deselectBuilding();
         }
-        const alreadySelected = new Set(this.selectedUnits);
+        const trackExisting = additive && this.selectedUnits.length > 0;
+        const alreadySelected = trackExisting
+            ? (this.selectionScratchSet ?? (this.selectionScratchSet = new Set()))
+            : null;
+        if (alreadySelected) {
+            alreadySelected.clear();
+            for (let i = 0; i < this.selectedUnits.length; i++) {
+                alreadySelected.add(this.selectedUnits[i]);
+            }
+        }
 
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        this.context.entities.getUnits().getChildren().forEach((u: any) => { // Fix: Cast to Unit type
+        const children = this.context.entities.getUnits().getChildren();
+        for (let i = 0; i < children.length; i++) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const u = children[i] as any;
+            if (u.active === false) continue;
             // Only select Player units in combat roles
-            if (u.getData('owner') !== 0) return; // Fix: Owner 0 is Player
-            if (!this.isSelectable(u.unitType)) return;
+            if (u.getData('owner') !== 0) continue; // Fix: Owner 0 is Player
+            if (!this.isSelectable(u.unitType)) continue;
 
             const visual = u.visual;
-            if (visual) {
-                const inside = rect.contains(visual.x, visual.y);
-                if (inside && !alreadySelected.has(u)) {
+            if (visual && rect.contains(visual.x, visual.y)) {
+                if (!alreadySelected || !alreadySelected.has(u)) {
                     u.setSelected(true);
                     this.selectedUnits.push(u);
                 }
             }
-        });
+        }
+        alreadySelected?.clear();
         this.emitSelectionChanged();
     }
     private isSelectable(type: UnitType) {
