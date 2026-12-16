@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   BookOpen,
   Circle,
@@ -55,19 +55,17 @@ function formatNotificationAge(timestamp: number): string {
   return `${hours}h ago`;
 }
 
-export const NotificationFeed: React.FC<NotificationFeedProps> = React.memo(({
+// Note: FeedbackSystem.getNotifications() mutates its backing array in place to avoid 60Hz GC
+// churn, so NotificationFeed intentionally avoids reference-equality memoization on `notifications`.
+export const NotificationFeed: React.FC<NotificationFeedProps> = ({
   notifications,
   onDismiss,
   onClearAll,
   onFocus,
 }) => {
-  const visibleNotifications = useMemo(
-    () => (notifications && notifications.length > 0 ? notifications.slice(-5).reverse() : []),
-    [notifications],
-  );
+  if (!notifications || notifications.length === 0) return null;
 
-  if (visibleNotifications.length === 0) return null;
-
+  const visibleNotifications = notifications.slice(-5).reverse();
   const canClearAll = visibleNotifications.length >= 2 && Boolean(onClearAll || onDismiss);
   const handleClearAll = () => {
     if (onClearAll) {
@@ -179,6 +177,6 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = React.memo(({
       })}
     </div>
   );
-});
+};
 
 NotificationFeed.displayName = 'NotificationFeed';
