@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { Check, Crown, Eye, EyeOff, MapPin, Pencil, Route, Shield, X } from 'lucide-react';
 
@@ -31,6 +31,7 @@ import {
   type RealmYieldTone,
 } from '../game/runtime/RealmPanelSummaryModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
+import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
 
 interface DistrictPanelProps {
   gameInstance: Phaser.Game;
@@ -591,13 +592,21 @@ export function DistrictListContent({
   );
 }
 
-export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) => {
+export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameInstance }) => {
   const [snapshot, setSnapshot] = useState<DistrictSnapshot>(EMPTY_SNAPSHOT);
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [editingSettlementId, setEditingSettlementId] = useState<string | null>(null);
   const [settlementDraftName, setSettlementDraftName] = useState('');
+
+  const openRef = useRef(open);
+  const editingRef = useRef(false);
+
+  useEffect(() => {
+    openRef.current = open;
+    editingRef.current = editingId !== null || editingSettlementId !== null;
+  }, [open, editingId, editingSettlementId]);
 
   useEffect(() => {
     const handleSnapshot = (next: DistrictSnapshot) => {
@@ -607,12 +616,12 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     gameInstance.events.emit(DISTRICT_EVENTS.REQUEST_SNAPSHOT);
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
-      if (event.key === 'n' || event.key === 'N') {
+      const action = resolveHudDrawerKeyAction(event, 'n', openRef.current, editingRef.current);
+      if (action === 'toggle') {
         setOpen((prev) => !prev);
+      } else if (action === 'close') {
+        event.preventDefault();
+        setOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -623,7 +632,10 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
     };
   }, [gameInstance]);
 
-  const alertBadge = resolveRealmAlertBadge(snapshot.districts, snapshot.realm, snapshot.convoySecurity);
+  const alertBadge = useMemo(
+    () => resolveRealmAlertBadge(snapshot.districts, snapshot.realm, snapshot.convoySecurity),
+    [snapshot.districts, snapshot.realm, snapshot.convoySecurity],
+  );
   const satelliteCount = snapshot.realm?.satelliteCount ?? 0;
 
   const handleStartEdit = (district: EmergentDistrict) => {
@@ -770,4 +782,6 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = ({ gameInstance }) =>
       )}
     </div>
   );
-};
+});
+
+DistrictPanel.displayName = 'DistrictPanel';

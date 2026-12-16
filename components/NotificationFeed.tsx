@@ -27,6 +27,7 @@ export type GameNotification = GameStats['notifications'][number];
 interface NotificationFeedProps {
   notifications: readonly GameNotification[];
   onDismiss?: (id: number) => void;
+  onClearAll?: () => void;
   onFocus?: (id: number) => void;
 }
 
@@ -54,22 +55,48 @@ function formatNotificationAge(timestamp: number): string {
   return `${hours}h ago`;
 }
 
+// Note: FeedbackSystem.getNotifications() mutates its backing array in place to avoid 60Hz GC
+// churn, so NotificationFeed intentionally avoids reference-equality memoization on `notifications`.
 export const NotificationFeed: React.FC<NotificationFeedProps> = ({
   notifications,
   onDismiss,
+  onClearAll,
   onFocus,
 }) => {
   if (!notifications || notifications.length === 0) return null;
+
+  const visibleNotifications = notifications.slice(-5).reverse();
+  const canClearAll = visibleNotifications.length >= 2 && Boolean(onClearAll || onDismiss);
+  const handleClearAll = () => {
+    if (onClearAll) {
+      onClearAll();
+      return;
+    }
+    if (!onDismiss) return;
+    for (let i = 0; i < notifications.length; i++) {
+      onDismiss(notifications[i].id);
+    }
+  };
 
   return (
     <div
       className="hud-notification-stack absolute top-16 xl:top-24 right-5 z-20 flex max-h-[calc(100vh-12rem)] w-[min(29rem,calc(100vw-2.5rem))] flex-col gap-2 overflow-y-auto pointer-events-auto"
       aria-label="Recent events"
     >
-      <div className="px-4 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.24em] text-stone-500">
-        Recent events
+      <div className="flex items-center justify-between gap-2 px-4 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.24em] text-stone-500">
+        <span>Recent events</span>
+        {canClearAll && (
+          <button
+            type="button"
+            onClick={handleClearAll}
+            aria-label="Clear all notifications"
+            className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-stone-400 transition-colors hover:bg-white/[0.06] hover:text-stone-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
+          >
+            Clear all
+          </button>
+        )}
       </div>
-      {notifications.slice(-5).reverse().map((notification, index) => {
+      {visibleNotifications.map((notification, index) => {
         const classified = classifyNotificationCategory(notification);
         const isTaunt = !!notification.personality;
         const icon = (notification.personality || notification.senderName)
@@ -151,3 +178,5 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = ({
     </div>
   );
 };
+
+NotificationFeed.displayName = 'NotificationFeed';

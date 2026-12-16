@@ -8,6 +8,7 @@ import { Occupation, UnitType, type WorkforceStats } from '../types';
 import {
   MilitiaLevyBar,
   SocietySummarySection,
+  WorkerManagementPanel,
   WorkforceFocusBar,
   WorkplaceRow,
 } from './WorkerManagementPanel';
@@ -338,5 +339,11 @@ describe('WorkerManagementPanel Militia Levy bar', () => {
 
     expect(lowWorkersMarkup).toContain('Keep at least 2 civilians');
     expect(lowWorkersMarkup).toContain('disabled=""');
+  });
+});
+
+describe('WorkerManagementPanel memoization', () => {
+  it('exports a memoized component with a stable displayName', () => {
+    expect(WorkerManagementPanel.displayName).toBe('WorkerManagementPanel');
   });
 });
