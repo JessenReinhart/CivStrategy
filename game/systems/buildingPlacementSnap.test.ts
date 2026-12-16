@@ -99,12 +99,29 @@ describe('snapWallToAdjacentSegment', () => {
         expect(result.y).toBe(100);
     });
 
-    it('does not snap when outside snap radius', () => {
+    it('does not snap when outside snap radius or when snapRadius is non-positive', () => {
         const existing = [{ x: 100, y: 100, width: 32, height: 32 }];
-        const result = snapWallToAdjacentSegment(250, 250, 32, 32, existing, 24);
-        expect(result.snapped).toBe(false);
-        expect(result.x).toBe(250);
-        expect(result.y).toBe(250);
+        const farResult = snapWallToAdjacentSegment(250, 250, 32, 32, existing, 24);
+        expect(farResult.snapped).toBe(false);
+        expect(farResult.x).toBe(250);
+        expect(farResult.y).toBe(250);
+
+        const zeroRadius = snapWallToAdjacentSegment(134, 102, 32, 32, existing, 0);
+        expect(zeroRadius.snapped).toBe(false);
+        expect(zeroRadius.x).toBe(134);
+        expect(zeroRadius.y).toBe(102);
+    });
+
+    it('rejects wall snap candidates that would overlap an already-occupied wall slot', () => {
+        const existing = [
+            { x: 100, y: 100, width: 32, height: 32 },
+            { x: 132, y: 100, width: 32, height: 32 },
+        ];
+        // Hovering near (132, 100) must not snap onto the occupied east wall slot
+        const result = snapWallToAdjacentSegment(130, 102, 32, 32, existing, 24);
+        if (result.snapped) {
+            expect(result.x === 132 && result.y === 100).toBe(false);
+        }
     });
 });
 
@@ -148,6 +165,27 @@ describe('snapBuildingToAdjacentNeighbor (Living City Phase 3 #450)', () => {
             expect(result.centerX === 144 && result.centerY === 112).toBe(false);
         }
     });
+
+    it('prunes distant neighbors cleanly and handles non-positive snapRadius in dense settlements', () => {
+        const denseCity = Array.from({ length: 200 }, (_, i) => ({
+            x: 2000 + (i % 20) * 64,
+            y: 2000 + Math.floor(i / 20) * 64,
+            width: 32,
+            height: 32,
+            type: BuildingType.HOUSE,
+        }));
+        denseCity.push({ x: 320, y: 320, width: 32, height: 32, type: BuildingType.HOUSE });
+
+        const snapped = snapBuildingToAdjacentNeighbor(324, 355, 32, 32, BuildingType.HOUSE, denseCity, GRID, 22);
+        expect(snapped.snapped).toBe(true);
+        expect(snapped.centerX).toBe(320);
+        expect(snapped.centerY).toBe(352);
+
+        const disabled = snapBuildingToAdjacentNeighbor(324, 355, 32, 32, BuildingType.HOUSE, denseCity, GRID, 0);
+        expect(disabled.snapped).toBe(false);
+        expect(disabled.centerX).toBe(324);
+        expect(disabled.centerY).toBe(355);
+    });
 });
 
 describe('resolveBuildingRoadOrientation (Living City Phase 3 #450)', () => {
@@ -170,5 +208,23 @@ describe('resolveBuildingRoadOrientation (Living City Phase 3 #450)', () => {
         expect(orientation.flipX).toBe(true);
         expect(orientation.adjacentRoadTier).toBe(3);
         expect(orientation.entrancePoint).toEqual({ x: 228, y: 200 });
+    });
+
+    it('supports west and north road orientation and breaks equal-score ties in south -> east -> west -> north order', () => {
+        const westOnly = resolveBuildingRoadOrientation(200, 200, 32, 32, (wx) => (wx < 180 ? 2 : 0));
+        expect(westOnly.entranceSide).toBe('west');
+        expect(westOnly.flipX).toBe(false);
+        expect(westOnly.entrancePoint).toEqual({ x: 172, y: 200 });
+
+        const northOnly = resolveBuildingRoadOrientation(200, 200, 32, 32, (_wx, wy) => (wy < 180 ? 2 : 0));
+        expect(northOnly.entranceSide).toBe('north');
+        expect(northOnly.flipX).toBe(true);
+        expect(northOnly.entrancePoint).toEqual({ x: 200, y: 172 });
+
+        // Equal tier on all 4 sides keeps south as deterministic tie-breaker
+        const tiedAll = resolveBuildingRoadOrientation(200, 200, 32, 32, () => 2);
+        expect(tiedAll.entranceSide).toBe('south');
+        expect(tiedAll.flipX).toBe(false);
+        expect(tiedAll.adjacentRoadTier).toBe(2);
     });
 });
