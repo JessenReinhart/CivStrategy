@@ -28,6 +28,15 @@ vi.mock('../MainScene', () => ({
 
 import { BuildingType, Season } from '../../types';
 import { AtmosphericSystem } from './AtmosphericSystem';
+import {
+    BLOOM_BLUR_STRENGTH,
+    resolveBloomParameters,
+    resolveBloomParametersInto,
+} from '../runtime/PostFXCalibrationModel';
+import {
+    resolveDiurnalHearthCadence,
+    resolveDiurnalHearthCadenceInto,
+} from '../runtime/SeasonalAtmosphereModel';
 
 function createMockSprite() {
     const sprite: any = {
@@ -852,5 +861,145 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
         expect(cameraPostFX.remove).toHaveBeenCalledWith(mockTiltShift);
         expect(mockTiltShift.destroy).toHaveBeenCalledTimes(1);
         expect(seasonalGraphics.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reuses pooled hearth and damage candidate scratch slots across repeated emission frames', () => {
+        buildings.push(
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 280, isoY: 240, hp: 100, maxHp: 100 }),
+            createMockBuilding({ type: BuildingType.BARRACKS, isoX: 420, isoY: 290, hp: 18, maxHp: 100 }),
+        );
+
+        const system = new AtmosphericSystem(mockScene);
+        system.applySeasonalTint(Season.WINTER);
+
+        // First emission pass populates pooled scratch slots
+        system.update(200, 200);
+        const internals = system as unknown as {
+            hearthCandidateScratch: unknown[];
+            damageCandidateScratch: unknown[];
+            hearthCandidateCount: number;
+            damageCandidateCount: number;
+        };
+        expect(internals.hearthCandidateCount).toBe(1);
+        expect(internals.damageCandidateCount).toBe(1);
+        const firstHearthSlot = internals.hearthCandidateScratch[0];
+        const firstDamageSlot = internals.damageCandidateScratch[0];
+
+        // Subsequent emission passes reuse the exact same slot objects in place
+        system.update(400, 200);
+        expect(internals.hearthCandidateCount).toBe(1);
+        expect(internals.damageCandidateCount).toBe(1);
+        expect(internals.hearthCandidateScratch[0]).toBe(firstHearthSlot);
+        expect(internals.damageCandidateScratch[0]).toBe(firstDamageSlot);
+
+        system.destroy();
+    });
+
+    it('SHUTDOWN runs full idempotent teardown and post-destroy calls are safe no-ops', () => {
+        let shutdownHandler: (() => void) | undefined;
+        let shutdownCtx: unknown;
+        const offSpy = vi.fn();
+        mockScene.events = {
+            once: vi.fn((event: string, fn: () => void, ctx?: unknown) => {
+                if (event === 'shutdown') {
+                    shutdownHandler = fn;
+                    shutdownCtx = ctx;
+                }
+            }),
+            off: offSpy,
+        };
+
+        const mockTiltShift = { blurX: 1, blurY: 1, radius: 0.2, destroy: vi.fn() };
+        const bloomFx = { destroy: vi.fn(), active: true, strength: 1.1, blurStrength: 1.0, offsetX: 1.25, offsetY: 1.25 };
+        const vignetteFx = { destroy: vi.fn() };
+        const colorGradeFx = { saturate: vi.fn(), brightness: vi.fn(), multiply: vi.fn(), destroy: vi.fn() };
+        const worldPostFX = {
+            addBloom: vi.fn().mockReturnValue(bloomFx),
+            addVignette: vi.fn().mockReturnValue(vignetteFx),
+            addColorMatrix: vi.fn().mockReturnValue(colorGradeFx),
+            remove: vi.fn(),
+        };
+        const cameraPostFX = {
+            addTiltShift: vi.fn().mockReturnValue(mockTiltShift),
+            remove: vi.fn(),
+        };
+        const seasonalGraphics = {
+            setDepth: vi.fn(),
+            clear: vi.fn(),
+            fillStyle: vi.fn(),
+            fillRect: vi.fn(),
+            destroy: vi.fn(),
+        };
+        mockScene.worldLayer.postFX = worldPostFX;
+        mockScene.cameras.main.postFX = cameraPostFX;
+        mockScene.add.graphics = vi.fn().mockReturnValue(seasonalGraphics);
+
+        buildings.push(
+            createMockBuilding({ type: BuildingType.HOUSE, isoX: 260, isoY: 220, hp: 100, maxHp: 100 }),
+        );
+
+        const system = new AtmosphericSystem(mockScene);
+        system.setTiltShiftEnabled(true);
+        system.update(200, 200);
+        system.update(400, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+        expect(shutdownHandler).toBeDefined();
+
+        // Trigger scene SHUTDOWN
+        shutdownHandler!.call(shutdownCtx);
+        expect(worldPostFX.remove).toHaveBeenCalledTimes(3);
+        expect(bloomFx.destroy).toHaveBeenCalledTimes(1);
+        expect(vignetteFx.destroy).toHaveBeenCalledTimes(1);
+        expect(colorGradeFx.destroy).toHaveBeenCalledTimes(1);
+        expect(cameraPostFX.remove).toHaveBeenCalledWith(mockTiltShift);
+        expect(mockTiltShift.destroy).toHaveBeenCalledTimes(1);
+        expect(seasonalGraphics.destroy).toHaveBeenCalledTimes(1);
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+        expect(offSpy).toHaveBeenCalledWith('shutdown', expect.any(Function), system);
+
+        // Repeat destroy() is idempotent
+        system.destroy();
+        expect(seasonalGraphics.destroy).toHaveBeenCalledTimes(1);
+        expect(bloomFx.destroy).toHaveBeenCalledTimes(1);
+
+        // Post-destroy update/setters are safe no-ops
+        seasonalGraphics.clear.mockClear();
+        worldPostFX.addBloom.mockClear();
+        cameraPostFX.addTiltShift.mockClear();
+        system.update(600, 300);
+        system.setPostFXEnabled(true);
+        system.setTiltShiftEnabled(true);
+        system.setBloomIntensity(2.0);
+        expect(seasonalGraphics.clear).not.toHaveBeenCalled();
+        expect(worldPostFX.addBloom).not.toHaveBeenCalled();
+        expect(cameraPostFX.addTiltShift).not.toHaveBeenCalled();
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+    });
+
+    it('zero-allocation bloom and hearth cadence helpers match standard resolvers across inputs', () => {
+        const bloomOut = { active: false, strength: 0, blurStrength: BLOOM_BLUR_STRENGTH, offsetX: 0, offsetY: 0 };
+        for (const [mult, zoom, timeMs, preset] of [
+            [0, 1.0, 500, 'high'],
+            [1.0, 0.75, 1234, 'medium'],
+            [2.4, 1.8, undefined, 'low'],
+        ] as const) {
+            const expected = resolveBloomParameters({ userMultiplier: mult, zoom, timeMs, preset });
+            const actual = resolveBloomParametersInto(mult, zoom, timeMs, preset, bloomOut);
+            expect(actual).toBe(bloomOut);
+            expect(actual).toEqual(expected);
+        }
+
+        const cadenceOut = { intervalMs: 0, alphaMult: 0 };
+        for (const [season, hour, happiness, underAttack] of [
+            [Season.SPRING, undefined, undefined, 0],
+            [Season.SUMMER, 13.0, 82, 0],
+            [Season.AUTUMN, 20.5, 35, 1],
+            [Season.WINTER, 3.0, 60, 2],
+        ] as const) {
+            const expected = resolveDiurnalHearthCadence(season, hour, happiness, underAttack);
+            const actual = resolveDiurnalHearthCadenceInto(season, hour, happiness, underAttack, cadenceOut);
+            expect(actual).toBe(cadenceOut);
+            expect(actual).toEqual(expected);
+        }
     });
 });

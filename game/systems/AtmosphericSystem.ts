@@ -3,13 +3,14 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingDef, BuildingType, Season } from '../../types';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 import {
     MAX_SEASONAL_MOTES,
-    resolveDiurnalHearthCadence,
+    resolveDiurnalHearthCadenceInto,
     resolveProsperityHearthProfile,
     resolveSeasonalMoteProfile,
     tintHearthSmokeColor,
+    type MutableHearthCadence,
     type SeasonalMoteMode,
 } from '../runtime/SeasonalAtmosphereModel';
 import {
@@ -17,10 +18,11 @@ import {
     BLOOM_BLUR_STRENGTH,
     BLOOM_COLOR,
     BLOOM_STEPS,
-    resolveBloomParameters,
+    resolveBloomParametersInto,
     TILT_SHIFT_NEUTRAL_CONTRAST,
     VIGNETTE_CONFIG,
     type PostFXQualityPreset,
+    type ResolvedBloomParameters,
 } from '../runtime/PostFXCalibrationModel';
 
 const TILT_SHIFT_CONTRAST = TILT_SHIFT_NEUTRAL_CONTRAST;
@@ -229,6 +231,7 @@ export class AtmosphericSystem {
     private hearthSmokePool: HearthSmokePuff[] = [];
     private activeHearthSmokeCount = 0;
     private hearthCandidateScratch: HearthCandidate[] = [];
+    private hearthCandidateCount = 0;
     private hearthEmitAccumulator: number = 0;
     private hearthEmitIndex: number = 0;
     // Pooled battlefield damage smoke & rising ember sparks for raided buildings
@@ -238,6 +241,7 @@ export class AtmosphericSystem {
     private emberSparkPool: EmberSpark[] = [];
     private activeEmberSparkCount = 0;
     private damageCandidateScratch: DamageSmokeCandidate[] = [];
+    private damageCandidateCount = 0;
     private damageSmokeEmitAccumulator: number = 0;
     private emberEmitAccumulator: number = 0;
     private damageSmokeEmitIndex: number = 0;
@@ -259,11 +263,25 @@ export class AtmosphericSystem {
     // Seasonal cloud speed multiplier (1.0 = default)
     private cloudSpeedMult: number = 1.0;
     // Seasonal terrain tint overlay
-    private seasonalTint!: Phaser.GameObjects.Graphics;
+    private seasonalTint: Phaser.GameObjects.Graphics | null = null;
     private seasonalTintTarget = { color: 0x000000, alpha: 0 };
     private seasonalTintCurrent = { color: 0x000000, alpha: 0 };
     // Track whether seasonal tint needs redraw to avoid full-screen Graphics clear/fill every frame
     private seasonalTintDirty: boolean = true;
+    // Reusable scratch structures to eliminate 60Hz per-frame allocations
+    private readonly bloomScratch: ResolvedBloomParameters = {
+        active: false,
+        strength: 0,
+        blurStrength: BLOOM_BLUR_STRENGTH,
+        offsetX: 0,
+        offsetY: 0,
+    };
+    private readonly hearthCadenceScratch: MutableHearthCadence = {
+        intervalMs: 270,
+        alphaMult: 1.0,
+    };
+    private readonly isoScratch: Point2D = { x: 0, y: 0 };
+    private destroyed = false;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -286,12 +304,7 @@ export class AtmosphericSystem {
         this.seasonalTint = this.context.scene.add.graphics();
         this.seasonalTint.setDepth(8930);
         this.context.scene.worldLayer?.add(this.seasonalTint);
-        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-            this.seasonalTint?.destroy();
-            this.destroyHearthSmokePool();
-            this.destroyDamageAtmospherePools();
-            this.destroySeasonalMotePool();
-        });
+        this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
     }
     private createCloudTexture() {
         const size = 128;
@@ -412,12 +425,13 @@ export class AtmosphericSystem {
     private applyBloomNow(timeMs?: number): void {
         if (!this.bloomEffect) return;
         const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
-        const params = resolveBloomParameters({
-            userMultiplier: this.userBloomMultiplier,
+        const params = resolveBloomParametersInto(
+            this.userBloomMultiplier,
             zoom,
             timeMs,
-            preset: this.qualityPreset,
-        });
+            this.qualityPreset,
+            this.bloomScratch,
+        );
         this.bloomEffect.active = params.active;
         this.bloomEffect.blurStrength = params.blurStrength;
         this.bloomEffect.offsetX = params.offsetX;
@@ -428,11 +442,13 @@ export class AtmosphericSystem {
     private setupBloom() {
       const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras.main.postFX;
       const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
-      const initialBloom = resolveBloomParameters({
-        userMultiplier: this.userBloomMultiplier,
+      const initialBloom = resolveBloomParametersInto(
+        this.userBloomMultiplier,
         zoom,
-        preset: this.qualityPreset,
-      });
+        undefined,
+        this.qualityPreset,
+        this.bloomScratch,
+      );
 
       this.bloomEffect = target.addBloom(
         BLOOM_COLOR,
@@ -457,6 +473,7 @@ export class AtmosphericSystem {
     }
 
     public setBloomIntensity(intensity: number) {
+        if (this.destroyed) return;
         // Store user preference as a multiplier (range 0.0 to 3.0) and apply immediately
         this.userBloomMultiplier = Math.max(0, Number.isFinite(intensity) ? intensity : 1.0);
         if (this.postFXEnabled) {
@@ -465,6 +482,7 @@ export class AtmosphericSystem {
     }
 
     public setTiltShiftEnabled(enabled: boolean): void {
+        if (this.destroyed) return;
         this.tiltShiftEnabled = enabled;
         if (!this.postFXEnabled) return;
 
@@ -551,6 +569,7 @@ export class AtmosphericSystem {
 
     /** Toggle PostFX (bloom/vignette) — full-screen GPU passes that dominate frame cost on iGPU. */
     public setPostFXEnabled(enabled: boolean): void {
+        if (this.destroyed) return;
         this.postFXEnabled = enabled;
         if (!enabled) {
             const target = this.context.scene.worldLayer
@@ -654,7 +673,9 @@ export class AtmosphericSystem {
     }
 
     public update(time: number, delta: number) {
-        const cam = this.context.scene.cameras.main;
+        if (this.destroyed) return;
+        const cam = this.context.scene.cameras?.main;
+        if (!cam) return;
         const viewRect = cam.worldView;
 
         // Track camera position for seasonal tint redraw using scalars (R33)
@@ -677,12 +698,13 @@ export class AtmosphericSystem {
 
         // Calibrated bloom update — disables controller at 0% so LinearBlend never halves white level
         if (this.postFXEnabled && this.bloomEffect) {
-            const params = resolveBloomParameters({
-                userMultiplier: this.userBloomMultiplier,
-                zoom: cam.zoom,
-                timeMs: time,
-                preset: this.qualityPreset,
-            });
+            const params = resolveBloomParametersInto(
+                this.userBloomMultiplier,
+                cam.zoom,
+                time,
+                this.qualityPreset,
+                this.bloomScratch,
+            );
             const wasInactive = !this.bloomEffect.active;
             this.bloomEffect.active = params.active;
             if (params.active) {
@@ -699,7 +721,7 @@ export class AtmosphericSystem {
         }
 
         if (this.postFXEnabled && this.tiltShiftEnabled && this.tiltShiftEffect) {
-            this.updateTiltShift(this.context.scene.cameras.main);
+            this.updateTiltShift(cam);
         }
 
         // Smoothly interpolate seasonal tint, only redraw when changed
@@ -708,7 +730,7 @@ export class AtmosphericSystem {
             const prevAlpha = this.seasonalTintCurrent.alpha;
             this.seasonalTintCurrent.alpha = Phaser.Math.Linear(this.seasonalTintCurrent.alpha, this.seasonalTintTarget.alpha, t);
             this.seasonalTintCurrent.color = this.seasonalTintTarget.color;
-            
+
             // Only clear/fill when alpha is changing (settling), camera moved, or marked dirty.
             // At 5000 units, skipping the per-frame clear/fill saves ~0.5ms on iGPU.
             const alphaChanged = Math.abs(this.seasonalTintCurrent.alpha - prevAlpha) > 0.001;
@@ -716,7 +738,7 @@ export class AtmosphericSystem {
                 this.seasonalTint.clear();
                 if (this.seasonalTintCurrent.alpha > 0.005) {
                     this.seasonalTint.fillStyle(this.seasonalTintCurrent.color, this.seasonalTintCurrent.alpha);
-                    this.seasonalTint.fillRect(viewRect.x - 100, viewRect.y - 100, viewRect.width + 200, viewRect.height + 200);
+                    this.seasonalTint.fillRect(viewX - 100, viewY - 100, viewW + 200, viewH + 200);
                 }
                 // Mark clean once settled and camera stable
                 if (!alphaChanged && !cameraMoved) {
@@ -751,11 +773,23 @@ export class AtmosphericSystem {
                 }
             }
 
+            const suppressWorldParticles =
+                cam.zoom < HEARTH_MIN_ZOOM
+                || Boolean((this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig);
+            if (suppressWorldParticles) {
+                this.hideAllHearthSmoke();
+                this.hideAllDamageAtmosphere();
+                this.hideAllSeasonalMotes();
+                return;
+            }
+
+            const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
+            const dtSec = clampedDelta / 1000;
             this.buildingCandidatesCollectedThisFrame = false;
             const currentHour = this.getCurrentHour();
-            this.updateHearthSmoke(time, delta, cam, viewX, viewY, viewW, viewH, currentHour);
-            this.updateDamageAtmosphere(time, delta, cam, viewX, viewY, viewW, viewH);
-            this.updateSeasonalMotes(time, delta, cam, viewX, viewY, viewW, viewH, currentHour);
+            this.updateHearthSmoke(time, clampedDelta, dtSec, viewX, viewY, viewW, viewH, currentHour);
+            this.updateDamageAtmosphere(time, clampedDelta, dtSec, viewX, viewY, viewW, viewH);
+            this.updateSeasonalMotes(time, clampedDelta, dtSec, viewX, viewY, viewW, viewH, currentHour);
         }
     }
 
@@ -790,24 +824,14 @@ export class AtmosphericSystem {
 
     private updateHearthSmoke(
         time: number,
-        delta: number,
-        cam: Phaser.Cameras.Scene2D.Camera,
+        clampedDelta: number,
+        dtSec: number,
         viewX: number,
         viewY: number,
         viewW: number,
         viewH: number,
         currentHour: number | undefined,
     ): void {
-        if (
-            cam.zoom < HEARTH_MIN_ZOOM
-            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
-        ) {
-            this.hideAllHearthSmoke();
-            return;
-        }
-
-        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
-        const dtSec = clampedDelta / 1000;
 
         // 1. Advance active pooled puffs
         if (this.activeHearthSmokeCount > 0) {
@@ -840,18 +864,21 @@ export class AtmosphericSystem {
 
         // 2. Throttled emission from healthy in-view hearth/workshop buildings
         const happiness = this.getSettlementHappiness();
-        const { intervalMs, alphaMult } = resolveDiurnalHearthCadence(
+        const cadence = resolveDiurnalHearthCadenceInto(
             this.currentSeason,
             currentHour,
             happiness,
             this.getUnderAttackDistrictCount(),
+            this.hearthCadenceScratch,
         );
+        const intervalMs = cadence.intervalMs;
+        const alphaMult = cadence.alphaMult;
         this.hearthEmitAccumulator += clampedDelta;
         if (this.hearthEmitAccumulator < intervalMs) return;
 
         this.hearthEmitAccumulator = Math.min(this.hearthEmitAccumulator - intervalMs, intervalMs);
         this.ensureBuildingCandidatesCollected(viewX, viewY, viewW, viewH);
-        const candidateCount = this.hearthCandidateScratch.length;
+        const candidateCount = this.hearthCandidateCount;
         if (candidateCount === 0) return;
 
         const candidate = this.hearthCandidateScratch[this.hearthEmitIndex % candidateCount];
@@ -896,8 +923,8 @@ export class AtmosphericSystem {
     ): void {
         if (this.buildingCandidatesCollectedThisFrame) return;
         this.buildingCandidatesCollectedThisFrame = true;
-        this.hearthCandidateScratch.length = 0;
-        this.damageCandidateScratch.length = 0;
+        this.hearthCandidateCount = 0;
+        this.damageCandidateCount = 0;
 
         const buildings = this.context.entities?.getBuildings?.()?.getChildren?.();
         if (!buildings || buildings.length === 0) return;
@@ -939,24 +966,39 @@ export class AtmosphericSystem {
                 depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
             } else {
                 const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
-                const iso = toIsoElev(b.x, b.y, h);
-                isoX = iso.x;
-                isoY = iso.y;
+                toIsoElevInto(this.isoScratch, b.x, b.y, h);
+                isoX = this.isoScratch.x;
+                isoY = this.isoScratch.y;
                 depth = isoY + 80;
             }
 
             if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
 
             if (isDamaged) {
-                this.damageCandidateScratch.push({
-                    isoX,
-                    isoY,
-                    depth,
-                    offsetY: hearthProfile ? hearthProfile.offsetY + 6 : -24,
-                    critical: hp / maxHp <= CRITICAL_FIRE_HP_RATIO,
-                });
+                const idx = this.damageCandidateCount++;
+                const offsetY = hearthProfile ? hearthProfile.offsetY + 6 : -24;
+                const critical = hp / maxHp <= CRITICAL_FIRE_HP_RATIO;
+                const existing = this.damageCandidateScratch[idx];
+                if (existing) {
+                    existing.isoX = isoX;
+                    existing.isoY = isoY;
+                    existing.depth = depth;
+                    existing.offsetY = offsetY;
+                    existing.critical = critical;
+                } else {
+                    this.damageCandidateScratch.push({ isoX, isoY, depth, offsetY, critical });
+                }
             } else if (hearthProfile) {
-                this.hearthCandidateScratch.push({ isoX, isoY, depth, profile: hearthProfile });
+                const idx = this.hearthCandidateCount++;
+                const existing = this.hearthCandidateScratch[idx];
+                if (existing) {
+                    existing.isoX = isoX;
+                    existing.isoY = isoY;
+                    existing.depth = depth;
+                    existing.profile = hearthProfile;
+                } else {
+                    this.hearthCandidateScratch.push({ isoX, isoY, depth, profile: hearthProfile });
+                }
             }
         }
     }
@@ -1007,27 +1049,18 @@ export class AtmosphericSystem {
         this.hearthSmokePool = [];
         this.activeHearthSmokeCount = 0;
         this.hearthCandidateScratch.length = 0;
+        this.hearthCandidateCount = 0;
     }
 
     private updateDamageAtmosphere(
         time: number,
-        delta: number,
-        cam: Phaser.Cameras.Scene2D.Camera,
+        clampedDelta: number,
+        dtSec: number,
         viewX: number,
         viewY: number,
         viewW: number,
         viewH: number,
     ): void {
-        if (
-            cam.zoom < HEARTH_MIN_ZOOM
-            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
-        ) {
-            this.hideAllDamageAtmosphere();
-            return;
-        }
-
-        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
-        const dtSec = clampedDelta / 1000;
 
         // 1. Advance active dark battle-damage smoke puffs
         if (this.activeDamageSmokeCount > 0) {
@@ -1092,7 +1125,7 @@ export class AtmosphericSystem {
         if (!shouldEmitSmoke && !shouldEmitEmber) return;
 
         this.ensureBuildingCandidatesCollected(viewX, viewY, viewW, viewH);
-        const candidateCount = this.damageCandidateScratch.length;
+        const candidateCount = this.damageCandidateCount;
         if (candidateCount === 0) {
             if (shouldEmitSmoke) this.damageSmokeEmitAccumulator = 0;
             if (shouldEmitEmber) this.emberEmitAccumulator = 0;
@@ -1263,31 +1296,21 @@ export class AtmosphericSystem {
         this.emberSparkPool = [];
         this.activeEmberSparkCount = 0;
         this.damageCandidateScratch.length = 0;
+        this.damageCandidateCount = 0;
     }
 
     private updateSeasonalMotes(
         time: number,
-        delta: number,
-        cam: Phaser.Cameras.Scene2D.Camera,
+        clampedDelta: number,
+        dtSec: number,
         viewX: number,
         viewY: number,
         viewW: number,
         viewH: number,
         currentHour: number | undefined,
     ): void {
-        if (
-            cam.zoom < HEARTH_MIN_ZOOM
-            || (this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig
-        ) {
-            this.hideAllSeasonalMotes();
-            return;
-        }
-
         const profile = resolveSeasonalMoteProfile(this.currentSeason, currentHour);
         this.currentSeasonalMoteMode = profile.mode;
-
-        const clampedDelta = Math.min(Math.max(delta, 0), HEARTH_MAX_DELTA_MS);
-        const dtSec = clampedDelta / 1000;
 
         if (this.activeSeasonalMoteCount > 0) {
             const margin = 80;
@@ -1446,19 +1469,23 @@ export class AtmosphericSystem {
         this.currentSeason = season;
         switch (season) {
             case Season.SPRING:
-                this.seasonalTintTarget = { color: 0x88CC88, alpha: 0.04 };
+                this.seasonalTintTarget.color = 0x88CC88;
+                this.seasonalTintTarget.alpha = 0.04;
                 this.cloudSpeedMult = 0.9;
                 break;
             case Season.SUMMER:
-                this.seasonalTintTarget = { color: 0xFFDD88, alpha: 0.03 };
+                this.seasonalTintTarget.color = 0xFFDD88;
+                this.seasonalTintTarget.alpha = 0.03;
                 this.cloudSpeedMult = 0.7;
                 break;
             case Season.AUTUMN:
-                this.seasonalTintTarget = { color: 0xCC8833, alpha: 0.08 };
+                this.seasonalTintTarget.color = 0xCC8833;
+                this.seasonalTintTarget.alpha = 0.08;
                 this.cloudSpeedMult = 1.3;
                 break;
             case Season.WINTER:
-                this.seasonalTintTarget = { color: 0x8899CC, alpha: 0.10 };
+                this.seasonalTintTarget.color = 0x8899CC;
+                this.seasonalTintTarget.alpha = 0.10;
                 this.cloudSpeedMult = 1.6;
                 break;
         }
@@ -1488,6 +1515,10 @@ export class AtmosphericSystem {
      * Safe to call after scene shutdown; no-ops when already torn down.
      */
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+
         const worldTarget = this.context.scene?.worldLayer
             ? this.context.scene.worldLayer.postFX
             : this.context.scene?.cameras?.main?.postFX;
@@ -1517,6 +1548,7 @@ export class AtmosphericSystem {
         this.tiltShiftController = null;
         this.colorGradeEffect = null;
         this.seasonalTint?.destroy?.();
+        this.seasonalTint = null;
         for (let i = 0; i < this.clouds.length; i++) {
             this.clouds[i]?.destroy?.();
         }
