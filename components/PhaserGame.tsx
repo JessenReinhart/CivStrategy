@@ -9,6 +9,7 @@ import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
 import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
+import { installHudKeyboardBridge } from '../utils/hudKeyboardBridge';
 
 interface PhaserGameProps {
   faction: FactionType;
@@ -83,6 +84,20 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
           : 0;
       if (direction === 0) return;
 
+      // Modified keys belong to the browser (Ctrl/Cmd + +/- zoom), and typing
+      // in a contentEditable field must not change the match speed. Stop the
+      // capture event so the legacy HUD bubble listener cannot step either.
+      if (
+        event.defaultPrevented
+        || event.ctrlKey
+        || event.metaKey
+        || event.altKey
+        || (event.target as HTMLElement | null)?.isContentEditable
+      ) {
+        event.stopPropagation();
+        return;
+      }
+
       const scene = game.scene.getScene('MainScene') as PlayerMainScene | undefined;
       if (!scene || !scene.scene.isActive() || typeof scene.gameSpeed !== 'number') return;
 
@@ -95,10 +110,26 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
       // Keep capture-phase diagnostics observable, but prevent the event from reaching
       // the legacy HUD bubble listener and double-stepping 1x -> 2x -> 3x.
       event.stopPropagation();
-      game.events.emit(EVENTS.SET_GAME_SPEED, nextSpeed);
-      scene.economySystem?.updateStats();
+      applyGameSpeed(nextSpeed);
     };
+
+    const applyGameSpeed = (speed: number) => {
+      const scene = game.scene.getScene('MainScene') as PlayerMainScene | undefined;
+      game.events.emit(EVENTS.SET_GAME_SPEED, speed);
+      scene?.economySystem?.updateStats();
+    };
+
     window.addEventListener('keydown', handleSpeedKeyDown, true);
+
+    // HUD overlay Escape/save guards and the `+`/`-` button ladder live in this
+    // match-scoped bridge so the mounted HUD and the keyboard agree.
+    const removeHudKeyboardBridge = installHudKeyboardBridge({
+      getGameSpeed: () => {
+        const scene = game.scene.getScene('MainScene') as PlayerMainScene | undefined;
+        return scene && typeof scene.gameSpeed === 'number' ? scene.gameSpeed : null;
+      },
+      applyGameSpeed,
+    });
 
     // Seed the explicit React stress config before MainScene.init() runs. The
     // scene's legacy development URL fallback only executes when this is null.
@@ -129,6 +160,7 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     return () => {
       clearMatchSummary();
       removeBuildMenuHotkey();
+      removeHudKeyboardBridge();
       window.removeEventListener('keydown', handleSpeedKeyDown, true);
       removeReadyHandler();
       removeGameProbe();
