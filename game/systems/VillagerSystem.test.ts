@@ -34,7 +34,7 @@ import {
     VILLAGER_WALK_TRAFFIC_HEAT,
     VillagerSystem,
 } from './VillagerSystem';
-import { BuildingType, Season } from '../../types';
+import { BuildingType, Season, UnitState } from '../../types';
 import {
     VILLAGER_ALL_CLEAR_RADIUS,
     VILLAGER_MANUAL_COMMAND_GRACE_MS,
@@ -901,5 +901,79 @@ describe('VillagerSystem — raid evasion, shelter-seeking & post-raid recovery'
         expect(system.isVillagerSeekingShelter(enemyWorker.id)).toBe(true);
         expect(system.getShelteredVillagerCount(1)).toBe(1);
         expect(system.getShelteredVillagerCount(0)).toBe(0);
+    });
+
+    it('deduplicates steady-state idle sprite pose writes and updates immediately on walk (#743)', () => {
+        const setY = vi.fn();
+        const setRotation = vi.fn();
+        const setTexture = vi.fn();
+        const sprite = { setY, setRotation, setTexture };
+        const data = new Map<string, unknown>([
+            ['villagerSprite', sprite],
+            ['villagerFacing', 'south'],
+        ]);
+        const visual = {
+            setPosition: vi.fn().mockReturnThis(),
+            setDepth: vi.fn().mockReturnThis(),
+            getData: vi.fn((k: string) => data.get(k)),
+            setData: vi.fn((k: string, v: unknown) => { data.set(k, v); }),
+        };
+        const scene = makeScene(vi.fn(() => null), [], vi.fn(), []);
+        (scene as unknown as Record<string, unknown>).terrainSystem = {
+            getHeightAt: () => 0,
+            getRoadSpeedMultiplierAt: () => 1.0,
+        };
+        const system = new VillagerSystem(scene);
+        const worker = makeVillager(100, 100);
+        worker.visual = visual as never;
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(worker);
+
+        // 5 consecutive idle frames should only write (0, 0) once
+        for (let i = 0; i < 5; i++) {
+            system.update(i * 16, 16);
+        }
+        expect(setY).toHaveBeenCalledTimes(1);
+        expect(setRotation).toHaveBeenCalledTimes(1);
+        expect(setY).toHaveBeenLastCalledWith(0);
+        expect(setRotation).toHaveBeenLastCalledWith(0);
+
+        // Giving the villager a diagonal path immediately steps via normalized vector and animates
+        worker.path = [{ x: 130, y: 140 } as never];
+        worker.pathStep = 0;
+        worker.state = UnitState.MOVING_TO_RALLY;
+        system.update(100, 100);
+        expect(worker.x).toBeGreaterThan(100);
+        expect(worker.y).toBeGreaterThan(100);
+        // 3:4:5 diagonal step should preserve exact direction ratio dx/dy === 3/4
+        expect((worker.x - 100) / (worker.y - 100)).toBeCloseTo(0.75, 5);
+        expect(visual.setPosition).toHaveBeenCalled();
+        expect(setY.mock.calls.length).toBeGreaterThan(1);
+    });
+
+    it('reuses pooled HostileMilitaryPoint entries across raid threat scans (#743)', () => {
+        const raider = makeMilitaryUnit(900, 900, 1, 'Knight');
+        const scene = makeScene(vi.fn(() => null), [], vi.fn(), []);
+        (scene as unknown as Record<string, unknown>).units = { getChildren: () => [raider] };
+        (scene as unknown as Record<string, unknown>).terrainSystem = {
+            getHeightAt: () => 0,
+            getRoadSpeedMultiplierAt: () => 1.0,
+        };
+        const system = new VillagerSystem(scene);
+        const worker = makeVillager(100, 100);
+        (system as unknown as { villagers: VillagerData[] }).villagers.push(worker);
+
+        system.update(0, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        const hostileUnits = (system as unknown as { hostileUnits: Array<{ x: number; y: number; owner: number }> }).hostileUnits;
+        expect(hostileUnits).toHaveLength(1);
+        const firstRef = hostileUnits[0];
+        expect(firstRef).toEqual({ x: 900, y: 900, owner: 1 });
+
+        // Move raider and run next threat scan: exact pooled object reference must be reused in place
+        raider.x = 925;
+        raider.y = 880;
+        system.update(VILLAGER_THREAT_SCAN_INTERVAL_MS, VILLAGER_THREAT_SCAN_INTERVAL_MS);
+        expect(hostileUnits).toHaveLength(1);
+        expect(hostileUnits[0]).toBe(firstRef);
+        expect(hostileUnits[0]).toEqual({ x: 925, y: 880, owner: 1 });
     });
 });

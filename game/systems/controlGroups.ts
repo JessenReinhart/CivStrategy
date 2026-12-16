@@ -84,10 +84,26 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
 
     /** Drops dead units from every group. Returns true when any group changed. */
     pruneInactive(): boolean {
+        if (this.groups.size === 0) return false;
         let changed = false;
-        for (const slot of [...this.groups.keys()]) {
-            const before = this.groups.get(slot)?.length ?? 0;
-            if (this.pruneSlot(slot) !== before) changed = true;
+        for (const [slot, members] of this.groups) {
+            let write = 0;
+            const len = members.length;
+            for (let i = 0; i < len; i++) {
+                const member = members[i];
+                if (member.active) {
+                    if (write !== i) members[write] = member;
+                    write++;
+                }
+            }
+            if (write !== len) {
+                changed = true;
+                if (write === 0) {
+                    this.groups.delete(slot);
+                } else {
+                    members.length = write;
+                }
+            }
         }
         return changed;
     }
@@ -123,13 +139,23 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
     private pruneSlot(slot: number): number {
         const members = this.groups.get(slot);
         if (!members) return 0;
-        const living = members.filter((u) => u.active);
-        if (living.length === 0) {
+        let write = 0;
+        const len = members.length;
+        for (let i = 0; i < len; i++) {
+            const member = members[i];
+            if (member.active) {
+                if (write !== i) members[write] = member;
+                write++;
+            }
+        }
+        if (write === 0) {
             this.groups.delete(slot);
             return 0;
         }
-        if (living.length !== members.length) this.groups.set(slot, living);
-        return living.length;
+        if (write !== len) {
+            members.length = write;
+        }
+        return write;
     }
 
     private resetDoubleTap(): void {

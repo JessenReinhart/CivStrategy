@@ -839,6 +839,120 @@ describe('AmbientPopulationSystem', () => {
       expect(winterHearthCount / winterTotal).toBeGreaterThan(summerHearthCount / summerTotal + 0.25);
     });
   });
+
+  describe('60 Hz hot-path deduplication', () => {
+    it('skips redundant terrain height, setPosition, and setDepth calls for stationary visible citizens', () => {
+      // Deterministic RNG (> pauseChance) so citizens spawn with distinct non-zero targets.
+      let seed = 42;
+      const randSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+        seed = (seed * 1664525 + 1013904223) % 0x100000000;
+        return 0.5 + (seed / 0x100000000) * 0.49;
+      });
+      const scene = makeMockScene({
+        population: 20,
+        maxPopulation: 50,
+        buildings: [makeBuilding(BuildingType.TOWN_CENTER, 200, 200, 0, 1000)],
+      });
+      const getHeightSpy = vi.spyOn(scene.terrainSystem, 'getHeightAt');
+      const ambient = new AmbientPopulationSystem(scene);
+
+      // Initial frame spawns and positions visible citizens.
+      tickUpdate(scene, ambient, 16);
+      const sprites = (scene as any).__sprites as Array<{
+        visible: boolean;
+        setPosition: ReturnType<typeof vi.fn>;
+        setDepth: ReturnType<typeof vi.fn>;
+      }>;
+      const visibleSprites = sprites.filter((s) => s.visible);
+      expect(visibleSprites.length).toBeGreaterThan(0);
+
+      // Pause simulation speed (delta * gameSpeed === 0) so citizens remain stationary.
+      scene.gameSpeed = 0;
+      getHeightSpy.mockClear();
+      for (const s of visibleSprites) {
+        s.setPosition.mockClear();
+        s.setDepth.mockClear();
+      }
+
+      tickUpdate(scene, ambient, 16);
+      tickUpdate(scene, ambient, 16);
+
+      // Stationary visible citizens should not re-sample terrain or rewrite position/depth.
+      expect(getHeightSpy).not.toHaveBeenCalled();
+      for (const s of visibleSprites) {
+        expect(s.setPosition).not.toHaveBeenCalled();
+        expect(s.setDepth).not.toHaveBeenCalled();
+      }
+
+      // Resume movement: position/depth and terrain sampling resume immediately.
+      scene.gameSpeed = 1;
+      tickUpdate(scene, ambient, 16);
+      expect(getHeightSpy).toHaveBeenCalled();
+      ambient.destroy();
+      randSpy.mockRestore();
+    });
+
+    it('does not redundantly call setVisible(false) on already-hidden off-screen citizens', () => {
+      const scene = makeMockScene({
+        population: 20,
+        maxPopulation: 50,
+        buildings: [makeBuilding(BuildingType.TOWN_CENTER, 200, 200, 0, 1000)],
+      });
+      Object.assign(scene.cameras.main.worldView, { left: 5000, right: 6000, top: 5000, bottom: 6000, centerX: 5500, centerY: 5500 });
+      const ambient = new AmbientPopulationSystem(scene);
+
+      // Initial frame spawns off-screen (sprites start hidden after reconcileCitizenCount).
+      tickUpdate(scene, ambient, 16);
+      const sprites = (scene as any).__sprites as Array<{
+        visible: boolean;
+        setVisible: ReturnType<typeof vi.fn>;
+      }>;
+      expect(sprites.length).toBeGreaterThan(0);
+      for (const s of sprites) {
+        expect(s.visible).toBe(false);
+        s.setVisible.mockClear();
+      }
+
+      // Subsequent frames while still off-screen should not spam setVisible(false).
+      tickUpdate(scene, ambient, 16);
+      tickUpdate(scene, ambient, 16);
+      for (const s of sprites) {
+        expect(s.setVisible).not.toHaveBeenCalled();
+      }
+      ambient.destroy();
+    });
+
+    it('reuses static anchor config objects and skips redundant setFrame when role/tier is unchanged', () => {
+      const scene = makeMockScene({
+        population: 12,
+        maxPopulation: 50,
+        buildings: [makeBuilding(BuildingType.TOWN_CENTER, 200, 200, 0, 1000)],
+      });
+      const ambient = new AmbientPopulationSystem(scene);
+
+      // Static anchor profile object is reused across lookups.
+      expect(ambient.getActivityProfile(BuildingType.TOWN_CENTER)).toBe(
+        ambient.getActivityProfile(BuildingType.TOWN_CENTER),
+      );
+      expect(ambient.getActivityProfile(BuildingType.WALL)).toBeNull();
+
+      tickUpdate(scene, ambient, 16);
+      const sprites = (scene as any).__sprites as Array<{
+        setFrame: ReturnType<typeof vi.fn>;
+      }>;
+      expect(sprites.length).toBeGreaterThan(0);
+      for (const s of sprites) {
+        s.setFrame.mockClear();
+      }
+
+      // Advance past retarget window with only a single Town Center anchor (same role & near tier).
+      tickUpdate(scene, ambient, 6000);
+      for (const s of sprites) {
+        expect(s.setFrame).not.toHaveBeenCalled();
+      }
+      ambient.destroy();
+    });
+  });
 });
 
 function makeBuilding(

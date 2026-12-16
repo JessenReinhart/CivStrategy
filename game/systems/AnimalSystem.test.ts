@@ -357,4 +357,84 @@ describe('AnimalSystem viewport culling, dirty visual sync, and teardown safety'
     pendingCallbacks[0]();
     expect(notifyAnimalDepleted).not.toHaveBeenCalled();
   });
+
+  it('pools wanderDest Vector2 instances across wander/arrival cycles while keeping wanderDest undefined when idle (#787)', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const system = new AnimalSystem(env.ctx);
+    const deer = system.spawnAnimal(400, 400, AnimalSpecies.DEER);
+
+    // Trigger wandering -> allocates first Vector2
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.0001);
+    system.update(1000, 16);
+    expect(deer.state).toBe(UnitState.WANDERING);
+    const firstDest = deer.wanderDest;
+    expect(firstDest).toBeDefined();
+
+    // Arrive at destination -> clears wanderDest to undefined and returns Vector2 to pool
+    deer.x = firstDest!.x;
+    deer.y = firstDest!.y;
+    system.update(1016, 16);
+    expect(deer.state).toBe(UnitState.IDLE);
+    expect(deer.wanderDest).toBeUndefined();
+
+    // Trigger wandering again -> reuses the exact pooled Vector2 instance
+    system.update(1032, 16);
+    expect(deer.state).toBe(UnitState.WANDERING);
+    expect(deer.wanderDest).toBe(firstDest);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('wires scene SHUTDOWN to idempotent destroy() and cancels pending death-fade timers (#787)', () => {
+    const shutdownHandlers: Array<() => void> = [];
+    const timerRemove = vi.fn();
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.events = {
+      once: vi.fn((event: string, fn: () => void, ctx?: unknown) => {
+        if (event === 'shutdown') shutdownHandlers.push(() => fn.call(ctx));
+      }),
+      off: vi.fn(),
+    };
+    env.scene.time.delayedCall = vi.fn(() => ({ remove: timerRemove }));
+
+    const system = new AnimalSystem(env.ctx);
+    const deer = system.spawnAnimal(100, 100, AnimalSpecies.DEER);
+    const visual = deer.visual as any;
+    system.takeDamage(deer, 999);
+
+    expect(shutdownHandlers).toHaveLength(1);
+    shutdownHandlers[0]();
+    expect(timerRemove).toHaveBeenCalledTimes(1);
+    expect(visual.destroy).toHaveBeenCalledTimes(1);
+    expect(env.ctx.events.off).toHaveBeenCalledWith('shutdown', system.destroy, system);
+
+    // Calling destroy() a second time is a safe no-op
+    system.destroy();
+    expect(timerRemove).toHaveBeenCalledTimes(1);
+    expect(visual.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('hoists terrain and spatial-hash lookups to once per update() frame across multiple animals (#787)', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const getTerrainSystem = vi.fn(() => ({ getHeightAt: () => 0 }));
+    const getUnitSpatialHash = vi.fn(() => ({ query: () => [] }));
+    env.ctx.systems.getTerrainSystem = getTerrainSystem;
+    env.ctx.entities.getUnitSpatialHash = getUnitSpatialHash;
+
+    const system = new AnimalSystem(env.ctx);
+    for (let i = 0; i < 5; i++) {
+      system.spawnAnimal(200 + i * 20, 200, AnimalSpecies.DEER);
+    }
+    getTerrainSystem.mockClear();
+    getUnitSpatialHash.mockClear();
+
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    system.update(1000, 16);
+    expect(getTerrainSystem).toHaveBeenCalledTimes(1);
+    expect(getUnitSpatialHash).toHaveBeenCalledTimes(1);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
 });

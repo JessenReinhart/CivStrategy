@@ -14,11 +14,13 @@ import {
     computeExploredMaskLayout,
     decodeExploredMemory,
     encodeExploredMemory,
-    isoToMaskPixel,
-    maskDrawTransform,
+    markExploredDisk,
     type ExploredMaskLayout,
     type SerializedExploredMemory,
 } from '../utils/fogExploredMemory';
+
+const TWO_PI = Math.PI * 2;
+const EMPTY_ARRAY: readonly never[] = [];
 
 /** Snapshot of internal FogOfWarSystem profiling for the last update() call. */
 export interface FogProfSnapshot {
@@ -28,6 +30,8 @@ export interface FogProfSnapshot {
     animalsMs: number;
     buildingsMs: number;
     eraseCalls: number;
+    exploredStamps: number;
+    exploredRefreshed: boolean;
 }
 
 export class FogOfWarSystem {
@@ -37,6 +41,7 @@ export class FogOfWarSystem {
     private visionBrush: Phaser.GameObjects.Image;
     private fogCloudLayer: Phaser.GameObjects.TileSprite;
     private isVisible: boolean = true;
+    private destroyed = false;
 
     // Explored memory. The screen fog above is rebuilt from live vision only, so
     // an area the player already scouted would snap back to full unknown shroud
@@ -45,7 +50,10 @@ export class FogOfWarSystem {
     private exploredTexture!: Phaser.Textures.CanvasTexture;
     private exploredImage!: Phaser.GameObjects.Image;
     private exploredLayout!: ExploredMaskLayout;
+    private exploredCells!: Uint8Array;
     private exploredDirty = false;
+    private _exploredBatchActive = false;
+    private _exploredStampsThisUpdate = 0;
     private readonly EXPLORED_LIFT_ALPHA = 0.55;
     private readonly EXPLORED_TEXTURE_KEY = 'fog-explored-mask';
 
@@ -55,10 +63,16 @@ export class FogOfWarSystem {
     // Procedural ink-wash brush. The fixed seed keeps the fog silhouette stable
     // between redraws while the small rotation drift below gives it subtle motion.
     private readonly VISION_BRUSH_RADIUS = 96;
+    private readonly INV_VISION_BRUSH_RADIUS = 1 / 96;
     private readonly fogNoise = new Noise(2718);
     private fogMotionPhase = 0;
     private _lastFogCloudTint = -1;
     private _lastFogCloudAlpha = -1;
+    private _lastFogCloudWidth = -1;
+    private _lastFogCloudHeight = -1;
+    private _lastRtScale = Number.NaN;
+    private _lastRtOffsetX = Number.NaN;
+    private _lastRtOffsetY = Number.NaN;
 
     // Cached camera/RT state for drawVision (set each update)
     private _topLeftX = 0;
@@ -78,14 +92,16 @@ export class FogOfWarSystem {
     private _lastCameraWidth = Number.NaN;
     private _lastCameraHeight = Number.NaN;
 
-    // Internal profiling counters (per-update snapshot)
-    private _profileSnapshot: FogProfSnapshot = {
+    // Internal profiling counters (reused in place per update to avoid 60Hz allocations)
+    private readonly _profileSnapshot: FogProfSnapshot = {
         totalMs: 0,
         clearFillMs: 0,
         unitsMs: 0,
         animalsMs: 0,
         buildingsMs: 0,
         eraseCalls: 0,
+        exploredStamps: 0,
+        exploredRefreshed: false,
     };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -130,27 +146,35 @@ export class FogOfWarSystem {
     }
 
     private createRenderTexture() {
-        if (this.screenRT) this.screenRT.destroy();
+        if (this.screenRT) this.screenRT.destroy?.();
 
         const width = Math.ceil(this.context.scene.scale.width * this.RES_SCALE);
         const height = Math.ceil(this.context.scene.scale.height * this.RES_SCALE);
 
         this.screenRT = this.context.scene.add.renderTexture(0, 0, width, height);
         this.fogCloudLayer.setSize(width, height);
+        this._lastFogCloudWidth = width;
+        this._lastFogCloudHeight = height;
         this.screenRT.setOrigin(0, 0);
         this.screenRT.setScrollFactor(0);
-        // Initial scale, will be updated in update() loop
-        this.screenRT.setScale(1 / this.RES_SCALE);
+        // Initial scale, will be updated in update() loop when zoom changes
+        const initialScale = 1 / this.RES_SCALE;
+        this.screenRT.setScale(initialScale);
         this.screenRT.setDepth(10000);
+        this._lastRtScale = initialScale;
+        this._lastRtOffsetX = 0;
+        this._lastRtOffsetY = 0;
     }
 
     private handleResize() {
+        if (this.destroyed) return;
         this.createRenderTexture();
     }
 
     private createExploredMask(): void {
         const scene = this.context.scene;
         this.exploredLayout = computeExploredMaskLayout(scene.mapWidth, scene.mapHeight);
+        this.exploredCells = new Uint8Array(this.exploredLayout.width * this.exploredLayout.height);
 
         // A canvas texture is the erase source: the fog render texture only
         // accepts plain images/graphics as erase brushes, not another render
@@ -174,43 +198,58 @@ export class FogOfWarSystem {
         this.exploredImage.setAlpha(this.EXPLORED_LIFT_ALPHA);
     }
 
-    /** Record one vision stamp into the persistent explored mask. */
+    /** Record one vision stamp into the persistent explored mask only if new texels are revealed. */
     private stampExplored(isoX: number, isoY: number, worldRadius: number): void {
-        if (!this.exploredTexture || this.exploredLayout.scale <= 0) return;
-        const point = isoToMaskPixel(isoX, isoY, this.exploredLayout);
-        const radius = worldRadius * this.exploredLayout.scale;
+        const layout = this.exploredLayout;
+        if (!this.exploredTexture || !this.exploredCells || layout.scale <= 0) return;
+        if (!markExploredDisk(this.exploredCells, layout, isoX, isoY, worldRadius)) {
+            return;
+        }
+
+        const px = (isoX - layout.isoMinX) * layout.scale;
+        const py = (isoY - layout.isoMinY) * layout.scale;
+        const radius = worldRadius * layout.scale;
         const ctx = this.exploredTexture.context;
 
-        // 'lighter' accumulates overlapping stamps to solid white instead of
-        // leaving seams where two reveals only partly overlap.
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = '#ffffff';
+        // Batch composite/fill state once per update pass instead of per-entity save/restore.
+        if (!this._exploredBatchActive) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.fillStyle = '#ffffff';
+            this._exploredBatchActive = true;
+        }
         ctx.beginPath();
-        ctx.arc(point.x, point.y, Math.max(0.5, radius), 0, Math.PI * 2);
+        ctx.arc(px, py, Math.max(0.5, radius), 0, TWO_PI);
         ctx.fill();
-        ctx.restore();
         this.exploredDirty = true;
+        this._exploredStampsThisUpdate++;
     }
 
     /** Lift the shroud over already explored terrain for the current camera view. */
-    private drawExploredLift(): void {
-        if (!this.exploredImage) return;
+    private drawExploredLift(): boolean {
+        if (this._exploredBatchActive) {
+            this.exploredTexture?.context.restore();
+            this._exploredBatchActive = false;
+        }
+        if (!this.exploredImage) return false;
 
+        let refreshed = false;
         if (this.exploredDirty) {
             this.exploredTexture.refresh();
             this.exploredDirty = false;
+            refreshed = true;
         }
 
-        const transform = maskDrawTransform(
-            this.exploredLayout,
-            this._topLeftX,
-            this._topLeftY,
-            this._globalScale,
+        const layout = this.exploredLayout;
+        const globalScale = this._globalScale;
+        const scale = layout.scale > 0 ? globalScale / layout.scale : globalScale;
+        this.exploredImage.setScale(scale);
+        this.exploredImage.setPosition(
+            (layout.isoMinX - this._topLeftX) * globalScale,
+            (layout.isoMinY - this._topLeftY) * globalScale,
         );
-        this.exploredImage.setScale(transform.scale);
-        this.exploredImage.setPosition(transform.x, transform.y);
         this.screenRT.erase(this.exploredImage);
+        return refreshed;
     }
 
     /** Read-only geometry of the explored mask, for tests and live inspection. */
@@ -223,9 +262,10 @@ export class FogOfWarSystem {
     }
 
     public update() {
-        if (!this.screenRT || !this.isVisible) return;
+        if (this.destroyed || !this.screenRT || !this.isVisible) return;
 
         const perfStart = performance.now();
+        this._exploredStampsThisUpdate = 0;
 
         const season = this.context.state?.getSnapshot?.().currentSeason ?? this.context.scene.currentSeason ?? Season.SPRING;
         const timeOfDay = this.context.systems?.getDayNightSystem?.()?.getState?.()?.hour ?? 12;
@@ -237,7 +277,14 @@ export class FogOfWarSystem {
         // Dense seasonal/diurnal base underneath the supplied texture so the
         // shroud stays opaque while matching the Living City atmosphere.
         this.screenRT.fill(atmosphere.baseFillColor, atmosphere.baseFillAlpha);
-        this.fogCloudLayer.setSize(this.screenRT.width, this.screenRT.height);
+        if (
+            this.screenRT.width !== this._lastFogCloudWidth
+            || this.screenRT.height !== this._lastFogCloudHeight
+        ) {
+            this.fogCloudLayer.setSize(this.screenRT.width, this.screenRT.height);
+            this._lastFogCloudWidth = this.screenRT.width;
+            this._lastFogCloudHeight = this.screenRT.height;
+        }
         if (atmosphere.cloudTint !== this._lastFogCloudTint) {
             this.fogCloudLayer.setTint(atmosphere.cloudTint);
             this._lastFogCloudTint = atmosphere.cloudTint;
@@ -257,75 +304,88 @@ export class FogOfWarSystem {
         // --- FIX FOR ZOOM SCALING ---
         // We want the Fog RT to always cover the screen exactly, regardless of zoom.
         // Since the camera applies zoom to all objects (even scrollFactor 0),
-        // we must counter-scale and counter-position the RT.
+        // we must counter-scale and counter-position the RT only when zoom/viewport changes.
 
         // 1. Counter-Scale: If zoom is 0.5 (smaller), we scale RT up by 2.
-        const baseScale = 1 / this.RES_SCALE;
-        const targetScale = baseScale / zoom;
-        this.screenRT.setScale(targetScale);
+        const invZoom = 1 / zoom;
+        const targetScale = (1 / this.RES_SCALE) * invZoom;
+        if (targetScale !== this._lastRtScale) {
+            this.screenRT.setScale(targetScale);
+            this._lastRtScale = targetScale;
+        }
 
         // 2. Counter-Position: Keep top-left at (0,0) on screen.
         // Camera Zoom pivots around center.
         // Formula to keep Top-Left (0,0) fixed: Center * (1 - 1/Zoom)
-        const offsetX = (width * 0.5) * (1 - 1 / zoom);
-        const offsetY = (height * 0.5) * (1 - 1 / zoom);
-        this.screenRT.setPosition(offsetX, offsetY);
+        const offsetX = (width * 0.5) * (1 - invZoom);
+        const offsetY = (height * 0.5) * (1 - invZoom);
+        if (offsetX !== this._lastRtOffsetX || offsetY !== this._lastRtOffsetY) {
+            this.screenRT.setPosition(offsetX, offsetY);
+            this._lastRtOffsetX = offsetX;
+            this._lastRtOffsetY = offsetY;
+        }
 
         // --- Prepare cached state for drawVision ---
         // POST_UPDATE runs before Phaser refreshes camera matrices/worldView for the
         // render pass. Derive the live view directly from scroll + zoom so a zoom
         // performed in MainScene.update() cannot leave vision holes one frame behind.
-        const visibleWidth = width / zoom;
-        const visibleHeight = height / zoom;
+        const visibleWidth = width * invZoom;
+        const visibleHeight = height * invZoom;
         const topLeftX = cam.scrollX + (width - visibleWidth) * 0.5;
         const topLeftY = cam.scrollY + (height - visibleHeight) * 0.5;
         this._topLeftX = topLeftX;
         this._topLeftY = topLeftY;
         this._globalScale = zoom * this.RES_SCALE;
 
-        const padding = 1000 / zoom;
-        this._viewLeft = topLeftX - padding;
-        this._viewRight = topLeftX + visibleWidth + padding;
-        this._viewTop = topLeftY - padding;
-        this._viewBottom = topLeftY + visibleHeight + padding;
+        const padding = 1000 * invZoom;
+        const viewLeft = topLeftX - padding;
+        const viewRight = topLeftX + visibleWidth + padding;
+        const viewTop = topLeftY - padding;
+        const viewBottom = topLeftY + visibleHeight + padding;
+        this._viewLeft = viewLeft;
+        this._viewRight = viewRight;
+        this._viewTop = viewTop;
+        this._viewBottom = viewBottom;
 
         // Reset erase counter and advance the subtle ink-edge motion used by
         // each brush stamp. This remains deterministic for a given world point.
         let eraseCalls = 0;
-        this.fogMotionPhase = (performance.now() * 0.00008) % (Math.PI * 2);
+        this.fogMotionPhase = (perfStart * 0.00008) % TWO_PI;
 
         // Keep the seamless material aligned to world movement while it drifts
         // slowly enough to feel like a living fog layer.
         this.fogCloudLayer.setTilePosition(
-            this._topLeftX * 0.012 + this.fogMotionPhase * 8 * atmosphere.driftSpeedMultiplier,
-            this._topLeftY * 0.012 + this.fogMotionPhase * 5 * atmosphere.driftSpeedMultiplier,
+            topLeftX * 0.012 + this.fogMotionPhase * 8 * atmosphere.driftSpeedMultiplier,
+            topLeftY * 0.012 + this.fogMotionPhase * 5 * atmosphere.driftSpeedMultiplier,
         );
         this.screenRT.draw(this.fogCloudLayer, 0, 0);
 
-        // Local reference for speed
+        // Local references hoisted outside entity loops for speed
         const unitVision = UNIT_VISION;
+        const terrainSystem = this.context.systems.getTerrainSystem?.();
 
         // 2. Process Units
         const unitsStart = performance.now();
         const units = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < units.length; i++) {
             const u = units[i] as Phaser.GameObjects.Sprite;
-            if ((u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType === UnitType.ANIMAL) continue; // handled below via AnimalSystem
+            const uType = (u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType;
+            if (uType === UnitType.ANIMAL) continue; // handled below via AnimalSystem
             if (u.getData('owner') !== 0) continue;
 
             // Inline toIso: isoX = x - y; isoY = (x + y) * 0.5
             const isoX = u.x - u.y;
             const isoY = (u.x + u.y) * 0.5;
 
-            const range = unitVision[(u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType as UnitType] || 150;
-            const inForest = this.context.systems.getTerrainSystem()?.isForestAt(u.x, u.y) ?? false;
+            const range = unitVision[uType as UnitType] || 150;
+            const inForest = terrainSystem?.isForestAt(u.x, u.y) ?? false;
             const effectiveRange = resolveEffectiveVisionRadius(range, inForest, atmosphere.unitVisionMultiplier);
             // Explored memory is world state, not a view artifact: a unit that
             // scouts off-screen must still leave its trail behind.
             this.stampExplored(isoX, isoY, effectiveRange);
 
-            if (isoX < this._viewLeft || isoX > this._viewRight ||
-                isoY < this._viewTop || isoY > this._viewBottom) continue;
+            if (isoX < viewLeft || isoX > viewRight ||
+                isoY < viewTop || isoY > viewBottom) continue;
 
             this.drawVision(isoX, isoY, effectiveRange);
             eraseCalls++;
@@ -333,8 +393,9 @@ export class FogOfWarSystem {
         // Villagers are gameplay agents, but VillagerSystem owns their visuals
         // outside the units group, so they need their own vision pass. Without it
         // the worker economy neither reveals the map nor leaves explored memory.
-        const villagers = this.context.systems.getVillagerSystem()?.getAllVillagers?.() ?? [];
+        const villagers = this.context.systems.getVillagerSystem()?.getAllVillagers?.() ?? EMPTY_ARRAY;
         const villagerVision = unitVision[UnitType.VILLAGER] || 150;
+        const effectiveVillagerRange = resolveEffectiveVisionRadius(villagerVision, false, atmosphere.unitVisionMultiplier);
         for (let i = 0; i < villagers.length; i++) {
             const v = villagers[i] as {
                 owner?: number;
@@ -347,11 +408,10 @@ export class FogOfWarSystem {
 
             const vIsoX = v.visual.x;
             const vIsoY = v.visual.y;
-            const effectiveVillagerRange = resolveEffectiveVisionRadius(villagerVision, false, atmosphere.unitVisionMultiplier);
             this.stampExplored(vIsoX, vIsoY, effectiveVillagerRange);
 
-            if (vIsoX < this._viewLeft || vIsoX > this._viewRight ||
-                vIsoY < this._viewTop || vIsoY > this._viewBottom) continue;
+            if (vIsoX < viewLeft || vIsoX > viewRight ||
+                vIsoY < viewTop || vIsoY > viewBottom) continue;
 
             this.drawVision(vIsoX, vIsoY, effectiveVillagerRange);
             eraseCalls++;
@@ -360,8 +420,9 @@ export class FogOfWarSystem {
 
         // 2b. Herbivore animals reveal fog (deer, rabbit move through world)
         const animalsStart = performance.now();
-        const animals = this.context.systems.getAnimalSystem?.()?.getAnimals?.() ?? [];
-        for (const animal of animals) {
+        const animals = this.context.systems.getAnimalSystem?.()?.getAnimals?.() ?? EMPTY_ARRAY;
+        for (let i = 0; i < animals.length; i++) {
+            const animal = animals[i];
             if (animal.species !== AnimalSpecies.DEER && animal.species !== AnimalSpecies.RABBIT) continue;
             if (animal.hp <= 0) continue;
             if (!animal.visual || !animal.visual.visible) continue;
@@ -370,12 +431,12 @@ export class FogOfWarSystem {
             const aIsoY = (animal.x + animal.y) * 0.5;
 
             // Forest concealment: reduce vision in forests (same 0.7x as units)
-            const animalInForest = this.context.systems.getTerrainSystem()?.isForestAt(animal.x, animal.y) ?? false;
+            const animalInForest = terrainSystem?.isForestAt(animal.x, animal.y) ?? false;
             const animalRange = animalInForest ? 70 : 100; // 100 * 0.7
             this.stampExplored(aIsoX, aIsoY, animalRange);
 
-            if (aIsoX < this._viewLeft || aIsoX > this._viewRight ||
-                aIsoY < this._viewTop || aIsoY > this._viewBottom) continue;
+            if (aIsoX < viewLeft || aIsoX > viewRight ||
+                aIsoY < viewTop || aIsoY > viewBottom) continue;
 
             this.drawVision(aIsoX, aIsoY, animalRange); // small reveal radius
             eraseCalls++;
@@ -383,19 +444,19 @@ export class FogOfWarSystem {
         const animalsMs = performance.now() - animalsStart;
 
         // 2c. Player logistics caravans reveal a lantern-sized corridor along trade routes
-        const caravans = this.context.systems.getLogisticsCartSystem?.()?.getActiveCartSnapshots?.() ?? [];
+        const caravans = this.context.systems.getLogisticsCartSystem?.()?.getActiveCartSnapshots?.() ?? EMPTY_ARRAY;
         for (let i = 0; i < caravans.length; i++) {
             const cart = caravans[i];
             if (cart.owner !== 0) continue;
 
             const cIsoX = cart.x - cart.y;
             const cIsoY = (cart.x + cart.y) * 0.5;
-            const cartInForest = this.context.systems.getTerrainSystem()?.isForestAt(cart.x, cart.y) ?? false;
+            const cartInForest = terrainSystem?.isForestAt(cart.x, cart.y) ?? false;
             const cartRange = resolveEffectiveVisionRadius(CARAVAN_VISION_RADIUS, cartInForest, atmosphere.unitVisionMultiplier);
             this.stampExplored(cIsoX, cIsoY, cartRange);
 
-            if (cIsoX < this._viewLeft || cIsoX > this._viewRight ||
-                cIsoY < this._viewTop || cIsoY > this._viewBottom) continue;
+            if (cIsoX < viewLeft || cIsoX > viewRight ||
+                cIsoY < viewTop || cIsoY > viewBottom) continue;
 
             this.drawVision(cIsoX, cIsoY, cartRange);
             eraseCalls++;
@@ -415,32 +476,30 @@ export class FogOfWarSystem {
 
             const def = b.getData('def');
             const range = def.territoryRadius || def.visionRadius || 200;
-            const buildingInForest = this.context.systems.getTerrainSystem()?.isForestAt(b.x, b.y) ?? false;
+            const buildingInForest = terrainSystem?.isForestAt(b.x, b.y) ?? false;
             const effectiveRange = resolveEffectiveVisionRadius(range, buildingInForest, 1);
             this.stampExplored(bIsoX, bIsoY, effectiveRange);
 
-            if (bIsoX < this._viewLeft || bIsoX > this._viewRight ||
-                bIsoY < this._viewTop || bIsoY > this._viewBottom) continue;
+            if (bIsoX < viewLeft || bIsoX > viewRight ||
+                bIsoY < viewTop || bIsoY > viewBottom) continue;
 
             this.drawVision(bIsoX, bIsoY, effectiveRange);
             eraseCalls++;
         }
         const buildingsMs = performance.now() - buildingsStart;
 
-        this.drawExploredLift();
+        const exploredRefreshed = this.drawExploredLift();
 
-        // Total update time
-        const totalMs = performance.now() - perfStart;
-
-        // Store snapshot for external inspection (e.g. browser console: fogOfWar.getProfileSnapshot())
-        this._profileSnapshot = {
-            totalMs,
-            clearFillMs,
-            unitsMs,
-            animalsMs,
-            buildingsMs,
-            eraseCalls,
-        };
+        // Update reusable profiling snapshot in place (zero allocation per update)
+        const snap = this._profileSnapshot;
+        snap.totalMs = performance.now() - perfStart;
+        snap.clearFillMs = clearFillMs;
+        snap.unitsMs = unitsMs;
+        snap.animalsMs = animalsMs;
+        snap.buildingsMs = buildingsMs;
+        snap.eraseCalls = eraseCalls;
+        snap.exploredStamps = this._exploredStampsThisUpdate;
+        snap.exploredRefreshed = exploredRefreshed;
     }
 
     private captureCameraTransform(cam: Phaser.Cameras.Scene2D.Camera): void {
@@ -462,7 +521,7 @@ export class FogOfWarSystem {
     }
 
     private syncCameraOnPostUpdate(): void {
-        if (!this.screenRT || !this.isVisible || this.context.scene.stressTestConfig) return;
+        if (this.destroyed || !this.screenRT || !this.isVisible || this.context.scene.stressTestConfig) return;
         const cam = this.context.scene.cameras.main;
         if (this.hasCameraTransformChanged(cam)) {
             this.update();
@@ -580,13 +639,13 @@ export class FogOfWarSystem {
         const rtRadius = worldRadius * this._globalScale;
 
         // Brush texture is 192x192 (Radius 96)
-        const brushScale = rtRadius / this.VISION_BRUSH_RADIUS;
+        const brushScale = rtRadius * this.INV_VISION_BRUSH_RADIUS;
 
         // Slightly vary the stamp per world point. Combined with the procedural
         // edge this prevents repeated reveals from looking like identical stamps.
         const localNoise = (this.fogNoise.perlin2(worldX * 0.003, worldY * 0.003) + 1) * 0.5;
         const localScale = 0.94 + localNoise * 0.12;
-        const localRotation = (worldX * 0.0017 + worldY * 0.0011 + this.fogMotionPhase) % (Math.PI * 2);
+        const localRotation = (worldX * 0.0017 + worldY * 0.0011 + this.fogMotionPhase) % TWO_PI;
 
         // Apply isometric distortion (2:1 ratio) + extra size for fade.
         this.visionBrush.setScale(brushScale * 2.5 * localScale, brushScale * 1.25 * localScale);
@@ -602,10 +661,15 @@ export class FogOfWarSystem {
     }
 
     public destroy() {
-        if (this.screenRT) this.screenRT.destroy();
-        if (this.exploredTexture) this.exploredTexture.destroy();
-        this.context.scene.scale.off('resize', this.handleResize, this);
-        this.context.events.off(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
+        if (this.destroyed) return;
+        this.destroyed = true;
+        if (this.screenRT) this.screenRT.destroy?.();
+        if (this.exploredTexture) this.exploredTexture.destroy?.();
+        if (this.visionBrush) this.visionBrush.destroy?.();
+        if (this.fogCloudLayer) this.fogCloudLayer.destroy?.();
+        if (this.exploredImage) this.exploredImage.destroy?.();
+        this.context.scene.scale.off?.('resize', this.handleResize, this);
+        this.context.events.off?.(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
     }
     /**
      * Capture the explored memory for a save. The lifted shroud is durable
@@ -613,16 +677,11 @@ export class FogOfWarSystem {
      * unknown map and every scouted mine, forest, and enemy camp is lost.
      */
     public serializeExplored(): SerializedExploredMemory | null {
-        if (!this.exploredTexture || !this.exploredLayout) return null;
+        if (!this.exploredCells || !this.exploredLayout) return null;
         const { width, height } = this.exploredLayout;
         if (width <= 0 || height <= 0) return null;
 
-        const pixels = this.exploredTexture.context.getImageData(0, 0, width, height).data;
-        const explored = new Uint8Array(width * height);
-        for (let i = 0; i < explored.length; i++) {
-            if (pixels[i * 4 + 3] > 0) explored[i] = 1;
-        }
-        return encodeExploredMemory(explored, width, height);
+        return encodeExploredMemory(this.exploredCells, width, height);
     }
 
     /** Repaint the explored mask from a save. Returns false for a missing or unusable payload. */
@@ -632,6 +691,7 @@ export class FogOfWarSystem {
         const explored = decodeExploredMemory(raw, width, height);
         if (!explored) return false;
 
+        this.exploredCells = explored;
         const image = this.exploredTexture.context.createImageData(width, height);
         for (let i = 0; i < explored.length; i++) {
             if (!explored[i]) continue;

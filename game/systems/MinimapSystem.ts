@@ -5,7 +5,7 @@ import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { MapMode, Season, UnitType } from '../../types';
 import { UNIT_VISION } from '../../constants';
-import { toCartesian, toIso } from '../utils/iso';
+import { toIsoInto } from '../utils/iso';
 import { ROAD_CELL_SIZE, RoadTier } from './EmergentRoadSystem';
 import type { SettlementStatus } from '../runtime/RealmSettlementModel';
 import {
@@ -59,11 +59,38 @@ export class MinimapSystem {
     private cachedZoom = -1;
     private cachedWidth = -1;
     private cachedHeight = -1;
+    // Reusable scratch points to eliminate per-entity/per-frame object allocations
+    private readonly scratchMiniPos = { x: 0, y: 0 };
+    private readonly scratchMiniPos2 = { x: 0, y: 0 };
+    private readonly scratchIsoPos = { x: 0, y: 0 };
+    // Plain Vector2Like keeps MinimapSystem headless-compatible while satisfying Camera.getWorldPoint(x, y, out)
+    private readonly scratchWorldPoint = { x: 0, y: 0 } as Phaser.Math.Vector2;
+    // Reusable road-cell visitor state to avoid per-refresh closure allocation
+    private roadDrawScalar = 0;
+    private roadDrawCellSize = 0;
+    private roadDrawHalfSize = 0;
+    private roadDrawLastTier: RoadTier | -1 = -1;
+    private roadDrawDrewAny = false;
+    // Viewport quad dirty-tracking to skip idle 60 Hz viewportGraphics clears & redraws
+    private viewportDrawn = false;
+    private lastViewportHadPulses = false;
+    private lastVpTlX = NaN;
+    private lastVpTlY = NaN;
+    private lastVpTrX = NaN;
+    private lastVpTrY = NaN;
+    private lastVpBrX = NaN;
+    private lastVpBrY = NaN;
+    private lastVpBlX = NaN;
+    private lastVpBlY = NaN;
 
     private fogRT: Phaser.GameObjects.RenderTexture;
     private fogBrush: Phaser.GameObjects.Graphics;
     private isDragging = false;
+    private destroyed = false;
     private documentContextMenu: ((event: MouseEvent) => void) | null = null;
+    private readonly onSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -122,6 +149,10 @@ export class MinimapSystem {
 
         // 5. Input handling for click-to-move
         this.setupInput();
+
+        // 6. Auto-cleanup on scene shutdown to prevent leaked input/DOM listeners & GPU resources
+        const events = this.context.scene.events ?? this.context.events;
+        events?.once?.('shutdown', this.onSceneShutdown);
     }
 
     public refreshStaticLayer() {
@@ -174,9 +205,10 @@ export class MinimapSystem {
         // Draw Fertile Zones
         this.buildingRect.clear();
         this.buildingRect.fillStyle(palette.fertileColor, palette.fertileAlpha);
+        const pos = this.scratchMiniPos;
         for (const zone of this.context.scene.fertileZones) {
-            const pos = this.worldToMini(zone.x, zone.y, scalar);
-            if (this.isInBounds(pos)) {
+            this.worldToMiniInto(pos, zone.x, zone.y, scalar);
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 const r = zone.radius * scalar;
                 this.buildingRect.fillCircle(pos.x, pos.y, r);
             }
@@ -192,12 +224,12 @@ export class MinimapSystem {
         // Batch all tree drawings into the Graphics object first
         const trees = this.context.entities.getTrees().getChildren();
         let treesDrawn = 0;
-        for (const t of trees) {
-            const tree = t as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+        for (let i = 0; i < trees.length; i++) {
+            const tree = trees[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             if (tree.getData('isChopped')) continue; // Don't draw chopped trees
 
-            const pos = this.worldToMini(tree.x, tree.y, scalar);
-            if (this.isInBounds(pos)) {
+            this.worldToMiniInto(pos, tree.x, tree.y, scalar);
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 // Direct fill circle on graphics, do NOT draw to texture yet
                 this.unitDot.fillCircle(pos.x, pos.y, 1.5);
                 treesDrawn++;
@@ -210,11 +242,12 @@ export class MinimapSystem {
         }
     }
 
-    private isInBounds(pos: { x: number, y: number }) {
-        return pos.x >= -10 && pos.x <= this.mapSize + 10 && pos.y >= -10 && pos.y <= this.mapSize + 10;
+    private isInBoundsXY(x: number, y: number): boolean {
+        return x >= -10 && x <= this.mapSize + 10 && y >= -10 && y <= this.mapSize + 10;
     }
 
     public update() {
+        if (this.destroyed) return;
         // Screen-space placement and camera viewport must follow the camera every frame.
         // Only the expensive minimap content redraw remains throttled below.
         this.updateLayout();
@@ -271,20 +304,26 @@ export class MinimapSystem {
         this.drawEmergentRoads(scalar);
         this.drawRegionalSupplyRoutes(scalar);
 
+        const pos = this.scratchMiniPos;
+
         // 3. Draw Buildings (batched into one Graphics draw call, R9)
         const buildings = this.context.entities.getBuildings().getChildren();
         this.buildingRect.clear();
         let buildingsDrawn = 0;
-        for (const b of buildings) {
-            const build = b as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-            const pos = this.worldToMini(build.x, build.y, scalar);
+        let lastBuildingColor = -1;
+        for (let i = 0; i < buildings.length; i++) {
+            const build = buildings[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.worldToMiniInto(pos, build.x, build.y, scalar);
 
-            if (this.isInBounds(pos)) {
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 const def = build.getData('def');
                 const owner = build.getData('owner');
                 const color = owner === 0 ? 0x3b82f6 : (owner === 1 ? 0xef4444 : 0xaaaaaa);
                 const size = Math.max(3, (def?.width ?? 32) * scalar);
-                this.buildingRect.fillStyle(color, 1);
+                if (color !== lastBuildingColor) {
+                    this.buildingRect.fillStyle(color, 1);
+                    lastBuildingColor = color;
+                }
                 this.buildingRect.fillRect(pos.x - size / 2, pos.y - size / 2, size, size);
                 buildingsDrawn++;
             }
@@ -300,21 +339,29 @@ export class MinimapSystem {
         // 4. Draw Units (batched by owner for performance)
         const units = this.context.entities.getUnits().getChildren();
         this.unitDot.clear();
-        for (const u of units) {
-            const unit = u as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-            const pos = this.worldToMini(unit.x, unit.y, scalar);
-            if (this.isInBounds(pos)) {
+        let unitsDrawn = 0;
+        let lastUnitColor = -1;
+        for (let i = 0; i < units.length; i++) {
+            const unit = units[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+            this.worldToMiniInto(pos, unit.x, unit.y, scalar);
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 const type = unit.unitType;
                 const owner = unit.getData('owner');
                 const isAnimal = type === UnitType.ANIMAL;
                 const isMilitary = !isAnimal && type !== UnitType.VILLAGER;
                 const color = isAnimal ? 0x9ca3af : (owner === 0 ? 0x4ade80 : (owner === 1 ? 0xef4444 : 0xffffff));
                 const radius = isAnimal ? 1 : (isMilitary ? 3 : 2);
-                this.unitDot.fillStyle(color, 1);
+                if (color !== lastUnitColor) {
+                    this.unitDot.fillStyle(color, 1);
+                    lastUnitColor = color;
+                }
                 this.unitDot.fillCircle(pos.x, pos.y, radius);
+                unitsDrawn++;
             }
         }
-        this.renderTexture.draw(this.unitDot, 0, 0);
+        if (unitsDrawn > 0) {
+            this.renderTexture.draw(this.unitDot, 0, 0);
+        }
 
         // 5. Update Fog of War
         this.updateFog(scalar, snapshot.isFowEnabled);
@@ -356,8 +403,13 @@ export class MinimapSystem {
 
         this.territoryGraphics.clear();
         let drewAny = false;
+        let lastColor = -1;
+        const size = cellWorldX * scalar;
+        const halfSize = size * 0.5;
+        const pos = this.scratchMiniPos;
         for (let gy = 0; gy < GRID_CELLS; gy++) {
             const row = gy * GRID_CELLS;
+            const wy = gy * cellWorldY + cellWorldY * 0.5;
             for (let gx = 0; gx < GRID_CELLS; gx++) {
                 const pCount = playerCounts[row + gx];
                 const aCount = aiCounts[row + gx];
@@ -365,12 +417,13 @@ export class MinimapSystem {
                 if (pCount === aCount) continue;
 
                 const color = pCount > aCount ? 0x4ade80 : 0xef4444;
-                const wx = gx * cellWorldX + cellWorldX / 2;
-                const wy = gy * cellWorldY + cellWorldY / 2;
-                const pos = this.worldToMini(wx, wy, scalar);
-                const size = cellWorldX * scalar;
-                this.territoryGraphics.fillStyle(color, 0.15);
-                this.territoryGraphics.fillRect(pos.x - size / 2, pos.y - size / 2, size, size);
+                const wx = gx * cellWorldX + cellWorldX * 0.5;
+                this.worldToMiniInto(pos, wx, wy, scalar);
+                if (color !== lastColor) {
+                    this.territoryGraphics.fillStyle(color, 0.15);
+                    lastColor = color;
+                }
+                this.territoryGraphics.fillRect(pos.x - halfSize, pos.y - halfSize, size, size);
                 drewAny = true;
             }
         }
@@ -386,10 +439,11 @@ export class MinimapSystem {
         this.livingCityGraphics.clear();
         let drewAny = false;
 
+        const pos = this.scratchMiniPos;
         for (let i = 0; i < districts.length; i++) {
             const district = districts[i];
-            const pos = this.worldToMini(district.centroid.x, district.centroid.y, scalar);
-            if (!this.isInBounds(pos)) continue;
+            this.worldToMiniInto(pos, district.centroid.x, district.centroid.y, scalar);
+            if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
             const style = resolveDistrictMinimapStyle(district.archetype, district.status);
             const radius = Math.max(6, Math.min(28, district.radius * scalar));
@@ -405,19 +459,12 @@ export class MinimapSystem {
         }
     }
 
-    private drawEmergentRoads(scalar: number) {
-        const emergentRoads = this.context.systems.getTerrainSystem?.()?.emergentRoads;
-        if (!emergentRoads || typeof emergentRoads.forEachActiveRoadCell !== 'function') return;
+    private readonly visitRoadCell = (wx: number, wy: number, tier: RoadTier): void => {
+        const pos = this.scratchMiniPos;
+        this.worldToMiniInto(pos, wx, wy, this.roadDrawScalar);
+        if (!this.isInBoundsXY(pos.x, pos.y)) return;
 
-        this.livingCityGraphics.clear();
-        const cellSize = Math.max(1.5, ROAD_CELL_SIZE * scalar);
-        const halfSize = cellSize * 0.5;
-        let drewAny = false;
-
-        emergentRoads.forEachActiveRoadCell((wx, wy, tier) => {
-            const pos = this.worldToMini(wx, wy, scalar);
-            if (!this.isInBounds(pos)) return;
-
+        if (tier !== this.roadDrawLastTier) {
             if (tier === RoadTier.PAVED_ROAD) {
                 this.livingCityGraphics.fillStyle(0xe7e0d2, 0.88);
             } else if (tier === RoadTier.DIRT_ROAD) {
@@ -425,11 +472,31 @@ export class MinimapSystem {
             } else {
                 this.livingCityGraphics.fillStyle(0xa89468, 0.35);
             }
-            this.livingCityGraphics.fillRect(pos.x - halfSize, pos.y - halfSize, cellSize, cellSize);
-            drewAny = true;
-        });
+            this.roadDrawLastTier = tier;
+        }
+        this.livingCityGraphics.fillRect(
+            pos.x - this.roadDrawHalfSize,
+            pos.y - this.roadDrawHalfSize,
+            this.roadDrawCellSize,
+            this.roadDrawCellSize,
+        );
+        this.roadDrawDrewAny = true;
+    };
 
-        if (drewAny) {
+    private drawEmergentRoads(scalar: number) {
+        const emergentRoads = this.context.systems.getTerrainSystem?.()?.emergentRoads;
+        if (!emergentRoads || typeof emergentRoads.forEachActiveRoadCell !== 'function') return;
+
+        this.livingCityGraphics.clear();
+        this.roadDrawScalar = scalar;
+        this.roadDrawCellSize = Math.max(1.5, ROAD_CELL_SIZE * scalar);
+        this.roadDrawHalfSize = this.roadDrawCellSize * 0.5;
+        this.roadDrawLastTier = -1;
+        this.roadDrawDrewAny = false;
+
+        emergentRoads.forEachActiveRoadCell(this.visitRoadCell);
+
+        if (this.roadDrawDrewAny) {
             this.renderTexture.draw(this.livingCityGraphics, 0, 0);
         }
     }
@@ -442,11 +509,13 @@ export class MinimapSystem {
         this.livingCityGraphics.clear();
         let drewAny = false;
 
+        const fromPos = this.scratchMiniPos;
+        const toPos = this.scratchMiniPos2;
         for (let i = 0; i < routes.length; i++) {
             const route = routes[i];
-            const fromPos = this.worldToMini(route.fromX, route.fromY, scalar);
-            const toPos = this.worldToMini(route.toX, route.toY, scalar);
-            if (!this.isInBounds(fromPos) && !this.isInBounds(toPos)) continue;
+            this.worldToMiniInto(fromPos, route.fromX, route.fromY, scalar);
+            this.worldToMiniInto(toPos, route.toX, route.toY, scalar);
+            if (!this.isInBoundsXY(fromPos.x, fromPos.y) && !this.isInBoundsXY(toPos.x, toPos.y)) continue;
 
             if (route.disrupted) {
                 this.livingCityGraphics.lineStyle(2, 0xef4444, 0.95);
@@ -477,10 +546,11 @@ export class MinimapSystem {
         this.livingCityGraphics.clear();
         let drewAny = false;
 
+        const pos = this.scratchMiniPos;
         for (let i = 0; i < settlements.length; i++) {
             const settlement = settlements[i];
-            const pos = this.worldToMini(settlement.anchor.x, settlement.anchor.y, scalar);
-            if (!this.isInBounds(pos)) continue;
+            this.worldToMiniInto(pos, settlement.anchor.x, settlement.anchor.y, scalar);
+            if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
             if (settlement.role === 'capital') {
                 this.livingCityGraphics.lineStyle(1.75, 0xfacc15, 0.95);
@@ -513,10 +583,11 @@ export class MinimapSystem {
         this.livingCityGraphics.clear();
         let drewAny = false;
 
+        const pos = this.scratchMiniPos;
         for (let i = 0; i < carts.length; i++) {
             const cart = carts[i];
-            const pos = this.worldToMini(cart.x, cart.y, scalar);
-            if (!this.isInBounds(pos)) continue;
+            this.worldToMiniInto(pos, cart.x, cart.y, scalar);
+            if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
             const disrupted = Boolean(disruptedRoutes?.has(cart.routeId));
             const escorted = Boolean((cart as { escorted?: boolean }).escorted);
@@ -552,16 +623,17 @@ export class MinimapSystem {
         this.fogBrush.clear();
         this.fogBrush.fillStyle(0xffffff, 1);
 
+        const pos = this.scratchMiniPos;
         const units = this.context.entities.getUnits().getChildren();
-        for (const u of units) {
-            const unit = u as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+        for (let i = 0; i < units.length; i++) {
+            const unit = units[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             // Only friendly units reveal fog
             if (unit.getData('owner') !== 0) continue;
             // Animals don't reveal fog (usually)
             if (unit.unitType === UnitType.ANIMAL) continue;
 
-            const pos = this.worldToMini(unit.x, unit.y, scalar);
-            if (this.isInBounds(pos)) {
+            this.worldToMiniInto(pos, unit.x, unit.y, scalar);
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 // Approximate Minimap Vision radius
                 const range = (UNIT_VISION[unit.unitType as UnitType] || 250) * scalar * 1.5;
                 this.fogBrush.fillCircle(pos.x, pos.y, range);
@@ -569,15 +641,15 @@ export class MinimapSystem {
         }
 
         const buildings = this.context.entities.getBuildings().getChildren();
-        for (const b of buildings) {
-            const build = b as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+        for (let i = 0; i < buildings.length; i++) {
+            const build = buildings[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
             if (build.getData('owner') !== 0) continue;
 
-            const pos = this.worldToMini(build.x, build.y, scalar);
-            if (this.isInBounds(pos)) {
+            this.worldToMiniInto(pos, build.x, build.y, scalar);
+            if (this.isInBoundsXY(pos.x, pos.y)) {
                 const def = build.getData('def');
                 // Use territory or vision radius
-                const range = (def.territoryRadius || def.visionRadius || 200) * scalar;
+                const range = (def?.territoryRadius || def?.visionRadius || 200) * scalar;
                 this.fogBrush.fillCircle(pos.x, pos.y, range);
             }
         }
@@ -588,47 +660,129 @@ export class MinimapSystem {
 
     private drawViewport(scalar: number) {
         const cam = this.context.scene.cameras.main;
-        const tl = cam.getWorldPoint(0, 0);
-        const tr = cam.getWorldPoint(cam.width, 0);
-        const bl = cam.getWorldPoint(0, cam.height);
-        const br = cam.getWorldPoint(cam.width, cam.height);
+        const pos = this.scratchMiniPos;
+        const wp = this.scratchWorldPoint;
 
-        const cTl = toCartesian(tl.x, tl.y);
-        const cTr = toCartesian(tr.x, tr.y);
-        const cBl = toCartesian(bl.x, bl.y);
-        const cBr = toCartesian(br.x, br.y);
+        const tl = cam.getWorldPoint(0, 0, wp) ?? wp;
+        this.worldToMiniInto(pos, tl.y + tl.x * 0.5, tl.y - tl.x * 0.5, scalar);
+        const tlX = pos.x;
+        const tlY = pos.y;
 
-        const mTl = this.worldToMini(cTl.x, cTl.y, scalar);
-        const mTr = this.worldToMini(cTr.x, cTr.y, scalar);
-        const mBl = this.worldToMini(cBl.x, cBl.y, scalar);
-        const mBr = this.worldToMini(cBr.x, cBr.y, scalar);
+        const tr = cam.getWorldPoint(cam.width, 0, wp) ?? wp;
+        this.worldToMiniInto(pos, tr.y + tr.x * 0.5, tr.y - tr.x * 0.5, scalar);
+        const trX = pos.x;
+        const trY = pos.y;
+
+        const br = cam.getWorldPoint(cam.width, cam.height, wp) ?? wp;
+        this.worldToMiniInto(pos, br.y + br.x * 0.5, br.y - br.x * 0.5, scalar);
+        const brX = pos.x;
+        const brY = pos.y;
+
+        const bl = cam.getWorldPoint(0, cam.height, wp) ?? wp;
+        this.worldToMiniInto(pos, bl.y + bl.x * 0.5, bl.y - bl.x * 0.5, scalar);
+        const blX = pos.x;
+        const blY = pos.y;
+
+        const now = this.context.scene.time?.now ?? 0;
+        const feedback = this.context.systems.getFeedbackSystem?.();
+        const attackPings = feedback?.getActiveAttackPings ? feedback.getActiveAttackPings(now) : undefined;
+        const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
+        const districts = districtSystem?.getDistricts?.();
+        const realm = districtSystem?.getRealmOverview?.();
+        const settlements = realm?.settlements;
+        const logistics = this.context.systems.getLogisticsCartSystem?.();
+        const ambushSites = logistics?.getActiveAmbushSites?.();
+        const isTownBellActive = Boolean(this.context.scene.villagerSystem?.isTownBellActive?.(0));
+
+        // Single-pass check for persistent animated overlays (avoids redundant .some() closures)
+        let hasPersistentPulses = Boolean(
+            (attackPings && attackPings.length > 0)
+            || isTownBellActive,
+        );
+        if (!hasPersistentPulses && districts && districts.length > 0) {
+            for (let i = 0; i < districts.length; i++) {
+                if (resolveDistrictMinimapStyle(districts[i].archetype, districts[i].status).pulseAlert) {
+                    hasPersistentPulses = true;
+                    break;
+                }
+            }
+        }
+        if (!hasPersistentPulses && settlements && settlements.length > 0) {
+            for (let i = 0; i < settlements.length; i++) {
+                if (resolveSettlementPulseStyle(settlements[i].status).pulseAlert) {
+                    hasPersistentPulses = true;
+                    break;
+                }
+            }
+        }
+        if (!hasPersistentPulses && ambushSites && ambushSites.length > 0) {
+            for (let i = 0; i < ambushSites.length; i++) {
+                if (ambushSites[i].owner === 0) {
+                    hasPersistentPulses = true;
+                    break;
+                }
+            }
+        }
+
+        const hasLivePulses = hasPersistentPulses || this.activeMovePing !== null;
+
+        const cornersUnchanged = this.viewportDrawn
+            && tlX === this.lastVpTlX && tlY === this.lastVpTlY
+            && trX === this.lastVpTrX && trY === this.lastVpTrY
+            && brX === this.lastVpBrX && brY === this.lastVpBrY
+            && blX === this.lastVpBlX && blY === this.lastVpBlY;
+
+        if (cornersUnchanged && !hasLivePulses && !this.lastViewportHadPulses) {
+            return;
+        }
+
+        this.viewportDrawn = true;
+        this.lastVpTlX = tlX;
+        this.lastVpTlY = tlY;
+        this.lastVpTrX = trX;
+        this.lastVpTrY = trY;
+        this.lastVpBrX = brX;
+        this.lastVpBrY = brY;
+        this.lastVpBlX = blX;
+        this.lastVpBlY = blY;
 
         this.viewportGraphics.clear();
         this.viewportGraphics.lineStyle(2, 0xfacc15, 1.0);
         this.viewportGraphics.beginPath();
-        this.viewportGraphics.moveTo(mTl.x, mTl.y);
-        this.viewportGraphics.lineTo(mTr.x, mTr.y);
-        this.viewportGraphics.lineTo(mBr.x, mBr.y);
-        this.viewportGraphics.lineTo(mBl.x, mBl.y);
+        this.viewportGraphics.moveTo(tlX, tlY);
+        this.viewportGraphics.lineTo(trX, trY);
+        this.viewportGraphics.lineTo(brX, brY);
+        this.viewportGraphics.lineTo(blX, blY);
         this.viewportGraphics.closePath();
         this.viewportGraphics.strokePath();
-        this.drawAttackPings(scalar);
-        this.drawDistrictSiegePulses(scalar);
-        this.drawRealmAlertPulses(scalar);
-        this.drawTownBellPulse(scalar);
-        this.drawMoveOrderPing(scalar);
+
+        if (!hasLivePulses) {
+            this.lastViewportHadPulses = false;
+            return;
+        }
+
+        this.drawAttackPings(scalar, attackPings);
+        this.drawDistrictSiegePulses(scalar, districts, now);
+        this.drawRealmAlertPulses(scalar, settlements, ambushSites, now);
+        this.drawTownBellPulse(scalar, isTownBellActive, settlements, now);
+        const movePingStillActive = this.drawMoveOrderPing(scalar, now);
+
+        // If the only active pulse was a move ping that just expired, clear the flag cleanly
+        this.lastViewportHadPulses = movePingStillActive || hasPersistentPulses;
     }
 
-    private drawTownBellPulse(scalar: number) {
-        const isTownBellActive = Boolean(this.context.scene.villagerSystem?.isTownBellActive?.(0));
+    private drawTownBellPulse(
+        scalar: number,
+        isTownBellActive: boolean,
+        settlements: ReadonlyArray<{ owner: number; role: string; anchor: { x: number; y: number } }> | undefined,
+        now: number,
+    ) {
         const style = resolveTownBellPulseStyle(isTownBellActive);
         if (!style.pulseAlert) return;
 
         let anchorX: number | null = null;
         let anchorY: number | null = null;
 
-        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
-        const settlements = realm?.settlements;
         if (settlements) {
             for (let i = 0; i < settlements.length; i++) {
                 const settlement = settlements[i];
@@ -655,29 +809,29 @@ export class MinimapSystem {
         }
 
         if (anchorX === null || anchorY === null) return;
-        const pos = this.worldToMini(anchorX, anchorY, scalar);
-        if (!this.isInBounds(pos)) return;
+        const pos = this.scratchMiniPos;
+        this.worldToMiniInto(pos, anchorX, anchorY, scalar);
+        if (!this.isInBoundsXY(pos.x, pos.y)) return;
 
-        const now = this.context.scene.time?.now ?? 0;
         const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
         this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
         this.viewportGraphics.strokeCircle(pos.x, pos.y, style.baseRadius + phase * style.expandRadius);
     }
 
-    private drawMoveOrderPing(scalar: number) {
+    private drawMoveOrderPing(scalar: number, now: number): boolean {
         const ping = this.activeMovePing;
-        if (!ping) return;
+        if (!ping) return false;
 
         const style = resolveMoveOrderPingStyle(ping.queued);
-        const now = this.context.scene.time?.now ?? 0;
         const elapsed = now - ping.startedAt;
         if (elapsed < 0 || elapsed >= style.durationMs) {
             this.activeMovePing = null;
-            return;
+            return false;
         }
 
-        const pos = this.worldToMini(ping.x, ping.y, scalar);
-        if (!this.isInBounds(pos)) return;
+        const pos = this.scratchMiniPos;
+        this.worldToMiniInto(pos, ping.x, ping.y, scalar);
+        if (!this.isInBoundsXY(pos.x, pos.y)) return true;
 
         const progress = elapsed / style.durationMs;
         const alpha = (1 - progress * progress) * style.maxAlpha;
@@ -687,21 +841,24 @@ export class MinimapSystem {
         this.viewportGraphics.strokeCircle(pos.x, pos.y, radius);
         this.viewportGraphics.fillStyle(style.innerColor, alpha * 0.85);
         this.viewportGraphics.fillCircle(pos.x, pos.y, 1.8);
+        return true;
     }
 
-    private drawRealmAlertPulses(scalar: number) {
-        const now = this.context.scene.time?.now ?? 0;
-
-        const realm = this.context.systems.getEmergentDistrictSystem?.()?.getRealmOverview?.();
-        const settlements = realm?.settlements;
+    private drawRealmAlertPulses(
+        scalar: number,
+        settlements: ReadonlyArray<{ status: SettlementStatus; anchor: { x: number; y: number } }> | undefined,
+        ambushSites: ReadonlyArray<{ owner: number; x: number; y: number; isRegional: boolean }> | undefined,
+        now: number,
+    ) {
+        const pos = this.scratchMiniPos;
         if (settlements && settlements.length > 0) {
             for (let i = 0; i < settlements.length; i++) {
                 const settlement = settlements[i];
                 const style = resolveSettlementPulseStyle(settlement.status);
                 if (!style.pulseAlert) continue;
 
-                const pos = this.worldToMini(settlement.anchor.x, settlement.anchor.y, scalar);
-                if (!this.isInBounds(pos)) continue;
+                this.worldToMiniInto(pos, settlement.anchor.x, settlement.anchor.y, scalar);
+                if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
                 const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
                 this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
@@ -709,15 +866,13 @@ export class MinimapSystem {
             }
         }
 
-        const logistics = this.context.systems.getLogisticsCartSystem?.();
-        const ambushSites = logistics?.getActiveAmbushSites?.();
         if (ambushSites && ambushSites.length > 0) {
             for (let i = 0; i < ambushSites.length; i++) {
                 const site = ambushSites[i];
                 if (site.owner !== 0) continue;
                 const style = resolveAmbushPulseStyle(site.isRegional);
-                const pos = this.worldToMini(site.x, site.y, scalar);
-                if (!this.isInBounds(pos)) continue;
+                this.worldToMiniInto(pos, site.x, site.y, scalar);
+                if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
                 const phase = (((now % style.periodMs) + style.periodMs) % style.periodMs) / style.periodMs;
                 this.viewportGraphics.lineStyle(style.lineWidth, style.color, (1 - phase) * style.maxAlpha);
@@ -726,20 +881,23 @@ export class MinimapSystem {
         }
     }
 
-    private drawDistrictSiegePulses(scalar: number) {
-        const districts = this.context.systems.getEmergentDistrictSystem?.()?.getDistricts?.();
+    private drawDistrictSiegePulses(
+        scalar: number,
+        districts: ReadonlyArray<{ archetype: Parameters<typeof resolveDistrictMinimapStyle>[0]; status: Parameters<typeof resolveDistrictMinimapStyle>[1]; centroid: { x: number; y: number }; radius: number }> | undefined,
+        now: number,
+    ) {
         if (!districts || districts.length === 0) return;
 
-        const now = this.context.scene.time?.now ?? 0;
         const phase = (((now % 1400) + 1400) % 1400) / 1400;
+        const pos = this.scratchMiniPos;
 
         for (let i = 0; i < districts.length; i++) {
             const district = districts[i];
             const style = resolveDistrictMinimapStyle(district.archetype, district.status);
             if (!style.pulseAlert) continue;
 
-            const pos = this.worldToMini(district.centroid.x, district.centroid.y, scalar);
-            if (!this.isInBounds(pos)) continue;
+            this.worldToMiniInto(pos, district.centroid.x, district.centroid.y, scalar);
+            if (!this.isInBoundsXY(pos.x, pos.y)) continue;
 
             const baseRadius = Math.max(6, Math.min(28, district.radius * scalar));
             this.viewportGraphics.lineStyle(2, 0xef4444, (1 - phase) * 0.9);
@@ -751,13 +909,16 @@ export class MinimapSystem {
      * Attack alerts pulse on the live overlay (not the throttled content RT) so
      * the ping appears the same frame the alert fires.
      */
-    private drawAttackPings(scalar: number) {
-        const feedback = this.context.systems.getFeedbackSystem?.();
-        if (!feedback?.getActiveAttackPings) return;
-        const pings = feedback.getActiveAttackPings(this.context.scene.time.now);
-        for (const ping of pings) {
-            const pos = this.worldToMini(ping.x, ping.y, scalar);
-            if (!this.isInBounds(pos)) continue;
+    private drawAttackPings(
+        scalar: number,
+        pings: ReadonlyArray<{ x: number; y: number; age: number }> | undefined,
+    ) {
+        if (!pings || pings.length === 0) return;
+        const pos = this.scratchMiniPos;
+        for (let i = 0; i < pings.length; i++) {
+            const ping = pings[i];
+            this.worldToMiniInto(pos, ping.x, ping.y, scalar);
+            if (!this.isInBoundsXY(pos.x, pos.y)) continue;
             // Hold near full strength, then fade out over the tail of the lifetime.
             const fade = 1 - ping.age * ping.age;
             // Three pulses over the ping lifetime: ring expands then resets.
@@ -794,21 +955,25 @@ export class MinimapSystem {
         this.scaleY = this.mapSize / Math.max(1, this.cachedMapHeight);
         if (this.cachedMapMode === MapMode.INFINITE) {
             const cam = this.context.scene.cameras.main;
-            const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
-            this.cachedInfiniteCenterX = center.x;
-            this.cachedInfiniteCenterY = center.y;
+            const cx = cam.worldView.centerX;
+            const cy = cam.worldView.centerY;
+            this.cachedInfiniteCenterX = cy + cx * 0.5;
+            this.cachedInfiniteCenterY = cy - cx * 0.5;
         }
         return snapshot;
     }
 
-    private worldToMini(x: number, y: number, scalar?: number) {
+    private worldToMiniInto(out: { x: number; y: number }, x: number, y: number, scalar?: number): void {
         if (this.cachedMapMode === MapMode.INFINITE) {
             const dx = x - this.cachedInfiniteCenterX;
             const dy = y - this.cachedInfiniteCenterY;
             const s = scalar !== undefined ? scalar : this.scaleX;
-            return { x: dx * s + this.mapSize / 2, y: dy * s + this.mapSize / 2 };
+            const halfMap = this.mapSize * 0.5;
+            out.x = dx * s + halfMap;
+            out.y = dy * s + halfMap;
         } else {
-            return { x: x * this.scaleX, y: y * this.scaleY };
+            out.x = x * this.scaleX;
+            out.y = y * this.scaleY;
         }
     }
 
@@ -832,6 +997,7 @@ export class MinimapSystem {
     }
 
     private handleDocumentContextMenu(event: MouseEvent) {
+        if (this.destroyed) return;
         const game = this.pageToGamePoint(event.clientX, event.clientY);
         if (!game) return;
         if (!this.isPointerOnMinimap({ x: game.x, y: game.y } as Phaser.Input.Pointer)) return;
@@ -879,7 +1045,7 @@ export class MinimapSystem {
     }
 
     private onPointerDown(pointer: Phaser.Input.Pointer) {
-        if (!this.isPointerOnMinimap(pointer)) return;
+        if (this.destroyed || !this.isPointerOnMinimap(pointer)) return;
         if (pointer.rightButtonDown()) {
             this.commandSelectionAt(pointer.x, pointer.y, pointer.event?.shiftKey === true);
             return;
@@ -921,6 +1087,7 @@ export class MinimapSystem {
     }
 
     private onPointerMove(pointer: Phaser.Input.Pointer) {
+        if (this.destroyed) return;
         if (this.isDragging && pointer.isDown) {
             this.moveCameraToMinimapPos(pointer.x, pointer.y);
         }
@@ -933,7 +1100,7 @@ export class MinimapSystem {
     private moveCameraToMinimapPos(screenX: number, screenY: number) {
         const mini = this.screenToMinimap(screenX, screenY);
         const worldPos = this.getWorldFromMinimap(mini.x, mini.y);
-        const iso = toIso(worldPos.x, worldPos.y);
+        const iso = toIsoInto(this.scratchIsoPos, worldPos.x, worldPos.y);
         // Direct minimap drag stays instant; cancel any in-flight eased pan so
         // the scripted motion does not fight the drag.
         this.context.scene.inputManager?.cancelCameraMotion?.();
@@ -941,10 +1108,17 @@ export class MinimapSystem {
     }
 
     public destroy() {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.isDragging = false;
         this.activeMovePing = null;
-        this.context.scene.input.off('pointerdown', this.onPointerDown, this);
-        this.context.scene.input.off('pointermove', this.onPointerMove, this);
-        this.context.scene.input.off('pointerup', this.onPointerUp, this);
+        this.viewportDrawn = false;
+        this.lastViewportHadPulses = false;
+        const events = this.context.scene.events ?? this.context.events;
+        events?.off?.('shutdown', this.onSceneShutdown);
+        this.context.scene.input?.off?.('pointerdown', this.onPointerDown, this);
+        this.context.scene.input?.off?.('pointermove', this.onPointerMove, this);
+        this.context.scene.input?.off?.('pointerup', this.onPointerUp, this);
         const ownerDocument = this.context.scene.game?.canvas?.ownerDocument;
         if (this.documentContextMenu && ownerDocument?.removeEventListener) {
             ownerDocument.removeEventListener('contextmenu', this.documentContextMenu, true);

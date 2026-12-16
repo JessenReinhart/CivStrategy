@@ -7,6 +7,8 @@ import {
   NEUTRAL_PROSPERITY_AMBIENCE_PROFILE,
   NEUTRAL_SEASONAL_AMBIENCE_PROFILE,
   RAID_ALARM_COOLDOWN_MS,
+  RECONSTRUCTION_CADENCE_BOOST,
+  TOWN_BELL_MURMUR_DAMPING,
   resolveProsperityAmbienceProfile,
   resolveSeasonalAmbienceProfile,
   computeDiurnalActivityFactor,
@@ -360,5 +362,145 @@ describe('LivingCityAmbienceModel', () => {
     expect(streetWinterNight.firePan).toBeGreaterThan(0.2);
     expect(strategicWinterNight.hearthCrackleGain).toBe(0);
     expect(strategicWinterNight.fireCrackleGain).toBe(0);
+  });
+
+  it('hushes market murmur, silences workshops, and tolls alarm while suppressing dawn/dusk bells under Town Bell (#689)', () => {
+    const buildings = [
+      makeBuilding({ type: BuildingType.TOWN_CENTER, worldX: 0, worldY: 0, isoX: 0, isoY: 0 }),
+      makeBuilding({ type: BuildingType.MARKET, worldX: 40, worldY: 20, isoX: 40, isoY: 10 }),
+      makeBuilding({ type: BuildingType.BARRACKS, worldX: -40, worldY: 20, isoX: -40, isoY: 10 }),
+    ];
+
+    const calm = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings,
+      ambientCitizenCount: 40,
+      panicRatio: 0,
+      hour: 12,
+      townBellActive: false,
+    });
+
+    const bellActive = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings,
+      ambientCitizenCount: 40,
+      panicRatio: 0,
+      hour: 12,
+      townBellActive: true,
+    });
+
+    expect(bellActive.marketMurmurGain).toBeCloseTo(calm.marketMurmurGain * TOWN_BELL_MURMUR_DAMPING, 4);
+    expect(bellActive.workshopSource).toBeNull();
+    expect(bellActive.workshopActivityGain).toBe(0);
+
+    // Town Bell triggers alarm bell on cooldown even with zero citizen panic and suppresses peaceful dawn/dusk chimes
+    expect(
+      detectCivicBellTransition({
+        prevHour: 5.9,
+        currentHour: 6.1,
+        panicRatio: 0,
+        townBellActive: true,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: -RAID_ALARM_COOLDOWN_MS,
+        nowMs: 20_000,
+      }),
+    ).toBe('alarm');
+
+    // During alarm cooldown while Town Bell remains active, dawn crossing is suppressed
+    expect(
+      detectCivicBellTransition({
+        prevHour: 5.9,
+        currentHour: 6.1,
+        panicRatio: 0,
+        townBellActive: true,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: 20_000,
+        nowMs: 25_000,
+      }),
+    ).toBeNull();
+  });
+
+  it('promotes actively repairing damaged buildings into timber mallet sources with cadence boost, even below 50% HP and at night (#689)', () => {
+    const damagedHouse = makeBuilding({
+      type: BuildingType.HOUSE,
+      worldX: 90,
+      worldY: 30,
+      isoX: 50,
+      isoY: 10,
+      hp: 35,
+      maxHp: 100,
+      repairing: false,
+    });
+    const repairingHouse = makeBuilding({
+      type: BuildingType.HOUSE,
+      worldX: 90,
+      worldY: 30,
+      isoX: 50,
+      isoY: 10,
+      hp: 35,
+      maxHp: 100,
+      repairing: true,
+    });
+
+    const idleNight = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings: [damagedHouse],
+      ambientCitizenCount: 25,
+      panicRatio: 0,
+      hour: 23,
+    });
+
+    const repairingNight = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings: [repairingHouse],
+      ambientCitizenCount: 25,
+      panicRatio: 0,
+      hour: 23,
+    });
+
+    const repairingUnderBell = computeLivingCitySoundscape({
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.05,
+      buildings: [repairingHouse],
+      ambientCitizenCount: 25,
+      panicRatio: 0,
+      hour: 23,
+      townBellActive: true,
+    });
+
+    expect(idleNight.repairingBuildingCount).toBe(0);
+    expect(idleNight.workshopSource).toBeNull();
+
+    expect(repairingNight.repairingBuildingCount).toBe(1);
+    expect(repairingNight.workshopSource).toEqual({ worldX: 90, worldY: 30, kind: 'timber' });
+    expect(repairingNight.workshopActivityGain).toBeGreaterThan(0.25);
+    expect(repairingNight.workshopCadenceMultiplier).toBeCloseTo(
+      idleNight.workshopCadenceMultiplier * RECONSTRUCTION_CADENCE_BOOST,
+      4,
+    );
+
+    // Town Bell still silences active reconstruction hammering while villagers shelter
+    expect(repairingUnderBell.repairingBuildingCount).toBe(1);
+    expect(repairingUnderBell.workshopSource).toBeNull();
+    expect(repairingUnderBell.workshopActivityGain).toBe(0);
   });
 });

@@ -138,6 +138,15 @@ const TICK_ATTACK = 6000;
 const TICK_RAID = 10000;
 const RAID_INITIAL_GRACE_MS = 90000;
 const RAID_BUILDING_SEARCH_RADIUS = 320;
+const DEFAULT_AI_UNITS: readonly UnitType[] = [UnitType.PIKESMAN];
+const AI_UNLOCKED_UNITS_BY_AGE = new Map<Age, readonly UnitType[]>(
+    (Object.entries(AGE_CONFIGS) as Array<[Age, (typeof AGE_CONFIGS)[Age]]>).map(([age, cfg]) => [
+        age,
+        cfg.unlocksUnits.filter(u => u !== UnitType.VILLAGER && u !== UnitType.ANIMAL),
+    ]),
+);
+const RESEARCH_AGE_ORDER: readonly Age[] = [Age.CITY_STATE, Age.TOWN, Age.VILLAGE];
+const ALL_TECH_DEFS = Object.values(TECH_DEFS);
 
 export class EnemyAISystem {
     private readonly context: GameContext<MainScene>;
@@ -178,19 +187,22 @@ export class EnemyAISystem {
     private aiAgeProgress: number = 0;
     private aiIsAdvancing: boolean = false;
 
-    // Cached military unit lists (refreshed each tick)
+    // Cached military unit lists (refreshed in place each tick)
     private myMilitaryCache: GameUnit[] = [];
     private enemyUnitCache: GameUnit[] = [];
+    // Reusable per-tick building count scratch map (avoids repeated .filter() allocations)
+    private readonly economyBuildingCounts = new Map<BuildingType, number>();
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
 
-        if (this.context.state.getSnapshot().mapMode === MapMode.INFINITE) {
+        const initSnap = this.context.state.getSnapshot();
+        if (initSnap.mapMode === MapMode.INFINITE) {
             this.baseX = 4000;
             this.baseY = 4000;
         } else {
-            this.baseX = this.context.state.getSnapshot().mapWidth * 0.15;
-            this.baseY = this.context.state.getSnapshot().mapHeight * 0.15;
+            this.baseX = initSnap.mapWidth * 0.15;
+            this.baseY = initSnap.mapHeight * 0.15;
         }
 
         // Pick a random personality archetype
@@ -271,7 +283,8 @@ export class EnemyAISystem {
     }
 
     public update(time: number, _delta: number): void {
-        if (this.context.state.getSnapshot().aiDisabled) return;
+        const snap = this.context.state.getSnapshot();
+        if (snap.aiDisabled) return;
 
         // Tick subsystems independently to spread load
         if (time - this.lastEconomyTick > TICK_ECONOMY) {
@@ -296,7 +309,7 @@ export class EnemyAISystem {
         }
 
         // Seasonal attack timing: AUTUMN more aggressive, WINTER defensive
-        const season = this.context.state.getSnapshot().currentSeason;
+        const season = snap.currentSeason;
         const attackInterval = season === Season.AUTUMN ? TICK_ATTACK * 0.65
             : season === Season.WINTER ? TICK_ATTACK * 1.7
             : TICK_ATTACK;
@@ -336,8 +349,8 @@ export class EnemyAISystem {
      */
     private refreshMilitaryCache(): void {
         const allUnits = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
-        this.myMilitaryCache = [];
-        this.enemyUnitCache = [];
+        this.myMilitaryCache.length = 0;
+        this.enemyUnitCache.length = 0;
 
         for (const u of allUnits) {
             const owner = u.getData('owner') as number;
@@ -356,14 +369,34 @@ export class EnemyAISystem {
 
     // ─── Economy ───────────────────────────────────────────────────────────
     private tickEconomy(): void {
+        // Hoist snapshot once per economy tick
+        const snap = this.context.state.getSnapshot();
         // Seasonal modifiers — AI follows same rules as the player
-        const season = this.context.state.getSnapshot().currentSeason;
+        const season = snap.currentSeason;
         const seasonCfg = SEASON_CONFIG[season];
 
+        // Single pass over AI buildings for counts, trade flags, upkeep, and age requirements
+        const counts = this.economyBuildingCounts;
+        counts.clear();
+        let upkeepFood = 0;
+        let upkeepGold = 0;
+        for (const b of this.buildings) {
+            if (!b || !b.scene || (b.getData('hp') as number) <= 0) continue;
+            const def = b.getData('def') as BuildingDef | undefined;
+            if (!def) continue;
+            const type = def.type;
+            counts.set(type, (counts.get(type) ?? 0) + 1);
+            const upkeep = VILLAGER_BUILDING_UPKEEP[type];
+            if (upkeep) {
+                if (upkeep.food) upkeepFood += upkeep.food;
+                if (upkeep.gold) upkeepGold += upkeep.gold;
+            }
+        }
+
         // Proportional income: base + per-building bonus
-        const lumberCamps = this.buildings.filter(b => b && b.scene && b.getData('def')?.type === BuildingType.LUMBER_CAMP && b.getData('hp') > 0).length;
-        const farms = this.buildings.filter(b => b && b.scene && b.getData('def')?.type === BuildingType.FARM && b.getData('hp') > 0).length;
-        const lodges = this.buildings.filter(b => b && b.scene && b.getData('def')?.type === BuildingType.HUNTERS_LODGE && b.getData('hp') > 0).length;
+        const lumberCamps = counts.get(BuildingType.LUMBER_CAMP) ?? 0;
+        const farms = counts.get(BuildingType.FARM) ?? 0;
+        const lodges = counts.get(BuildingType.HUNTERS_LODGE) ?? 0;
 
         const woodGen = Math.floor((8 + lumberCamps * 6) * seasonCfg.treeRegrowth);
         const foodGen = Math.floor((5 + farms * 8 + lodges * 4) * seasonCfg.farmFertility);
@@ -383,7 +416,7 @@ export class EnemyAISystem {
         this.resources.food += Math.floor(foodGen * ageMultiplier) + ageBonus;
         this.resources.gold += Math.floor(goldGen * ageMultiplier);
         // AI faction bonuses (using enemy faction)
-        const aiFactionBonus = FACTION_BONUSES[this.context.state.getSnapshot().enemyFaction];
+        const aiFactionBonus = FACTION_BONUSES[snap.enemyFaction];
         if (aiFactionBonus) {
             if (aiFactionBonus.goldPerTick) {
                 this.resources.gold += aiFactionBonus.goldPerTick;
@@ -396,15 +429,22 @@ export class EnemyAISystem {
                 this.resources.gold += Math.floor(goldGen * ageMultiplier * (grm - 1));
             }
         }
-        // Trade income: AI earns gold when both sides have a Market and peace/treaty is active
-        const aiHasMarket = this.buildings.some(b => b && b.scene && b.getData('def')?.type === BuildingType.MARKET && b.getData('hp') > 0);
-        const playerHasMarket = this.context.entities.getBuildings().getChildren().some(
-            (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.MARKET
-        );
-        const isPeaceful = this.context.state.getSnapshot().peacefulMode || this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength;
-        if (aiHasMarket && playerHasMarket && isPeaceful) {
-            const aiHasCathedral = this.buildings.some(b => b && b.scene && b.getData('def')?.type === BuildingType.CATHEDRAL && b.getData('hp') > 0);
-            this.resources.gold += TRADE_INCOME * (aiHasCathedral ? CATHEDRAL_TRADE_BONUS_MULTIPLIER : 1);
+        // Trade income: short-circuit world building scan unless AI has a Market and peace/treaty is active
+        const aiHasMarket = (counts.get(BuildingType.MARKET) ?? 0) > 0;
+        const isPeaceful = snap.peacefulMode || snap.gameTime < snap.treatyLength;
+        if (aiHasMarket && isPeaceful) {
+            const worldBuildings = this.context.entities.getBuildings().getChildren();
+            let playerHasMarket = false;
+            for (const b of worldBuildings) {
+                if (b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.MARKET) {
+                    playerHasMarket = true;
+                    break;
+                }
+            }
+            if (playerHasMarket) {
+                const aiHasCathedral = (counts.get(BuildingType.CATHEDRAL) ?? 0) > 0;
+                this.resources.gold += TRADE_INCOME * (aiHasCathedral ? CATHEDRAL_TRADE_BONUS_MULTIPLIER : 1);
+            }
         }
 
         // S8: apply the flat-income handicap after all income sources and
@@ -413,19 +453,6 @@ export class EnemyAISystem {
             this.resources.wood = incomeWood + Math.round((this.resources.wood - incomeWood) * AI_DIFFICULTY);
             this.resources.food = incomeFood + Math.round((this.resources.food - incomeFood) * AI_DIFFICULTY);
             this.resources.gold = incomeGold + Math.round((this.resources.gold - incomeGold) * AI_DIFFICULTY);
-        }
-
-        // Building upkeep: subtract same costs as player
-        let upkeepFood = 0;
-        let upkeepGold = 0;
-        for (const b of this.buildings) {
-            if (!b || !b.scene || b.getData('hp') <= 0) continue;
-            const def = b.getData('def') as BuildingDef;
-            const upkeep = VILLAGER_BUILDING_UPKEEP[def.type];
-            if (upkeep) {
-                if (upkeep.food) upkeepFood += upkeep.food;
-                if (upkeep.gold) upkeepGold += upkeep.gold;
-            }
         }
 
         // Real owned military population food cost (matching player's 1 food per pop rate)
@@ -449,12 +476,10 @@ export class EnemyAISystem {
             if (next) {
                 const config = AGE_CONFIGS[next];
                 if (this.resources.food >= config.cost.food && this.resources.gold >= config.cost.gold) {
-                    // Check building requirements
+                    // Check building requirements using single-pass counts
                     let meetsReqs = true;
                     for (const req of config.requiredBuildings) {
-                        const owned = this.buildings.filter(
-                            (b) => b && b.scene && b.getData('def')?.type === req.type && b.getData('hp') > 0
-                        ).length;
+                        const owned = counts.get(req.type) ?? 0;
                         if (owned < req.count) { meetsReqs = false; break; }
                     }
                     if (meetsReqs) {
@@ -664,22 +689,36 @@ export class EnemyAISystem {
     }
 
     // ─── Recruitment ───────────────────────────────────────────────────────
-    private getAIUnlockedUnits(): UnitType[] {
-        const config = AGE_CONFIGS[this.aiCurrentAge];
-        return config ? [...config.unlocksUnits].filter(u => u !== UnitType.VILLAGER && u !== UnitType.ANIMAL) : [UnitType.PIKESMAN];
+    private getAIUnlockedUnits(): readonly UnitType[] {
+        return AI_UNLOCKED_UNITS_BY_AGE.get(this.aiCurrentAge) ?? DEFAULT_AI_UNITS;
     }
 
     private tickRecruit(): void {
-        const barracksCount = this.buildings.filter(b => b && b.scene && (b.getData('def') as BuildingDef)?.type === BuildingType.BARRACKS).length;
+        let barracksCount = 0;
+        for (const b of this.buildings) {
+            if (b && b.scene && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.BARRACKS) {
+                barracksCount++;
+            }
+        }
         if (barracksCount === 0) return;
 
         const availableUnits = this.getAIUnlockedUnits();
         if (availableUnits.length === 0) return;
 
         // Bias: spawn a RAM if the AI has a strong army and is ready to push
-        const hasRamAvailable = availableUnits.includes(UnitType.RAM);
-        const militaryCount = this.myMilitaryCache.filter(u => u.getData('unitType') !== UnitType.RAM).length;
-        const shouldForceRam = hasRamAvailable && militaryCount >= 6 && barracksCount >= 1;
+        let shouldForceRam = false;
+        if (availableUnits.includes(UnitType.RAM)) {
+            let militaryCount = 0;
+            for (const u of this.myMilitaryCache) {
+                if (u.getData('unitType') !== UnitType.RAM) {
+                    militaryCount++;
+                    if (militaryCount >= 6) {
+                        shouldForceRam = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         // Scale recruitment rate with resources (burst recruit when rich)
         const recruitCount = 1; // steady, fair recruitment (no burst)
@@ -712,20 +751,7 @@ export class EnemyAISystem {
 
     // ─── Base Defense ──────────────────────────────────────────────────────
     private tickBaseDefense(time: number = 0): void {
-        const defenseRadius = 500;
-
-        // Use cached enemy list + spatial proximity check
-        let threats = 0;
-        for (const u of this.enemyUnitCache) {
-            const dx = u.x - this.baseX;
-            const dy = u.y - this.baseY;
-            if (Math.sqrt(dx * dx + dy * dy) < defenseRadius) {
-                threats++;
-                break; // Early exit: at least one threat detected
-            }
-        }
-
-        if (threats > 0) {
+        if (this.isBaseUnderThreat(500)) {
             // Force all military to AGGRESSIVE
             for (const u of this.myMilitaryCache) {
                 u.setData('stance', UnitStance.AGGRESSIVE);
@@ -743,18 +769,24 @@ export class EnemyAISystem {
     /** Check if AI military units are near the player's Town Center and notify. */
     private checkPlayerThreats(): void {
         // Find player TC
-        const tc = this.context.entities.getBuildings().getChildren().find(
-            (b) => (b as Phaser.GameObjects.Image).getData('owner') === 0
-                && ((b as Phaser.GameObjects.Image).getData('def') as BuildingDef)?.type === BuildingType.TOWN_CENTER
-        );
-        if (!tc || (tc as Phaser.GameObjects.Image).getData('hp') <= 0) return;
-        const tcX = (tc as Phaser.GameObjects.Image).x;
-        const tcY = (tc as Phaser.GameObjects.Image).y;
+        const worldBuildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
+        let tc: Phaser.GameObjects.Image | null = null;
+        for (const b of worldBuildings) {
+            if (b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.TOWN_CENTER) {
+                tc = b;
+                break;
+            }
+        }
+        if (!tc || (tc.getData('hp') as number) <= 0) return;
+        const tcX = tc.x;
+        const tcY = tc.y;
+        const threatRadiusSq = 600 * 600;
 
         // Check AI military near player TC
         for (const u of this.myMilitaryCache) {
-            const dist = Phaser.Math.Distance.Between(u.x, u.y, tcX, tcY);
-            if (dist < 600) {
+            const dx = u.x - tcX;
+            const dy = u.y - tcY;
+            if (dx * dx + dy * dy < threatRadiusSq) {
                 this.context.systems.getFeedbackSystem().notifyEnemyApproaching();
                 return; // One notification per check
             }
@@ -764,8 +796,8 @@ export class EnemyAISystem {
     // ─── Attack Logic ──────────────────────────────────────────────────────
     private tickAttack(): void {
         // Diplomacy checks
-        if (this.context.state.getSnapshot().peacefulMode === true) return;
-        if (this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength) return;
+        const snap = this.context.state.getSnapshot();
+        if (snap.peacefulMode === true || snap.gameTime < snap.treatyLength) return;
 
         const mySoldiers = this.myMilitaryCache;
         const readyToAttack = mySoldiers.length >= this.aggressionThreshold;
@@ -809,11 +841,8 @@ export class EnemyAISystem {
      */
     private tickForcedAttack(time: number): void {
         // Diplomacy checks
-        if (this.context.state.getSnapshot().peacefulMode === true) {
-            this.nextAttackTime = time + 30000;
-            return;
-        }
-        if (this.context.state.getSnapshot().gameTime < this.context.state.getSnapshot().treatyLength) {
+        const snap = this.context.state.getSnapshot();
+        if (snap.peacefulMode === true || snap.gameTime < snap.treatyLength) {
             this.nextAttackTime = time + 30000;
             return;
         }
@@ -822,8 +851,14 @@ export class EnemyAISystem {
         if (this.myMilitaryCache.length === 0) this.refreshMilitaryCache();
 
         // Need at least 3 non-RAM soldiers to launch a wave (RAM tags along as siege)
-        const nonRamMilitary = this.myMilitaryCache.filter(u => u.getData('unitType') !== UnitType.RAM);
-        if (nonRamMilitary.length < 3) {
+        let nonRamCount = 0;
+        for (const u of this.myMilitaryCache) {
+            if (u.getData('unitType') !== UnitType.RAM) {
+                nonRamCount++;
+                if (nonRamCount >= 3) break;
+            }
+        }
+        if (nonRamCount < 3) {
             this.nextAttackTime = time + 15000; // Retry soon
             return;
         }
@@ -864,50 +899,55 @@ export class EnemyAISystem {
      * Priority: Town Center > Military Buildings > Units > Other Buildings
      */
     private findBestAttackTarget(): Phaser.GameObjects.GameObject | null {
-        // Priority 1: Player Town Center
-        const playerTC = this.context.entities.getBuildings().getChildren().find(
-            (b) => b.getData('owner') === 0 && b.getData('def')?.type === BuildingType.TOWN_CENTER
-        );
-        if (playerTC && playerTC.getData('hp') > 0) return playerTC;
+        // Single pass over world buildings: Priority 1 (TC), Priority 2 (nearest Barracks), Priority 4 (any player building)
+        const worldBuildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
+        let nearestBarracks: Phaser.GameObjects.Image | null = null;
+        let nearestBarracksDistSq = Infinity;
+        let firstOtherBuilding: Phaser.GameObjects.Image | null = null;
+
+        for (const b of worldBuildings) {
+            if (b.getData('owner') !== 0 || ((b.getData('hp') as number | undefined) ?? 0) <= 0) continue;
+            const type = (b.getData('def') as BuildingDef | undefined)?.type;
+            if (type === BuildingType.TOWN_CENTER) {
+                return b;
+            }
+            if (type === BuildingType.BARRACKS) {
+                const dx = b.x - this.baseX;
+                const dy = b.y - this.baseY;
+                const distSq = dx * dx + dy * dy;
+                if (distSq < nearestBarracksDistSq) {
+                    nearestBarracksDistSq = distSq;
+                    nearestBarracks = b;
+                }
+            } else if (!firstOtherBuilding) {
+                firstOtherBuilding = b;
+            }
+        }
 
         // Priority 2: Nearest military building
-        const barracks = this.context.entities.getBuildings().getChildren().filter(
-            (b) => b.getData('owner') === 0 && (b.getData('def') as BuildingDef)?.type === BuildingType.BARRACKS && b.getData('hp') > 0
-        ) as Phaser.GameObjects.Image[];
-        if (barracks.length > 0) {
-            // Find nearest to base
-            let nearest: Phaser.GameObjects.Image = barracks[0];
-            let nearestDist = Phaser.Math.Distance.Between(this.baseX, this.baseY, nearest.x, nearest.y);
-            for (const b of barracks) {
-                const dist = Phaser.Math.Distance.Between(this.baseX, this.baseY, b.x, b.y);
-                if (dist < nearestDist) {
-                    nearest = b;
-                    nearestDist = dist;
-                }
-            }
-            return nearest;
-        }
+        if (nearestBarracks) return nearestBarracks;
 
         // Priority 3: Nearest enemy unit cluster
         if (this.enemyUnitCache.length > 0) {
-            // Find the unit closest to our base
             let closest: GameUnit = this.enemyUnitCache[0];
-            let closestDist = Phaser.Math.Distance.Between(this.baseX, this.baseY, closest.x, closest.y);
-            for (const u of this.enemyUnitCache) {
-                const dist = Phaser.Math.Distance.Between(this.baseX, this.baseY, u.x, u.y);
-                if (dist < closestDist) {
+            const cdx = closest.x - this.baseX;
+            const cdy = closest.y - this.baseY;
+            let closestDistSq = cdx * cdx + cdy * cdy;
+            for (let i = 1; i < this.enemyUnitCache.length; i++) {
+                const u = this.enemyUnitCache[i];
+                const dx = u.x - this.baseX;
+                const dy = u.y - this.baseY;
+                const distSq = dx * dx + dy * dy;
+                if (distSq < closestDistSq) {
                     closest = u;
-                    closestDist = dist;
+                    closestDistSq = distSq;
                 }
             }
             return closest as unknown as Phaser.GameObjects.GameObject;
         }
 
         // Priority 4: Any enemy building
-        const anyBuilding = this.context.entities.getBuildings().getChildren().find(
-            (b) => b.getData('owner') === 0 && b.getData('hp') > 0
-        );
-        return anyBuilding || null;
+        return firstOtherBuilding;
     }
 
     // ─── Living City Tactical Raiding ──────────────────────────────────────
@@ -1035,19 +1075,17 @@ export class EnemyAISystem {
      *  advancement and periodically in the economy tick so the AI chains
      *  techs without waiting for a new age. */
     private tryResearchTech(): void {
-        if (!this.context.systems.getResearchManager()) return;
         const rm = this.context.systems.getResearchManager();
-        if (rm.getActive(1)) return; // Already researching
+        if (!rm || rm.getActive(1)) return; // Already researching
 
         // Priority: highest-age techs first (City-State → Town → Village)
-        const ageOrder: Age[] = [Age.CITY_STATE, Age.TOWN, Age.VILLAGE];
-        for (const age of ageOrder) {
-            if (ageOrder.indexOf(age) > ageOrder.indexOf(this.aiCurrentAge)) continue;
+        const currentAgeIdx = RESEARCH_AGE_ORDER.indexOf(this.aiCurrentAge);
+        for (let ageIdx = 0; ageIdx < RESEARCH_AGE_ORDER.length; ageIdx++) {
+            if (ageIdx > currentAgeIdx) continue;
+            const age = RESEARCH_AGE_ORDER[ageIdx];
 
-            const available = Object.values(TECH_DEFS).filter(
-                (def) => def.requiredAge === age && !rm.isCompleted(1, def.id)
-            );
-            for (const def of available) {
+            for (const def of ALL_TECH_DEFS) {
+                if (def.requiredAge !== age || rm.isCompleted(1, def.id)) continue;
                 // Check AI can afford it
                 if (this.resources.wood >= def.cost.wood &&
                     this.resources.food >= def.cost.food &&
@@ -1125,16 +1163,18 @@ export class EnemyAISystem {
             const expectedX = this.baseX + item.x;
             const expectedY = this.baseY + item.y;
             let best: Phaser.GameObjects.GameObject | null = null;
-            let bestDistance = Infinity;
+            let bestDistSq = 120 * 120;
             for (const building of candidates) {
                 if (used.has(building)) continue;
                 const bImage = building as Phaser.GameObjects.Image;
                 const type = (bImage.getData('def') as BuildingDef | undefined)?.type;
                 if (type !== item.type) continue;
-                const distance = Phaser.Math.Distance.Between(expectedX, expectedY, bImage.x, bImage.y);
-                if (distance < bestDistance && distance <= 120) {
+                const dx = bImage.x - expectedX;
+                const dy = bImage.y - expectedY;
+                const distSq = dx * dx + dy * dy;
+                if (distSq <= bestDistSq) {
                     best = bImage;
-                    bestDistance = distance;
+                    bestDistSq = distSq;
                 }
             }
             if (best) {

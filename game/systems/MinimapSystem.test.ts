@@ -864,4 +864,204 @@ describe('MinimapSystem army command', () => {
 
     minimap.destroy();
   });
+
+  it('skips idle 60 Hz viewportGraphics clears/redraws when camera is stationary and no live pulses are active (#735)', () => {
+    let camOffsetX = 0;
+    let bellActive = false;
+    const { ctx, createdGraphics } = makeMockMinimapContext({
+      isTownBellActive: () => bellActive,
+      buildings: [
+        {
+          x: 600,
+          y: 600,
+          getData: (key: string) => (key === 'owner' ? 0 : { type: 'TownCenter', name: 'Town Center', width: 64 }),
+        },
+      ],
+    });
+    ctx.scene.cameras.main.getWorldPoint = (x: number, y: number) => ({ x: x + camOffsetX, y });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const viewportGraphics = createdGraphics[2];
+
+    // Frame 1 draws the initial viewport quad
+    minimap.update();
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(1);
+    expect(viewportGraphics.strokePath).toHaveBeenCalledTimes(1);
+
+    // Frames 2..10 with stationary camera and no active pulses must skip clear/redraw completely
+    for (let i = 0; i < 9; i++) {
+      minimap.update();
+    }
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(1);
+    expect(viewportGraphics.strokePath).toHaveBeenCalledTimes(1);
+
+    // Camera pan triggers immediate viewport redraw
+    camOffsetX = 120;
+    minimap.update();
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(2);
+    expect(viewportGraphics.strokePath).toHaveBeenCalledTimes(2);
+
+    // Activating Town Bell pulses every frame
+    bellActive = true;
+    minimap.update();
+    minimap.update();
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(4);
+
+    // Deactivating Town Bell redraws once to clear the pulse ring, then goes idle again
+    bellActive = false;
+    minimap.update();
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(5);
+    minimap.update();
+    minimap.update();
+    expect(viewportGraphics.clear).toHaveBeenCalledTimes(5);
+
+    minimap.destroy();
+  });
+
+  it('deduplicates consecutive fillStyle calls for buildings, units, and roads and skips empty unitDot draws (#735)', () => {
+    const buildings = Array.from({ length: 5 }, (_, i) => ({
+      x: 300 + i * 40,
+      y: 300,
+      getData: (key: string) => (key === 'owner' ? 0 : { width: 32 }),
+    }));
+    const units = Array.from({ length: 6 }, (_, i) => ({
+      x: 400 + i * 30,
+      y: 400,
+      unitType: UnitType.VILLAGER,
+      getData: () => 0,
+    }));
+    const roadCells = Array.from({ length: 5 }, (_, i) => ({
+      wx: 500 + i * 32,
+      wy: 500,
+      tier: RoadTier.PAVED_ROAD,
+    }));
+
+    const { ctx, createdGraphics, createdRTs } = makeMockMinimapContext({
+      buildings,
+      units,
+      roadCells,
+    });
+    const minimap = new MinimapSystem(ctx as never);
+    const unitDot = createdGraphics[0];
+    const buildingRect = createdGraphics[1];
+    const livingCityGraphics = createdGraphics[5];
+
+    advanceToContentRefresh(minimap);
+
+    expect(buildingRect._log.fillRects).toHaveLength(5);
+    expect(buildingRect._log.fillStyles.filter((s) => s.color === 0x3b82f6)).toHaveLength(1);
+    expect(unitDot._log.fillCircles).toHaveLength(6);
+    expect(unitDot._log.fillStyles.filter((s) => s.color === 0x4ade80)).toHaveLength(1);
+    expect(livingCityGraphics._log.fillRects).toHaveLength(5);
+    expect(livingCityGraphics._log.fillStyles).toHaveLength(1);
+    minimap.destroy();
+
+    // Empty units list skips drawing unitDot onto mainRT
+    const emptyCtx = makeMockMinimapContext({ units: [] });
+    const emptyMinimap = new MinimapSystem(emptyCtx.ctx as never);
+    const emptyUnitDot = emptyCtx.createdGraphics[0];
+    const emptyMainRT = emptyCtx.createdRTs[0];
+    advanceToContentRefresh(emptyMinimap);
+    expect(emptyMainRT.drawCalls.filter((obj) => obj === emptyUnitDot)).toHaveLength(0);
+    expect(createdRTs[0].drawCalls.filter((obj) => obj === unitDot)).toHaveLength(1);
+    emptyMinimap.destroy();
+  });
+
+  it('reuses a single scratch Vector2 for cam.getWorldPoint across all 4 viewport corners and frames (#785)', () => {
+    const passedOutputs: unknown[] = [];
+    const { ctx } = makeMockMinimapContext();
+    ctx.scene.cameras.main.getWorldPoint = vi.fn((x: number, y: number, out?: { x: number; y: number }) => {
+      passedOutputs.push(out);
+      if (out) {
+        out.x = x;
+        out.y = y;
+        return out;
+      }
+      return { x, y };
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    minimap.update();
+    minimap.update();
+
+    expect(passedOutputs).toHaveLength(8);
+    expect(passedOutputs[0]).toBeDefined();
+    for (let i = 1; i < passedOutputs.length; i++) {
+      expect(passedOutputs[i]).toBe(passedOutputs[0]);
+    }
+    minimap.destroy();
+  });
+
+  it('cleans up automatically on scene SHUTDOWN, makes destroy() idempotent, and guards post-destroy calls (#785)', () => {
+    const shutdownListeners = new Map<string, Set<() => void>>();
+    const { ctx, createdGraphics, createdRTs, documentListeners } = makeMockMinimapContext();
+    const events = {
+      once: vi.fn((event: string, fn: () => void) => {
+        if (!shutdownListeners.has(event)) shutdownListeners.set(event, new Set());
+        shutdownListeners.get(event)!.add(fn);
+      }),
+      off: vi.fn((event: string, fn: () => void) => {
+        shutdownListeners.get(event)?.delete(fn);
+      }),
+    };
+    (ctx.scene as Record<string, unknown>).events = events;
+
+    const minimap = new MinimapSystem(ctx as never);
+    expect(documentListeners.has('contextmenu')).toBe(true);
+    expect(events.once).toHaveBeenCalledWith('shutdown', expect.any(Function));
+
+    // Capture the registered contextmenu handler before shutdown removes it
+    const savedContextMenuHandler = documentListeners.get('contextmenu')!;
+
+    // Trigger scene SHUTDOWN
+    for (const fn of Array.from(shutdownListeners.get('shutdown') ?? [])) {
+      fn();
+    }
+
+    expect(documentListeners.has('contextmenu')).toBe(false);
+    expect(ctx.scene.input.off).toHaveBeenCalledTimes(3);
+    for (const rt of createdRTs) {
+      expect(rt.destroy).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGraphics) {
+      expect(g.destroy).toHaveBeenCalledTimes(1);
+    }
+
+    // Calling destroy() again is a no-op (idempotent)
+    minimap.destroy();
+    expect(ctx.scene.input.off).toHaveBeenCalledTimes(3);
+    for (const rt of createdRTs) {
+      expect(rt.destroy).toHaveBeenCalledTimes(1);
+    }
+
+    // Post-destroy update() and DOM callback do not throw or redraw
+    const viewportGraphics = createdGraphics[2];
+    const clearCountBefore = viewportGraphics.clear.mock.calls.length;
+    expect(() => minimap.update()).not.toThrow();
+    expect(viewportGraphics.clear.mock.calls.length).toBe(clearCountBefore);
+    expect(() => savedContextMenuHandler({ clientX: 80, clientY: 600, preventDefault: vi.fn() })).not.toThrow();
+  });
+
+  it('safely handles buildings without def metadata during fog updates (#785)', () => {
+    const { ctx, getSnapshotSpy } = makeMockMinimapContext({
+      buildings: [
+        {
+          x: 500,
+          y: 500,
+          getData: (key: string) => (key === 'owner' ? 0 : undefined),
+        },
+      ],
+    });
+    getSnapshotSpy.mockReturnValue({
+      mapMode: MapMode.FIXED,
+      mapWidth: 2048,
+      mapHeight: 2048,
+      isFowEnabled: true,
+      currentSeason: undefined,
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    expect(() => advanceToContentRefresh(minimap)).not.toThrow();
+    minimap.destroy();
+  });
 });

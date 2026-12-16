@@ -103,12 +103,12 @@ function makeHarness(buildings: any[] = [], gameTime = 0, units: any[] = []) {
           y: 0,
           depth: 0,
           setOrigin() { return label; },
-          setText(t: string) { label.text = t; return label; },
-          setColor(c: string) { label.color = c; return label; },
-          setPosition(x: number, y: number) { label.x = x; label.y = y; return label; },
-          setDepth(d: number) { label.depth = d; return label; },
-          setAlpha(a: number) { label.alpha = a; return label; },
-          setVisible(v: boolean) { label.visible = v; return label; },
+          setText: vi.fn((t: string) => { label.text = t; return label; }),
+          setColor: vi.fn((c: string) => { label.color = c; return label; }),
+          setPosition: vi.fn((x: number, y: number) => { label.x = x; label.y = y; return label; }),
+          setDepth: vi.fn((d: number) => { label.depth = d; return label; }),
+          setAlpha: vi.fn((a: number) => { label.alpha = a; return label; }),
+          setVisible: vi.fn((v: boolean) => { label.visible = v; return label; }),
           destroy: vi.fn(),
         };
         createdLabels.push(label);
@@ -598,5 +598,90 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     scene.cameras.main.centerOn.mockClear();
     scene.game.events.emit(DISTRICT_EVENTS.FOCUS_AMBUSH, { x: 520, y: 480 });
     expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates pooled label setText/setColor GPU uploads on unchanged recomputes (#723)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { system, createdLabels } = makeHarness(buildings, 1000);
+
+    system.recompute();
+    expect(createdLabels.length).toBeGreaterThanOrEqual(2);
+    const districtLabel = createdLabels[0];
+    const satelliteLabel = createdLabels[1];
+    expect(districtLabel.setText).toHaveBeenCalledTimes(1);
+    expect(districtLabel.setColor).toHaveBeenCalledTimes(1);
+    expect(satelliteLabel.setText).toHaveBeenCalledTimes(1);
+
+    // Repeating recompute with identical world state performs ZERO extra setText/setColor calls
+    system.recompute();
+    system.recompute();
+    expect(districtLabel.setText).toHaveBeenCalledTimes(1);
+    expect(districtLabel.setColor).toHaveBeenCalledTimes(1);
+    expect(satelliteLabel.setText).toHaveBeenCalledTimes(1);
+    expect(satelliteLabel.setColor).toHaveBeenCalledTimes(1);
+
+    // Renaming the district updates its text immediately
+    const districtId = system.getDistricts()[0].id;
+    system.renameDistrict(districtId, 'Forum Quarter');
+    expect(districtLabel.setText).toHaveBeenCalledTimes(2);
+    expect(districtLabel.text).toContain('Forum Quarter');
+
+    system.destroy();
+  });
+
+  it('caches 60Hz zoom alpha so steady-zoom frames perform zero setAlpha() calls (#723)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, createdLabels } = makeHarness(buildings, 1000);
+
+    system.recompute();
+    const districtLabel = createdLabels[0];
+    const satelliteLabel = createdLabels[1];
+    districtLabel.setAlpha.mockClear();
+    satelliteLabel.setAlpha.mockClear();
+
+    // Steady zoom across 60Hz sub-second frames -> 0 setAlpha calls
+    system.update(16);
+    system.update(16);
+    system.update(16);
+    expect(districtLabel.setAlpha).toHaveBeenCalledTimes(0);
+    expect(satelliteLabel.setAlpha).toHaveBeenCalledTimes(0);
+
+    // Crossing zoom threshold (> 1.2) updates alpha exactly once
+    scene.cameras.main.zoom = 1.35;
+    system.update(16);
+    expect(districtLabel.setAlpha).toHaveBeenCalledTimes(1);
+    expect(satelliteLabel.setAlpha).toHaveBeenCalledTimes(1);
+
+    // Staying at new zoom performs 0 further setAlpha calls
+    system.update(16);
+    expect(districtLabel.setAlpha).toHaveBeenCalledTimes(1);
+    expect(satelliteLabel.setAlpha).toHaveBeenCalledTimes(1);
+
+    system.destroy();
+  });
+
+  it('scans units in a single pass per recompute and skips allocating empty territory overlays (#723)', () => {
+    const units = [makeUnit(0, 410, 410), makeUnit(1, 900, 900)];
+    const { scene, system, createdGraphics } = makeHarness([], 1000, units);
+    const getChildrenSpy = vi.spyOn(scene.units, 'getChildren');
+
+    system.recompute();
+    // Single-pass unit scan: getChildren called once (not twice for enemy + realm)
+    expect(getChildrenSpy).toHaveBeenCalledTimes(1);
+    // No districts, satellites, or regional routes -> zero Graphics objects allocated
+    expect(createdGraphics).toHaveLength(0);
+
+    system.update(16);
+    expect(createdGraphics).toHaveLength(0);
+
+    system.destroy();
   });
 });

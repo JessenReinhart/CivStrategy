@@ -97,7 +97,7 @@ export const GameTimeIndicatorView: React.FC<{ snapshot: SeasonalClockSnapshot }
 });
 GameTimeIndicatorView.displayName = 'GameTimeIndicatorView';
 
-export const GameTimeIndicator: React.FC<GameTimeIndicatorProps> = ({ gameInstance }) => {
+export const GameTimeIndicator: React.FC<GameTimeIndicatorProps> = React.memo(({ gameInstance }) => {
   const [clock, setClock] = useState<SeasonalClockSnapshot>(EMPTY_CLOCK);
 
   useEffect(() => {
@@ -147,4 +147,5 @@ export const GameTimeIndicator: React.FC<GameTimeIndicatorProps> = ({ gameInstan
   }, [gameInstance]);
 
   return <GameTimeIndicatorView snapshot={clock} />;
-};
+});
+GameTimeIndicator.displayName = 'GameTimeIndicator';

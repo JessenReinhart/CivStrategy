@@ -1,0 +1,1 @@
+- fix(input): while the F4 controls sheet is open, its keyboard guard keeps Space, WASD/arrows, Delete, B/V/N, digits, and Esc out of the live match behind the modal, so reading the controls no longer pauses the game, pans the camera, or demolishes the selected building.

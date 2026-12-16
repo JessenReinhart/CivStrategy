@@ -441,4 +441,79 @@ describe('DayNightSystem hot-path caching and zero-alloc shadow quads', () => {
         expect(shadowTex!.context.fill).toHaveBeenCalledTimes(7);
         expect(shadowTex!.context.createLinearGradient).toHaveBeenCalledTimes(1);
     });
+
+    it('uses constant fill/stop strings with globalAlpha and caches blob trig across identical-angle stamps', () => {
+        const afternoonMs = gameTimeForHour(15);
+        const { scene, texturesMap } = createMockScene(Season.AUTUMN, afternoonMs);
+
+        const BuildingImage = Phaser.GameObjects.Image as unknown as new (
+            props: Record<string, unknown>,
+        ) => Record<string, unknown>;
+
+        const makeHouse = (x: number, y: number) => {
+            const sprite = new BuildingImage({
+                x: 0,
+                y: 0,
+                displayWidth: 96,
+                displayHeight: 84,
+                originX: 0.5,
+                originY: 0.75,
+                flipX: false,
+                texture: { key: 'building_house' },
+            });
+            return {
+                active: true,
+                visual: {
+                    active: true,
+                    visible: true,
+                    alpha: 1,
+                    x,
+                    y,
+                    list: [sprite],
+                    getData: (key: string) => (key === 'buildingSprite' ? sprite : undefined),
+                },
+                getData: (key: string) => {
+                    if (key === 'hp') return 100;
+                    if (key === 'def') return { type: BuildingType.HOUSE };
+                    return undefined;
+                },
+            };
+        };
+
+        scene.buildings = {
+            getLength: () => 3,
+            getChildren: () => [makeHouse(200, 200), makeHouse(340, 260), makeHouse(480, 320)],
+        };
+        scene.treeVisuals = {
+            getChildren: () => [
+                { active: true, visible: true, alpha: 1, x: 520, y: 300, displayWidth: 72, texture: { key: 'tree' } },
+                { active: true, visible: true, alpha: 1, x: 580, y: 320, displayWidth: 68, texture: { key: 'tree' } },
+            ],
+        };
+
+        const cosSpy = vi.spyOn(Math, 'cos');
+        const sinSpy = vi.spyOn(Math, 'sin');
+        const system = new DayNightSystem(scene as never);
+        cosSpy.mockClear();
+        sinSpy.mockClear();
+
+        system.update(1000, afternoonMs);
+
+        const shadowTex = texturesMap.get('day-night-shadow-buffer-0');
+        expect(shadowTex).toBeDefined();
+        const grad = shadowTex!.context.createLinearGradient.mock.results[0]?.value as {
+            addColorStop: ReturnType<typeof vi.fn>;
+        };
+        expect(grad.addColorStop).toHaveBeenCalledWith(0, 'rgba(8, 12, 18, 1)');
+        expect(grad.addColorStop).toHaveBeenCalledWith(0.55, 'rgba(8, 12, 18, 0.64)');
+        expect(grad.addColorStop).toHaveBeenCalledWith(1, 'rgba(8, 12, 18, 0)');
+
+        // All 3 houses share one shadowHeightScale and all 7 projected blobs share one solar angle:
+        // cos/sin should be computed only for the 3 distinct projection calculations + 1 cached blob rotation (<= 6 total).
+        expect(cosSpy.mock.calls.length).toBeLessThanOrEqual(6);
+        expect(sinSpy.mock.calls.length).toBeLessThanOrEqual(6);
+
+        cosSpy.mockRestore();
+        sinSpy.mockRestore();
+    });
 });
