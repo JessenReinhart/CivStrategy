@@ -106,11 +106,16 @@ export function installBuildMenuHotkey(
     if (win.requestAnimationFrame) win.requestAnimationFrame(task);
     else setTimeout(task, 0);
   };
+  const createClearEvent = () => (
+    typeof CustomEvent !== 'undefined'
+      ? new CustomEvent(CLEAR_SELECTION_EVENT)
+      : new Event(CLEAR_SELECTION_EVENT)
+  );
   const onToggle = () => {
     if (isTextEntryFocused(root)) return;
     openBuildMenuFromHotkey(
       root,
-      () => win.dispatchEvent(new CustomEvent(CLEAR_SELECTION_EVENT)),
+      () => win.dispatchEvent(createClearEvent()),
       schedule,
     );
   };
