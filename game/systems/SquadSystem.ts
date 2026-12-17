@@ -100,6 +100,13 @@ const OVERHEAD_ICON_SOURCE_SIZE = 48;
 const OVERHEAD_ICON_SCREEN_OFFSET = 72;
 
 const FRONT_RANK_RADIUS_SQ = FRONT_RANK_RADIUS * FRONT_RANK_RADIUS;
+const MOVING_SPEED_SQ_THRESHOLD = 100; // 10^2
+
+function squaredZoomThreshold(threshold: number, zoom: number): number {
+    if (threshold < 0) return -1;
+    const scaled = threshold * zoom;
+    return scaled * scaled;
+}
 
 export interface SoldierState {
     x: number;
@@ -242,6 +249,10 @@ export class SquadSystem {
      * Return a sprite to the pool for reuse.
      */
     private releaseSprite(sprite: Phaser.GameObjects.Sprite): void {
+        if (this.destroyed) {
+            sprite.destroy?.();
+            return;
+        }
         sprite.setVisible(false).setActive(false).clearTint();
         const key = sprite.texture.key;
         let pool = this.spritePool.get(key);
@@ -470,16 +481,15 @@ export class SquadSystem {
         const lodFull = LOD_THRESHOLDS[LOD_FULL] * lodScale;
         const lodMed = LOD_THRESHOLDS[LOD_MEDIUM] * lodScale;
         const lodLow = LOD_THRESHOLDS[LOD_LOW] * lodScale;
-        const sqThresh = (t: number): number => (t < 0 ? -1 : (t * zoom) * (t * zoom));
-        const lodFullSq = sqThresh(lodFull);
-        const lodMedSq = sqThresh(lodMed);
-        const lodLowSq = sqThresh(lodLow);
-        const lodFullPlusSq = sqThresh(lodFull + LOD_HYSTERESIS_PX);
-        const lodMedPlusSq = sqThresh(lodMed + LOD_HYSTERESIS_PX);
-        const lodLowPlusSq = sqThresh(lodLow + LOD_HYSTERESIS_PX);
-        const lodFullMinusSq = sqThresh(lodFull - LOD_HYSTERESIS_PX);
-        const lodMedMinusSq = sqThresh(lodMed - LOD_HYSTERESIS_PX);
-        const lodLowMinusSq = sqThresh(lodLow - LOD_HYSTERESIS_PX);
+        const lodFullSq = squaredZoomThreshold(lodFull, zoom);
+        const lodMedSq = squaredZoomThreshold(lodMed, zoom);
+        const lodLowSq = squaredZoomThreshold(lodLow, zoom);
+        const lodFullPlusSq = squaredZoomThreshold(lodFull + LOD_HYSTERESIS_PX, zoom);
+        const lodMedPlusSq = squaredZoomThreshold(lodMed + LOD_HYSTERESIS_PX, zoom);
+        const lodLowPlusSq = squaredZoomThreshold(lodLow + LOD_HYSTERESIS_PX, zoom);
+        const lodFullMinusSq = squaredZoomThreshold(lodFull - LOD_HYSTERESIS_PX, zoom);
+        const lodMedMinusSq = squaredZoomThreshold(lodMed - LOD_HYSTERESIS_PX, zoom);
+        const lodLowMinusSq = squaredZoomThreshold(lodLow - LOD_HYSTERESIS_PX, zoom);
 
         // Stress mode forces every squad to LOD_DOT, rendering only every Nth unit.
         // Step the loop by STRESS_RENDER_INTERVAL instead of visiting all 5,000
@@ -488,7 +498,7 @@ export class SquadSystem {
         // Stress mode: hide all soldier sprites once, unhide on exit
         if (stressMode && !this.stressSpritesHidden) {
             for (let i = 0; i < allUnits.length; i++) {
-                this.hideSoldierSprites(allUnits[i]);
+                this.hideSquadDetailVisuals(allUnits[i]);
             }
             this.stressSpritesHidden = true;
         } else if (!stressMode && this.stressSpritesHidden) {
@@ -603,6 +613,9 @@ export class SquadSystem {
                 bob.tint = color;
                 // Soldier state bookkeeping is not part of the stress render benchmark.
                 if (!stressMode) {
+                    if (prevLod === undefined || prevLod < LOD_LOW) {
+                        this.hideSquadDetailVisuals(unit);
+                    }
                     const hp = unit.getData('hp') as number;
                     const maxHp = unit.getData('maxHp') as number;
                     const soldiers = unit.getData('soldierStates') as SoldierState[];
@@ -621,8 +634,9 @@ export class SquadSystem {
                 const color = this.context.scene.getFactionColor(owner);
                 const body = unit.body as Phaser.Physics.Arcade.Body;
                 let angle = unit.getData('formationAngle') as number || 0;
-                const speed = body ? body.velocity.length() : 0;
-                const isMoving = speed > 10;
+                const isMoving = Boolean(
+                    body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
+                );
                 if (isMoving && body) {
                     // Isometric screen-space horizontal velocity: screenVx = vx - vy
                     const screenVx = body.velocity.x - body.velocity.y;
@@ -668,16 +682,19 @@ export class SquadSystem {
                         bob.tint = color;
                     }
                 }
-                // Hide sprites when in LOW LOD
-                this.hideSoldierSprites(unit);
+                // Hide close-range visuals once when transitioning into LOW LOD
+                if (prevLod === undefined || prevLod < LOD_LOW) {
+                    this.hideSquadDetailVisuals(unit);
+                }
                 continue;
             }
 
             // LOD_FULL/MEDIUM: sprite-based soldier rendering
             const body = unit.body as Phaser.Physics.Arcade.Body;
             let angle = unit.getData('formationAngle') as number || 0;
-            const speed = body ? body.velocity.length() : 0;
-            const isMoving = speed > 10;
+            const isMoving = Boolean(
+                body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
+            );
             if (isMoving && body) {
                 // Isometric screen-space horizontal velocity: screenVx = vx - vy
                 const screenVx = body.velocity.x - body.velocity.y;
@@ -733,28 +750,53 @@ export class SquadSystem {
     }
 
     /**
-     * One-shot hide of every unit's soldier sprites when entering stress mode.
-     * Replaces per-frame per-unit setVisible(false) for ~50,000 sprite children.
+     * Hide close-range squad visuals (soldier sprites, vehicle stacks, and the
+     * container's Graphics overlay) when transitioning into Blitter LODs.
      */
-    private hideAllSoldierSprites(): void {
-        const allUnits = this.context.entities.getUnits().getChildren();
-        for (let i = 0; i < allUnits.length; i++) {
-            this.hideSoldierSprites(allUnits[i]);
+    private hideSquadDetailVisuals(unit: GameUnit | Phaser.GameObjects.GameObject): void {
+        this.hideSoldierSprites(unit);
+        const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
+        if (container && container.length > 0) {
+            const gfx = container.getAt(container.length - 1) as Phaser.GameObjects.Graphics | undefined;
+            gfx?.clear?.();
+        }
+        const rCache = this.renderCache.get(unit as GameUnit);
+        if (rCache) {
+            rCache.gfxDrawn = false;
         }
     }
 
     /**
-     * One-shot show of every unit's soldier sprites when exiting stress mode.
-     * Restores visibility for normal LOD rendering.
+     * One-shot restore of live soldier sprites and vehicle stacks when exiting stress mode.
+     * Bounds visibility to current soldierStates.length and invalidates cached LOD/Graphics state.
      */
     private showAllSoldierSprites(): void {
         const allUnits = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < allUnits.length; i++) {
-            const sprites = allUnits[i].getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
+            const unit = allUnits[i] as unknown as GameUnit;
+            const soldiers = unit.getData('soldierStates') as SoldierState[] | undefined;
+            const liveCount = soldiers ? soldiers.length : Number.POSITIVE_INFINITY;
+            const sprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
             if (sprites) {
+                const showLimit = Math.min(sprites.length, liveCount);
                 for (let j = 0; j < sprites.length; j++) {
-                    sprites[j].setVisible(true);
+                    const shouldShow = j < showLimit;
+                    if (sprites[j].visible !== shouldShow) {
+                        sprites[j].setVisible(shouldShow);
+                    }
                 }
+            }
+            const stacks = unit.getData('vehicleStacks') as SpriteStackInstance[] | undefined;
+            if (stacks) {
+                const showLimit = Math.min(stacks.length, liveCount);
+                for (let j = 0; j < stacks.length; j++) {
+                    stacks[j].setVisible(j < showLimit);
+                }
+            }
+            unit.setData('squadLod', undefined);
+            const rCache = this.renderCache.get(unit);
+            if (rCache) {
+                rCache.gfxDrawn = false;
             }
         }
     }
@@ -1101,120 +1143,14 @@ export class SquadSystem {
         }
     }
 
-    /**
-     * Draw a single soldier with type-specific visuals.
-     * Kept for potential fallback; LOD_FULL/MEDIUM now use sprites.
-     */
-    private drawSoldier(
-        gfx: Phaser.GameObjects.Graphics,
-        unitType: UnitType,
-        drawX: number,
-        drawY: number,
-        z: number,
-        color: number,
-        angle: number,
-        lod: number
-    ): void {
-        if (lod >= LOD_LOW) {
-            // Simplified: small colored rectangle
-            gfx.fillStyle(color, 1);
-            gfx.fillRect(drawX - 1.5, drawY - 2, 3, 4);
-            return;
-        }
-
-        if (unitType === UnitType.LEGION || unitType === UnitType.PIKESMAN || unitType === UnitType.ARCHER) {
-            // Pike for Pikesman
-            if (unitType === UnitType.PIKESMAN && lod === LOD_FULL) {
-                const pikeLen = 14;
-                const pikeStartX = drawX + Math.cos(angle + Math.PI / 4) * 2;
-                const pikeStartY = drawY - 2 + Math.sin(angle + Math.PI / 4) * 2;
-                const pikeTipX = pikeStartX + Math.cos(angle) * pikeLen;
-                const pikeTipY = pikeStartY + Math.sin(angle) * pikeLen;
-
-                gfx.lineStyle(1, 0x8D6E63, 1);
-                gfx.beginPath();
-                gfx.moveTo(pikeStartX, pikeStartY);
-                gfx.lineTo(pikeTipX, pikeTipY);
-                gfx.strokePath();
-
-                // Silver tip
-                gfx.fillStyle(0xC0C0C0, 1);
-                const tipLen = 3;
-                const tipWidth = 2;
-                const p1x = pikeTipX;
-                const p1y = pikeTipY;
-                const bx = pikeTipX - Math.cos(angle) * tipLen;
-                const by = pikeTipY - Math.sin(angle) * tipLen;
-                const px = Math.cos(angle + Math.PI / 2) * (tipWidth / 2);
-                const py = Math.sin(angle + Math.PI / 2) * (tipWidth / 2);
-                gfx.fillTriangle(p1x, p1y, bx + px, by + py, bx - px, by - py);
-            }
-
-            // Shadow
-            gfx.fillStyle(0x000000, 0.3);
-            gfx.fillEllipse(drawX, drawY + z, 6, 3);
-            // Body
-            gfx.fillStyle(color, 1);
-            gfx.fillRect(drawX - 2, drawY - 4, 4, 6);
-            // Head
-            gfx.fillStyle(0xffffff, 0.8);
-            gfx.fillRect(drawX - 1, drawY - 6, 2, 2);
-        } else if (unitType === UnitType.SLINGER) {
-            // Light infantry — small circle
-            gfx.fillStyle(0x000000, 0.3);
-            gfx.fillEllipse(drawX, drawY + z, 5, 3);
-            gfx.fillStyle(color, 1);
-            gfx.fillCircle(drawX, drawY - 2, 3);
-            gfx.fillStyle(0xffffff, 0.8);
-            gfx.fillCircle(drawX, drawY - 4, 1.5);
-        } else if (unitType === UnitType.AXEMAN) {
-            // Melee — slightly larger circle with accent
-            gfx.fillStyle(0x000000, 0.3);
-            gfx.fillEllipse(drawX, drawY + z, 6, 3);
-            gfx.fillStyle(color, 1);
-            gfx.fillCircle(drawX, drawY - 2, 3.5);
-            // Axe accent
-            gfx.fillStyle(0x8D6E63, 1);
-            gfx.fillRect(drawX + 3, drawY - 6, 1.5, 6);
-            gfx.fillStyle(0xC0C0C0, 1);
-            gfx.fillRect(drawX + 2, drawY - 8, 4, 2.5);
-            gfx.fillStyle(0xffffff, 0.8);
-            gfx.fillCircle(drawX, drawY - 4, 1.5);
-        } else if (unitType === UnitType.HOPLITE) {
-            // Heavy infantry — circle with shield accent
-            gfx.fillStyle(0x000000, 0.3);
-            gfx.fillEllipse(drawX, drawY + z, 7, 3);
-            gfx.fillStyle(color, 1);
-            gfx.fillRect(drawX - 2, drawY - 4, 4, 6);
-            // Shield accent
-            gfx.fillStyle(0xDAA520, 0.9);
-            gfx.fillCircle(drawX - 3, drawY - 1, 3);
-            gfx.fillStyle(0xffffff, 0.8);
-            gfx.fillRect(drawX - 1, drawY - 6, 2, 2);
-        } else if (unitType === UnitType.CHARIOT) {
-            // Mounted — rectangle body
-            gfx.fillStyle(0x000000, 0.3);
-            gfx.fillEllipse(drawX, drawY + z, 12, 5);
-            gfx.fillStyle(color, 1);
-            gfx.fillRect(drawX - 6, drawY - 3, 12, 6);
-            // Wheels
-            gfx.fillStyle(0x8D6E63, 1);
-            gfx.fillCircle(drawX - 4, drawY + 3, 2);
-            gfx.fillCircle(drawX + 4, drawY + 3, 2);
-            // Rider head
-            gfx.fillStyle(0xffffff, 1);
-            gfx.fillCircle(drawX, drawY - 5, 2);
-        }
-    }
-
     public destroySquad(unit: Phaser.GameObjects.GameObject): void {
         this.syncCache.delete(unit as unknown as GameUnit);
         this.renderCache.delete(unit as unknown as GameUnit);
         const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
-        const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
-        if (soldierSprites && container) {
+        const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
+        if (soldierSprites) {
             for (const sprite of soldierSprites) {
-                container.remove(sprite);
+                container?.remove(sprite);
                 this.releaseSprite(sprite);
             }
             unit.setData('soldierSprites', null);
@@ -1228,10 +1164,15 @@ export class SquadSystem {
         }
         if (container) {
             container.destroy();
+            unit.setData('squadContainer', null);
         }
-        const uiIndicator = unit.getData('uiIndicatorContainer') as Phaser.GameObjects.Container;
+        unit.setData('squadRoleIcon', null);
+        unit.setData('soldierStates', null);
+        unit.setData('squadLod', undefined);
+        const uiIndicator = unit.getData('uiIndicatorContainer') as Phaser.GameObjects.Container | undefined;
         if (uiIndicator) {
             uiIndicator.destroy();
+            unit.setData('uiIndicatorContainer', null);
         }
     }
 
