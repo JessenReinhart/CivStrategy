@@ -1,0 +1,1 @@
+- Fixed standalone Market outposts being classified as Mining Outposts (wood/gold bonuses) instead of Satellite Villages (food/happiness bonuses) as the placement preview promises; Markets now weigh more residential than mining, so an inland Market outpost delivers the previewed Satellite Village role.
