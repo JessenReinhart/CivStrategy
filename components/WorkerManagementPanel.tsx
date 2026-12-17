@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Swords, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
 import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
+import { countRaidPausedWorkplaces, hasWorkforceChipChanged } from '../utils/workerPanelHelpers';
 import { TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
 import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
 import {
@@ -108,13 +109,13 @@ function formatChainBadge(
   }
 }
 
-export function WorkforceFocusBar({
-  activeFocus,
-  onSelectFocus,
-}: {
+export const WorkforceFocusBar: React.FC<{
   activeFocus: WorkforceFocusPolicy;
   onSelectFocus: (policy: WorkforceFocusPolicy) => void;
-}) {
+}> = React.memo(({
+  activeFocus,
+  onSelectFocus,
+}) => {
   return (
     <div className="border-b border-stone-700/60 bg-stone-950/40 px-3 py-2">
       <div className="flex items-center justify-between gap-2">
@@ -146,15 +147,16 @@ export function WorkforceFocusBar({
       </div>
     </div>
   );
-}
+});
+WorkforceFocusBar.displayName = 'WorkforceFocusBar';
 
-export function MilitiaLevyBar({
-  status,
-  onCallMilitia,
-}: {
+export const MilitiaLevyBar: React.FC<{
   status: MilitiaLevyStatus;
   onCallMilitia: () => void;
-}) {
+}> = React.memo(({
+  status,
+  onCallMilitia,
+}) => {
   const hint = formatMilitiaLevyBlockReason(status);
   const cooldownSecs = status.cooldownRemainingMs > 0
     ? Math.max(1, Math.ceil(status.cooldownRemainingMs / 1000))
@@ -191,9 +193,14 @@ export function MilitiaLevyBar({
       </div>
     </div>
   );
-}
+});
+MilitiaLevyBar.displayName = 'MilitiaLevyBar';
 
-export function SocietySummarySection({ workforce, storage, logistics }: { workforce: WorkforceStats; storage?: StorageStats | null; logistics?: LogisticsSummary | null }) {
+export const SocietySummarySection: React.FC<{
+  workforce: WorkforceStats;
+  storage?: StorageStats | null;
+  logistics?: LogisticsSummary | null;
+}> = React.memo(({ workforce, storage, logistics }) => {
   const trend = describeMigrationTrend(workforce.migrationPressure);
   const warExhaustion = workforce.warExhaustion ?? 0;
   const commercePct = Math.round((workforce.commerceEfficiency ?? 1) * 100);
@@ -305,7 +312,8 @@ export function SocietySummarySection({ workforce, storage, logistics }: { workf
       )}
     </div>
   );
-}
+});
+SocietySummarySection.displayName = 'SocietySummarySection';
 
 function WorkerSlots({ workplace }: { workplace: WorkforceBuildingSnapshot }) {
   const slots = useMemo(
@@ -383,15 +391,15 @@ function describeWorkplacePriority(
   return null;
 }
 
-export function WorkplaceRow({
-  workplace,
-  onSetTarget,
-  onFocusBuilding,
-}: {
+export const WorkplaceRow: React.FC<{
   workplace: WorkforceBuildingSnapshot;
   onSetTarget: (buildingId: string, target: number) => void;
   onFocusBuilding?: (buildingId: string) => void;
-}) {
+}> = React.memo(({
+  workplace,
+  onSetTarget,
+  onFocusBuilding,
+}) => {
   const priorityBadge = describeWorkplacePriority(workplace.priorityTier, workplace.staffingReason);
 
   return (
@@ -484,7 +492,8 @@ export function WorkplaceRow({
       </div>
     </div>
   );
-}
+});
+WorkplaceRow.displayName = 'WorkplaceRow';
 
 export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React.memo(({ gameInstance }) => {
   const [snapshot, setSnapshot] = useState<WorkforceSnapshot>(EMPTY_SNAPSHOT);
@@ -495,9 +504,12 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
   const [collapsed, setCollapsed] = useState(false);
 
   // Track visibility in refs so closed/collapsed drawers skip React re-renders on
-  // high-frequency EVENTS.UPDATE_STATS ticks and flush the latest snapshot on open.
+  // high-frequency EVENTS.UPDATE_STATS and routine WORKFORCE_EVENTS.SNAPSHOT ticks,
+  // flushing the latest buffered snapshots immediately when expanded.
   const openRef = useRef(open);
   const collapsedRef = useRef(collapsed);
+  const latestSnapshotRef = useRef<WorkforceSnapshot>(EMPTY_SNAPSHOT);
+  const committedSnapshotRef = useRef<WorkforceSnapshot>(EMPTY_SNAPSHOT);
   const latestStatsRef = useRef<{
     society: WorkforceStats | null;
     storage: StorageStats | null;
@@ -508,15 +520,32 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
     openRef.current = open;
     collapsedRef.current = collapsed;
     if (open && !collapsed) {
+      if (latestSnapshotRef.current !== committedSnapshotRef.current) {
+        committedSnapshotRef.current = latestSnapshotRef.current;
+        setSnapshot(latestSnapshotRef.current);
+      }
       const latest = latestStatsRef.current;
       if (latest.society) setSociety(latest.society);
       if (latest.storage) setStorage(latest.storage);
       if (latest.logistics) setLogistics(latest.logistics);
+    } else if (!open && collapsed) {
+      setCollapsed(false);
     }
   }, [open, collapsed]);
 
   useEffect(() => {
-    const update = (next: WorkforceSnapshot) => setSnapshot(next ?? EMPTY_SNAPSHOT);
+    const update = (next: WorkforceSnapshot) => {
+      const safeNext = next ?? EMPTY_SNAPSHOT;
+      latestSnapshotRef.current = safeNext;
+      if (
+        (!openRef.current || collapsedRef.current) &&
+        !hasWorkforceChipChanged(committedSnapshotRef.current, safeNext)
+      ) {
+        return;
+      }
+      committedSnapshotRef.current = safeNext;
+      setSnapshot(safeNext);
+    };
     const updateStats = (stats: GameStats) => {
       const latest = latestStatsRef.current;
       if (stats?.workforce) latest.society = stats.workforce;
@@ -554,29 +583,26 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
     };
   }, [gameInstance]);
 
-  const setTarget = (buildingId: string, target: number) => {
+  const setTarget = useCallback((buildingId: string, target: number) => {
     gameInstance.events.emit(WORKFORCE_EVENTS.SET_TARGET, { buildingId, target });
-  };
+  }, [gameInstance]);
 
-  const focusBuilding = (buildingId: string) => {
+  const focusBuilding = useCallback((buildingId: string) => {
     gameInstance.events.emit(WORKFORCE_EVENTS.FOCUS_BUILDING, { buildingId });
-  };
+  }, [gameInstance]);
 
-  const setWorkforceFocus = (policy: WorkforceFocusPolicy) => {
+  const setWorkforceFocus = useCallback((policy: WorkforceFocusPolicy) => {
     gameInstance.events.emit(WORKFORCE_EVENTS.SET_FOCUS, { policy });
-  };
+  }, [gameInstance]);
 
-  const callMilitia = () => {
+  const callMilitia = useCallback(() => {
     gameInstance.events.emit(WORKFORCE_EVENTS.CALL_MILITIA);
-  };
+  }, [gameInstance]);
 
   const activeFocus: WorkforceFocusPolicy = snapshot.workforceFocus ?? 'balanced';
 
   const raidPausedCount = useMemo(
-    () =>
-      snapshot.buildings.filter(
-        (b) => b.priorityTier === 'deferred' || b.staffingReason === 'under_attack',
-      ).length,
+    () => countRaidPausedWorkplaces(snapshot.buildings),
     [snapshot.buildings],
   );
 
@@ -588,6 +614,7 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
     <div className="pointer-events-none fixed bottom-6 right-4 z-[80] flex flex-col-reverse items-end gap-2 font-sans text-stone-100">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className="pointer-events-auto flex min-w-[210px] items-center gap-3 rounded-md border border-stone-500/40 bg-stone-950/90 px-3 py-2 text-left shadow-xl backdrop-blur-md transition hover:border-amber-400/50 hover:bg-stone-900/95"
       >
@@ -628,6 +655,7 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
             </div>
             <button
               type="button"
+              aria-expanded={!collapsed}
               title={collapsed ? 'Expand' : 'Collapse'}
               onClick={() => setCollapsed((value) => !value)}
               className="rounded p-1.5 text-stone-400 transition hover:bg-stone-800 hover:text-stone-100"

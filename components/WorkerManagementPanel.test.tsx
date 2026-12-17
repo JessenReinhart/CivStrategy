@@ -1,10 +1,13 @@
 import React from 'react';
+import type Phaser from 'phaser';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('phaser', () => ({ default: {} }));
 
 import { Occupation, UnitType, type WorkforceStats } from '../types';
+import type { WorkforceSnapshot } from '../game/systems/StrongholdWorkforceSystem';
+import { countRaidPausedWorkplaces, hasWorkforceChipChanged } from '../utils/workerPanelHelpers';
 import {
   MilitiaLevyBar,
   SocietySummarySection,
@@ -345,5 +348,115 @@ describe('WorkerManagementPanel Militia Levy bar', () => {
 describe('WorkerManagementPanel memoization', () => {
   it('exports a memoized component with a stable displayName', () => {
     expect(WorkerManagementPanel.displayName).toBe('WorkerManagementPanel');
+  });
+});
+
+describe('WorkerManagementPanel closed-drawer re-render gating & memoization (#855)', () => {
+  const baseSnapshot: WorkforceSnapshot = {
+    totalVillagers: 6,
+    assignedVillagers: 4,
+    idleVillagers: 2,
+    filledSlots: 4,
+    openSlots: 1,
+    enabledSlots: 5,
+    totalSlots: 6,
+    workforceFocus: 'balanced',
+    buildings: [
+      {
+        id: 'b-farm-1',
+        type: 'Farm',
+        name: 'Farm',
+        capacity: 3,
+        target: 3,
+        filled: 2,
+        efficiencyPct: 67,
+        priorityTier: 'normal',
+        staffingReason: 'essential_chain',
+      },
+      {
+        id: 'b-lumber-1',
+        type: 'Lumber Camp',
+        name: 'Lumber Camp',
+        capacity: 3,
+        target: 2,
+        filled: 2,
+        efficiencyPct: 100,
+        priorityTier: 'normal',
+        staffingReason: 'essential_chain',
+      },
+    ],
+  };
+
+  it('counts raid-paused workplaces without double-counting deferred + under_attack rows', () => {
+    expect(countRaidPausedWorkplaces(baseSnapshot.buildings)).toBe(0);
+    expect(
+      countRaidPausedWorkplaces([
+        { ...baseSnapshot.buildings[0], priorityTier: 'deferred', staffingReason: 'under_attack' },
+        { ...baseSnapshot.buildings[1], priorityTier: 'normal', staffingReason: 'under_attack' },
+      ]),
+    ).toBe(2);
+  });
+
+  it('skips closed/collapsed re-renders when only efficiency, focus, or militia cooldowns change', () => {
+    expect(hasWorkforceChipChanged(baseSnapshot, baseSnapshot)).toBe(false);
+
+    const routineTick: WorkforceSnapshot = {
+      ...baseSnapshot,
+      workforceFocus: 'harvest',
+      buildings: [
+        { ...baseSnapshot.buildings[0], efficiencyPct: 95, priorityTier: 'high', staffingReason: 'policy_focus' },
+        baseSnapshot.buildings[1],
+      ],
+      militiaLevy: {
+        available: false,
+        reason: 'cooldown',
+        cooldownRemainingMs: 12000,
+        foodCost: 25,
+        woodCost: 15,
+        happinessPenalty: 4,
+        unitType: UnitType.PIKESMAN,
+      },
+    };
+    expect(hasWorkforceChipChanged(baseSnapshot, routineTick)).toBe(false);
+  });
+
+  it('triggers chip updates when assigned, idle, openSlots (unraided), or raid-paused counts change', () => {
+    expect(
+      hasWorkforceChipChanged(baseSnapshot, { ...baseSnapshot, assignedVillagers: 5 }),
+    ).toBe(true);
+    expect(
+      hasWorkforceChipChanged(baseSnapshot, { ...baseSnapshot, idleVillagers: 1 }),
+    ).toBe(true);
+    expect(
+      hasWorkforceChipChanged(baseSnapshot, { ...baseSnapshot, openSlots: 2 }),
+    ).toBe(true);
+
+    const raided: WorkforceSnapshot = {
+      ...baseSnapshot,
+      buildings: [
+        { ...baseSnapshot.buildings[0], priorityTier: 'deferred', staffingReason: 'under_attack' },
+        baseSnapshot.buildings[1],
+      ],
+    };
+    expect(hasWorkforceChipChanged(baseSnapshot, raided)).toBe(true);
+    // While raid-paused badge is shown instead of OPEN, openSlots changes alone do not alter the chip.
+    expect(hasWorkforceChipChanged(raided, { ...raided, openSlots: 4 })).toBe(false);
+  });
+
+  it('exposes aria-expanded="false" on the collapsed Workforce chip and memoized subcomponents', () => {
+    const fakeGame = {
+      events: {
+        on: vi.fn(),
+        off: vi.fn(),
+        emit: vi.fn(),
+      },
+    } as unknown as Phaser.Game;
+
+    const markup = renderToStaticMarkup(<WorkerManagementPanel gameInstance={fakeGame} />);
+    expect(markup).toContain('aria-expanded="false"');
+    expect(WorkplaceRow.displayName).toBe('WorkplaceRow');
+    expect(WorkforceFocusBar.displayName).toBe('WorkforceFocusBar');
+    expect(MilitiaLevyBar.displayName).toBe('MilitiaLevyBar');
+    expect(SocietySummarySection.displayName).toBe('SocietySummarySection');
   });
 });
