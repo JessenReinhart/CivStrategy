@@ -1003,3 +1003,258 @@ describe('AtmosphericSystem - Living City hearth & workshop chimney smoke', () =
         }
     });
 });
+
+describe('AtmosphericSystem - PostFX dedup, pre-cull, and lifecycle hardening', () => {
+    function createHardeningScene(overrides?: {
+        existingTextures?: Set<string>;
+        buildings?: any[];
+        getHeightAt?: ReturnType<typeof vi.fn>;
+        includeSetBlendMode?: boolean;
+    }) {
+        const existingTextures = overrides?.existingTextures ?? new Set<string>();
+        const buildings = overrides?.buildings ?? [];
+        const getHeightAt = overrides?.getHeightAt ?? vi.fn(() => 0.4);
+        const createdSprites: any[] = [];
+        const bloomFx = { destroy: vi.fn(), active: true, strength: 1.1, blurStrength: 1.0, offsetX: 1.25, offsetY: 1.25 };
+        const vignetteFx = { destroy: vi.fn() };
+        const colorGradeFx = { saturate: vi.fn(), brightness: vi.fn(), multiply: vi.fn(), destroy: vi.fn() };
+        const tiltShiftFx = { blurX: 1, blurY: 1, radius: 0.2, destroy: vi.fn() };
+
+        const worldPostFX = {
+            addBloom: vi.fn(() => ({ ...bloomFx, destroy: vi.fn() })),
+            addVignette: vi.fn(() => ({ ...vignetteFx, destroy: vi.fn() })),
+            addColorMatrix: vi.fn(() => ({ ...colorGradeFx, destroy: vi.fn() })),
+            remove: vi.fn(),
+        };
+        const cameraPostFX = {
+            addTiltShift: vi.fn(() => ({ ...tiltShiftFx, destroy: vi.fn() })),
+            remove: vi.fn(),
+        };
+        const seasonalGraphics = {
+            setDepth: vi.fn(),
+            clear: vi.fn(),
+            fillStyle: vi.fn(),
+            fillRect: vi.fn(),
+            destroy: vi.fn(),
+        };
+        const createCanvas = vi.fn(() => ({
+            context: {
+                createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+                fillRect: vi.fn(),
+            },
+            refresh: vi.fn(),
+        }));
+
+        const scene: any = {
+            cameras: {
+                main: {
+                    zoom: 1.0,
+                    worldView: { x: 0, y: 0, width: 800, height: 600 },
+                    postFX: cameraPostFX,
+                },
+            },
+            worldLayer: {
+                postFX: worldPostFX,
+                add: vi.fn(),
+            },
+            add: {
+                graphics: vi.fn(() => seasonalGraphics),
+                sprite: vi.fn((x: number, y: number, key: string) => {
+                    const sprite = createMockSprite();
+                    sprite.x = x;
+                    sprite.y = y;
+                    sprite.textureKey = key;
+                    if (overrides?.includeSetBlendMode) {
+                        sprite.setBlendMode = vi.fn((mode: number) => {
+                            sprite.blendMode = mode;
+                            return sprite;
+                        });
+                    }
+                    createdSprites.push(sprite);
+                    return sprite;
+                }),
+            },
+            textures: {
+                exists: vi.fn((key: string) => existingTextures.has(key)),
+                createCanvas,
+            },
+            events: {
+                once: vi.fn(),
+                off: vi.fn(),
+            },
+            buildings: {
+                getChildren: () => buildings,
+            },
+            terrainSystem: {
+                getHeightAt,
+            },
+        };
+
+        return {
+            scene,
+            worldPostFX,
+            cameraPostFX,
+            seasonalGraphics,
+            createCanvas,
+            getHeightAt,
+            createdSprites,
+        };
+    }
+
+    it('deduplicates PostFX controllers when re-enabling PostFX with a partial controller set', () => {
+        const { scene, worldPostFX } = createHardeningScene();
+        const system = new AtmosphericSystem(scene);
+
+        expect(worldPostFX.addBloom).toHaveBeenCalledTimes(1);
+        expect(worldPostFX.addVignette).toHaveBeenCalledTimes(1);
+        expect(worldPostFX.addColorMatrix).toHaveBeenCalledTimes(1);
+
+        // Simulate only vignetteEffect being cleared while bloom + colorGrade remain active
+        (system as any).vignetteEffect = null;
+        system.setPostFXEnabled(true);
+
+        expect(worldPostFX.addBloom).toHaveBeenCalledTimes(1);
+        expect(worldPostFX.addVignette).toHaveBeenCalledTimes(2);
+        expect(worldPostFX.addColorMatrix).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips creating cloud canvas texture when cloud-puff already exists', () => {
+        const existing = new Set<string>(['cloud-puff']);
+        const { scene, createCanvas } = createHardeningScene({ existingTextures: existing });
+
+        new AtmosphericSystem(scene);
+
+        const createdKeys = createCanvas.mock.calls.map((call: any[]) => call[0]);
+        expect(createdKeys).not.toContain('cloud-puff');
+        expect(createdKeys).toContain('hearth-smoke-puff');
+        expect(createdKeys).toContain('raid-ember-spark');
+        expect(createdKeys).toContain('seasonal-weather-mote');
+    });
+
+    it('guards destroyed state on setTiltShiftBlur, setQualityPreset, and applySeasonalTint and sanitizes blur input', () => {
+        const { scene, cameraPostFX } = createHardeningScene();
+        const system = new AtmosphericSystem(scene);
+
+        // Input sanitization while alive
+        system.setTiltShiftBlur(-2.5);
+        expect(system.getTiltShiftBlur()).toBe(0);
+        system.setTiltShiftBlur(Number.NaN);
+        expect(system.getTiltShiftBlur()).toBe(1.0);
+        system.setTiltShiftBlur(Number.POSITIVE_INFINITY);
+        expect(system.getTiltShiftBlur()).toBe(1.0);
+        system.setTiltShiftBlur(1.5);
+        expect(system.getTiltShiftBlur()).toBe(1.5);
+
+        // Missing cameras.main does not throw
+        system.setTiltShiftEnabled(true);
+        const savedCam = scene.cameras.main;
+        scene.cameras.main = undefined;
+        expect(() => system.setTiltShiftBlur(0.8)).not.toThrow();
+        scene.cameras.main = savedCam;
+
+        // Teardown resets internal state and blocks post-destroy setters
+        system.destroy();
+        cameraPostFX.addTiltShift.mockClear();
+        const windBefore = system.getSeasonalWindMultiplier();
+        const blurBefore = system.getTiltShiftBlur();
+
+        system.setTiltShiftBlur(2.0);
+        system.setQualityPreset('high');
+        system.applySeasonalTint(Season.WINTER);
+
+        expect(system.getTiltShiftBlur()).toBe(blurBefore);
+        expect(system.getSeasonalWindMultiplier()).toBe(windBefore);
+        expect(cameraPostFX.addTiltShift).not.toHaveBeenCalled();
+
+        // Internal scalar/accumulator state is cleanly reset
+        expect(Number.isNaN((system as any).prevViewX)).toBe(true);
+        expect((system as any).lastTiltShiftZoom).toBeNull();
+        expect(Number.isNaN((system as any).lastTiltShiftUserBlur)).toBe(true);
+        expect((system as any).seasonalTintDirty).toBe(false);
+        expect((system as any).seasonalTintHasDraw).toBe(false);
+        expect((system as any).hearthEmitAccumulator).toBe(0);
+        expect((system as any).damageSmokeEmitAccumulator).toBe(0);
+        expect((system as any).emberEmitAccumulator).toBe(0);
+        expect((system as any).seasonalMoteEmitAccumulator).toBe(0);
+        expect((system as any).buildingCandidatesCollectedThisFrame).toBe(false);
+    });
+
+    it('skips redundant seasonalTint.clear() during camera pans when alpha is transparent', () => {
+        const { scene, seasonalGraphics } = createHardeningScene();
+        const system = new AtmosphericSystem(scene);
+
+        // Default seasonalTintTarget.alpha is 0 (transparent): panning should not call clear()
+        scene.cameras.main.worldView.x = 100;
+        system.update(100, 16);
+        scene.cameras.main.worldView.x = 250;
+        system.update(116, 16);
+        expect(seasonalGraphics.clear).not.toHaveBeenCalled();
+        expect(seasonalGraphics.fillRect).not.toHaveBeenCalled();
+
+        // Applying winter draws the tint
+        system.applySeasonalTint(Season.WINTER);
+        for (let i = 0; i < 4; i++) {
+            system.update(200 + i * 16, 16);
+        }
+        expect(seasonalGraphics.fillRect).toHaveBeenCalled();
+        expect((system as any).seasonalTintHasDraw).toBe(true);
+
+        // Resetting back to transparent clears once, then stays silent on subsequent pans
+        (system as any).seasonalTintTarget.alpha = 0;
+        (system as any).seasonalTintCurrent.alpha = 0;
+        (system as any).seasonalTintDirty = true;
+        seasonalGraphics.clear.mockClear();
+
+        system.update(400, 16);
+        expect(seasonalGraphics.clear).toHaveBeenCalledTimes(1);
+        expect((system as any).seasonalTintHasDraw).toBe(false);
+
+        scene.cameras.main.worldView.x = 400;
+        system.update(416, 16);
+        expect(seasonalGraphics.clear).toHaveBeenCalledTimes(1);
+    });
+
+    it('horizontally pre-culls off-screen buildings before terrain.getHeightAt and safely applies ember additive blend mode', () => {
+        const offscreenNoVisual = {
+            x: 2400,
+            y: 100, // rawIsoX = 2300, well outside [0 - 96, 800 + 96]
+            active: true,
+            getData: (key: string) => ({
+                def: { type: BuildingType.HOUSE, maxHp: 100 },
+                hp: 100,
+                maxHp: 100,
+                constructionComplete: true,
+            }[key]),
+        };
+        const onscreenCriticalNoVisual = {
+            x: 500,
+            y: 200, // rawIsoX = 300 (in view), isoY = 350 - lift (in view)
+            active: true,
+            getData: (key: string) => ({
+                def: { type: BuildingType.HOUSE, maxHp: 100 },
+                hp: 15,
+                maxHp: 100,
+                constructionComplete: true,
+            }[key]),
+        };
+
+        const { scene, getHeightAt, createdSprites } = createHardeningScene({
+            buildings: [offscreenNoVisual, onscreenCriticalNoVisual],
+            includeSetBlendMode: true,
+        });
+
+        const system = new AtmosphericSystem(scene);
+        // Advance enough delta to trigger both damage smoke and critical ember spark emission
+        system.update(200, 200);
+
+        // Only the horizontally in-view building should query terrain elevation
+        expect(getHeightAt).toHaveBeenCalledTimes(1);
+        expect(getHeightAt).toHaveBeenCalledWith(500, 200);
+
+        // Ember spark acquires safely even when Phaser.BlendModes is undefined in tests
+        expect(system.getActiveEmberSparkCount()).toBe(1);
+        const emberSprite = createdSprites.find((s) => s.textureKey === 'raid-ember-spark');
+        expect(emberSprite).toBeDefined();
+        expect(emberSprite.setBlendMode).toHaveBeenCalledWith(1);
+    });
+});
