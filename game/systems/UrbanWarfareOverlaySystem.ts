@@ -112,6 +112,9 @@ export class UrbanWarfareOverlaySystem {
   private ensureGraphics(): Phaser.GameObjects.Graphics | undefined {
     if (!this.graphics && typeof this.context.scene.add?.graphics === 'function') {
       this.graphics = this.context.scene.add.graphics().setDepth(OVERLAY_DEPTH);
+      (this.context.scene as unknown as {
+        uiCamera?: { ignore?: (obj: Phaser.GameObjects.GameObject) => void };
+      }).uiCamera?.ignore?.(this.graphics);
     }
     return this.graphics;
   }
@@ -185,7 +188,9 @@ export class UrbanWarfareOverlaySystem {
       speedSq > 16;
 
     const roadTier = isMoving ? (terrain?.getRoadTierAt?.(u.x, u.y) ?? 0) : 0;
-    const marchStyle = resolveRoadMarchCueStyle(0, roadTier, isMoving, season);
+    const marchStyle = isMoving && roadTier > 0
+      ? resolveRoadMarchCueStyle(0, roadTier, true, season)
+      : null;
 
     if (!auraStyle && !marchStyle) {
       return false;
@@ -343,7 +348,9 @@ export class UrbanWarfareOverlaySystem {
     const minY = hasViewBounds ? worldView.top - URBAN_TACTICAL_VIEW_PADDING : -Infinity;
     const maxY = hasViewBounds ? worldView.bottom + URBAN_TACTICAL_VIEW_PADDING : Infinity;
 
-    const season = (this.context.scene as unknown as { currentSeason?: Season }).currentSeason;
+    const season =
+      (this.context.scene as unknown as { currentSeason?: Season }).currentSeason ??
+      this.context.state?.getSnapshot?.()?.currentSeason;
     let rendered = 0;
 
     // 1. Military unit urban warfare tactical cues (district bastions + paved-road march chevrons)
@@ -351,10 +358,20 @@ export class UrbanWarfareOverlaySystem {
       this.nonPriorityUnits.length = 0;
       this.nonPriorityIndices.length = 0;
 
-      // Pass 0 prioritizes selected & actively engaged defenders while buffering non-priority combat units.
+      // Pass 0 prioritizes selected & actively engaged defenders while buffering visible non-priority combat units.
       for (let i = 0; i < units.length && rendered < MAX_URBAN_TACTICAL_CUES; i++) {
         const u = units[i];
-        if (!u || u.getData('owner') !== 0 || !COMBAT_UNIT_TYPES.has(u.unitType)) {
+        if (
+          !u ||
+          u.active === false ||
+          typeof u.getData !== 'function' ||
+          u.getData('owner') !== 0 ||
+          !COMBAT_UNIT_TYPES.has(u.unitType)
+        ) {
+          continue;
+        }
+        const unitHp = u.getData('hp');
+        if (typeof unitHp === 'number' && unitHp <= 0) {
           continue;
         }
 
@@ -365,6 +382,11 @@ export class UrbanWarfareOverlaySystem {
           state === UnitState.ATTACK_MOVE;
         const isPriority = Boolean(u.isSelected || inCombat);
         if (!isPriority) {
+          // Pre-cull horizontally off-screen non-priority units before buffering for Pass 1.
+          const isoX = u.x - u.y;
+          if (isoX < minX || isoX > maxX) {
+            continue;
+          }
           this.nonPriorityUnits.push(u);
           this.nonPriorityIndices.push(i);
           continue;
@@ -597,6 +619,12 @@ export class UrbanWarfareOverlaySystem {
     this.destroyed = true;
     this.context.events?.off?.('shutdown', this.destroy, this);
     this.activeTerrainForRoadSample = undefined;
+    this.reconstructionContextScratch.districtArchetype = undefined;
+    this.reconstructionContextScratch.districtStatus = undefined;
+    this.reconstructionContextScratch.districtName = undefined;
+    this.reconstructionContextScratch.roadTier = 0;
+    this.reconstructionContextScratch.craftedGoodsActive = false;
+    this.reconstructionContextScratch.isUnderAttack = false;
     this.graphics?.destroy();
     this.graphics = undefined;
     this.graphicsDirty = false;
