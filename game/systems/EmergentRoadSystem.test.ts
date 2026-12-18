@@ -703,4 +703,65 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     expect(() => roads.update(ROAD_SAMPLE_INTERVAL_MS * 2)).not.toThrow();
     expect(roads.getStats().rebuildCount).toBe(0);
   });
+
+  it('builds identical geometry via sparse activeCellIndices and shares projectedCache across tiers (#804)', () => {
+    const cols = 12;
+    const rows = 12;
+    const grid = new Uint8Array(cols * rows);
+    // 2x2 paved plaza at (3,3)-(4,4) + L-shaped dirt/worn spur
+    const set = (gx: number, gy: number, tier: RoadTier) => {
+      grid[gy * cols + gx] = tier;
+    };
+    set(3, 3, RoadTier.PAVED_ROAD);
+    set(4, 3, RoadTier.PAVED_ROAD);
+    set(3, 4, RoadTier.PAVED_ROAD);
+    set(4, 4, RoadTier.PAVED_ROAD);
+    set(5, 4, RoadTier.DIRT_ROAD);
+    set(6, 4, RoadTier.WORN_TRAIL);
+    set(8, 8, RoadTier.WORN_TRAIL); // isolated dot
+
+    const activeIndices: number[] = [];
+    for (let idx = 0; idx < grid.length; idx++) {
+      if (grid[idx] > RoadTier.NONE) activeIndices.push(idx);
+    }
+    // Include out-of-bounds and empty indices to verify defensive filtering
+    const sparseInput = [-1, 0, ...activeIndices, cols * rows + 5];
+
+    const projectIdentity = (gx: number, gy: number) => ({ x: gx * 20, y: gy * 10 });
+
+    for (const tier of [RoadTier.WORN_TRAIL, RoadTier.DIRT_ROAD, RoadTier.PAVED_ROAD]) {
+      const full = buildSmoothRoadSegments(grid, cols, rows, tier, projectIdentity);
+      const sparse = buildSmoothRoadSegments(grid, cols, rows, tier, projectIdentity, sparseInput);
+      expect(sparse).toEqual(full);
+    }
+
+    // Sharing a single projectedCache across all 3 tier passes projects each active cell once
+    const sharedCache = new Map<number, { x: number; y: number }>();
+    const projectSpy = vi.fn((gx: number, gy: number) => ({ x: gx * 20, y: gy * 10 }));
+    buildSmoothRoadSegments(grid, cols, rows, RoadTier.WORN_TRAIL, projectSpy, activeIndices, sharedCache);
+    const callsAfterWorn = projectSpy.mock.calls.length;
+    expect(callsAfterWorn).toBe(activeIndices.length);
+
+    buildSmoothRoadSegments(grid, cols, rows, RoadTier.DIRT_ROAD, projectSpy, activeIndices, sharedCache);
+    buildSmoothRoadSegments(grid, cols, rows, RoadTier.PAVED_ROAD, projectSpy, activeIndices, sharedCache);
+    expect(projectSpy.mock.calls.length).toBe(callsAfterWorn);
+  });
+
+  it('clears active cell tracking and transient caches on destroy() (#804)', () => {
+    const ctx = makeMockContext({ age: Age.TOWN, withCanvasLayer: true });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 512, 512);
+    roads.recordTrafficAt(160, 160, ROAD_HEAT_THRESHOLDS.PAVED_ROAD_TOWN + 1, Age.TOWN);
+    roads.recordTrafficAt(160 + ROAD_CELL_SIZE, 160, ROAD_HEAT_THRESHOLDS.DIRT_ROAD + 1, Age.TOWN);
+    roads.update(ROAD_SAMPLE_INTERVAL_MS);
+
+    let activeBefore = 0;
+    roads.forEachActiveRoadCell(() => { activeBefore++; });
+    expect(activeBefore).toBe(2);
+
+    roads.destroy();
+
+    let activeAfter = 0;
+    roads.forEachActiveRoadCell(() => { activeAfter++; });
+    expect(activeAfter).toBe(0);
+  });
 });

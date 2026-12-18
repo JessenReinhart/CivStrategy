@@ -15,37 +15,53 @@ const VILLAGE_BUILDINGS = new Set<BuildingType>([
   BuildingType.WALL,
 ]);
 
+const TOWN_UNLOCKED_BUILDINGS = new Set<BuildingType>(AGE_CONFIGS[Age.TOWN].unlocksBuildings);
+const CITY_STATE_UNLOCKED_BUILDINGS = new Set<BuildingType>([
+  ...AGE_CONFIGS[Age.TOWN].unlocksBuildings,
+  ...AGE_CONFIGS[Age.CITY_STATE].unlocksBuildings,
+]);
+
 export interface BuildOffset {
-  x: number;
-  y: number;
+  readonly x: number;
+  readonly y: number;
 }
 
-/** Deterministic search pattern so a bad blueprint coordinate cannot stall the AI. */
-export function generateBuildSearchOffsets(): BuildOffset[] {
+const CACHED_BUILD_SEARCH_OFFSETS: readonly BuildOffset[] = (() => {
   const offsets: BuildOffset[] = [];
   for (const radius of BUILD_SEARCH_RADII) {
     if (radius === 0) {
-      offsets.push({ x: 0, y: 0 });
+      offsets.push(Object.freeze({ x: 0, y: 0 }));
       continue;
     }
     for (let i = 0; i < BUILD_SEARCH_DIRECTIONS; i++) {
       const angle = (i / BUILD_SEARCH_DIRECTIONS) * Math.PI * 2;
-      offsets.push({
+      offsets.push(Object.freeze({
         x: Math.round(Math.cos(angle) * radius),
         y: Math.round(Math.sin(angle) * radius),
-      });
+      }));
     }
   }
-  return offsets;
+  return Object.freeze(offsets);
+})();
+
+const CACHED_BUILD_SEARCH_DISTANCES: readonly number[] = Object.freeze(
+  CACHED_BUILD_SEARCH_OFFSETS.map((offset) => Math.hypot(offset.x, offset.y)),
+);
+
+/** Deterministic search pattern so a bad blueprint coordinate cannot stall the AI. */
+export function generateBuildSearchOffsets(): readonly BuildOffset[] {
+  return CACHED_BUILD_SEARCH_OFFSETS;
+}
+
+/** Precomputed Euclidean distances parallel to `generateBuildSearchOffsets()`. */
+export function getBuildSearchOffsetDistances(): readonly number[] {
+  return CACHED_BUILD_SEARCH_DISTANCES;
 }
 
 export function isBuildingUnlockedForAI(type: BuildingType, age: Age): boolean {
   if (VILLAGE_BUILDINGS.has(type)) return true;
-  if (age === Age.TOWN) return AGE_CONFIGS[Age.TOWN].unlocksBuildings.includes(type);
-  if (age === Age.CITY_STATE) {
-    return AGE_CONFIGS[Age.TOWN].unlocksBuildings.includes(type)
-      || AGE_CONFIGS[Age.CITY_STATE].unlocksBuildings.includes(type);
-  }
+  if (age === Age.TOWN) return TOWN_UNLOCKED_BUILDINGS.has(type);
+  if (age === Age.CITY_STATE) return CITY_STATE_UNLOCKED_BUILDINGS.has(type);
   return false;
 }
 
@@ -67,8 +83,9 @@ export function scoreBuildSiteTerrain(
   height: number,
   offsetX: number,
   offsetY: number,
+  precomputedDistance?: number,
 ): number {
-  const distancePenalty = Math.hypot(offsetX, offsetY);
+  const distancePenalty = precomputedDistance ?? Math.hypot(offsetX, offsetY);
   let terrainBonus = 0;
   if (type === BuildingType.FARM) {
     terrainBonus = Math.max(0, 0.66 - height) * 120;

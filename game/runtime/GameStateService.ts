@@ -99,6 +99,8 @@ export type StateSubscriber<T> = (value: T) => void;
 const TAX_RATE_MAX = 5; // index into EconomySystem taxImpact array
 
 export class GameStateService {
+  private static readonly RESOURCE_KEYS = ['wood', 'food', 'gold'] as const;
+
   private state: FullGameStateSnapshot;
   private readonly dirty = new Set<GameStateKey>();
   private readonly listeners = new Map<GameStateKey, Set<StateSubscriber<unknown>>>();
@@ -116,8 +118,13 @@ export class GameStateService {
 
   /** Read-only view. Dev mode freezes so accidental in-place mutation throws. */
   getSnapshot(): Readonly<FullGameStateSnapshot> {
-    const snap = { ...this.state, resources: { ...this.state.resources } };
-    return this.dev ? Object.freeze({ ...snap, resources: Object.freeze(snap.resources) }) : snap;
+    const resources = { ...this.state.resources };
+    const snap: FullGameStateSnapshot = { ...this.state, resources };
+    if (this.dev) {
+      Object.freeze(resources);
+      Object.freeze(snap);
+    }
+    return snap;
   }
 
   /**
@@ -146,6 +153,12 @@ export class GameStateService {
     };
   }
 
+  /** Remove all subscribers and clear pending dirty keys (e.g., on scene shutdown). */
+  clearListeners(): void {
+    this.listeners.clear();
+    this.dirty.clear();
+  }
+
   /** Keys changed since the last `consumeDirty`. */
   getDirtyKeys(): ReadonlySet<GameStateKey> {
     return this.dirty;
@@ -171,8 +184,11 @@ export class GameStateService {
   // ── Guarded mutators ────────────────────────────────────────────────────
 
   setPopulation(value: number): void {
-    this.assertFiniteInt('population', value);
-    if (value < 0) this.fail('population cannot be negative', { population: value });
+    if (!this.assertFiniteInt('population', value)) return;
+    if (value < 0) {
+      if (this.dev) this.fail('population cannot be negative', { population: value });
+      return;
+    }
     if (value !== this.state.population) {
       this.state.population = value;
       this.mark('population');
@@ -187,7 +203,7 @@ export class GameStateService {
    * negative end-of-frame value.
    */
   setPopulationClamped(value: number): void {
-    this.assertFinite('population', value);
+    if (!this.assertFinite('population', value)) return;
     const clamped = Math.max(0, Math.floor(value));
     if (clamped !== this.state.population) {
       this.state.population = clamped;
@@ -196,8 +212,11 @@ export class GameStateService {
   }
 
   setMaxPopulation(value: number): void {
-    this.assertFiniteInt('maxPopulation', value);
-    if (value < 0) this.fail('maxPopulation cannot be negative', { maxPopulation: value });
+    if (!this.assertFiniteInt('maxPopulation', value)) return;
+    if (value < 0) {
+      if (this.dev) this.fail('maxPopulation cannot be negative', { maxPopulation: value });
+      return;
+    }
     if (value !== this.state.maxPopulation) {
       this.state.maxPopulation = value;
       this.mark('maxPopulation');
@@ -205,7 +224,7 @@ export class GameStateService {
   }
 
   setHappiness(value: number): void {
-    this.assertFinite('happiness', value);
+    if (!this.assertFinite('happiness', value)) return;
     const clamped = Math.max(0, Math.min(100, value));
     if (clamped !== this.state.happiness) {
       this.state.happiness = clamped;
@@ -214,7 +233,7 @@ export class GameStateService {
   }
 
   setTaxRate(value: number): void {
-    this.assertFinite('taxRate', value);
+    if (!this.assertFinite('taxRate', value)) return;
     const clamped = Math.max(0, Math.min(TAX_RATE_MAX, Math.floor(value)));
     if (clamped !== this.state.taxRate) {
       this.state.taxRate = clamped;
@@ -230,8 +249,11 @@ export class GameStateService {
   }
 
   setTreatyLength(value: number): void {
-    this.assertFinite('treatyLength', value);
-    if (value < 0) this.fail('treatyLength cannot be negative', { treatyLength: value });
+    if (!this.assertFinite('treatyLength', value)) return;
+    if (value < 0) {
+      if (this.dev) this.fail('treatyLength cannot be negative', { treatyLength: value });
+      return;
+    }
     if (value !== this.state.treatyLength) {
       this.state.treatyLength = value;
       this.mark('treatyLength');
@@ -260,7 +282,7 @@ export class GameStateService {
   }
 
   setMapWidth(value: number): void {
-    this.assertFinite('mapWidth', value);
+    if (!this.assertFinite('mapWidth', value)) return;
     if (value !== this.state.mapWidth) {
       this.state.mapWidth = value;
       this.mark('mapWidth');
@@ -268,7 +290,7 @@ export class GameStateService {
   }
 
   setMapHeight(value: number): void {
-    this.assertFinite('mapHeight', value);
+    if (!this.assertFinite('mapHeight', value)) return;
     if (value !== this.state.mapHeight) {
       this.state.mapHeight = value;
       this.mark('mapHeight');
@@ -276,7 +298,7 @@ export class GameStateService {
   }
 
   setBloomIntensity(value: number): void {
-    this.assertFinite('bloomIntensity', value);
+    if (!this.assertFinite('bloomIntensity', value)) return;
     if (value !== this.state.bloomIntensity) {
       this.state.bloomIntensity = value;
       this.mark('bloomIntensity');
@@ -305,7 +327,7 @@ export class GameStateService {
   }
 
   setAgeProgress(value: number): void {
-    this.assertFinite('ageProgress', value);
+    if (!this.assertFinite('ageProgress', value)) return;
     if (value !== this.state.ageProgress) {
       this.state.ageProgress = value;
       this.mark('ageProgress');
@@ -334,7 +356,7 @@ export class GameStateService {
   }
 
   setDominanceProgress(value: number): void {
-    this.assertFinite('dominanceProgress', value);
+    if (!this.assertFinite('dominanceProgress', value)) return;
     if (value !== this.state.dominanceProgress) {
       this.state.dominanceProgress = value;
       this.mark('dominanceProgress');
@@ -342,7 +364,7 @@ export class GameStateService {
   }
 
   setPlayerTerritoryPercent(value: number): void {
-    this.assertFinite('playerTerritoryPercent', value);
+    if (!this.assertFinite('playerTerritoryPercent', value)) return;
     if (value !== this.state.playerTerritoryPercent) {
       this.state.playerTerritoryPercent = value;
       this.mark('playerTerritoryPercent');
@@ -364,7 +386,7 @@ export class GameStateService {
   }
 
   setMapSeed(value: number): void {
-    this.assertFinite('mapSeed', value);
+    if (!this.assertFinite('mapSeed', value)) return;
     if (value !== this.state.mapSeed) {
       this.state.mapSeed = value;
       this.mark('mapSeed');
@@ -393,7 +415,7 @@ export class GameStateService {
   }
 
   setGameSpeed(value: number): void {
-    this.assertFinite('gameSpeed', value);
+    if (!this.assertFinite('gameSpeed', value)) return;
     if (value !== this.state.gameSpeed) {
       this.state.gameSpeed = value;
       this.mark('gameSpeed');
@@ -408,7 +430,7 @@ export class GameStateService {
   }
 
   setGameTime(value: number): void {
-    this.assertFinite('gameTime', value);
+    if (!this.assertFinite('gameTime', value)) return;
     if (value !== this.state.gameTime) {
       this.state.gameTime = value;
       this.mark('gameTime');
@@ -423,7 +445,7 @@ export class GameStateService {
   }
 
   setSeasonTimer(value: number): void {
-    this.assertFinite('seasonTimer', value);
+    if (!this.assertFinite('seasonTimer', value)) return;
     if (value !== this.state.seasonTimer) {
       this.state.seasonTimer = value;
       this.mark('seasonTimer');
@@ -431,25 +453,50 @@ export class GameStateService {
   }
 
   addResources(partial: Partial<Resources>): void {
-    for (const k of ['wood', 'food', 'gold'] as const) {
+    let nextWood = this.state.resources.wood;
+    let nextFood = this.state.resources.food;
+    let nextGold = this.state.resources.gold;
+    let changed = false;
+
+    for (const k of GameStateService.RESOURCE_KEYS) {
       const v = partial[k];
       if (v === undefined) continue;
-      this.assertFinite(`resources.${k}`, v);
+      if (!this.assertFinite(`resources.${k}`, v)) return;
       const next = this.state.resources[k] + v;
-      if (next < 0) this.fail(`resources.${k} cannot go negative`, { [k]: next });
-      this.state.resources[k] = next;
+      if (next < 0) {
+        if (this.dev) this.fail(`resources.${k} cannot go negative`, { [k]: next });
+        return;
+      }
+      if (next !== this.state.resources[k]) {
+        changed = true;
+        if (k === 'wood') nextWood = next;
+        else if (k === 'food') nextFood = next;
+        else nextGold = next;
+      }
     }
+
+    if (!changed) return;
+    this.state.resources.wood = nextWood;
+    this.state.resources.food = nextFood;
+    this.state.resources.gold = nextGold;
     this.mark('resources');
   }
 
   /** Deduct partial if fully affordable; returns false without mutating otherwise. */
   spendResources(partial: Partial<Resources>): boolean {
-    for (const k of ['wood', 'food', 'gold'] as const) {
+    let hasPositiveSpend = false;
+    for (const k of GameStateService.RESOURCE_KEYS) {
       const v = partial[k];
       if (v === undefined) continue;
-      this.assertFinite(`resources.${k}`, v);
+      if (!this.assertFinite(`resources.${k}`, v)) return false;
+      if (v < 0) {
+        if (this.dev) this.fail(`resources.${k} spend amount cannot be negative`, { [k]: v });
+        return false;
+      }
       if (this.state.resources[k] < v) return false;
+      if (v > 0) hasPositiveSpend = true;
     }
+    if (!hasPositiveSpend) return true;
     this.addResources({
       wood: partial.wood !== undefined ? -partial.wood : undefined,
       food: partial.food !== undefined ? -partial.food : undefined,
@@ -470,23 +517,39 @@ export class GameStateService {
 
   /** Shallow-copy wood/food/gold into `state.resources` (validated + marked). */
   setResources(value: Resources): void {
-    for (const k of ['wood', 'food', 'gold'] as const) {
-      this.assertFinite(`resources.${k}`, value[k]);
-      this.state.resources[k] = value[k];
+    let changed = false;
+    for (const k of GameStateService.RESOURCE_KEYS) {
+      const v = value[k];
+      if (!this.assertFinite(`resources.${k}`, v)) return;
+      if (v < 0) {
+        if (this.dev) this.fail(`resources.${k} cannot be negative`, { [k]: v });
+        return;
+      }
+      if (v !== this.state.resources[k]) changed = true;
     }
+    if (!changed) return;
+    this.state.resources.wood = value.wood;
+    this.state.resources.food = value.food;
+    this.state.resources.gold = value.gold;
     this.mark('resources');
   }
 
   // ── Dev validation ──────────────────────────────────────────────────────
 
-  private assertFinite(field: string, value: number): void {
-    if (this.dev && !Number.isFinite(value)) this.fail(`${field} must be finite`, { [field]: value });
+  private assertFinite(field: string, value: number): boolean {
+    if (!Number.isFinite(value)) {
+      if (this.dev) this.fail(`${field} must be finite`, { [field]: value });
+      return false;
+    }
+    return true;
   }
 
-  private assertFiniteInt(field: string, value: number): void {
-    if (this.dev && (!Number.isInteger(value) || !Number.isFinite(value))) {
-      this.fail(`${field} must be a finite integer`, { [field]: value });
+  private assertFiniteInt(field: string, value: number): boolean {
+    if (!Number.isInteger(value) || !Number.isFinite(value)) {
+      if (this.dev) this.fail(`${field} must be a finite integer`, { [field]: value });
+      return false;
     }
+    return true;
   }
 
   /**
@@ -512,7 +575,7 @@ export class GameStateService {
     if (values.gameSpeed !== undefined) this.assertFinite('gameSpeed', values.gameSpeed);
     if (values.gameTime !== undefined) this.assertFinite('gameTime', values.gameTime);
     if (values.seasonTimer !== undefined) this.assertFinite('seasonTimer', values.seasonTimer);
-    for (const k of ['wood', 'food', 'gold'] as const) {
+    for (const k of GameStateService.RESOURCE_KEYS) {
       this.assertFinite(`resources.${k}`, values.resources[k]);
       if (values.resources[k] < 0) this.fail(`resources.${k} cannot be negative`, { [k]: values.resources[k] });
     }

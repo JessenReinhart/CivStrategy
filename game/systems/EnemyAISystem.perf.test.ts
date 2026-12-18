@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('phaser', () => ({
   default: {
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+      },
+    },
     Math: {
       Between: vi.fn(() => 0),
       Distance: {
@@ -21,13 +26,14 @@ vi.mock('phaser', () => ({
 
 vi.mock('../MainScene', () => ({ MainScene: class {} }));
 
-import { BuildingType, MapMode, Season, UnitStance, UnitState, UnitType } from '../../types';
-import { TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER } from '../../constants';
+import { Age, BuildingType, MapMode, Season, UnitStance, UnitState, UnitType } from '../../types';
+import { TRADE_INCOME, CATHEDRAL_TRADE_BONUS_MULTIPLIER, TECH_DEFS } from '../../constants';
 import { EnemyAISystem } from './EnemyAISystem';
 import type { GameContext } from '../runtime/GameContext';
 import type { MainScene } from '../MainScene';
 
 interface MockUnit {
+  active?: boolean;
   x: number;
   y: number;
   state: UnitState;
@@ -88,6 +94,11 @@ function createHarness(options: {
   currentSeason?: Season;
   units?: MockUnit[];
   worldBuildings?: ReturnType<typeof makeMockBuilding>[];
+  researchManager?: {
+    getActive: (owner: number) => unknown;
+    isCompleted: (owner: number, techId: string) => boolean;
+    tryStart: (...args: unknown[]) => { ok: boolean };
+  } | null;
 }) {
   const getSnapshot = vi.fn(() => ({
     mapMode: MapMode.FIXED,
@@ -103,6 +114,12 @@ function createHarness(options: {
 
   const getBuildingChildren = vi.fn(() => options.worldBuildings ?? []);
   const getUnitChildren = vi.fn(() => options.units ?? []);
+  const commandMove = vi.fn();
+  const commandAttackMove = vi.fn();
+  const commandAttack = vi.fn();
+  const notifyEnemyApproaching = vi.fn();
+  const eventsOnce = vi.fn();
+  const eventsOff = vi.fn();
 
   const ctx = {
     state: { getSnapshot },
@@ -112,18 +129,18 @@ function createHarness(options: {
     },
     systems: {
       getUnitSystem: () => ({
-        commandMove: vi.fn(),
-        commandAttackMove: vi.fn(),
-        commandAttack: vi.fn(),
+        commandMove,
+        commandAttackMove,
+        commandAttack,
       }),
       getFeedbackSystem: () => ({
         addNotification: vi.fn(),
         notifyAITaunt: vi.fn(),
-        notifyEnemyApproaching: vi.fn(),
+        notifyEnemyApproaching,
       }),
-      getResearchManager: () => null,
+      getResearchManager: () => options.researchManager ?? null,
     },
-    events: { emit: vi.fn(), on: vi.fn(), off: vi.fn() },
+    events: { emit: vi.fn(), on: vi.fn(), once: eventsOnce, off: eventsOff },
     scene: {},
   } as unknown as GameContext<MainScene>;
 
@@ -132,7 +149,17 @@ function createHarness(options: {
   getBuildingChildren.mockClear();
   getUnitChildren.mockClear();
 
-  return { ai, getSnapshot, getBuildingChildren, getUnitChildren };
+  return {
+    ai,
+    getSnapshot,
+    getBuildingChildren,
+    getUnitChildren,
+    commandAttack,
+    commandAttackMove,
+    notifyEnemyApproaching,
+    eventsOnce,
+    eventsOff,
+  };
 }
 
 describe('EnemyAISystem hot-path performance guardrails', () => {
@@ -261,5 +288,141 @@ describe('EnemyAISystem hot-path performance guardrails', () => {
     expect(internals.enemyUnitCache).toBe(enemyRef);
     expect(internals.myMilitaryCache).toHaveLength(1);
     expect(internals.enemyUnitCache).toHaveLength(1);
+  });
+
+  it('evaluates only unlocked ages in highest-age-first order in tryResearchTech()', () => {
+    const allTechs = Object.values(TECH_DEFS);
+    const villageTech = allTechs.find((t) => t.requiredAge === Age.VILLAGE);
+    const townTech = allTechs.find((t) => t.requiredAge === Age.TOWN);
+    const cityTech = allTechs.find((t) => t.requiredAge === Age.CITY_STATE);
+    expect(villageTech).toBeDefined();
+    expect(townTech).toBeDefined();
+    expect(cityTech).toBeDefined();
+
+    // Case 1: In Age.VILLAGE, AI must skip Town/City-State techs and start a Village tech
+    const villageTryStart = vi.fn((..._args: unknown[]) => ({ ok: true }));
+    const hVillage = createHarness({
+      researchManager: {
+        getActive: () => null,
+        isCompleted: () => false,
+        tryStart: villageTryStart,
+      },
+    });
+    hVillage.ai.resources = { wood: 9999, food: 9999, gold: 9999 };
+    const villageInternals = hVillage.ai as unknown as {
+      aiCurrentAge: Age;
+      tryResearchTech: () => void;
+    };
+    villageInternals.aiCurrentAge = Age.VILLAGE;
+    villageInternals.tryResearchTech();
+
+    expect(villageTryStart).toHaveBeenCalledTimes(1);
+    const startedVillageTechId = villageTryStart.mock.calls[0][1] as string;
+    expect(TECH_DEFS[startedVillageTechId as keyof typeof TECH_DEFS].requiredAge).toBe(Age.VILLAGE);
+
+    // Case 2: In Age.CITY_STATE with all City-State techs completed, AI falls back to unlocked Town/Village techs
+    const cityTryStart = vi.fn((..._args: unknown[]) => ({ ok: true }));
+    const hCity = createHarness({
+      researchManager: {
+        getActive: () => null,
+        isCompleted: (_owner: number, techId: string) =>
+          TECH_DEFS[techId as keyof typeof TECH_DEFS].requiredAge === Age.CITY_STATE,
+        tryStart: cityTryStart,
+      },
+    });
+    hCity.ai.resources = { wood: 9999, food: 9999, gold: 9999 };
+    const cityInternals = hCity.ai as unknown as {
+      aiCurrentAge: Age;
+      tryResearchTech: () => void;
+    };
+    cityInternals.aiCurrentAge = Age.CITY_STATE;
+    cityInternals.tryResearchTech();
+
+    expect(cityTryStart).toHaveBeenCalledTimes(1);
+    const startedFallbackTechId = cityTryStart.mock.calls[0][1] as string;
+    expect(TECH_DEFS[startedFallbackTechId as keyof typeof TECH_DEFS].requiredAge).toBe(Age.TOWN);
+  });
+
+  it('skips inactive (active === false) units and buildings across cache, target, and threat scans', () => {
+    const inactiveSoldier = { ...makeMockUnit(1, UnitType.PIKESMAN, 200, 200), active: false };
+    const activeSoldier = makeMockUnit(1, UnitType.PIKESMAN, 220, 220);
+    const inactiveTC = { ...makeMockBuilding(0, BuildingType.TOWN_CENTER, 210, 210), active: false };
+    const activeHouse = makeMockBuilding(0, BuildingType.HOUSE, 800, 800);
+
+    const { ai, notifyEnemyApproaching } = createHarness({
+      units: [inactiveSoldier, activeSoldier],
+      worldBuildings: [inactiveTC, activeHouse],
+    });
+    const internals = ai as unknown as {
+      myMilitaryCache: MockUnit[];
+      refreshMilitaryCache: () => void;
+      findBestAttackTarget: () => unknown;
+      checkPlayerThreats: () => void;
+    };
+
+    internals.refreshMilitaryCache();
+    expect(internals.myMilitaryCache).toEqual([activeSoldier]);
+
+    // Inactive TC must be ignored so target falls through to active house, and threat check ignores inactive TC
+    expect(internals.findBestAttackTarget()).toBe(activeHouse);
+    internals.checkPlayerThreats();
+    expect(notifyEnemyApproaching).not.toHaveBeenCalled();
+  });
+
+  it('reuses idleTroopsScratch across tickAttack() dispatches', () => {
+    const soldiers = Array.from({ length: 12 }, (_, i) =>
+      makeMockUnit(1, UnitType.PIKESMAN, 200 + i * 10, 200),
+    );
+    const targetTC = makeMockBuilding(0, BuildingType.TOWN_CENTER, 1000, 1000);
+    const { ai, commandAttack } = createHarness({
+      units: soldiers,
+      worldBuildings: [targetTC],
+    });
+    const internals = ai as unknown as {
+      refreshMilitaryCache: () => void;
+      tickAttack: () => void;
+      idleTroopsScratch: MockUnit[];
+    };
+    const scratchRef = internals.idleTroopsScratch;
+    internals.refreshMilitaryCache();
+    internals.tickAttack();
+    internals.tickAttack();
+
+    expect(commandAttack).toHaveBeenCalledTimes(2);
+    expect(commandAttack.mock.calls[0][0]).toBe(scratchRef);
+    expect(commandAttack.mock.calls[1][0]).toBe(scratchRef);
+  });
+
+  it('wires SHUTDOWN teardown idempotently and guards update()/tickLivingCityRaid() after destroy()', () => {
+    const units = [makeMockUnit(1, UnitType.PIKESMAN, 200, 200)];
+    const { ai, getSnapshot, eventsOnce, eventsOff } = createHarness({ units });
+    expect(eventsOnce).toHaveBeenCalledWith('shutdown', expect.any(Function));
+
+    const internals = ai as unknown as {
+      myMilitaryCache: MockUnit[];
+      enemyUnitCache: MockUnit[];
+      attackTarget: unknown;
+      refreshMilitaryCache: () => void;
+    };
+    ai.buildings = [makeMockBuilding(1, BuildingType.FARM, 200, 200) as unknown as Phaser.GameObjects.GameObject];
+    internals.refreshMilitaryCache();
+    internals.attackTarget = makeMockBuilding(0, BuildingType.TOWN_CENTER, 900, 900);
+
+    // Triggering SHUTDOWN callback invokes destroy(); repeated destroy() is idempotent
+    const shutdownHandler = eventsOnce.mock.calls[0][1] as () => void;
+    shutdownHandler();
+    ai.destroy();
+
+    expect(eventsOff).toHaveBeenCalledTimes(1);
+    expect(ai.buildings).toHaveLength(0);
+    expect(internals.myMilitaryCache).toHaveLength(0);
+    expect(internals.enemyUnitCache).toHaveLength(0);
+    expect(internals.attackTarget).toBeNull();
+
+    // Post-destroy update() and tickLivingCityRaid() are no-ops
+    getSnapshot.mockClear();
+    ai.update(50_000, 16);
+    expect(ai.tickLivingCityRaid(200_000)).toBeNull();
+    expect(getSnapshot).not.toHaveBeenCalled();
   });
 });

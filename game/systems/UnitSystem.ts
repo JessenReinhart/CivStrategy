@@ -118,6 +118,11 @@ interface StressLunge {
     unitRef: GameUnit;
 }
 
+interface SpatialHashQueryLike {
+    query: (x: number, y: number, radius: number) => unknown[];
+    queryInto?: <T = unknown>(x: number, y: number, radius: number, out: T[]) => T[];
+}
+
 export class UnitSystem {
     private _context?: GameContext<MainScene>;
     private get context(): GameContext<MainScene> {
@@ -152,15 +157,65 @@ export class UnitSystem {
     private separationFrame: number = 0;
     // E4: monotonic token for stale async path-request cancellation.
     private nextPendingPathId: number = 1;
-    // Reusable snapshot buffer for 60Hz update() (avoids spreading getChildren() every frame).
+    // Reusable snapshot and spatial-query scratch buffers for 60Hz hot paths.
     private readonly unitSnapshotScratch: GameUnit[] = [];
+    private readonly separationQueryScratch: GameUnit[] = [];
+    private readonly scanQueryScratch: Phaser.GameObjects.GameObject[] = [];
     private pathGraphicsDirty = false;
     private debugGraphicsDirty = false;
+    private readonly shutdownEventName: string;
+    private readonly onShutdownBound: () => void;
+    private destroyed = false;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx) as unknown as GameContext<MainScene>;
         this.pathGraphics = this.context.scene.add.graphics().setDepth(-4000);
         this.debugGraphics = this.context.scene.add.graphics().setDepth(100000);
+        this.shutdownEventName = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+        this.onShutdownBound = () => this.destroy();
+        this.context.events?.once?.(this.shutdownEventName, this.onShutdownBound);
+    }
+
+    /** Release graphics, pooled stress VFX, retained caches, and scene shutdown listener. */
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.events?.off?.(this.shutdownEventName, this.onShutdownBound);
+
+        this.pathGraphics?.destroy?.();
+        this.debugGraphics?.destroy?.();
+        this.pathGraphicsDirty = false;
+        this.debugGraphicsDirty = false;
+
+        for (let i = 0; i < this.activeStressProjectiles.length; i++) {
+            const p = this.activeStressProjectiles[i];
+            p.finished = true;
+            try { p.emitter.stop?.(); } catch { /* ignore */ }
+            p.arrow?.destroy?.();
+            p.emitter?.destroy?.();
+        }
+        this.activeStressProjectiles.length = 0;
+
+        for (let i = 0; i < this.arrowPool.length; i++) {
+            this.arrowPool[i]?.destroy?.();
+        }
+        this.arrowPool.length = 0;
+
+        for (let i = 0; i < this.emitterPool.length; i++) {
+            try { this.emitterPool[i]?.stop?.(); } catch { /* ignore */ }
+            this.emitterPool[i]?.destroy?.();
+        }
+        this.emitterPool.length = 0;
+
+        this.activeStressLunges.length = 0;
+        this.unitSnapshotScratch.length = 0;
+        this.separationQueryScratch.length = 0;
+        this.scanQueryScratch.length = 0;
+        for (const map of this._engageCaches.values()) {
+            map.clear();
+        }
+        this._engageCaches.clear();
+        this._engageCacheFrames.clear();
     }
     private updateSelectionRingColor(unit: GameUnit): void {
         const visual = unit.visual as Phaser.GameObjects.Container;
@@ -251,6 +306,7 @@ export class UnitSystem {
 
     // ─── Main Update ──────────────────────────────────────────────────────
     public update(time: number, _delta: number): void {
+        if (this.destroyed) return;
         // E7: copy into a reusable snapshot buffer so unit deaths/removals during the
         // bucket loop cannot shift indices or grow `updateIndex` past the array, with
         // zero per-frame array allocation.
@@ -470,9 +526,10 @@ export class UnitSystem {
 
         // Use SpatialHash for neighbor queries
         const queryRadius = 20;
-        const spatialHash = this.context.entities.getUnitSpatialHash();
-        
-if (spatialHash) {
+        const spatialHash = this.context.entities.getUnitSpatialHash() as unknown as SpatialHashQueryLike | null;
+
+        if (spatialHash) {
+            const useQueryInto = typeof spatialHash.queryInto === 'function';
             for (const unit of units) {
                 // Skip flow field units — crowd steering handles spacing
                 if (unit.flowTarget) continue;
@@ -483,8 +540,11 @@ if (spatialHash) {
                 const body = unit.body as Phaser.Physics.Arcade.Body;
                 if (!body || (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) < 1) continue;
 
-                const neighbors = spatialHash.query(unit.x, unit.y, queryRadius);
-                for (const other of neighbors) {
+                const neighbors = useQueryInto
+                    ? spatialHash.queryInto!<GameUnit>(unit.x, unit.y, queryRadius, this.separationQueryScratch)
+                    : (spatialHash.query(unit.x, unit.y, queryRadius) as GameUnit[]);
+                for (let nIdx = 0; nIdx < neighbors.length; nIdx++) {
+                    const other = neighbors[nIdx];
                     if (other === unit) continue;
                     const otherBody = other.body as Phaser.Physics.Arcade.Body;
                     if (!otherBody) continue;
@@ -506,6 +566,9 @@ if (spatialHash) {
                         body.velocity.y += ny * force;
                     }
                 }
+            }
+            if (useQueryInto) {
+                this.separationQueryScratch.length = 0;
             }
         } else {
             // Fallback: brute force for very small unit counts
@@ -665,25 +728,29 @@ if (spatialHash) {
             rotationAngle = Phaser.Math.Angle.Between(avgX, avgY, target.x, target.y) + Math.PI / 2;
         }
 
+        const cosRot = Math.cos(rotationAngle);
+        const sinRot = Math.sin(rotationAngle);
+        const squadSystem = this.context.systems.getSquadSystem();
+        const pathfinder = this.context.systems.getPathfinder();
+        const nowGameTime = this.context.state.getSnapshot().gameTime;
+
         for (let index = 0; index < units.length; index++) {
             const unit = units[index] as unknown as GameUnit;
 
-            this.context.systems.getSquadSystem().applyFormation(unit, this.currentFormation);
+            squadSystem.applyFormation(unit, this.currentFormation);
             unit.setData('formation', this.currentFormation);
 
             const baseOffset = groupOffsets[index];
-            const rotatedOffset = new Phaser.Math.Vector2(
-                baseOffset.x * Math.cos(rotationAngle) - baseOffset.y * Math.sin(rotationAngle),
-                baseOffset.x * Math.sin(rotationAngle) + baseOffset.y * Math.cos(rotationAngle)
-            );
+            const rotX = baseOffset.x * cosRot - baseOffset.y * sinRot;
+            const rotY = baseOffset.x * sinRot + baseOffset.y * cosRot;
 
-            const unitTarget = new Phaser.Math.Vector2(target.x + rotatedOffset.x, target.y + rotatedOffset.y);
+            const unitTarget = new Phaser.Math.Vector2(target.x + rotX, target.y + rotY);
 
             const startPos = (queue && unit.path && unit.path.length > 0)
                 ? unit.path[unit.path.length - 1]
                 : new Phaser.Math.Vector2(unit.x, unit.y);
 
-            const path = this.context.systems.getPathfinder().findPath(startPos, unitTarget);
+            const path = pathfinder.findPath(startPos, unitTarget);
             // Stay-put ([start] only) means no route — do not assign fake path
             if (path && path.length > 1) {
                 if (queue && unit.path) {
@@ -692,7 +759,7 @@ if (spatialHash) {
                     this.clearTransientCommandState(unit);
                     unit.path = path;
                     unit.pathStep = 0;
-                    unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
+                    unit.pathCreatedAt = nowGameTime;
                     unit.state = UnitState.IDLE;
                     unit.target = null;
                     (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
@@ -791,24 +858,27 @@ if (spatialHash) {
             rotationAngle = Phaser.Math.Angle.Between(avgX, avgY, target.x, target.y) + Math.PI / 2;
         }
 
+        const cosRot = Math.cos(rotationAngle);
+        const sinRot = Math.sin(rotationAngle);
+        const squadSystem = this.context.systems.getSquadSystem();
+        const nowGameTime = this.context.state.getSnapshot().gameTime;
+
         for (let index = 0; index < units.length; index++) {
             const unit = units[index] as unknown as GameUnit;
 
-            this.context.systems.getSquadSystem().applyFormation(unit, this.currentFormation);
+            squadSystem.applyFormation(unit, this.currentFormation);
             unit.setData('formation', this.currentFormation);
 
             const baseOffset = groupOffsets[index];
-            const rotatedOffset = new Phaser.Math.Vector2(
-                baseOffset.x * Math.cos(rotationAngle) - baseOffset.y * Math.sin(rotationAngle),
-                baseOffset.x * Math.sin(rotationAngle) + baseOffset.y * Math.cos(rotationAngle)
-            );
+            const rotX = baseOffset.x * cosRot - baseOffset.y * sinRot;
+            const rotY = baseOffset.x * sinRot + baseOffset.y * cosRot;
 
             this.clearTransientCommandState(unit);
-            unit.flowTarget = { x: target.x + rotatedOffset.x, y: target.y + rotatedOffset.y };
+            unit.flowTarget = { x: target.x + rotX, y: target.y + rotY };
             unit.path = null;
             unit.state = UnitState.IDLE;
             unit.target = null;
-            unit.pathCreatedAt = this.context.state.getSnapshot().gameTime;
+            unit.pathCreatedAt = nowGameTime;
             unit.setData('_lastFlowSteer', 0);
             unit.setData('_flowField', flowField);
             (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
@@ -1059,11 +1129,12 @@ if (spatialHash) {
 
     // ─── Attack Commands ───────────────────────────────────────────────────
     public commandAttack(units: Phaser.GameObjects.GameObject[], target: Phaser.GameObjects.GameObject): void {
+        const snap = this.context.state.getSnapshot();
         for (const unitObj of units) {
             const unit = unitObj as unknown as GameUnit;
 
-            if (this.context.state.getSnapshot().peacefulMode && unit.getData('owner') !== 0) {
-                if (this.context.state.getSnapshot().debugMode) {
+            if (snap.peacefulMode && unit.getData('owner') !== 0) {
+                if (snap.debugMode) {
                     const iso = toIso(unit.x, unit.y);
                     const x = this.context.scene.add.text(iso.x, iso.y, "X", { color: '#ff0000', fontSize: '20px' });
                     x.setOrigin(0.5);
@@ -1157,23 +1228,28 @@ if (spatialHash) {
 
         // Siege units skip unit targeting — go straight to buildings
         if (!isSiegeUnit) {
-            const spatialHash = this.context.entities.getUnitSpatialHash();
+            const spatialHash = this.context.entities.getUnitSpatialHash() as unknown as SpatialHashQueryLike | null;
+            const useQueryInto = Boolean(spatialHash && typeof spatialHash.queryInto === 'function');
             let candidates: Phaser.GameObjects.GameObject[];
 
             if (spatialHash) {
-                candidates = spatialHash.query(unit.x, unit.y, visionRange);
+                candidates = useQueryInto
+                    ? spatialHash.queryInto!<Phaser.GameObjects.GameObject>(unit.x, unit.y, visionRange, this.scanQueryScratch)
+                    : (spatialHash.query(unit.x, unit.y, visionRange) as Phaser.GameObjects.GameObject[]);
             } else {
                 candidates = this.context.entities.getUnits().getChildren();
             }
 
             const engageCount = this._buildEngagementMap(myOwner);
+            const visionRangeSq = visionRange * visionRange;
 
             let best: Phaser.GameObjects.GameObject | null = null;
             let bestDist = visionRange;
             let fallback: Phaser.GameObjects.GameObject | null = null;
             let fallbackDist = visionRange;
 
-            for (const other of candidates) {
+            for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+                const other = candidates[cIdx];
                 if (other === (unit as unknown as Phaser.GameObjects.GameObject)) continue;
                 const otherOwner = other.getData('owner') as number;
                 if (otherOwner === myOwner) continue;
@@ -1186,7 +1262,11 @@ if (spatialHash) {
                 const otherImg = other as Phaser.GameObjects.Image;
                 const dx = unit.x - otherImg.x;
                 const dy = unit.y - otherImg.y;
-                const dist = Math.sqrt(dx * dx + dy * dy);
+                const distSq = dx * dx + dy * dy;
+                // Hysteresis only applies to current target (0.78x); non-targets outside visionRange cannot win.
+                const isCurrentTarget = other === (unit.target as unknown as Phaser.GameObjects.GameObject);
+                if (!isCurrentTarget && distSq >= visionRangeSq) continue;
+                const dist = Math.sqrt(distSq);
 
                 if (dist < fallbackDist) {
                     fallback = other;
@@ -1194,15 +1274,18 @@ if (spatialHash) {
                 }
                 // Subtract this unit's own targeting from the engagement count so it
                 // never disqualifies its current target, preventing flip-flop oscillation.
-                const selfEngaged = other === (unit.target as unknown as Phaser.GameObjects.GameObject) ? 1 : 0;
+                const selfEngaged = isCurrentTarget ? 1 : 0;
                 const currentEngagers = (engageCount.get(other) || 0) - selfEngaged;
                 // Hysteresis: prefer the current target by discounting its distance,
                 // so a slightly nearer candidate doesn't steal engagement every scan.
-                const scoredDist = other === (unit.target as unknown as Phaser.GameObjects.GameObject) ? dist * 0.78 : dist;
+                const scoredDist = isCurrentTarget ? dist * 0.78 : dist;
                 if (scoredDist < bestDist && currentEngagers < MAX_ENGAGE_PER_TARGET) {
                     best = other;
                     bestDist = scoredDist;
                 }
+            }
+            if (useQueryInto) {
+                this.scanQueryScratch.length = 0;
             }
 
             closest = best || fallback;
@@ -1912,9 +1995,15 @@ if (spatialHash) {
 
         // Hard cap to avoid unbounded growth if something goes wrong
         if (this.activeStressProjectiles.length > this.projectilePoolMax * 2) {
-            // Drop the oldest unfinished projectile (won't affect sim determinism beyond VFX)
-            const dropped = this.activeStressProjectiles.find(p => !p.finished && !p.started);
-            if (dropped) this.recycleStressProjectile(dropped);
+            // Drop the oldest unstarted projectile and mark finished so it cannot relaunch or double-recycle.
+            for (let i = 0; i < this.activeStressProjectiles.length; i++) {
+                const candidate = this.activeStressProjectiles[i];
+                if (!candidate.finished && !candidate.started) {
+                    candidate.finished = true;
+                    this.recycleStressProjectile(candidate);
+                    break;
+                }
+            }
         }
     }
 
@@ -1924,7 +2013,11 @@ if (spatialHash) {
         for (let i = this.activeStressProjectiles.length - 1; i >= 0; i--) {
             const p = this.activeStressProjectiles[i];
             if (p.finished) {
-                this.activeStressProjectiles.splice(i, 1);
+                const lastIdx = this.activeStressProjectiles.length - 1;
+                if (i !== lastIdx) {
+                    this.activeStressProjectiles[i] = this.activeStressProjectiles[lastIdx];
+                }
+                this.activeStressProjectiles.pop();
                 continue;
             }
 
@@ -1980,6 +2073,11 @@ if (spatialHash) {
                 // End
                 p.finished = true;
                 this.recycleStressProjectile(p);
+                const lastIdx = this.activeStressProjectiles.length - 1;
+                if (i !== lastIdx) {
+                    this.activeStressProjectiles[i] = this.activeStressProjectiles[lastIdx];
+                }
+                this.activeStressProjectiles.pop();
                 p.takeDamage(p.dmg);
                 this.context.systems.getProceduralSound().playAttackImpact(p.targetX, p.targetY, 'Pierce');
             }
@@ -2039,9 +2137,6 @@ if (spatialHash) {
 
     // ─── Stress melee lunge (manual animation, no tweens) ─────────────────────
     private startLunge(visual: Phaser.GameObjects.GameObject, unit: GameUnit, target: DamageableTarget): void {
-        // If this visual already has a lunge, replace it (avoid stacking).
-        this.activeStressLunges = this.activeStressLunges.filter(l => l.visual !== visual);
-
         const angle = Phaser.Math.Angle.Between(unit.x, unit.y, target.x, target.y);
         const v = visual as unknown as { x: number; y: number };
         const startX = v.x;
@@ -2054,6 +2149,22 @@ if (spatialHash) {
         const isoDy = (cartDx + cartDy) * 0.5;
         const endX = startX + isoDx;
         const endY = startY + isoDy;
+        const startAt = this.context.state.getSnapshot().gameTime;
+
+        // If this visual already has a lunge, update it in place (zero allocation, no stacking).
+        for (let i = 0; i < this.activeStressLunges.length; i++) {
+            const existing = this.activeStressLunges[i];
+            if (existing.visual === visual) {
+                existing.startX = startX;
+                existing.startY = startY;
+                existing.endX = endX;
+                existing.endY = endY;
+                existing.startAt = startAt;
+                existing.duration = this.lungeDurationMs;
+                existing.unitRef = unit;
+                return;
+            }
+        }
 
         this.activeStressLunges.push({
             visual,
@@ -2061,7 +2172,7 @@ if (spatialHash) {
             startY,
             endX,
             endY,
-            startAt: this.context.state.getSnapshot().gameTime,
+            startAt,
             duration: this.lungeDurationMs,
             unitRef: unit
         });
@@ -2074,7 +2185,11 @@ if (spatialHash) {
             const l = this.activeStressLunges[i];
             const visual = l.visual;
             if (!visual || !visual.scene) {
-                this.activeStressLunges.splice(i, 1);
+                const lastIdx = this.activeStressLunges.length - 1;
+                if (i !== lastIdx) {
+                    this.activeStressLunges[i] = this.activeStressLunges[lastIdx];
+                }
+                this.activeStressLunges.pop();
                 continue;
             }
             const elapsed = time - l.startAt;
@@ -2086,7 +2201,11 @@ if (spatialHash) {
                 if (v.setPosition) {
                     v.setPosition(iso.x, iso.y);
                 }
-                this.activeStressLunges.splice(i, 1);
+                const lastIdx = this.activeStressLunges.length - 1;
+                if (i !== lastIdx) {
+                    this.activeStressLunges[i] = this.activeStressLunges[lastIdx];
+                }
+                this.activeStressLunges.pop();
                 continue;
             }
 

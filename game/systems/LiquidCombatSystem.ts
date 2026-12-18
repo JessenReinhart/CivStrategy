@@ -178,6 +178,12 @@ export class LiquidCombatSystem {
     private readonly contactBucketArrayPool: ContactLine[][] = [];
     private readonly scratchContactAngles: number[] = [];
     private readonly scratchCoords: ParsedCellCoords = { cx: 0, cy: 0, key: 0 };
+    private readonly alignmentNeighborsScratch: GameUnit[] = [];
+    private destroyed = false;
+
+    private readonly handleSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     /** Diagnostic: whether liquid combat is active (disabled in peaceful/stress-peaceful). */
     public enabled: boolean = true;
@@ -190,6 +196,7 @@ export class LiquidCombatSystem {
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        this.scene.events?.once?.('shutdown', this.handleSceneShutdown);
     }
 
     /**
@@ -678,8 +685,14 @@ export class LiquidCombatSystem {
         const spatialHash = this.scene.unitSpatialHash;
         if (!spatialHash) return null;
 
-        const neighbors = spatialHash.query(unit.x, unit.y, ALIGN_RADIUS);
-        if (neighbors.length < ALIGN_MIN_NEIGHBORS) return null;
+        const useScratch = typeof spatialHash.queryInto === 'function';
+        const neighbors = useScratch
+            ? spatialHash.queryInto<GameUnit>(unit.x, unit.y, ALIGN_RADIUS, this.alignmentNeighborsScratch)
+            : (spatialHash.query(unit.x, unit.y, ALIGN_RADIUS) as GameUnit[]);
+        if (neighbors.length < ALIGN_MIN_NEIGHBORS) {
+            if (useScratch) this.alignmentNeighborsScratch.length = 0;
+            return null;
+        }
 
         let avgVx = 0;
         let avgVy = 0;
@@ -698,6 +711,7 @@ export class LiquidCombatSystem {
             count++;
         }
 
+        if (useScratch) this.alignmentNeighborsScratch.length = 0;
         if (count < ALIGN_MIN_NEIGHBORS) return null;
 
         return {
@@ -719,8 +733,14 @@ export class LiquidCombatSystem {
         const spatialHash = this.scene.unitSpatialHash;
         if (!spatialHash) return;
 
-        const neighbors = spatialHash.query(unit.x, unit.y, ALIGN_RADIUS);
-        if (neighbors.length < ALIGN_MIN_NEIGHBORS) return;
+        const useScratch = typeof spatialHash.queryInto === 'function';
+        const neighbors = useScratch
+            ? spatialHash.queryInto<GameUnit>(unit.x, unit.y, ALIGN_RADIUS, this.alignmentNeighborsScratch)
+            : (spatialHash.query(unit.x, unit.y, ALIGN_RADIUS) as GameUnit[]);
+        if (neighbors.length < ALIGN_MIN_NEIGHBORS) {
+            if (useScratch) this.alignmentNeighborsScratch.length = 0;
+            return;
+        }
 
         let avgVx = 0;
         let avgVy = 0;
@@ -739,6 +759,7 @@ export class LiquidCombatSystem {
             count++;
         }
 
+        if (useScratch) this.alignmentNeighborsScratch.length = 0;
         if (count < ALIGN_MIN_NEIGHBORS) return;
 
         // Strength scales with neighbor count, capped at ALIGN_STRENGTH.
@@ -808,6 +829,9 @@ export class LiquidCombatSystem {
     // ─── Lifecycle ───────────────────────────────────────────────────────
 
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.scene.events?.off?.('shutdown', this.handleSceneShutdown);
         this.resetFrameState();
         this.cellDataPool.length = 0;
         this.pressurePool.length = 0;
@@ -818,6 +842,7 @@ export class LiquidCombatSystem {
         this.contactBucketArrayPool.length = 0;
         this.contactBucketsByOwner.clear();
         this.scratchContactAngles.length = 0;
+        this.alignmentNeighborsScratch.length = 0;
         this.lastClashTime = 0;
     }
 }

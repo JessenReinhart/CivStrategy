@@ -299,6 +299,7 @@ export class AtmosphericSystem {
     private prevViewY = Number.NaN;
     private prevViewW = Number.NaN;
     private prevViewH = Number.NaN;
+    private seasonalTintHasDraw = false;
 
     private createSeasonalTint() {
         this.seasonalTint = this.context.scene.add.graphics();
@@ -307,6 +308,7 @@ export class AtmosphericSystem {
         this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
     }
     private createCloudTexture() {
+        if (this.context.scene.textures?.exists?.(this.cloudTextureKey)) return;
         const size = 128;
         const canvas = this.context.scene.textures.createCanvas(this.cloudTextureKey, size, size);
         if (!canvas) return;
@@ -440,36 +442,42 @@ export class AtmosphericSystem {
     }
 
     private setupBloom() {
-      const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras.main.postFX;
-      const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
-      const initialBloom = resolveBloomParametersInto(
-        this.userBloomMultiplier,
-        zoom,
-        undefined,
-        this.qualityPreset,
-        this.bloomScratch,
-      );
+      const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras?.main?.postFX;
+      if (!target) return;
+      if (!this.bloomEffect) {
+        const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
+        const initialBloom = resolveBloomParametersInto(
+          this.userBloomMultiplier,
+          zoom,
+          undefined,
+          this.qualityPreset,
+          this.bloomScratch,
+        );
 
-      this.bloomEffect = target.addBloom(
-        BLOOM_COLOR,
-        initialBloom.offsetX || 1.25,
-        initialBloom.offsetY || 1.25,
-        BLOOM_BLUR_STRENGTH,
-        initialBloom.strength,
-        BLOOM_STEPS,
-      );
-      if (this.bloomEffect) {
-        this.bloomEffect.active = initialBloom.active;
+        this.bloomEffect = target.addBloom(
+          BLOOM_COLOR,
+          initialBloom.offsetX || 1.25,
+          initialBloom.offsetY || 1.25,
+          BLOOM_BLUR_STRENGTH,
+          initialBloom.strength,
+          BLOOM_STEPS,
+        );
+        if (this.bloomEffect) {
+          this.bloomEffect.active = initialBloom.active;
+        }
       }
-      this.tiltShiftEffect = null;
-      this.vignetteEffect = target.addVignette(
-        VIGNETTE_CONFIG.x,
-        VIGNETTE_CONFIG.y,
-        VIGNETTE_CONFIG.radius,
-        VIGNETTE_CONFIG.strength,
-      );
-      this.colorGradeEffect = target.addColorMatrix();
-      applyCalibratedColorGrade(this.colorGradeEffect);
+      if (!this.vignetteEffect) {
+        this.vignetteEffect = target.addVignette(
+          VIGNETTE_CONFIG.x,
+          VIGNETTE_CONFIG.y,
+          VIGNETTE_CONFIG.radius,
+          VIGNETTE_CONFIG.strength,
+        );
+      }
+      if (!this.colorGradeEffect) {
+        this.colorGradeEffect = target.addColorMatrix();
+        applyCalibratedColorGrade(this.colorGradeEffect);
+      }
     }
 
     public setBloomIntensity(intensity: number) {
@@ -517,9 +525,11 @@ export class AtmosphericSystem {
     }
 
     public setTiltShiftBlur(blur: number): void {
-        this.userTiltShiftBlur = blur;
-        if (this.tiltShiftEffect) {
-            this.updateTiltShift(this.context.scene.cameras.main);
+        if (this.destroyed) return;
+        this.userTiltShiftBlur = Math.max(0, Number.isFinite(blur) ? blur : 1.0);
+        const cam = this.context.scene.cameras?.main;
+        if (this.tiltShiftEffect && cam) {
+            this.updateTiltShift(cam);
         }
     }
 
@@ -638,6 +648,7 @@ export class AtmosphericSystem {
      * LOW drops TiltShift and halves bloom strength to save iGPU fillrate.
      */
     public setQualityPreset(preset: 'low' | 'medium' | 'high'): void {
+        if (this.destroyed) return;
         this.qualityPreset = preset;
         if (preset === 'low') {
             this.setTiltShiftEnabled(false);
@@ -735,10 +746,14 @@ export class AtmosphericSystem {
             // At 5000 units, skipping the per-frame clear/fill saves ~0.5ms on iGPU.
             const alphaChanged = Math.abs(this.seasonalTintCurrent.alpha - prevAlpha) > 0.001;
             if (this.seasonalTintDirty || alphaChanged) {
-                this.seasonalTint.clear();
                 if (this.seasonalTintCurrent.alpha > 0.005) {
+                    this.seasonalTint.clear();
                     this.seasonalTint.fillStyle(this.seasonalTintCurrent.color, this.seasonalTintCurrent.alpha);
                     this.seasonalTint.fillRect(viewX - 100, viewY - 100, viewW + 200, viewH + 200);
+                    this.seasonalTintHasDraw = true;
+                } else if (this.seasonalTintHasDraw) {
+                    this.seasonalTint.clear();
+                    this.seasonalTintHasDraw = false;
                 }
                 // Mark clean once settled and camera stable
                 if (!alphaChanged && !cameraMoved) {
@@ -946,7 +961,6 @@ export class AtmosphericSystem {
             const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
             const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
             const isDamaged = maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD;
-
             const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
             if (isDamaged) {
                 if (def.type === BuildingType.SMALL_PARK || hp <= 0) continue;
@@ -965,6 +979,8 @@ export class AtmosphericSystem {
                 isoY = visual.y;
                 depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
             } else {
+                const rawIsoX = b.x - b.y;
+                if (rawIsoX < minX || rawIsoX > maxX) continue;
                 const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
                 toIsoElevInto(this.isoScratch, b.x, b.y, h);
                 isoX = this.isoScratch.x;
@@ -1245,7 +1261,7 @@ export class AtmosphericSystem {
         }
         const sprite = this.context.scene.add.sprite(0, 0, this.emberSparkTextureKey);
         this.context.scene.worldLayer?.add(sprite);
-        sprite.setBlendMode?.(Phaser.BlendModes.ADD);
+        sprite.setBlendMode?.(Phaser.BlendModes?.ADD ?? 1);
         sprite.setVisible(false);
         const spark: EmberSpark = {
             sprite,
@@ -1466,6 +1482,7 @@ export class AtmosphericSystem {
     }
 
     public applySeasonalTint(season: Season): void {
+        if (this.destroyed) return;
         this.currentSeason = season;
         switch (season) {
             case Season.SPRING:
@@ -1556,5 +1573,18 @@ export class AtmosphericSystem {
         this.destroyHearthSmokePool();
         this.destroyDamageAtmospherePools();
         this.destroySeasonalMotePool();
+        this.prevViewX = Number.NaN;
+        this.prevViewY = Number.NaN;
+        this.prevViewW = Number.NaN;
+        this.prevViewH = Number.NaN;
+        this.lastTiltShiftZoom = null;
+        this.lastTiltShiftUserBlur = Number.NaN;
+        this.seasonalTintDirty = false;
+        this.seasonalTintHasDraw = false;
+        this.hearthEmitAccumulator = 0;
+        this.damageSmokeEmitAccumulator = 0;
+        this.emberEmitAccumulator = 0;
+        this.seasonalMoteEmitAccumulator = 0;
+        this.buildingCandidatesCollectedThisFrame = false;
     }
 }

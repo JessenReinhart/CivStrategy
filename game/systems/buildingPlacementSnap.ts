@@ -57,31 +57,32 @@ export interface BuildingPlacementFeedback extends UrbanPlacementCueInput {
  * orthogonal street corners, flush urban blocks, contiguous fields, and aligned walls).
  */
 export function formatUrbanPlacementCue(input: UrbanPlacementCueInput): string | undefined {
-    const tags: string[] = [];
-
+    let roadTag: string | undefined;
     if (typeof input.adjacentRoadTier === 'number' && input.adjacentRoadTier > 0) {
         if (input.adjacentRoadTier >= 3) {
-            tags.push('Paved road frontage');
+            roadTag = 'Paved road frontage';
         } else if (input.adjacentRoadTier >= 2) {
-            tags.push('Road frontage');
+            roadTag = 'Road frontage';
         } else {
-            tags.push('Path frontage');
+            roadTag = 'Path frontage';
         }
     }
 
+    let snapTag: string | undefined;
     if (input.isCorner) {
-        tags.push('Street corner');
+        snapTag = 'Street corner';
     } else if (input.snapped) {
         if (input.buildingType === BuildingType.WALL) {
-            tags.push('Wall aligned');
+            snapTag = 'Wall aligned';
         } else if (input.buildingType === BuildingType.FARM) {
-            tags.push('Contiguous field');
+            snapTag = 'Contiguous field';
         } else {
-            tags.push('Flush block');
+            snapTag = 'Flush block';
         }
     }
 
-    return tags.length > 0 ? tags.join(' · ') : undefined;
+    if (roadTag && snapTag) return `${roadTag} · ${snapTag}`;
+    return roadTag ?? snapTag;
 }
 
 export function formatBuildingPlacementFeedback(feedback: BuildingPlacementFeedback): string {
@@ -110,41 +111,84 @@ export interface WallSegment {
     height: number;
 }
 
+function hasStrictAreaOverlap(
+    ax: number,
+    ay: number,
+    aw: number,
+    ah: number,
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+): boolean {
+    const aLeft = ax - aw * 0.5;
+    const aRight = ax + aw * 0.5;
+    const aTop = ay - ah * 0.5;
+    const aBottom = ay + ah * 0.5;
+
+    const bLeft = bx - bw * 0.5;
+    const bRight = bx + bw * 0.5;
+    const bTop = by - bh * 0.5;
+    const bBottom = by + bh * 0.5;
+
+    return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
+}
+
 /**
  * Magnetically snaps a wall or palisade piece to align seamlessly with an
- * adjacent existing wall piece within snapRadius.
+ * adjacent existing wall piece within snapRadius, rejecting occupied slots.
  */
 export function snapWallToAdjacentSegment(
     centerX: number,
     centerY: number,
     width: number,
     height: number,
-    existingWalls: WallSegment[],
+    existingWalls: readonly WallSegment[],
     snapRadius: number = 24,
 ): { x: number; y: number; snapped: boolean } {
+    if (snapRadius <= 0 || existingWalls.length === 0) {
+        return { x: centerX, y: centerY, snapped: false };
+    }
+
     let bestDistSq = snapRadius * snapRadius;
     let bestX = centerX;
     let bestY = centerY;
     let snapped = false;
 
-    for (const wall of existingWalls) {
-        const candidates = [
-            { x: wall.x + (wall.width + width) / 2, y: wall.y },
-            { x: wall.x - (wall.width + width) / 2, y: wall.y },
-            { x: wall.x, y: wall.y + (wall.height + height) / 2 },
-            { x: wall.x, y: wall.y - (wall.height + height) / 2 },
-        ];
-        for (const cand of candidates) {
-            const dx = cand.x - centerX;
-            const dy = cand.y - centerY;
-            const dSq = dx * dx + dy * dy;
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                bestX = cand.x;
-                bestY = cand.y;
-                snapped = true;
+    const considerCandidate = (candX: number, candY: number): void => {
+        const dx = candX - centerX;
+        const dy = candY - centerY;
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= bestDistSq) return;
+
+        for (let k = 0; k < existingWalls.length; k++) {
+            const other = existingWalls[k];
+            if (hasStrictAreaOverlap(candX, candY, width, height, other.x, other.y, other.width, other.height)) {
+                return;
             }
         }
+
+        bestDistSq = dSq;
+        bestX = candX;
+        bestY = candY;
+        snapped = true;
+    };
+
+    for (let i = 0; i < existingWalls.length; i++) {
+        const wall = existingWalls[i];
+        const stepX = (wall.width + width) * 0.5;
+        const stepY = (wall.height + height) * 0.5;
+        if (
+            Math.abs(wall.x - centerX) > stepX + snapRadius
+            || Math.abs(wall.y - centerY) > stepY + snapRadius
+        ) {
+            continue;
+        }
+
+        considerCandidate(wall.x + stepX, wall.y);
+        considerCandidate(wall.x - stepX, wall.y);
+        considerCandidate(wall.x, wall.y + stepY);
+        considerCandidate(wall.x, wall.y - stepY);
     }
 
     return { x: bestX, y: bestY, snapped };
@@ -199,29 +243,6 @@ export function canSnapFlushWithNeighbor(
     return false;
 }
 
-function hasStrictAreaOverlap(
-    ax: number,
-    ay: number,
-    aw: number,
-    ah: number,
-    bx: number,
-    by: number,
-    bw: number,
-    bh: number,
-): boolean {
-    const aLeft = ax - aw / 2;
-    const aRight = ax + aw / 2;
-    const aTop = ay - ah / 2;
-    const aBottom = ay + ah / 2;
-
-    const bLeft = bx - bw / 2;
-    const bRight = bx + bw / 2;
-    const bTop = by - bh / 2;
-    const bBottom = by + bh / 2;
-
-    return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
-}
-
 /**
  * Living City Phase 3 — Dense adjacent building support without artificial gaps.
  *
@@ -239,49 +260,53 @@ export function snapBuildingToAdjacentNeighbor(
     gridSize: number,
     snapRadius: number = 22,
 ): DensePlacementResult {
-    let bestDistSq = snapRadius * snapRadius;
+    let bestDistSq = snapRadius > 0 ? snapRadius * snapRadius : 0;
     let bestX = centerX;
     let bestY = centerY;
     let snapped = false;
 
-    for (let i = 0; i < existingBuildings.length; i++) {
-        const neighbor = existingBuildings[i];
-        if (!canSnapFlushWithNeighbor(buildingType, neighbor.type)) continue;
-
-        const candidates = [
-            { x: neighbor.x + (neighbor.width + width) / 2, y: neighbor.y },
-            { x: neighbor.x - (neighbor.width + width) / 2, y: neighbor.y },
-            { x: neighbor.x, y: neighbor.y + (neighbor.height + height) / 2 },
-            { x: neighbor.x, y: neighbor.y - (neighbor.height + height) / 2 },
-        ];
-
-        for (let c = 0; c < candidates.length; c++) {
-            const cand = candidates[c];
-            const dx = cand.x - centerX;
-            const dy = cand.y - centerY;
+    if (snapRadius > 0 && existingBuildings.length > 0) {
+        const considerCandidate = (candX: number, candY: number): void => {
+            const dx = candX - centerX;
+            const dy = candY - centerY;
             const dSq = dx * dx + dy * dy;
-            if (dSq >= bestDistSq) continue;
+            if (dSq >= bestDistSq) return;
 
-            // Reject any candidate that overlaps another existing building's area
-            let blocked = false;
             for (let k = 0; k < existingBuildings.length; k++) {
                 const other = existingBuildings[k];
-                if (hasStrictAreaOverlap(cand.x, cand.y, width, height, other.x, other.y, other.width, other.height)) {
-                    blocked = true;
-                    break;
+                if (hasStrictAreaOverlap(candX, candY, width, height, other.x, other.y, other.width, other.height)) {
+                    return;
                 }
             }
-            if (blocked) continue;
 
             bestDistSq = dSq;
-            bestX = cand.x;
-            bestY = cand.y;
+            bestX = candX;
+            bestY = candY;
             snapped = true;
+        };
+
+        for (let i = 0; i < existingBuildings.length; i++) {
+            const neighbor = existingBuildings[i];
+            if (!canSnapFlushWithNeighbor(buildingType, neighbor.type)) continue;
+
+            const stepX = (neighbor.width + width) * 0.5;
+            const stepY = (neighbor.height + height) * 0.5;
+            if (
+                Math.abs(neighbor.x - centerX) > stepX + snapRadius
+                || Math.abs(neighbor.y - centerY) > stepY + snapRadius
+            ) {
+                continue;
+            }
+
+            considerCandidate(neighbor.x + stepX, neighbor.y);
+            considerCandidate(neighbor.x - stepX, neighbor.y);
+            considerCandidate(neighbor.x, neighbor.y + stepY);
+            considerCandidate(neighbor.x, neighbor.y - stepY);
         }
     }
 
-    const inputCartX = bestX - width / 2 + gridSize / 2;
-    const inputCartY = bestY - height / 2 + gridSize / 2;
+    const inputCartX = bestX - width * 0.5 + gridSize * 0.5;
+    const inputCartY = bestY - height * 0.5 + gridSize * 0.5;
     const input = toIso(inputCartX, inputCartY);
 
     return {
@@ -321,81 +346,75 @@ export function resolveBuildingRoadOrientation(
     height: number,
     probeRoadTier: (wx: number, wy: number) => number,
 ): BuildingRoadOrientation {
-    const hw = width / 2;
-    const hh = height / 2;
+    const hw = width * 0.5;
+    const hh = height * 0.5;
 
-    const sides: Array<{
-        side: BuildingEntranceSide;
-        nearX: number;
-        nearY: number;
-        farX: number;
-        farY: number;
-        entranceX: number;
-        entranceY: number;
-        flipX: boolean;
-    }> = [
-        {
-            side: 'south',
-            nearX: x,
-            nearY: y + hh + ROAD_PROBE_NEAR_OFFSET,
-            farX: x,
-            farY: y + hh + ROAD_PROBE_FAR_OFFSET,
-            entranceX: x,
-            entranceY: y + hh + ENTRANCE_CLEARANCE_PX,
-            flipX: false,
-        },
-        {
-            side: 'east',
-            nearX: x + hw + ROAD_PROBE_NEAR_OFFSET,
-            nearY: y,
-            farX: x + hw + ROAD_PROBE_FAR_OFFSET,
-            farY: y,
-            entranceX: x + hw + ENTRANCE_CLEARANCE_PX,
-            entranceY: y,
-            flipX: true,
-        },
-        {
-            side: 'west',
-            nearX: x - hw - ROAD_PROBE_NEAR_OFFSET,
-            nearY: y,
-            farX: x - hw - ROAD_PROBE_FAR_OFFSET,
-            farY: y,
-            entranceX: x - hw - ENTRANCE_CLEARANCE_PX,
-            entranceY: y,
-            flipX: false,
-        },
-        {
-            side: 'north',
-            nearX: x,
-            nearY: y - hh - ROAD_PROBE_NEAR_OFFSET,
-            farX: x,
-            farY: y - hh - ROAD_PROBE_FAR_OFFSET,
-            entranceX: x,
-            entranceY: y - hh - ENTRANCE_CLEARANCE_PX,
-            flipX: true,
-        },
-    ];
-
-    let best = sides[0];
+    let bestSide: BuildingEntranceSide = 'south';
+    let bestEntranceX = x;
+    let bestEntranceY = y + hh + ENTRANCE_CLEARANCE_PX;
+    let bestFlipX = false;
     let bestScore = 0;
     let bestTier = 0;
 
-    for (let i = 0; i < sides.length; i++) {
-        const s = sides[i];
-        const nearTier = Math.max(0, probeRoadTier(s.nearX, s.nearY));
-        const farTier = Math.max(0, probeRoadTier(s.farX, s.farY));
+    // South (default tie-breaker)
+    {
+        const nearTier = Math.max(0, probeRoadTier(x, y + hh + ROAD_PROBE_NEAR_OFFSET));
+        const farTier = Math.max(0, probeRoadTier(x, y + hh + ROAD_PROBE_FAR_OFFSET));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
-            best = s;
+            bestTier = Math.max(nearTier, farTier);
+        }
+    }
+
+    // East
+    {
+        const nearTier = Math.max(0, probeRoadTier(x + hw + ROAD_PROBE_NEAR_OFFSET, y));
+        const farTier = Math.max(0, probeRoadTier(x + hw + ROAD_PROBE_FAR_OFFSET, y));
+        const score = nearTier * 2 + farTier;
+        if (score > bestScore) {
+            bestScore = score;
+            bestSide = 'east';
+            bestEntranceX = x + hw + ENTRANCE_CLEARANCE_PX;
+            bestEntranceY = y;
+            bestFlipX = true;
+            bestTier = Math.max(nearTier, farTier);
+        }
+    }
+
+    // West
+    {
+        const nearTier = Math.max(0, probeRoadTier(x - hw - ROAD_PROBE_NEAR_OFFSET, y));
+        const farTier = Math.max(0, probeRoadTier(x - hw - ROAD_PROBE_FAR_OFFSET, y));
+        const score = nearTier * 2 + farTier;
+        if (score > bestScore) {
+            bestScore = score;
+            bestSide = 'west';
+            bestEntranceX = x - hw - ENTRANCE_CLEARANCE_PX;
+            bestEntranceY = y;
+            bestFlipX = false;
+            bestTier = Math.max(nearTier, farTier);
+        }
+    }
+
+    // North
+    {
+        const nearTier = Math.max(0, probeRoadTier(x, y - hh - ROAD_PROBE_NEAR_OFFSET));
+        const farTier = Math.max(0, probeRoadTier(x, y - hh - ROAD_PROBE_FAR_OFFSET));
+        const score = nearTier * 2 + farTier;
+        if (score > bestScore) {
+            bestSide = 'north';
+            bestEntranceX = x;
+            bestEntranceY = y - hh - ENTRANCE_CLEARANCE_PX;
+            bestFlipX = true;
             bestTier = Math.max(nearTier, farTier);
         }
     }
 
     return {
-        entranceSide: best.side,
-        entrancePoint: { x: best.entranceX, y: best.entranceY },
-        flipX: best.flipX,
+        entranceSide: bestSide,
+        entrancePoint: { x: bestEntranceX, y: bestEntranceY },
+        flipX: bestFlipX,
         adjacentRoadTier: bestTier,
     };
 }

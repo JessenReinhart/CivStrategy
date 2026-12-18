@@ -713,4 +713,136 @@ describe('ContextualPropSystem — Age, Storage & Emergent District Evolution', 
       expect(bobs[i].setFrame).toHaveBeenCalledTimes(0);
     }
   });
+  it('enforces building clearance, entrance clearance, prop separation, and determinism across dense settlements (#819)', () => {
+    const buildings: MockBuilding[] = [];
+    const types = [
+      BuildingType.HOUSE,
+      BuildingType.MARKET,
+      BuildingType.FARM,
+      BuildingType.TAVERN,
+      BuildingType.CASTLE,
+      BuildingType.TOWN_CENTER,
+    ];
+    for (let gx = 0; gx < 8; gx++) {
+      for (let gy = 0; gy < 8; gy++) {
+        const idx = gx * 8 + gy;
+        const type = types[idx % types.length];
+        const bx = 260 + gx * 165;
+        const by = 260 + gy * 165;
+        const width = type === BuildingType.CASTLE || type === BuildingType.TOWN_CENTER ? 140 : 64;
+        buildings.push(
+          makeBuilding(type, bx, by, 0, 200, {
+            width,
+            entrancePoint: { x: bx + 38, y: by + 12 },
+          }),
+        );
+      }
+    }
+
+    const sceneA = makeMockScene({ mapSeed: 98765, buildings });
+    const propsA = new ContextualPropSystem(sceneA);
+    tickUpdate(sceneA, propsA, 1000);
+    const snapA = propsA.getPropsSnapshot();
+
+    const sceneB = makeMockScene({ mapSeed: 98765, buildings: [...buildings].reverse() });
+    const propsB = new ContextualPropSystem(sceneB);
+    tickUpdate(sceneB, propsB, 1000);
+    const snapB = propsB.getPropsSnapshot();
+
+    expect(snapA.length).toBeGreaterThan(100);
+    expect(snapA).toEqual(snapB);
+
+    // Verify zero violations against every building, entrance, and placed prop
+    for (let i = 0; i < snapA.length; i++) {
+      const p = snapA[i];
+      for (let b = 0; b < buildings.length; b++) {
+        const bld = buildings[b];
+        const def = bld.getData('def') as { width: number };
+        const clearance = Math.max(30, def.width * 0.42);
+        const dx = p.x - bld.x;
+        const dy = p.y - bld.y;
+        expect(dx * dx + dy * dy).toBeGreaterThanOrEqual(clearance * clearance - 1e-6);
+
+        const ent = bld.getData('entrancePoint') as { x: number; y: number };
+        const edx = p.x - ent.x;
+        const edy = p.y - ent.y;
+        expect(edx * edx + edy * edy).toBeGreaterThanOrEqual(ENTRANCE_CLEARANCE_RADIUS * ENTRANCE_CLEARANCE_RADIUS - 1e-6);
+      }
+      for (let j = i + 1; j < snapA.length; j++) {
+        const q = snapA[j];
+        const dx = p.x - q.x;
+        const dy = p.y - q.y;
+        expect(dx * dx + dy * dy).toBeGreaterThanOrEqual(22 * 22 - 1e-6);
+      }
+    }
+
+    propsA.destroy();
+    propsB.destroy();
+  });
+
+  it('skips redundant bob position writes for already-visible props during camera pan (#819)', () => {
+    scene = makeMockScene({
+      buildings: [makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120)],
+      worldView: { left: -1000, top: -1000, right: 2000, bottom: 2000 },
+    });
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const bobs = (scene as any).__bobs as Array<{ x: number; y: number }>;
+    expect(bobs.length).toBeGreaterThan(0);
+
+    let xWrites = 0;
+    const tracked = bobs[0];
+    let currentX = tracked.x;
+    Object.defineProperty(tracked, 'x', {
+      get: () => currentX,
+      set: (v: number) => {
+        xWrites++;
+        currentX = v;
+      },
+      configurable: true,
+    });
+
+    // Pan camera slightly while prop remains inside frustum -> 0 redundant bob.x writes
+    scene.cameras.main.worldView.left = -990;
+    scene.cameras.main.worldView.right = 2010;
+    tickUpdate(scene, props, 16);
+    expect(xWrites).toBe(0);
+
+    // Pan camera far away -> prop leaves frustum (1 write to OFFSCREEN_POS)
+    scene.cameras.main.worldView.left = 10000;
+    scene.cameras.main.worldView.right = 12000;
+    tickUpdate(scene, props, 16);
+    expect(xWrites).toBe(1);
+
+    // Pan back -> prop re-enters frustum (1 write back to isoX)
+    scene.cameras.main.worldView.left = -1000;
+    scene.cameras.main.worldView.right = 2000;
+    tickUpdate(scene, props, 16);
+    expect(xWrites).toBe(2);
+  });
+
+  it('makes destroy() idempotent, unsubscribes UPDATE and SHUTDOWN, and survives headless document-less environments (#819)', () => {
+    vi.stubGlobal('document', undefined);
+    scene = makeMockScene({
+      buildings: [makeBuilding(BuildingType.MARKET, 500, 500, 0, 200)],
+    });
+    expect(() => {
+      props = new ContextualPropSystem(scene);
+      tickUpdate(scene, props, 1000);
+    }).not.toThrow();
+
+    const blitter = (scene as any).__blitter;
+    props.destroy();
+    props.destroy();
+
+    expect(blitter.destroy).toHaveBeenCalledTimes(1);
+    expect(scene.events.off).toHaveBeenCalledWith('update', expect.any(Function), props);
+    expect(scene.events.off).toHaveBeenCalledWith('shutdown', props.destroy, props);
+
+    // Post-destroy update calls are safely ignored
+    expect(() => tickUpdate(scene, props, 1000)).not.toThrow();
+    expect(props.getPropCount()).toBe(0);
+  });
+
 });

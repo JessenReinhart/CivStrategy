@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Phaser from 'phaser';
 import { Check, Crown, Eye, EyeOff, MapPin, Pencil, Route, Shield, X } from 'lucide-react';
 
@@ -31,6 +31,7 @@ import {
   type RealmYieldTone,
 } from '../game/runtime/RealmPanelSummaryModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
+import { handleRenameInputKeyDown, hasDistrictChipChanged } from '../utils/districtPanelHelpers';
 import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
 
 interface DistrictPanelProps {
@@ -41,6 +42,7 @@ const EMPTY_SNAPSHOT: DistrictSnapshot = {
   districts: [],
   labelsVisible: true,
 };
+
 
 const STATUS_BADGE: Record<DistrictStatus, { label: string; className: string }> = {
   thriving: {
@@ -96,7 +98,10 @@ export function RealmYieldSummaryStrip({
   bonuses?: DistrictBonusSummary;
   realmBonuses?: RealmSatelliteBonuses;
 }) {
-  const summary = buildCombinedRealmYieldSummary(bonuses, realmBonuses);
+  const summary = useMemo(
+    () => buildCombinedRealmYieldSummary(bonuses, realmBonuses),
+    [bonuses, realmBonuses],
+  );
   if (!summary.hasAnySignal) return null;
 
   return (
@@ -140,12 +145,20 @@ export function RegionalRouteList({
   onFocusRoute?: (id: string) => void;
   onFocusAmbush?: (x: number, y: number) => void;
 }) {
-  const orderedRoutes = routes ? sortRegionalRoutesByUrgency(routes) : [];
+  const orderedRoutes = useMemo(
+    () => (routes ? sortRegionalRoutesByUrgency(routes) : []),
+    [routes],
+  );
+  const raidedCount = useMemo(
+    () => orderedRoutes.reduce((count, route) => count + (route.disrupted ? 1 : 0), 0),
+    [orderedRoutes],
+  );
+  const convoySummary = useMemo(
+    () => buildConvoyLogisticsSummary(convoySecurity),
+    [convoySecurity],
+  );
   const activeAmbushes = convoySecurity?.activeAmbushes ?? [];
   if (orderedRoutes.length === 0 && activeAmbushes.length === 0) return null;
-
-  const raidedCount = orderedRoutes.filter((r) => r.disrupted).length;
-  const convoySummary = buildConvoyLogisticsSummary(convoySecurity);
 
   return (
     <div className="border-b border-stone-700/60 bg-stone-950/35 px-2.5 py-2">
@@ -279,14 +292,19 @@ export function RealmSettlementList({
   onCancelEditSettlement?: () => void;
   onFocusSettlement?: (id: string) => void;
 }) {
-  if (!realm || realm.settlements.length === 0) return null;
+  const orderedSettlements = useMemo(
+    () => (realm ? sortSettlementsByUrgency(realm.settlements) : []),
+    [realm],
+  );
+
+  if (!realm || orderedSettlements.length === 0) return null;
 
   return (
     <div className="border-b border-stone-700/60 bg-stone-950/45 px-2.5 py-2">
       <div className="mb-1.5 flex items-center justify-between px-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300/90">
         <span className="flex items-center gap-1">
           <Crown size={11} />
-          Realm ({realm.settlements.length})
+          Realm ({orderedSettlements.length})
         </span>
         <span className="tabular-nums text-stone-400">
           {realm.satelliteCount > 0
@@ -295,7 +313,7 @@ export function RealmSettlementList({
         </span>
       </div>
       <div className="space-y-1">
-        {sortSettlementsByUrgency(realm.settlements).map((settlement: RealmSettlement) => {
+        {orderedSettlements.map((settlement: RealmSettlement) => {
           const badge = SETTLEMENT_STATUS_BADGE[settlement.status];
           const isEditing = editingSettlementId === settlement.id;
           return (
@@ -319,7 +337,7 @@ export function RealmSettlementList({
                       autoFocus
                       onChange={(e) => onSettlementDraftChange?.(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Escape') onCancelEditSettlement?.();
+                        handleRenameInputKeyDown(e, onCancelEditSettlement);
                       }}
                       className="w-full rounded border border-amber-400/50 bg-stone-950 px-1.5 py-0.5 text-[11px] text-stone-100 outline-none"
                       aria-label="Rename settlement"
@@ -449,7 +467,7 @@ export function DistrictListContent({
   onFocusRoute?: (id: string) => void;
   onFocusAmbush?: (x: number, y: number) => void;
 }) {
-  const orderedDistricts = sortDistrictsByUrgency(districts);
+  const orderedDistricts = useMemo(() => sortDistrictsByUrgency(districts), [districts]);
   return (
     <div className="max-h-[min(420px,calc(100vh-14rem))] overflow-y-auto">
       <RealmYieldSummaryStrip bonuses={bonuses} realmBonuses={realmBonuses} />
@@ -500,7 +518,7 @@ export function DistrictListContent({
                         autoFocus
                         onChange={(e) => onDraftChange?.(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Escape') onCancelEdit?.();
+                          handleRenameInputKeyDown(e, onCancelEdit);
                         }}
                         className="w-full rounded border border-amber-400/50 bg-stone-950 px-1.5 py-0.5 text-xs text-stone-100 outline-none"
                         aria-label="Rename district"
@@ -602,15 +620,43 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
 
   const openRef = useRef(open);
   const editingRef = useRef(false);
+  const latestSnapshotRef = useRef<DistrictSnapshot>(EMPTY_SNAPSHOT);
+  const committedSnapshotRef = useRef<DistrictSnapshot>(EMPTY_SNAPSHOT);
+  const draftNameRef = useRef(draftName);
+  const settlementDraftNameRef = useRef(settlementDraftName);
+  const labelsVisibleRef = useRef(snapshot.labelsVisible);
+
+  useEffect(() => {
+    draftNameRef.current = draftName;
+    settlementDraftNameRef.current = settlementDraftName;
+    labelsVisibleRef.current = snapshot.labelsVisible;
+  }, [draftName, settlementDraftName, snapshot.labelsVisible]);
 
   useEffect(() => {
     openRef.current = open;
-    editingRef.current = editingId !== null || editingSettlementId !== null;
+    editingRef.current = open && (editingId !== null || editingSettlementId !== null);
+    if (open) {
+      if (latestSnapshotRef.current !== committedSnapshotRef.current) {
+        committedSnapshotRef.current = latestSnapshotRef.current;
+        setSnapshot(latestSnapshotRef.current);
+      }
+    } else if (editingId !== null || editingSettlementId !== null) {
+      setEditingId(null);
+      setDraftName('');
+      setEditingSettlementId(null);
+      setSettlementDraftName('');
+    }
   }, [open, editingId, editingSettlementId]);
 
   useEffect(() => {
     const handleSnapshot = (next: DistrictSnapshot) => {
-      setSnapshot(next ?? EMPTY_SNAPSHOT);
+      const safeNext = next ?? EMPTY_SNAPSHOT;
+      latestSnapshotRef.current = safeNext;
+      if (!openRef.current && !hasDistrictChipChanged(committedSnapshotRef.current, safeNext)) {
+        return;
+      }
+      committedSnapshotRef.current = safeNext;
+      setSnapshot(safeNext);
     };
     gameInstance.events.on(DISTRICT_EVENTS.SNAPSHOT, handleSnapshot);
     gameInstance.events.emit(DISTRICT_EVENTS.REQUEST_SNAPSHOT);
@@ -638,51 +684,64 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
   );
   const satelliteCount = snapshot.realm?.satelliteCount ?? 0;
 
-  const handleStartEdit = (district: EmergentDistrict) => {
+  const handleStartEdit = useCallback((district: EmergentDistrict) => {
     setEditingSettlementId(null);
     setSettlementDraftName('');
     setEditingId(district.id);
     setDraftName(district.name);
-  };
+  }, []);
 
-  const handleCommitEdit = (id: string) => {
-    gameInstance.events.emit(DISTRICT_EVENTS.RENAME, { id, name: draftName });
+  const handleCommitEdit = useCallback((id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.RENAME, { id, name: draftNameRef.current });
     setEditingId(null);
     setDraftName('');
-  };
+  }, [gameInstance]);
 
-  const handleStartEditSettlement = (settlement: RealmSettlement) => {
+  const handleCancelEdit = useCallback(() => {
+    setEditingId(null);
+    setDraftName('');
+  }, []);
+
+  const handleStartEditSettlement = useCallback((settlement: RealmSettlement) => {
     setEditingId(null);
     setDraftName('');
     setEditingSettlementId(settlement.id);
     setSettlementDraftName(settlement.name);
-  };
+  }, []);
 
-  const handleCommitEditSettlement = (id: string) => {
-    gameInstance.events.emit(DISTRICT_EVENTS.RENAME_SETTLEMENT, { id, name: settlementDraftName });
+  const handleCommitEditSettlement = useCallback((id: string) => {
+    gameInstance.events.emit(DISTRICT_EVENTS.RENAME_SETTLEMENT, {
+      id,
+      name: settlementDraftNameRef.current,
+    });
     setEditingSettlementId(null);
     setSettlementDraftName('');
-  };
+  }, [gameInstance]);
 
-  const handleFocus = (id: string) => {
+  const handleCancelEditSettlement = useCallback(() => {
+    setEditingSettlementId(null);
+    setSettlementDraftName('');
+  }, []);
+
+  const handleFocus = useCallback((id: string) => {
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_DISTRICT, id);
-  };
+  }, [gameInstance]);
 
-  const handleFocusSettlement = (id: string) => {
+  const handleFocusSettlement = useCallback((id: string) => {
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_SETTLEMENT, id);
-  };
+  }, [gameInstance]);
 
-  const handleFocusRoute = (id: string) => {
+  const handleFocusRoute = useCallback((id: string) => {
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_ROUTE, id);
-  };
+  }, [gameInstance]);
 
-  const handleFocusAmbush = (x: number, y: number) => {
+  const handleFocusAmbush = useCallback((x: number, y: number) => {
     gameInstance.events.emit(DISTRICT_EVENTS.FOCUS_AMBUSH, { x, y });
-  };
+  }, [gameInstance]);
 
-  const handleToggleLabels = () => {
-    gameInstance.events.emit(DISTRICT_EVENTS.TOGGLE_LABELS, !snapshot.labelsVisible);
-  };
+  const handleToggleLabels = useCallback(() => {
+    gameInstance.events.emit(DISTRICT_EVENTS.TOGGLE_LABELS, !labelsVisibleRef.current);
+  }, [gameInstance]);
 
   return (
     // The chip sits left of the Workforce chip. Below 1428px the centred
@@ -691,6 +750,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
     <div className="pointer-events-none fixed bottom-6 right-[236px] z-[80] flex flex-col-reverse items-end gap-2 font-sans text-stone-100 max-[1427px]:bottom-40">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
         className="pointer-events-auto flex min-w-[168px] items-center gap-2.5 rounded-md border border-stone-500/40 bg-stone-950/90 px-3 py-2 text-left shadow-xl backdrop-blur-md transition hover:border-amber-400/50 hover:bg-stone-900/95"
       >
@@ -760,19 +820,13 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
             onStartEdit={handleStartEdit}
             onDraftChange={setDraftName}
             onCommitEdit={handleCommitEdit}
-            onCancelEdit={() => {
-              setEditingId(null);
-              setDraftName('');
-            }}
+            onCancelEdit={handleCancelEdit}
             editingSettlementId={editingSettlementId}
             settlementDraftName={settlementDraftName}
             onStartEditSettlement={handleStartEditSettlement}
             onSettlementDraftChange={setSettlementDraftName}
             onCommitEditSettlement={handleCommitEditSettlement}
-            onCancelEditSettlement={() => {
-              setEditingSettlementId(null);
-              setSettlementDraftName('');
-            }}
+            onCancelEditSettlement={handleCancelEditSettlement}
             onFocus={handleFocus}
             onFocusSettlement={handleFocusSettlement}
             onFocusRoute={handleFocusRoute}
