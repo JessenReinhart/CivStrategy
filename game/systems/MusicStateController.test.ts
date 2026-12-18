@@ -45,6 +45,18 @@ describe('MusicStateController', () => {
     expect(controller.resolve(14_999, false)).toBe('battle');
     expect(controller.resolve(15_000, false)).toBe('idle');
   });
+
+  it('guards non-finite timestamps and invalid release delays without poisoning hold hysteresis', () => {
+    const controller = new MusicStateController(Number.NaN);
+
+    expect(controller.resolve(Number.NaN, true)).toBe('battle');
+    expect(controller.resolve(Number.NaN, false)).toBe('idle');
+
+    // Subsequent valid combat still holds for the default 8_000ms window
+    expect(controller.resolve(2_000, true)).toBe('battle');
+    expect(controller.resolve(9_999, false)).toBe('battle');
+    expect(controller.resolve(10_000, false)).toBe('idle');
+  });
 });
 
 describe('isPlayerEnemyEngagement', () => {
@@ -71,6 +83,11 @@ describe('resolveBattleTrackVolume', () => {
     expect(fullBattle).toBeGreaterThan(mediumClash);
     expect(fullBattle).toBeCloseTo(0.4 * 1.08, 5);
   });
+
+  it('guards non-finite base volume and engaged unit counts without returning NaN', () => {
+    expect(resolveBattleTrackVolume(Number.NaN, 4)).toBe(0);
+    expect(resolveBattleTrackVolume(0.4, Number.NaN)).toBeCloseTo(0.4 * 0.92, 5);
+  });
 });
 
 describe('resolveCombatThreatLevel & resolveAdaptiveCrossfadeMs', () => {
@@ -84,6 +101,17 @@ describe('resolveCombatThreatLevel & resolveAdaptiveCrossfadeMs', () => {
     expect(skirmish).toBe('skirmish');
     expect(pitchedByUnits).toBe('pitched-battle');
     expect(pitchedByClashes).toBe('pitched-battle');
+  });
+
+  it('treats non-finite engagement, clash, and urban signal counts as calm rather than false skirmish', () => {
+    expect(resolveCombatThreatLevel(Number.NaN, Number.NaN, {
+      underAttackDistrictCount: Number.NaN,
+      panickingCitizenCount: Number.POSITIVE_INFINITY,
+    })).toBe('calm');
+    expect(resolveUrbanBattleWeight({
+      underAttackDistrictCount: Number.NaN,
+      disruptedSupplyRoutes: Number.NaN,
+    })).toBe(0);
   });
 
   it('uses faster crossfades for pitched battles and gentler releases back to idle', () => {
@@ -117,6 +145,14 @@ describe('Living City urban soundtrack dynamics', () => {
     expect(nightVol).toBeLessThan(0.30);
     expect(thrivingDayVol).toBeGreaterThan(0.34);
     expect(thrivingDayVol).toBeLessThanOrEqual(0.34 * 1.08 + 1e-6);
+
+    // Non-finite base or signal fields never produce NaN
+    expect(resolveIdleTrackVolume(Number.NaN, { sunIntensity: 0.5 })).toBe(0);
+    expect(resolveIdleTrackVolume(0.34, {
+      thrivingDistrictCount: Number.NaN,
+      activeSettlementCount: Number.NaN,
+      damagedDistrictCount: Number.NaN,
+    })).toBeCloseTo(0.34);
   });
 
   it('hushes Winter peacetime, tempers recovering damaged cities, and lifts multi-settlement realms', () => {
