@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { SpatialHash } from './SpatialHash';
 
@@ -57,16 +57,21 @@ describe('SpatialHash', () => {
         expect(hash.query(25, 25, 10)).toContain(entity);
     });
 
-    it('keeps normal cross-cell updates working', () => {
+    it('keeps normal cross-cell updates working in a single spatialKey write', () => {
         const hash = new SpatialHash(100);
         const entity = createEntity(25, 25);
+        const setDataSpy = vi.spyOn(entity, 'setData');
 
         hash.insert(entity);
+        setDataSpy.mockClear();
+
         entity.x = 125;
         hash.update(entity);
 
         expect(hash.query(25, 25, 10)).not.toContain(entity);
         expect(hash.query(125, 25, 10)).toContain(entity);
+        expect(setDataSpy).toHaveBeenCalledTimes(1);
+        expect(setDataSpy).toHaveBeenCalledWith('spatialKey', '1,0');
     });
 
     it('moves an existing registration when the entity is inserted again', () => {
@@ -131,5 +136,14 @@ describe('SpatialHash', () => {
         // Re-inserting after clear works cleanly
         hash.insert(a);
         expect(hash.query(10, 20, 50)).toEqual([a]);
+    });
+
+    it('guards zero, negative, and non-finite cellSize values without infinite query loops', () => {
+        for (const badSize of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+            const hash = new SpatialHash(badSize);
+            const entity = createEntity(3, 4);
+            hash.insert(entity);
+            expect(hash.query(3, 4, 2)).toEqual([entity]);
+        }
     });
 });
