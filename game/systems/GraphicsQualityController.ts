@@ -1,6 +1,7 @@
 import {
   GRAPHICS_QUALITY_PROFILES,
   LowFrameRateWatch,
+  isGraphicsQualitySetting,
   publishGraphicsQualityStatus,
   resolveGraphicsQuality,
   saveGraphicsQualitySetting,
@@ -42,10 +43,17 @@ export class GraphicsQualityController {
 
   /** Player picked a setting in the HUD; persisted for future sessions. */
   setSetting(setting: GraphicsQualitySetting): void {
+    if (!isGraphicsQualitySetting(setting)) return;
     saveGraphicsQualitySetting(setting);
-    this.status = resolveGraphicsQuality(setting, this.rendererName);
-    this.watch.reset();
-    this.apply();
+    const nextStatus = resolveGraphicsQuality(setting, this.rendererName);
+    this.watch.rearm();
+    const unchanged = this.status.setting === nextStatus.setting
+      && this.status.level === nextStatus.level
+      && this.status.reason === nextStatus.reason;
+    this.status = nextStatus;
+    if (!unchanged) {
+      this.apply();
+    }
   }
 
   /** Per rendered frame (wall clock, not game time — game time is what collapses). */
