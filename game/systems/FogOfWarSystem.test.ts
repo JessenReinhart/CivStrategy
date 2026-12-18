@@ -6,6 +6,7 @@ vi.mock('phaser', () => ({
     Scenes: {
       Events: {
         POST_UPDATE: 'postupdate',
+        SHUTDOWN: 'shutdown',
       },
     },
   },
@@ -118,7 +119,7 @@ function makeFogHarness(options?: {
       },
     },
     scale: { width: 1280, height: 720, on: vi.fn(), off: vi.fn() },
-    events: { on: vi.fn(), off: vi.fn() },
+    events: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
     textures: {
       exists: (k: string) => createdTextures.has(k),
       remove: (k: string) => createdTextures.delete(k),
@@ -382,5 +383,75 @@ describe('FogOfWarSystem (Living City Phase 5/7 atmosphere & caravan vision)', (
     system.update();
     expect(screenRT.destroy).toHaveBeenCalledTimes(1);
     expect(screenRT.clear).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates clustered vision erases in the same 24px iso cell while allowing larger-radius reveals (#799)', () => {
+    const cluster = [
+      { x: 100, y: 100, unitType: UnitType.HOPLITE, getData: (k: string) => (k === 'owner' ? 0 : undefined) },
+      { x: 102, y: 101, unitType: UnitType.HOPLITE, getData: (k: string) => (k === 'owner' ? 0 : undefined) },
+      { x: 104, y: 102, unitType: UnitType.HOPLITE, getData: (k: string) => (k === 'owner' ? 0 : undefined) },
+      { x: 103, y: 101, unitType: UnitType.HOPLITE, getData: (k: string) => (k === 'owner' ? 0 : undefined) },
+    ];
+    const wideBuilding = {
+      x: 100,
+      y: 100,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { territoryRadius: 320 } : undefined),
+    };
+
+    const { system, screenRT, visionBrush } = makeFogHarness({
+      units: cluster,
+      buildings: [wideBuilding],
+    });
+
+    system.update();
+
+    // 4 stacked hoplites collapse to 1 erase, plus 1 wider erase for the building in the same cell = 2 total
+    expect(system.getProfileSnapshot().eraseCalls).toBe(2);
+    const brushErases = screenRT.erase.mock.calls.filter(([obj]: [unknown]) => obj === visionBrush);
+    expect(brushErases).toHaveLength(2);
+  });
+
+  it('caches static player-building forest/def lookups across repeated fog redraws and invalidates if moved (#799)', () => {
+    const inForestSpy = vi.fn(() => false);
+    const getDataSpy = vi.fn((k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 240 } : undefined));
+    const building = { x: 200, y: 200, getData: getDataSpy };
+
+    const { system } = makeFogHarness({
+      buildings: [building],
+      inForest: inForestSpy,
+    });
+
+    system.update();
+    expect(inForestSpy).toHaveBeenCalledTimes(1);
+    const defCallsAfterFirst = getDataSpy.mock.calls.filter(([k]) => k === 'def').length;
+    expect(defCallsAfterFirst).toBe(1);
+
+    // Subsequent redraws hit the static building vision cache
+    system.update();
+    system.update();
+    expect(inForestSpy).toHaveBeenCalledTimes(1);
+    expect(getDataSpy.mock.calls.filter(([k]) => k === 'def').length).toBe(1);
+
+    // Moving the building invalidates the cache entry
+    building.x = 300;
+    system.update();
+    expect(inForestSpy).toHaveBeenCalledTimes(2);
+    expect(getDataSpy.mock.calls.filter(([k]) => k === 'def').length).toBe(2);
+  });
+
+  it('subscribes to scene SHUTDOWN for automatic idempotent destroy() cleanup (#799)', () => {
+    const { scene, screenRT } = makeFogHarness();
+
+    expect(scene.events.once).toHaveBeenCalledWith('shutdown', expect.any(Function), expect.anything());
+    const shutdownCall = scene.events.once.mock.calls.find(([ev]: [string]) => ev === 'shutdown');
+    const [_, handler, ctx] = shutdownCall;
+
+    handler.call(ctx);
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
+    expect(scene.events.off).toHaveBeenCalledWith('shutdown', handler, ctx);
+
+    // Calling again is an idempotent no-op
+    handler.call(ctx);
+    expect(screenRT.destroy).toHaveBeenCalledTimes(1);
   });
 });
