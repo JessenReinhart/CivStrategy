@@ -169,6 +169,12 @@ export function collectLivingCityMatchSummary(
  */
 export function buildMatchSummary(context: GameContext): MatchSummary {
   const snapshot = context.state.getSnapshot();
+  // The simulation clock is in milliseconds. The report stores whole seconds.
+  const rawGameTimeMs = snapshot.gameTime;
+  const gameTimeMs =
+    typeof rawGameTimeMs === 'number' && Number.isFinite(rawGameTimeMs)
+      ? Math.max(0, rawGameTimeMs)
+      : 0;
 
   let army = 0;
   let villagers = 0;
@@ -186,7 +192,7 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
   const livingCity = collectLivingCityMatchSummary(context);
 
   return {
-    matchTimeSeconds: Math.round(snapshot.gameTime ?? 0),
+    matchTimeSeconds: Math.round(gameTimeMs / 1000),
     age: snapshot.currentAge ?? Age.VILLAGE,
     population: snapshot.population,
     maxPopulation: snapshot.maxPopulation,

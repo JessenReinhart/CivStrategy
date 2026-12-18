@@ -1,0 +1,1 @@
+- Fixed the dropsite resource policy so player Markets and Castles accept wood, food, and gold like other settlement storage hubs; the Workforce panel now lists their accepted resources and `findOptimalDropsite` can choose them for gold trips.

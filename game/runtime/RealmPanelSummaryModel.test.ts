@@ -104,8 +104,8 @@ describe('RealmPanelSummaryModel (Living City Phase 6 #629)', () => {
     expect(summary.woodPerTick).toBe(3);
     expect(summary.goldPerTick).toBe(2);
     expect(summary.happinessBonus).toBe(2);
-    // 1.1 * 1.1 = 1.21 -> +21% Training
-    expect(summary.trainingSpeedBonusPct).toBe(21);
+    // EconomySystem adds each source's bonus (+10% district, +10% forts) -> +20% Training
+    expect(summary.trainingSpeedBonusPct).toBe(20);
     expect(summary.suppliedFortCount).toBe(1);
     expect(summary.disruptedCount).toBe(2);
     expect(summary.hasAnySignal).toBe(true);
@@ -114,9 +114,54 @@ describe('RealmPanelSummaryModel (Living City Phase 6 #629)', () => {
       '+3 Wood/s',
       '+2 Gold/s',
       '+2 Happiness',
-      '+21% Training',
+      '+20% Training',
       '1 Fort',
     ]);
+  });
+
+  it('adds district and fort training bonuses like EconomySystem instead of multiplying them', () => {
+    const summary = buildCombinedRealmYieldSummary(
+      {
+        thrivingCount: 1,
+        disruptedCount: 0,
+        foodBonusPerTick: 0,
+        woodBonusPerTick: 0,
+        goldBonusPerTick: 0,
+        happinessBonus: 0,
+        trainingSpeedMultiplier: 1.15,
+      },
+      {
+        activeSatelliteCount: 1,
+        disruptedSatelliteCount: 0,
+        foodBonusPerTick: 0,
+        woodBonusPerTick: 0,
+        goldBonusPerTick: 0,
+        happinessBonus: 0,
+        trainingSpeedMultiplier: 1.2,
+        suppliedFortCount: 1,
+      },
+    );
+
+    // +15% Military Quarter and +20% supplied Fort stack to +35% speed, not 1.15 * 1.2 = +38%.
+    expect(summary.trainingSpeedBonusPct).toBe(35);
+    expect(summary.chips.map((c) => c.label)).toContain('+35% Training');
+  });
+
+  it('ignores a missing training multiplier and never reports a negative bonus', () => {
+    const summary = buildCombinedRealmYieldSummary(
+      {
+        thrivingCount: 1,
+        disruptedCount: 0,
+        foodBonusPerTick: 0,
+        woodBonusPerTick: 0,
+        goldBonusPerTick: 0,
+        happinessBonus: 0,
+        trainingSpeedMultiplier: 1.3,
+      },
+      undefined,
+    );
+
+    expect(summary.trainingSpeedBonusPct).toBe(30);
   });
 
   it('reports hasAnySignal=false when no active or disrupted bonuses exist', () => {

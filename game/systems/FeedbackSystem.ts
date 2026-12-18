@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 import { EVENTS } from '../../constants';
 import { AttackAlertLog, attackAlertMessage, type AttackAlert, type AttackAlertKind } from './attackAlerts';
 import { formatSeasonTransitionMessage, resolveUrbanEventLocation } from '../runtime/RealmFeedbackLocationModel';
@@ -26,9 +26,15 @@ export class FeedbackSystem {
     private nextId = 1;
     private static readonly MAX_NOTIFICATIONS = 50;
     private readonly notificationHandler: (data: { text: string; severity?: Notification['severity']; duration?: number; x?: number; y?: number }) => void;
+    private readonly shutdownHandler: () => void;
     private destroyed = false;
     private readonly attackAlerts = new AttackAlertLog();
     private static readonly NO_ATTACK_PINGS: Array<AttackAlert & { age: number }> = [];
+    private static readonly SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+    private readonly isoScratch: Point2D = { x: 0, y: 0 };
+    private readonly activeAlertScratch: AttackAlert[] = [];
+    private readonly activePingScratch: Array<AttackAlert & { age: number }> = [];
+    private readonly activePingPool: Array<AttackAlert & { age: number }> = [];
     private static readonly VFX_CULL_MARGIN = 160;
     private static readonly ALERT_CYCLE_WINDOW_MS = 2_500;
     private lastAlertJumpAt = Number.NEGATIVE_INFINITY;
@@ -80,7 +86,11 @@ export class FeedbackSystem {
         this.notificationHandler = (data) => {
             this.addNotification(data.text, data.severity ?? 'info', data.duration, undefined, undefined, normalizeNotificationLocation(data.x, data.y));
         };
+        this.shutdownHandler = () => {
+            this.destroy();
+        };
         this.context.events.on(EVENTS.NOTIFICATION, this.notificationHandler);
+        this.context.events.once?.(FeedbackSystem.SHUTDOWN_EVENT, this.shutdownHandler);
     }
 
     /** Release scene listeners and pooled display objects when the system is discarded. */
@@ -88,6 +98,7 @@ export class FeedbackSystem {
         if (this.destroyed) return;
         this.destroyed = true;
         this.context.events.off(EVENTS.NOTIFICATION, this.notificationHandler);
+        this.context.events.off?.(FeedbackSystem.SHUTDOWN_EVENT, this.shutdownHandler);
 
         const pools = [
             this.textPool,
@@ -105,6 +116,13 @@ export class FeedbackSystem {
         this.activeFloatingText = 0;
         this.activeDeathRing = 0;
         this.activeDeathFlash = 0;
+        this.notifications.length = 0;
+        this.attackAlerts.clear();
+        this.activeAlertScratch.length = 0;
+        this.activePingScratch.length = 0;
+        this.activePingPool.length = 0;
+        this.lastAlertJumpId = null;
+        this.lastAlertJumpAt = Number.NEGATIVE_INFINITY;
     }
 
     addNotification(
@@ -115,6 +133,7 @@ export class FeedbackSystem {
         senderName?: string,
         location?: NotificationLocation,
     ): number {
+        if (this.destroyed) return -1;
         const id = this.nextId++;
         const normalizedLocation = normalizeNotificationLocation(location?.x, location?.y);
         this.notifications.push({
@@ -229,6 +248,7 @@ export class FeedbackSystem {
      * the player is already looking at.
      */
     reportPlayerUnderAttack(kind: AttackAlertKind, x: number, y: number, label: string): AttackAlert | null {
+        if (this.destroyed) return null;
         const scene = this.context.scene;
         const now = scene.time?.now ?? Date.now();
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
@@ -260,13 +280,39 @@ export class FeedbackSystem {
     /** Alerts young enough to pulse on the minimap, with their 0..1 age. */
     getActiveAttackPings(now: number): Array<AttackAlert & { age: number }> {
         const duration = this.attackAlerts.pingDurationMs;
-        const active = this.attackAlerts.activePings(now);
+        const active = this.attackAlerts.activePingsInto(now, this.activeAlertScratch);
         const len = active.length;
-        if (len === 0) return FeedbackSystem.NO_ATTACK_PINGS;
-        const pings = new Array<AttackAlert & { age: number }>(len);
+        if (len === 0) {
+            this.activePingScratch.length = 0;
+            return FeedbackSystem.NO_ATTACK_PINGS;
+        }
+        const pings = this.activePingScratch;
+        const pool = this.activePingPool;
+        pings.length = len;
         for (let i = 0; i < len; i++) {
             const alert = active[i];
-            pings[i] = { ...alert, age: (now - alert.raisedAt) / duration };
+            let slot = pool[i];
+            if (!slot) {
+                slot = {
+                    id: alert.id,
+                    kind: alert.kind,
+                    x: alert.x,
+                    y: alert.y,
+                    label: alert.label,
+                    raisedAt: alert.raisedAt,
+                    age: (now - alert.raisedAt) / duration,
+                };
+                pool[i] = slot;
+            } else {
+                slot.id = alert.id;
+                slot.kind = alert.kind;
+                slot.x = alert.x;
+                slot.y = alert.y;
+                slot.label = alert.label;
+                slot.raisedAt = alert.raisedAt;
+                slot.age = (now - alert.raisedAt) / duration;
+            }
+            pings[i] = slot;
         }
         return pings;
     }
@@ -277,7 +323,7 @@ export class FeedbackSystem {
         const cam = this.context.scene.cameras?.main;
         if (!loc || !cam) return false;
         const h = this.context.systems.getTerrainSystem?.()?.getHeightInterpolated?.(loc.x, loc.y) ?? 0;
-        const iso = toIsoElev(loc.x, loc.y, h);
+        const iso = toIsoElevInto(this.isoScratch, loc.x, loc.y, h);
         cam.centerOn(iso.x, iso.y);
         return true;
     }
@@ -300,7 +346,7 @@ export class FeedbackSystem {
         const cam = this.context.scene.cameras?.main;
         if (!cam) return false;
         const now = this.context.scene.time?.now ?? Date.now();
-        const active = this.attackAlerts.activePings(now);
+        const active = this.attackAlerts.activePingsInto(now, this.activeAlertScratch);
 
         let target: AttackAlert | null;
         if (active.length === 0) {
@@ -433,7 +479,7 @@ export class FeedbackSystem {
         const text = this.acquireText();
         if (!text) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        const iso = toIsoElevInto(this.isoScratch, x, y, h);
         text.setText(`-${damage}`).setColor(damageType ? (FeedbackSystem.DAMAGE_COLOR_MAP[damageType] || '#ef4444') : '#ef4444');
         text.setPosition(iso.x + Phaser.Math.Between(-15, 15), iso.y - 30).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 80, alpha: 0, duration: 1200, onComplete: () => this.releaseText(text) });
@@ -442,7 +488,7 @@ export class FeedbackSystem {
     showHitSpark(x: number, y: number, damageType?: string): void {
         if (this.destroyed || this.activeSpark >= FeedbackSystem.MAX_ACTIVE_SPARK || !this.isWorldPointNearView(x, y)) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        const iso = toIsoElevInto(this.isoScratch, x, y, h);
         const color = damageType ? (FeedbackSystem.SPARK_COLOR_MAP[damageType] ?? 0xff4444) : 0xffffff;
         for (let i = 0; i < 3; i++) {
             const spark = this.acquireSpark();
@@ -461,7 +507,7 @@ export class FeedbackSystem {
         const ring = this.acquireDeathFlash();
         if (!ring) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        const iso = toIsoElevInto(this.isoScratch, x, y, h);
         ring.setFillStyle(0xffffff, 0.85).setPosition(iso.x, iso.y - 20).setScale(0.45).setAlpha(0.85).setDepth(Number.MAX_VALUE - 1);
         this.context.scene.tweens.add({ targets: ring, scaleX: 1.6, scaleY: 1.1, alpha: 0, duration: 120, onComplete: () => this.releaseDeathFlash(ring) });
     }
@@ -474,7 +520,7 @@ export class FeedbackSystem {
         const text = this.acquireFloatingText();
         if (!text) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        const iso = toIsoElevInto(this.isoScratch, x, y, h);
         text.setText(message).setColor(color);
         text.setPosition(iso.x, iso.y - 50).setOrigin(0.5).setDepth(Number.MAX_VALUE);
         this.context.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
@@ -492,7 +538,7 @@ export class FeedbackSystem {
             return;
         }
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
-        const iso = toIsoElev(x, y, h);
+        const iso = toIsoElevInto(this.isoScratch, x, y, h);
         const ring = this.acquireDeathRing();
         if (ring) {
             ring.setFillStyle(color, 0.6).setPosition(iso.x, iso.y).setScale(1, 1).setDepth(Number.MAX_VALUE - 1);

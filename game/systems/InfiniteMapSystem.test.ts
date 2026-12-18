@@ -59,6 +59,7 @@ interface MockGraphicsRecord {
   depth: number;
   fills: Array<{ color: number; alpha: number }>;
   ellipses: Array<{ x: number; y: number; w: number; h: number }>;
+  destroyed: boolean;
 }
 
 interface HarnessOptions {
@@ -79,6 +80,7 @@ function createHarness(options: HarnessOptions = {}) {
   const goldMines: Array<{ x: number; y: number }> = [];
   const graphics: MockGraphicsRecord[] = [];
   const fertileZones: Array<{ x: number; y: number; radius: number }> = [];
+  const shutdownListeners = new Set<() => void>();
 
   const time = { now: options.initialTime ?? 0 };
   const worldView = { centerX: initialIso.x, centerY: initialIso.y };
@@ -104,13 +106,28 @@ function createHarness(options: HarnessOptions = {}) {
     }),
   };
 
+  const getEntityFactory = vi.fn(() => entityFactory);
+
   const scene = {
     time,
     cameras: { main: { worldView } },
     fertileZones,
+    events: {
+      once: vi.fn((event: string, fn: () => void) => {
+        if (event === 'shutdown') shutdownListeners.add(fn);
+      }),
+      off: vi.fn((event: string, fn: () => void) => {
+        if (event === 'shutdown') shutdownListeners.delete(fn);
+      }),
+      emitShutdown: () => {
+        const snapshot = [...shutdownListeners];
+        shutdownListeners.clear();
+        for (const fn of snapshot) fn();
+      },
+    },
     add: {
       graphics: vi.fn(() => {
-        const record: MockGraphicsRecord = { depth: 0, fills: [], ellipses: [] };
+        const record: MockGraphicsRecord = { depth: 0, fills: [], ellipses: [], destroyed: false };
         graphics.push(record);
         return {
           setDepth: (d: number) => {
@@ -122,6 +139,9 @@ function createHarness(options: HarnessOptions = {}) {
           fillEllipse: (x: number, y: number, w: number, h: number) => {
             record.ellipses.push({ x, y, w, h });
           },
+          destroy: vi.fn(() => {
+            record.destroyed = true;
+          }),
         };
       }),
     },
@@ -134,7 +154,7 @@ function createHarness(options: HarnessOptions = {}) {
     },
     systems: {
       getTerrainSystem: () => terrainSystem,
-      getEntityFactory: () => entityFactory,
+      getEntityFactory,
       getAnimalSystem: () => animalSystem,
     },
   };
@@ -147,6 +167,7 @@ function createHarness(options: HarnessOptions = {}) {
 
   return {
     context: context as unknown as ConstructorParameters<typeof InfiniteMapSystem>[0],
+    scene,
     time,
     moveCameraToCartesian,
     trees,
@@ -156,6 +177,8 @@ function createHarness(options: HarnessOptions = {}) {
     fertileZones,
     entityFactory,
     animalSystem,
+    getEntityFactory,
+    shutdownListeners,
   };
 }
 
@@ -273,5 +296,48 @@ describe('InfiniteMapSystem', () => {
     };
 
     expect(runPass()).toEqual(runPass());
+  });
+
+  it('hoists getEntityFactory once per chunk, skips stationary chunk updates, and destroys meadow graphics on SHUTDOWN (#795)', () => {
+    const h = createHarness({
+      mapSeed: 77777,
+      getHeightAt: () => TERRAIN_CONFIG.WATER_LEVEL + 0.35,
+      getBiomeAt: () => 'grass',
+      getSlopeAt: () => ({ isBuildable: true }),
+    });
+    const sys = new InfiniteMapSystem(h.context);
+
+    // 25 initial chunks -> getEntityFactory called exactly once per chunk
+    expect(h.getEntityFactory).toHaveBeenCalledTimes(25);
+    expect(h.shutdownListeners.size).toBe(1);
+
+    // Stationary camera ticks skip 5x5 scanning cleanly
+    h.getEntityFactory.mockClear();
+    h.time.now = 600;
+    sys.update();
+    h.time.now = 1200;
+    sys.update();
+    expect(h.getEntityFactory).not.toHaveBeenCalled();
+
+    // Pan until at least one fertile meadow graphics object is created
+    for (let gx = 1; gx <= 4 && h.graphics.length === 0; gx++) {
+      h.moveCameraToCartesian(gx * CHUNK_SIZE * 5, 0);
+      h.time.now += 600;
+      sys.update();
+    }
+    expect(h.graphics.length).toBeGreaterThan(0);
+
+    // Scene SHUTDOWN destroys all tracked meadow graphics, clears chunks, and makes destroy/update idempotent no-ops
+    h.scene.events.emitShutdown();
+    expect(h.shutdownListeners.size).toBe(0);
+    expect(sys.getGeneratedChunkCount()).toBe(0);
+    expect(h.graphics.every((g) => g.destroyed)).toBe(true);
+
+    // Subsequent destroy() and update() after shutdown do not throw or regenerate chunks
+    sys.destroy();
+    h.moveCameraToCartesian(CHUNK_SIZE * 20, CHUNK_SIZE * 20);
+    h.time.now += 1000;
+    sys.update();
+    expect(sys.getGeneratedChunkCount()).toBe(0);
   });
 });

@@ -133,14 +133,25 @@ describe('UrbanPlacementContextModel', () => {
     expect(timber.ringTone).toBe('outpost');
     expect(timber.label).toBe('Founds Timber Outpost');
 
-    const village = evaluateUrbanPlacementContext({
+    const market = evaluateUrbanPlacementContext({
       x: distantX,
       y: 400,
       buildingType: BuildingType.MARKET,
       settlements: [capital],
     });
-    expect(village.foundsOutpost).toBe(true);
-    expect(village.label).toBe('Founds Satellite Village');
+    expect(market.foundsOutpost).toBe(true);
+    // A lone inland Market forms a mining_settlement cluster, so the preview
+    // must name the role and bonus the player will actually receive.
+    expect(market.label).toBe('Founds Mining Outpost');
+
+    const townCenter = evaluateUrbanPlacementContext({
+      x: distantX,
+      y: 400,
+      buildingType: BuildingType.TOWN_CENTER,
+      settlements: [capital],
+    });
+    expect(townCenter.foundsOutpost).toBe(true);
+    expect(townCenter.label).toBe('Founds Satellite Village');
 
     const frontierHouse = evaluateUrbanPlacementContext({
       x: distantX,

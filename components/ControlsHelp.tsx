@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { CONTROLS_HELP_EVENT } from '../utils/controlsHelpEvent';
-import { resolveControlsHelpKeyAction } from '../utils/controlsHelpHotkey';
+import { CONTROLS_SHEET_TEST_ID, resolveControlsHelpKeyAction } from '../utils/controlsHelpHotkey';
 import { installControlsSheetKeyboardGuard } from '../utils/controlsSheetKeyboardGuard';
 import { CONTROL_SECTIONS } from './controlsHelpContent';
 
@@ -30,7 +30,7 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = React.memo((
       role="dialog"
       aria-modal="true"
       aria-label="Controls"
-      data-testid="controls-help"
+      data-testid={CONTROLS_SHEET_TEST_ID}
       className="hud-surface max-h-[85vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-white/10 bg-[#0b0b0b]/97 p-5 text-stone-200 shadow-2xl"
       onClick={(event) => event.stopPropagation()}
     >

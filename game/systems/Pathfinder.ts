@@ -122,6 +122,8 @@ interface PathRequest {
     cancelled: boolean;
 }
 
+const NOOP_PATH_CALLBACK: (path: Phaser.Math.Vector2[] | null) => void = () => {};
+
 export type FlowDirectionArray = Int8Array | Float32Array | Float64Array;
 
 export interface FlowField {
@@ -166,6 +168,7 @@ export class Pathfinder {
     private flowIntegration: Float64Array;
     private successorX = new Int32Array(8);
     private successorY = new Int32Array(8);
+    private readonly nearestGridScratch = { gx: 0, gy: 0 };
 
     // Direction vectors for 8-directional movement
     private static readonly DX = [1, 1, 0, -1, -1, -1, 0, 1];
@@ -250,6 +253,7 @@ export class Pathfinder {
             ? (wx: number, wy: number) => terrainSystem.getRoadSpeedMultiplierAt!(wx, wy)
             : null;
 
+        let changed = false;
         for (let gy = 0; gy < this.gridRows; gy++) {
             for (let gx = 0; gx < this.gridCols; gx++) {
                 const wx = gx * CELL + halfCell;
@@ -263,11 +267,19 @@ export class Pathfinder {
                 const cellIdx = this.idx(gx, gy);
                 this.baseTerrainCosts[cellIdx] = clampedBase;
 
-                const roadFactor = getRoadSpeed ? computeRoadCostFactor(getRoadSpeed(wx, wy)) : 1.0;
-                this.costs[cellIdx] = Math.min(255, Math.max(1, Math.round(clampedBase * roadFactor)));
+                const roadSpeed = getRoadSpeed ? getRoadSpeed(wx, wy) : 1.0;
+                const nextCost = roadSpeed > 1.0
+                    ? Math.min(255, Math.max(1, Math.round(clampedBase * computeRoadCostFactor(roadSpeed))))
+                    : clampedBase;
+                if (this.costs[cellIdx] !== nextCost) {
+                    this.costs[cellIdx] = nextCost;
+                    changed = true;
+                }
             }
         }
-        this.invalidateFlowFields();
+        if (changed) {
+            this.invalidateFlowFields();
+        }
     }
 
     /**
@@ -281,12 +293,15 @@ export class Pathfinder {
         const halfCell = CELL / 2;
         let changed = false;
         for (let gy = 0; gy < this.gridRows; gy++) {
+            const wy = gy * CELL + halfCell;
+            const rowOffset = gy * this.gridCols;
             for (let gx = 0; gx < this.gridCols; gx++) {
-                const cellIdx = this.idx(gx, gy);
-                const wx = gx * CELL + halfCell;
-                const wy = gy * CELL + halfCell;
-                const roadFactor = computeRoadCostFactor(terrainSystem.getRoadSpeedMultiplierAt(wx, wy));
-                const nextCost = Math.min(255, Math.max(1, Math.round(this.baseTerrainCosts[cellIdx] * roadFactor)));
+                const cellIdx = rowOffset + gx;
+                const roadSpeed = terrainSystem.getRoadSpeedMultiplierAt(gx * CELL + halfCell, wy);
+                const base = this.baseTerrainCosts[cellIdx];
+                const nextCost = roadSpeed > 1.0
+                    ? Math.min(255, Math.max(1, Math.round(base * computeRoadCostFactor(roadSpeed))))
+                    : base;
                 if (this.costs[cellIdx] !== nextCost) {
                     this.costs[cellIdx] = nextCost;
                     changed = true;
@@ -352,17 +367,25 @@ export class Pathfinder {
 
     /** Apply permanent water mask from height samples at pathfinder cell centers. */
     public applyWaterMask(getHeight: (wx: number, wy: number) => number, waterLevel: number): void {
+        let changed = false;
+        const halfCell = CELL / 2;
         for (let gy = 0; gy < this.gridRows; gy++) {
+            const wy = gy * CELL + halfCell;
+            const rowOffset = gy * this.gridCols;
             for (let gx = 0; gx < this.gridCols; gx++) {
-                const wx = gx * CELL + CELL / 2;
-                const wy = gy * CELL + CELL / 2;
-                const i = this.idx(gx, gy);
-                const wb = getHeight(wx, wy) < waterLevel ? 1 : 0;
-                this.waterBlocked[i] = wb;
-                this.walkable[i] = (wb === 0 && this.blocked[i] === 0) ? 1 : 0;
+                const i = rowOffset + gx;
+                const wb = getHeight(gx * CELL + halfCell, wy) < waterLevel ? 1 : 0;
+                const nextWalkable = (wb === 0 && this.blocked[i] === 0) ? 1 : 0;
+                if (this.waterBlocked[i] !== wb || this.walkable[i] !== nextWalkable) {
+                    this.waterBlocked[i] = wb;
+                    this.walkable[i] = nextWalkable;
+                    changed = true;
+                }
             }
         }
-        this.invalidateFlowFields();
+        if (changed) {
+            this.invalidateFlowFields();
+        }
     }
 
     // ─── JPS Pathfinding (Jump Point Search) ──────────────────────────────
@@ -945,11 +968,18 @@ export class Pathfinder {
     }
 
     /**
-     * Get flow direction for a specific world position.
+     * Zero-allocation flow direction lookup into caller-supplied `out`.
+     * Returns true when a valid direction (including `{ x: 0, y: 0 }` at the destination)
+     * was written, or false when the position is out of bounds, blocked, or unrefreshable.
      */
-    public getFlowDirection(flowField: FlowFieldRef, x: number, y: number): { x: number; y: number } | null {
+    public getFlowDirectionInto(
+        flowField: FlowFieldRef,
+        x: number,
+        y: number,
+        out: { x: number; y: number },
+    ): boolean {
         if (flowField.version !== undefined && flowField.version !== this.gridVersion) {
-            if (flowField.targetX === undefined || flowField.targetY === undefined) return null;
+            if (flowField.targetX === undefined || flowField.targetY === undefined) return false;
             const refreshed = this.generateFlowField(flowField.targetX, flowField.targetY);
             flowField.dirX = refreshed.dirX;
             flowField.dirY = refreshed.dirY;
@@ -963,16 +993,18 @@ export class Pathfinder {
         // Primary cell check
         const gx = this.gridX(x);
         const gy = this.gridY(y);
-        if (!this.isValid(gx, gy)) return null;
+        if (!this.isValid(gx, gy)) return false;
         const primaryIdx = this.idx(gx, gy);
-        if (this.isCellBlocked(primaryIdx)) return null;
+        if (this.isCellBlocked(primaryIdx)) return false;
 
         const primaryDx = flowField.dirX[primaryIdx];
         const primaryDy = flowField.dirY[primaryIdx];
 
         // Destination cell or unreachable: no interpolation needed
         if (primaryDx === 0 && primaryDy === 0) {
-            return { x: 0, y: 0 };
+            out.x = 0;
+            out.y = 0;
+            return true;
         }
 
         // Bilinear interpolation across the 4 nearest cell centers for smooth
@@ -1008,16 +1040,28 @@ export class Pathfinder {
         // If no valid neighbors contributed, fall back to primary cell direction
         if (wSum < 0.001) {
             const len = Math.sqrt(primaryDx * primaryDx + primaryDy * primaryDy);
-            if (len < 0.001) return null;
-            return { x: primaryDx / len, y: primaryDy / len };
+            if (len < 0.001) return false;
+            out.x = primaryDx / len;
+            out.y = primaryDy / len;
+            return true;
         }
 
         bx /= wSum;
         by /= wSum;
 
         const len = Math.sqrt(bx * bx + by * by);
-        if (len < 0.001) return null;
-        return { x: bx / len, y: by / len };
+        if (len < 0.001) return false;
+        out.x = bx / len;
+        out.y = by / len;
+        return true;
+    }
+
+    /**
+     * Get flow direction for a specific world position.
+     */
+    public getFlowDirection(flowField: FlowFieldRef, x: number, y: number): { x: number; y: number } | null {
+        const out = { x: 0, y: 0 };
+        return this.getFlowDirectionInto(flowField, x, y, out) ? out : null;
     }
 
     // ─── Path Request Queue (for async/batched pathfinding) ───────────────
@@ -1048,12 +1092,29 @@ export class Pathfinder {
     public cancelRequest(id: number): void {
         for (let i = this.requestQueueHead, len = this.requestQueue.length; i < len; i++) {
             const req = this.requestQueue[i];
-            if (req.id === id && !req.cancelled) {
+            if (req && req.id === id && !req.cancelled) {
                 req.cancelled = true;
+                req.callback = NOOP_PATH_CALLBACK;
                 this.activeQueueCount = Math.max(0, this.activeQueueCount - 1);
                 return;
             }
         }
+    }
+
+    /** Drops all pending path requests immediately, releasing callback closures for GC. */
+    public clearQueue(): void {
+        this.requestQueue.length = 0;
+        this.requestQueueHead = 0;
+        this.activeQueueCount = 0;
+    }
+
+    /** Releases cached flow fields, cached paths, pending callbacks, and scratch heaps. */
+    public destroy(): void {
+        this.clearQueue();
+        this.flowFieldCache.clear();
+        this.pathCache.clear();
+        this.jpsHeap.clear();
+        this.flowHeap.clear();
     }
 
     private compactQueueIfNeeded(): void {
@@ -1087,8 +1148,11 @@ export class Pathfinder {
         let processed = 0;
 
         while (this.requestQueueHead < this.requestQueue.length && processed < budget) {
-            const req = this.requestQueue[this.requestQueueHead++];
-            if (req.cancelled) continue;
+            const slot = this.requestQueueHead++;
+            const req = this.requestQueue[slot];
+            // Clear slot immediately so consumed/cancelled callbacks and vectors are eligible for GC
+            this.requestQueue[slot] = undefined as unknown as PathRequest;
+            if (!req || req.cancelled) continue;
             this.activeQueueCount = Math.max(0, this.activeQueueCount - 1);
 
             const path = this.findPath(req.start, req.end);
@@ -1115,7 +1179,9 @@ export class Pathfinder {
                     const nx = gx + dx;
                     const ny = gy + dy;
                     if (this.isWalkable(nx, ny)) {
-                        return { gx: nx, gy: ny };
+                        this.nearestGridScratch.gx = nx;
+                        this.nearestGridScratch.gy = ny;
+                        return this.nearestGridScratch;
                     }
                 }
             }

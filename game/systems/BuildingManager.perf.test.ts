@@ -35,7 +35,7 @@ vi.mock('../MainScene', () => ({
 
 import { BuildingManager } from './BuildingManager';
 import { BuildingType } from '../../types';
-import { BUILDINGS } from '../../constants';
+import { BUILDINGS, EVENTS } from '../../constants';
 import type { MainScene } from '../MainScene';
 
 function makeDataObject(x: number, y: number, initialData: Record<string, unknown>) {
@@ -325,5 +325,197 @@ describe('BuildingManager 60Hz and preview hot-path optimizations (#747)', () =>
         expect(getBuildingsChildren).not.toHaveBeenCalled();
         expect(createdHighlights[0].destroy).toHaveBeenCalledTimes(1);
         expect(visualData.get('demolishHighlight')).toBeNull();
+    });
+
+    it('wires idempotent SHUTDOWN teardown, removes all 6 global game.events listeners, destroys graphics, and guards update()', () => {
+        const treeGfx = makeMockGraphics();
+        const territoryGfx = makeMockGraphics();
+        let gfxIndex = 0;
+
+        const gameListeners = new Map<string, Set<unknown>>();
+        const sceneListeners = new Map<string, Set<() => void>>();
+
+        const gameEvents = {
+            on: vi.fn((event: string, fn: unknown) => {
+                if (!gameListeners.has(event)) gameListeners.set(event, new Set());
+                gameListeners.get(event)!.add(fn);
+            }),
+            off: vi.fn((event: string, fn: unknown) => {
+                gameListeners.get(event)?.delete(fn);
+            }),
+        };
+        const sceneEvents = {
+            once: vi.fn((event: string, fn: () => void) => {
+                if (!sceneListeners.has(event)) sceneListeners.set(event, new Set());
+                sceneListeners.get(event)!.add(fn);
+            }),
+            off: vi.fn((event: string, fn: () => void) => {
+                sceneListeners.get(event)?.delete(fn);
+            }),
+            emit: (event: string) => {
+                for (const fn of [...(sceneListeners.get(event) ?? [])]) {
+                    sceneListeners.get(event)?.delete(fn);
+                    fn();
+                }
+            },
+        };
+
+        const getBuildingsChildren = vi.fn(() => []);
+        const ctx = {
+            state: { getSnapshot: vi.fn(() => ({ gameTime: 1000, resources: { wood: 100, food: 100, gold: 100 } })) },
+            events: sceneEvents,
+            entities: { getBuildings: () => ({ getChildren: getBuildingsChildren }) },
+            systems: {},
+            scene: {
+                add: { graphics: vi.fn(() => (gfxIndex++ === 0 ? treeGfx : territoryGfx)) },
+                worldLayer: { add: vi.fn() },
+                game: { events: gameEvents },
+            },
+        };
+
+        const manager = new BuildingManager(ctx as never);
+        expect(gameListeners.get('request-build')?.size).toBe(1);
+        expect(gameListeners.get(EVENTS.TOGGLE_DEMOLISH)?.size).toBe(1);
+        expect(gameListeners.get(EVENTS.REGROW_FOREST)?.size).toBe(1);
+        expect(gameListeners.get(EVENTS.DEMOLISH_SELECTED)?.size).toBe(1);
+        expect(gameListeners.get(EVENTS.BUILDING_SELECTED)?.size).toBe(1);
+        expect(gameListeners.get(EVENTS.REQUEST_REPAIR)?.size).toBe(1);
+
+        // Trigger SHUTDOWN without binding `this` (verifies arrow-bound handleShutdown), then call destroy() again
+        sceneEvents.emit('shutdown');
+        manager.destroy();
+
+        expect(gameListeners.get('request-build')?.size).toBe(0);
+        expect(gameListeners.get(EVENTS.TOGGLE_DEMOLISH)?.size).toBe(0);
+        expect(gameListeners.get(EVENTS.REGROW_FOREST)?.size).toBe(0);
+        expect(gameListeners.get(EVENTS.DEMOLISH_SELECTED)?.size).toBe(0);
+        expect(gameListeners.get(EVENTS.BUILDING_SELECTED)?.size).toBe(0);
+        expect(gameListeners.get(EVENTS.REQUEST_REPAIR)?.size).toBe(0);
+        expect(treeGfx.destroy).toHaveBeenCalledTimes(1);
+        expect(territoryGfx.destroy).toHaveBeenCalledTimes(1);
+
+        // update() after destroy() is a no-op
+        manager.update();
+        expect(getBuildingsChildren).not.toHaveBeenCalled();
+    });
+
+    it('uses zero-alloc spatialHash.queryInto() in canPlace() and getWallsNear(), clears scratch, and skips inactive buildings', () => {
+        const activeTc = makeDataObject(100, 100, {
+            owner: 0,
+            def: BUILDINGS[BuildingType.TOWN_CENTER],
+        });
+        const activeWall = makeDataObject(180, 100, {
+            owner: 0,
+            def: BUILDINGS[BuildingType.WALL],
+        });
+        const inactiveWall = Object.assign(
+            makeDataObject(190, 100, {
+                owner: 0,
+                def: BUILDINGS[BuildingType.WALL],
+            }),
+            { active: false },
+        );
+
+        const buildingQuery = vi.fn();
+        const buildingQueryInto = vi.fn((_x: number, _y: number, _r: number, out: unknown[]) => {
+            out.push(activeTc, activeWall, inactiveWall);
+            return out;
+        });
+        const unitQueryInto = vi.fn((_x: number, _y: number, _r: number, out: unknown[]) => out);
+        const treeQueryInto = vi.fn((_x: number, _y: number, _r: number, out: unknown[]) => out);
+
+        const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+        (manager as unknown as { context: unknown }).context = {
+            state: {
+                getSnapshot: () => ({
+                    resources: { wood: 500, food: 500, gold: 500 },
+                }),
+            },
+            entities: {
+                getBuildings: () => ({ getChildren: () => [activeTc, activeWall, inactiveWall], getLength: () => 3 }),
+                getUnits: () => ({ getChildren: () => [] }),
+                getTrees: () => ({ getChildren: () => [] }),
+                getUnitSpatialHash: () => ({ query: vi.fn(), queryInto: unitQueryInto }),
+                getTreeSpatialHash: () => ({ query: vi.fn(), queryInto: treeQueryInto }),
+            },
+            systems: {
+                getVillagerSystem: () => ({ getAllVillagers: () => [] }),
+                getTerrainSystem: () => ({
+                    getSlopeAt: () => ({ isBuildable: true }),
+                    getHeightAt: () => 10,
+                }),
+            },
+            scene: {
+                buildingsSpatialHash: { query: buildingQuery, queryInto: buildingQueryInto },
+            },
+        };
+
+        const check = manager.canPlace(BuildingType.HOUSE, 260, 100, 0);
+        expect(check.valid).toBe(true);
+        expect(buildingQuery).not.toHaveBeenCalled();
+        expect(buildingQueryInto).toHaveBeenCalledTimes(1);
+        expect(unitQueryInto).toHaveBeenCalledTimes(1);
+        expect(treeQueryInto).toHaveBeenCalledTimes(1);
+        expect((manager as unknown as { queryScratch: unknown[] }).queryScratch).toHaveLength(0);
+
+        // getWallsNear uses buildingsSpatialHash.queryInto and filters out inactive walls
+        const walls = manager.getWallsNear(185, 100, 50, 0);
+        expect(walls).toEqual([activeWall]);
+        expect(buildingQueryInto).toHaveBeenCalledTimes(2);
+        expect((manager as unknown as { queryScratch: unknown[] }).queryScratch).toHaveLength(0);
+    });
+
+    it('skips inactive and non-radius buildings in drawTerritory() and hoists getSnapshot() in beginPlayerHouseConstruction()', () => {
+        const tc = makeDataObject(100, 100, {
+            owner: 0,
+            def: BUILDINGS[BuildingType.TOWN_CENTER],
+        });
+        const inactiveTc = Object.assign(
+            makeDataObject(300, 300, {
+                owner: 0,
+                def: BUILDINGS[BuildingType.TOWN_CENTER],
+            }),
+            { active: false },
+        );
+        const house1 = makeDataObject(150, 120, { owner: 0, def: BUILDINGS[BuildingType.HOUSE] });
+        const house2 = makeDataObject(190, 120, { owner: 0, def: BUILDINGS[BuildingType.HOUSE] });
+        const getHeightAt = vi.fn(() => 5);
+        const territoryGfx = makeMockGraphics();
+        const getSnapshot = vi.fn(() => ({
+            gameTime: 4000,
+            maxPopulation: 20,
+            happiness: 80,
+            resources: { wood: 100, food: 100, gold: 100 },
+        }));
+        const setMaxPopulation = vi.fn();
+        const setHappiness = vi.fn();
+
+        const manager = Object.create(BuildingManager.prototype) as BuildingManager;
+        (manager as unknown as { isTerritoryDirty: boolean }).isTerritoryDirty = true;
+        (manager as unknown as { territoryGraphics: unknown }).territoryGraphics = territoryGfx;
+        (manager as unknown as { context: unknown }).context = {
+            state: { getSnapshot, setMaxPopulation, setHappiness },
+            entities: {
+                getBuildings: () => ({ getChildren: () => [tc, inactiveTc, house1, house2] }),
+            },
+            systems: {
+                getTerrainSystem: () => ({ getHeightAt }),
+            },
+            scene: {
+                getFactionColor: () => 0x3b82f6,
+            },
+        };
+
+        manager.update();
+        // Only the 1 active Town Center has territoryRadius/effectRadius -> 1 terrain lookup instead of 4
+        expect(getHeightAt).toHaveBeenCalledTimes(1);
+        expect(territoryGfx.fillEllipse).toHaveBeenCalledTimes(1);
+
+        // beginPlayerHouseConstruction reads state.getSnapshot() exactly once
+        getSnapshot.mockClear();
+        manager.beginPlayerHouseConstruction(house1 as never, 5000);
+        expect(getSnapshot).toHaveBeenCalledTimes(1);
+        expect(house1.getData('constructionStartedAt')).toBe(4000);
+        expect(house1.getData('constructionCompletesAt')).toBe(9000);
     });
 });

@@ -14,6 +14,8 @@ import type { UnitType } from '../../types';
 export const CONTROL_GROUP_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 export const DOUBLE_TAP_MS = 400;
 
+const VALID_CONTROL_GROUP_SLOTS = new Set<number>(CONTROL_GROUP_SLOTS);
+
 export interface ControlGroupMember {
     active?: boolean;
     unitType?: UnitType | string;
@@ -45,37 +47,47 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
 
     /** Returns true when the visible group state changed. */
     assign(slot: number, units: readonly T[]): boolean {
-        const living = dedupe(units.filter((u) => u.active));
+        if (!VALID_CONTROL_GROUP_SLOTS.has(slot)) return false;
+        const living = dedupeLiving(units);
         this.resetDoubleTap();
         if (living.length === 0) return this.groups.delete(slot);
+        const prev = this.groups.get(slot);
+        if (sameMembers(prev, living)) return false;
         this.groups.set(slot, living);
         return true;
     }
 
     add(slot: number, units: readonly T[]): boolean {
-        const existing = (this.groups.get(slot) ?? []).filter((u) => u.active);
-        const merged = dedupe([...existing, ...units.filter((u) => u.active)]);
+        if (!VALID_CONTROL_GROUP_SLOTS.has(slot)) return false;
+        const prev = this.groups.get(slot);
+        const merged = mergeLiving(prev, units);
         this.resetDoubleTap();
         if (merged.length === 0) return this.groups.delete(slot);
-        const changed = merged.length !== (this.groups.get(slot)?.length ?? 0);
+        const changed = !sameMembers(prev, merged);
         this.groups.set(slot, merged);
         return changed;
     }
 
     has(slot: number): boolean {
+        if (!VALID_CONTROL_GROUP_SLOTS.has(slot)) return false;
         return this.pruneSlot(slot) > 0;
     }
 
     recall(slot: number, now: number): ControlGroupRecall<T> | null {
-        if (this.pruneSlot(slot) === 0) {
+        if (!VALID_CONTROL_GROUP_SLOTS.has(slot) || this.pruneSlot(slot) === 0) {
             this.resetDoubleTap();
             return null;
         }
         const units = [...(this.groups.get(slot) ?? [])];
-        const focusCamera = this.lastRecallSlot === slot && now - this.lastRecallAt <= DOUBLE_TAP_MS;
+        const elapsed = now - this.lastRecallAt;
+        const focusCamera = this.lastRecallSlot === slot
+            && Number.isFinite(now)
+            && elapsed >= 0
+            && elapsed <= DOUBLE_TAP_MS;
         // A double-tap consumes the pair so a third quick tap does not re-trigger the jump.
-        if (focusCamera) this.resetDoubleTap();
-        else {
+        if (focusCamera || !Number.isFinite(now)) {
+            this.resetDoubleTap();
+        } else {
             this.lastRecallSlot = slot;
             this.lastRecallAt = now;
         }
@@ -111,6 +123,7 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
     summaries(): ControlGroupSummary[] {
         const result: ControlGroupSummary[] = [];
         for (const slot of CONTROL_GROUP_SLOTS) {
+            if (this.pruneSlot(slot) === 0) continue;
             const members = this.groups.get(slot);
             if (!members || members.length === 0) continue;
             result.push({ slot, count: members.length, leadType: leadTypeOf(members) });
@@ -164,11 +177,9 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
     }
 }
 
-const VALID_CONTROL_GROUP_SLOTS = new Set<number>(CONTROL_GROUP_SLOTS);
-
 /** Save data is untrusted: keep only valid slots 1..9 and in-range unique unit indices. */
 export function sanitizeControlGroups(raw: unknown, unitCount: number): SerializedControlGroup[] {
-    if (!Array.isArray(raw) || unitCount <= 0) return [];
+    if (!Array.isArray(raw) || !Number.isFinite(unitCount) || unitCount <= 0) return [];
     const seenSlots = new Set<number>();
     const result: SerializedControlGroup[] = [];
     for (const entry of raw) {
@@ -192,13 +203,14 @@ export function sanitizeControlGroups(raw: unknown, unitCount: number): Serializ
     return result;
 }
 
-/** Camera focus point for a group: centroid of the members' rendered (iso) positions. */
+/** Camera focus point for a group: centroid of living members' finite rendered (iso) positions. */
 export function controlGroupFocusPoint(units: readonly ControlGroupMember[]): { x: number; y: number } | null {
     let x = 0;
     let y = 0;
     let n = 0;
     for (const unit of units) {
-        if (!unit.visual) continue;
+        if (unit.active === false || !unit.visual) continue;
+        if (!Number.isFinite(unit.visual.x) || !Number.isFinite(unit.visual.y)) continue;
         x += unit.visual.x;
         y += unit.visual.y;
         n += 1;
@@ -206,8 +218,54 @@ export function controlGroupFocusPoint(units: readonly ControlGroupMember[]): { 
     return n > 0 ? { x: x / n, y: y / n } : null;
 }
 
-function dedupe<T>(units: T[]): T[] {
-    return [...new Set(units)];
+function dedupeLiving<T extends ControlGroupMember>(units: readonly T[]): T[] {
+    const seen = new Set<T>();
+    const living: T[] = [];
+    for (let i = 0; i < units.length; i++) {
+        const u = units[i];
+        if (!u.active || seen.has(u)) continue;
+        seen.add(u);
+        living.push(u);
+    }
+    return living;
+}
+
+function mergeLiving<T extends ControlGroupMember>(existing: readonly T[] | undefined, incoming: readonly T[]): T[] {
+    const seen = new Set<T>();
+    const merged: T[] = [];
+    if (existing) {
+        for (let i = 0; i < existing.length; i++) {
+            const u = existing[i];
+            if (!u.active || seen.has(u)) continue;
+            seen.add(u);
+            merged.push(u);
+        }
+    }
+    for (let i = 0; i < incoming.length; i++) {
+        const u = incoming[i];
+        if (!u.active || seen.has(u)) continue;
+        seen.add(u);
+        merged.push(u);
+    }
+    return merged;
+}
+
+function sameMembers<T>(a: readonly T[] | undefined, b: readonly T[]): boolean {
+    if (!a || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function sameSummaries(a: readonly ControlGroupSummary[], b: readonly ControlGroupSummary[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i].slot !== b[i].slot || a[i].count !== b[i].count || a[i].leadType !== b[i].leadType) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function leadTypeOf(units: readonly ControlGroupMember[]): string | null {
@@ -236,6 +294,7 @@ let currentSummaries: ControlGroupSummary[] = [];
 const summaryListeners = new Set<SummaryListener>();
 
 export function publishControlGroupSummaries(summaries: ControlGroupSummary[]): void {
+    if (sameSummaries(currentSummaries, summaries)) return;
     currentSummaries = summaries;
     summaryListeners.forEach((listener) => listener(summaries));
 }

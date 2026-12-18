@@ -10,18 +10,37 @@ import {
     shouldGenerateChunkGoldDeposit,
 } from '../runtime/InfiniteChunkModel';
 import { CHUNK_SIZE, TERRAIN_CONFIG } from '../../constants';
-import { toIso, toCartesian } from '../utils/iso';
+import { toCartesianInto, toIsoInto, type Point2D } from '../utils/iso';
 import { chunkSeed } from '../utils/seed';
 import { isTerrainValid } from '../utils/terrain';
 import { MapGenerationSystem } from './MapGenerationSystem';
 
+// Safe 53-bit integer packing for chunk coordinates in [-1,048,576, +1,048,575]
+const CHUNK_KEY_OFFSET = 0x100000;
+const CHUNK_KEY_STRIDE = 0x200000;
+
+function packChunkKey(cx: number, cy: number): number {
+    return (cx + CHUNK_KEY_OFFSET) * CHUNK_KEY_STRIDE + (cy + CHUNK_KEY_OFFSET);
+}
+
 export class InfiniteMapSystem {
     private readonly context: GameContext<MainScene>;
-    private generatedChunks: Set<string> = new Set();
+    private readonly generatedChunks: Set<number> = new Set();
+    private readonly fertileGraphics: Phaser.GameObjects.Graphics[] = [];
+    private readonly cartesianScratch: Point2D = { x: 0, y: 0 };
+    private readonly isoScratch: Point2D = { x: 0, y: 0 };
     private lastUpdate = -500;
+    private lastChunkX = Number.NaN;
+    private lastChunkY = Number.NaN;
+    private destroyed = false;
+
+    private readonly handleSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        this.context.scene?.events?.once?.('shutdown', this.handleSceneShutdown);
         this.update();
     }
 
@@ -30,21 +49,27 @@ export class InfiniteMapSystem {
     }
 
     public hasGeneratedChunk(cx: number, cy: number): boolean {
-        return this.generatedChunks.has(`${cx},${cy}`);
+        return this.generatedChunks.has(packChunkKey(cx, cy));
     }
 
-    public update() {
+    public update(): void {
+        if (this.destroyed) return;
         const now = this.context.scene.time.now;
         if (now - this.lastUpdate < 500) return; // Only check chunks twice a second
         this.lastUpdate = now;
 
         const cam = this.context.scene.cameras.main;
 
-        // Convert Camera Center (Iso) to Logic (Cartesian) to find the correct chunk
-        const center = toCartesian(cam.worldView.centerX, cam.worldView.centerY);
+        // Convert Camera Center (Iso) to Logic (Cartesian) without per-tick allocation
+        const center = toCartesianInto(this.cartesianScratch, cam.worldView.centerX, cam.worldView.centerY);
 
         const chunkX = Math.floor(center.x / CHUNK_SIZE);
         const chunkY = Math.floor(center.y / CHUNK_SIZE);
+
+        // Stationary-chunk fast path: skip 5x5 scan when camera stayed in the same chunk
+        if (chunkX === this.lastChunkX && chunkY === this.lastChunkY) return;
+        this.lastChunkX = chunkX;
+        this.lastChunkY = chunkY;
 
         // Range for immediate generation
         for (let y = chunkY - 2; y <= chunkY + 2; y++) {
@@ -54,8 +79,25 @@ export class InfiniteMapSystem {
         }
     }
 
-    private generateChunk(cx: number, cy: number) {
-        const key = `${cx},${cy}`;
+    /**
+     * Idempotent teardown: detach SHUTDOWN listener, destroy fertile-meadow
+     * Graphics objects created by streamed chunks, and clear chunk state.
+     */
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.scene?.events?.off?.('shutdown', this.handleSceneShutdown);
+        for (let i = 0; i < this.fertileGraphics.length; i++) {
+            this.fertileGraphics[i]?.destroy?.();
+        }
+        this.fertileGraphics.length = 0;
+        this.generatedChunks.clear();
+        this.lastChunkX = Number.NaN;
+        this.lastChunkY = Number.NaN;
+    }
+
+    private generateChunk(cx: number, cy: number): void {
+        const key = packChunkKey(cx, cy);
         if (this.generatedChunks.has(key)) return;
         this.generatedChunks.add(key);
 
@@ -65,6 +107,7 @@ export class InfiniteMapSystem {
         const seed = chunkSeed(this.context.state.getSnapshot().mapSeed, cx, cy);
         const rng = new Phaser.Math.RandomDataGenerator([seed.toString()]);
         const terrain = this.context.systems.getTerrainSystem();
+        const entityFactory = this.context.systems.getEntityFactory();
 
         const treeCount = rng.between(4, 12);
         for (let i = 0; i < treeCount; i++) {
@@ -81,7 +124,7 @@ export class InfiniteMapSystem {
             const density = MapGenerationSystem.TREE_DENSITY[biome] ?? 0;
             if (density <= 0 || rng.frac() >= density) continue;
 
-            this.context.systems.getEntityFactory().spawnTree(tx, ty);
+            entityFactory.spawnTree(tx, ty);
         }
 
         if (rng.frac() < 0.2) {
@@ -103,12 +146,14 @@ export class InfiniteMapSystem {
                 const radius = rng.between(80, 150);
                 this.context.scene.fertileZones.push(new Phaser.Geom.Circle(fx, fy, radius));
 
-                // Draw layered organic arable meadow
+                // Draw layered organic arable meadow and track for SHUTDOWN cleanup
                 const fGfx = this.context.scene.add.graphics();
+                this.fertileGraphics.push(fGfx);
                 fGfx.setDepth(-9500);
-                const iso = toIso(fx, fy);
+                const iso = toIsoInto(this.isoScratch, fx, fy);
                 const layers = computeInfiniteMeadowLayers(radius);
-                for (const layer of layers) {
+                for (let i = 0; i < layers.length; i++) {
+                    const layer = layers[i];
                     fGfx.fillStyle(layer.color, layer.alpha);
                     fGfx.fillEllipse(iso.x, iso.y, layer.width, layer.height);
                 }
@@ -122,12 +167,12 @@ export class InfiniteMapSystem {
             const anchorY = startY + rng.between(80, CHUNK_SIZE - 80);
 
             if (isInfiniteGoldMineSpotValid(anchorX, anchorY, terrain)) {
-                this.context.systems.getEntityFactory().spawnGoldMine(anchorX, anchorY);
+                entityFactory.spawnGoldMine(anchorX, anchorY);
                 if (veinCount > 1) {
                     const vx = anchorX + rng.between(-64, 64);
                     const vy = anchorY + rng.between(-64, 64);
                     if (isInfiniteGoldMineSpotValid(vx, vy, terrain)) {
-                        this.context.systems.getEntityFactory().spawnGoldMine(vx, vy);
+                        entityFactory.spawnGoldMine(vx, vy);
                     }
                 }
             }

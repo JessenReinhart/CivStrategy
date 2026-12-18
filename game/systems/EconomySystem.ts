@@ -128,6 +128,13 @@ const MIN_IDLE_WORKER_RESERVE = 2;
 const FARM_BASE_FOOD_PER_TICK = 5;
 const PRODUCTION_HISTORY_TICKS = 10;
 const CHAIN_ALERT_COOLDOWN_MS = 20_000;
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
+type WorkforceBuildingEntry = { type: BuildingType; owner?: number; active?: boolean };
+type RoadTierTerrainLike = {
+    getRoadTierAt?: (wx: number, wy: number) => number;
+    emergentRoads?: { getRoadTierAt?: (wx: number, wy: number) => number };
+};
 
 export class EconomySystem {
     private readonly context: GameContext<MainScene>;
@@ -146,6 +153,7 @@ export class EconomySystem {
     private buildingProduction = new Map<Phaser.GameObjects.GameObject, {
         resource: 'wood' | 'food' | 'gold';
         perTick: number;
+        sum: number;
         history: number[];
     }>();
     private pendingProduction = new Map<Phaser.GameObjects.GameObject, {
@@ -158,12 +166,48 @@ export class EconomySystem {
     private lastEconomyTickGameTime: number | null = null;
     private migrationAccumulator = 0;
     private growthThrottleToggle = false;
+    private destroyed = false;
+
+    // Reusable scratch buffers & pools to eliminate 1 Hz / per-deposit GC churn
+    private readonly houseScratch: Phaser.GameObjects.Rectangle[] = [];
+    private readonly vacantBuildingsScratch: Phaser.GameObjects.Image[] = [];
+    private readonly playerTCsScratch: Phaser.GameObjects.Image[] = [];
+    private readonly playerBarracksScratch: Phaser.GameObjects.Image[] = [];
+    private readonly playerBonfiresScratch: Phaser.GameObjects.Rectangle[] = [];
+    private readonly idleVillagerScratch: VillagerData[] = [];
+    private readonly nearbyAnimalsScratch: AnimalData[] = [];
+    private readonly workforceBuildingPool: WorkforceBuildingEntry[] = [];
+    private readonly workforceBuildingsScratch: WorkforceBuildingEntry[] = [];
+    private readonly marketScratch: Array<Phaser.GameObjects.Image & { x: number; y: number }> = [];
+    private activeTerrainForRoadSample?: RoadTierTerrainLike;
+    private readonly boundGetRoadTierAt = (rx: number, ry: number): number => {
+        const terrain = this.activeTerrainForRoadSample;
+        if (!terrain) return 0;
+        if (typeof terrain.getRoadTierAt === 'function') {
+            return terrain.getRoadTierAt(rx, ry);
+        }
+        return terrain.emergentRoads?.getRoadTierAt?.(rx, ry) ?? 0;
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx) as GameContext<MainScene>;
         if (!this.context.state?.getSnapshot || !this.context.entities?.getBuildings) {
             this.context = adaptTestContext(this.context);
         }
+        this.context.events?.once?.(SCENE_SHUTDOWN_EVENT, this.destroy, this);
+    }
+
+    private findFirstPlayerTownCenter(): Phaser.GameObjects.Image | null {
+        const children = this.context.entities.getBuildings()?.getChildren?.();
+        if (!children) return null;
+        for (let i = 0; i < children.length; i++) {
+            const b = children[i] as Phaser.GameObjects.Image;
+            if (!b || b.active === false) continue;
+            if (b.getData('owner') === 0 && b.getData('def')?.type === BuildingType.TOWN_CENTER) {
+                return b;
+            }
+        }
+        return null;
     }
 
     /**
@@ -205,11 +249,9 @@ export class EconomySystem {
         // to the per-building production rate.
         if (owner === 0) {
             const label = type.charAt(0).toUpperCase() + type.slice(1);
-            const tcs = this.context.entities.getBuildings().getChildren().filter((b) =>
-                b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
-            ) as Phaser.GameObjects.Image[];
-            if (tcs.length > 0) {
-                this.context.systems.getFeedbackSystem().showFloatingResource(tcs[0].x, tcs[0].y, finalAmount, label);
+            const firstTc = this.findFirstPlayerTownCenter();
+            if (firstTc) {
+                this.context.systems.getFeedbackSystem().showFloatingResource(firstTc.x, firstTc.y, finalAmount, label);
             }
 
             if (sourceBuilding) {
@@ -271,19 +313,29 @@ export class EconomySystem {
                 this.growthThrottleToggle = false;
             }
 
-            const houses = this.context.entities.getBuildings().getChildren().filter((b) =>
-                b.getData('def').type === BuildingType.HOUSE && b.getData('owner') === 0
-            ) as Phaser.GameObjects.Rectangle[];
+            const allBuildings = this.context.entities.getBuildings().getChildren();
+            const houses = this.houseScratch;
+            houses.length = 0;
+            let firstTc: Phaser.GameObjects.Rectangle | null = null;
+            for (let i = 0; i < allBuildings.length; i++) {
+                const b = allBuildings[i] as Phaser.GameObjects.Rectangle;
+                if (!b || b.active === false) continue;
+                if (b.getData('owner') !== 0) continue;
+                const bType = b.getData('def')?.type as BuildingType | undefined;
+                if (bType === BuildingType.HOUSE) {
+                    houses.push(b);
+                } else if (bType === BuildingType.TOWN_CENTER && !firstTc) {
+                    firstTc = b;
+                }
+            }
 
-            let spawnSource = null;
+            let spawnSource: Phaser.GameObjects.Rectangle | null = null;
             if (houses.length > 0) {
                 spawnSource = houses[Phaser.Math.Between(0, houses.length - 1)];
-            } else {
-                const townCenters = this.context.entities.getBuildings().getChildren().filter((b) =>
-                    b.getData('def').type === BuildingType.TOWN_CENTER && b.getData('owner') === 0
-                ) as Phaser.GameObjects.Rectangle[];
-                if (townCenters.length > 0) spawnSource = townCenters[0];
+            } else if (firstTc) {
+                spawnSource = firstTc;
             }
+            houses.length = 0;
 
             if (spawnSource) {
                 // Subtract food cost for population growth
@@ -310,17 +362,23 @@ export class EconomySystem {
     }
 
     public assignJobs() {
+        if (this.destroyed) return;
         // Player economy owns player worker assignment. EnemyAISystem uses its
         // own abstract economy and must not compete for this worker pipeline.
         const allBuildings = this.context.entities.getBuildings().getChildren();
-        const vacantBuildings: Phaser.GameObjects.Image[] = [];
-        const playerTCs: Phaser.GameObjects.Image[] = [];
-        const playerBonfires: Phaser.GameObjects.Rectangle[] = [];
+        const vacantBuildings = this.vacantBuildingsScratch;
+        const playerTCs = this.playerTCsScratch;
+        const playerBonfires = this.playerBonfiresScratch;
+        vacantBuildings.length = 0;
+        playerTCs.length = 0;
+        playerBonfires.length = 0;
 
         for (let i = 0; i < allBuildings.length; i++) {
             const b = allBuildings[i];
+            if (!b || b.active === false) continue;
             if (b.getData('owner') !== 0) continue;
-            const def = b.getData('def') as BuildingDef;
+            const def = b.getData('def') as BuildingDef | undefined;
+            if (!def) continue;
             if (def.workerNeeds && !b.getData('assignedWorker')) {
                 vacantBuildings.push(b as Phaser.GameObjects.Image);
             }
@@ -332,27 +390,43 @@ export class EconomySystem {
         }
 
         const villagerSystem = this.context.systems.getVillagerSystem();
+        const idleScratch = this.idleVillagerScratch;
+        idleScratch.length = 0;
+
+        if (vacantBuildings.length > 0 || playerTCs.length > 0) {
+            const idleSource = villagerSystem.getIdleVillagers(0);
+            for (let i = 0; i < idleSource.length; i++) {
+                idleScratch.push(idleSource[i]);
+            }
+        }
 
         for (let i = 0; i < vacantBuildings.length; i++) {
+            if (idleScratch.length === 0) break;
             const b = vacantBuildings[i];
-            const idleVillagers = villagerSystem.getIdleVillagers(0);
-            if (idleVillagers.length === 0) break;
 
             let closestWorker: VillagerData | null = null;
+            let closestIdx = -1;
             let minDistSq = Infinity;
 
-            for (let j = 0; j < idleVillagers.length; j++) {
-                const villager = idleVillagers[j];
+            for (let j = 0; j < idleScratch.length; j++) {
+                const villager = idleScratch[j];
                 const dx = villager.x - b.x;
                 const dy = villager.y - b.y;
                 const distSq = dx * dx + dy * dy;
                 if (distSq < minDistSq) {
                     minDistSq = distSq;
                     closestWorker = villager;
+                    closestIdx = j;
                 }
             }
 
-            if (closestWorker) {
+            if (closestWorker && closestIdx >= 0) {
+                // O(1) swap-remove avoids repeated getIdleVillagers() scans and splice shifts
+                const lastIdx = idleScratch.length - 1;
+                if (closestIdx !== lastIdx) {
+                    idleScratch[closestIdx] = idleScratch[lastIdx];
+                }
+                idleScratch.pop();
                 b.setData('assignedWorker', closestWorker);
                 villagerSystem.assignJob(closestWorker, b);
             }
@@ -362,8 +436,7 @@ export class EconomySystem {
         // of idle player workers available so newly-built farms/lumber camps
         // can actually acquire labor instead of every starting peasant being
         // permanently claimed by the guaranteed nearby gold mines.
-        const idleForGold = villagerSystem.getIdleVillagers(0);
-        if (idleForGold.length > MIN_IDLE_WORKER_RESERVE && playerTCs.length > 0) {
+        if (idleScratch.length > MIN_IDLE_WORKER_RESERVE && playerTCs.length > 0) {
             const maxMineDistSq = (GOLD_MINE_SEARCH_RADIUS * 1.5) * (GOLD_MINE_SEARCH_RADIUS * 1.5);
             const treeHash = this.context.entities.getTreeSpatialHash();
 
@@ -372,7 +445,7 @@ export class EconomySystem {
                 const nearbyMines = treeHash.query(tc.x, tc.y, GOLD_MINE_SEARCH_RADIUS) as Phaser.GameObjects.Image[];
 
                 for (let m = 0; m < nearbyMines.length; m++) {
-                    if (idleForGold.length <= MIN_IDLE_WORKER_RESERVE) break;
+                    if (idleScratch.length <= MIN_IDLE_WORKER_RESERVE) break;
                     const mine = nearbyMines[m];
                     if (!mine.getData('isGoldMine') || mine.getData('isDepleted') || !mine.active || mine.getData('assignedWorker')) {
                         continue;
@@ -381,8 +454,8 @@ export class EconomySystem {
                     let bestVillager: VillagerData | null = null;
                     let bestDistSq = Infinity;
                     let bestIdx = -1;
-                    for (let i = 0; i < idleForGold.length; i++) {
-                        const v = idleForGold[i];
+                    for (let i = 0; i < idleScratch.length; i++) {
+                        const v = idleScratch[i];
                         if (v.owner !== 0) continue;
                         const dx = v.x - mine.x;
                         const dy = v.y - mine.y;
@@ -394,8 +467,12 @@ export class EconomySystem {
                         }
                     }
 
-                    if (bestVillager && bestDistSq < maxMineDistSq) {
-                        idleForGold.splice(bestIdx, 1);
+                    if (bestVillager && bestIdx >= 0 && bestDistSq < maxMineDistSq) {
+                        const lastIdx = idleScratch.length - 1;
+                        if (bestIdx !== lastIdx) {
+                            idleScratch[bestIdx] = idleScratch[lastIdx];
+                        }
+                        idleScratch.pop();
                         villagerSystem.assignJob(bestVillager, mine);
                     }
                 }
@@ -435,6 +512,7 @@ export class EconomySystem {
     }
 
     public tickEconomy() {
+        if (this.destroyed) return;
         // Track rolling player military casualties across ticks (ignoring save/reload clock jumps).
         const currentMilitary = this.countPlayerMilitaryUnits();
         const snap = this.context.state.getSnapshot();
@@ -466,9 +544,14 @@ export class EconomySystem {
         // Single pass over all buildings: production, upkeep, trade/cathedral flags,
         // TC anchors, Barracks queues, and workforce/storage building list.
         const allBuildings = this.context.entities.getBuildings().getChildren();
-        const playerBuildingsForWorkforce: { type: BuildingType; owner?: number; active?: boolean }[] = [];
-        const playerTCs: Phaser.GameObjects.Image[] = [];
-        const playerBarracks: Phaser.GameObjects.Image[] = [];
+        const playerBuildingsForWorkforce = this.workforceBuildingsScratch;
+        const pool = this.workforceBuildingPool;
+        const playerTCs = this.playerTCsScratch;
+        const playerBarracks = this.playerBarracksScratch;
+        playerBuildingsForWorkforce.length = 0;
+        playerTCs.length = 0;
+        playerBarracks.length = 0;
+        let workforceCount = 0;
         let playerHasMarket = false;
         let aiHasMarket = false;
         let playerHasCathedral = false;
@@ -477,6 +560,7 @@ export class EconomySystem {
 
         for (let i = 0; i < allBuildings.length; i++) {
             const b = allBuildings[i] as Phaser.GameObjects.Image;
+            if (!b || b.active === false) continue;
             const owner = b.getData('owner');
             const def = b.getData('def') as BuildingDef | undefined;
 
@@ -488,7 +572,17 @@ export class EconomySystem {
             if (owner !== 0 || !def) continue;
 
             if (b.active && def.type) {
-                playerBuildingsForWorkforce.push({ type: def.type, owner: 0, active: true });
+                let entry = pool[workforceCount];
+                if (!entry) {
+                    entry = { type: def.type, owner: 0, active: true };
+                    pool[workforceCount] = entry;
+                } else {
+                    entry.type = def.type;
+                    entry.owner = 0;
+                    entry.active = true;
+                }
+                playerBuildingsForWorkforce[workforceCount] = entry;
+                workforceCount++;
             }
             if (def.type === BuildingType.MARKET) playerHasMarket = true;
             else if (def.type === BuildingType.CATHEDRAL) playerHasCathedral = true;
@@ -548,20 +642,28 @@ export class EconomySystem {
                 if (def.type === BuildingType.HUNTERS_LODGE && def.effectRadius) {
                     const animals = this.context.systems.getAnimalSystem().getAnimals();
                     const radiusSq = def.effectRadius * def.effectRadius;
-                    const nearbyAnimals: AnimalData[] = [];
+                    const nearbyAnimals = this.nearbyAnimalsScratch;
+                    nearbyAnimals.length = 0;
+                    let nearest: AnimalData | null = null;
+                    let nearestDistSq = Infinity;
 
                     for (let a = 0; a < animals.length; a++) {
                         const animal = animals[a];
+                        if (animal.hp !== undefined && animal.hp <= 0) continue;
                         const dx = animal.x - b.x;
                         const dy = animal.y - b.y;
-                        if (dx * dx + dy * dy < radiusSq) {
+                        const dSq = dx * dx + dy * dy;
+                        if (dSq < radiusSq) {
                             nearbyAnimals.push(animal);
+                            if (dSq < nearestDistSq) {
+                                nearestDistSq = dSq;
+                                nearest = animal;
+                            }
                         }
                     }
 
-                    if (nearbyAnimals.length > 0) {
-                        // Use species-specific food value from nearest animal
-                        const nearest = nearbyAnimals[0];
+                    if (nearest) {
+                        // Use species-specific food value from nearest live animal
                         // S6: Food production must NOT be scaled by happiness crisis efficiency
                         // to prevent a self-reinforcing food spiral.
                         const gain = nearest.foodValue || 20;
@@ -573,6 +675,7 @@ export class EconomySystem {
                             this.context.systems.getFeedbackSystem().showFloatingText(b.x, b.y - 30, "Depleted!", "#ef4444");
                         }
                     }
+                    nearbyAnimals.length = 0;
                 }
 
                 // Lumber camp: show "no resource" icon when no trees nearby (visual feedback, no passive generation)
@@ -758,7 +861,7 @@ export class EconomySystem {
             this.recentMilitaryCasualties = Math.max(0, Math.round((this.recentMilitaryCasualties - 0.08) * 100) / 100);
         }
 
-        this.updateStats({ playerBuildings: playerBuildingsForWorkforce, militaryPersonnel: currentMilitary });
+        this.updateStats({ playerBuildings: playerBuildingsForWorkforce, militaryPersonnel: currentMilitary, workforce });
     }
 
     /**
@@ -811,6 +914,7 @@ export class EconomySystem {
             const entry = this.buildingProduction.get(building) ?? {
                 resource: attributed.resource,
                 perTick: 0,
+                sum: 0,
                 history: [],
             };
             // A building only ever yields one resource; a foreign attribution
@@ -818,11 +922,15 @@ export class EconomySystem {
             // averaging two different resources together.
             if (entry.resource !== attributed.resource) {
                 entry.resource = attributed.resource;
-                entry.history = [];
+                entry.sum = 0;
+                entry.history.length = 0;
             }
             entry.history.push(attributed.amount);
-            if (entry.history.length > PRODUCTION_HISTORY_TICKS) entry.history.shift();
-            entry.perTick = entry.history.reduce((sum, value) => sum + value, 0) / entry.history.length;
+            entry.sum += attributed.amount;
+            if (entry.history.length > PRODUCTION_HISTORY_TICKS) {
+                entry.sum -= entry.history.shift()!;
+            }
+            entry.perTick = entry.sum / entry.history.length;
             this.buildingProduction.set(building, entry);
         }
         this.pendingProduction.clear();
@@ -906,27 +1014,42 @@ export class EconomySystem {
         return count;
     }
 
-    private getPlayerBuildingsForWorkforce(): { type: BuildingType; owner?: number; active?: boolean }[] {
-        if (!this.context.entities.getBuildings()?.getChildren) return [];
-        const list: { type: BuildingType; owner?: number; active?: boolean }[] = [];
-        const children = this.context.entities.getBuildings().getChildren();
+    private getPlayerBuildingsForWorkforce(): WorkforceBuildingEntry[] {
+        const list = this.workforceBuildingsScratch;
+        list.length = 0;
+        const children = this.context.entities.getBuildings()?.getChildren?.();
+        if (!children) return list;
+        const pool = this.workforceBuildingPool;
+        let count = 0;
         for (let i = 0; i < children.length; i++) {
             const b = children[i] as Phaser.GameObjects.GameObject;
-            if (!b.active) continue;
+            if (!b || !b.active) continue;
             const owner = b.getData('owner');
             if (owner !== 0) continue;
             const def = b.getData('def') as BuildingDef | undefined;
             if (def?.type) {
-                list.push({ type: def.type, owner: 0, active: true });
+                let entry = pool[count];
+                if (!entry) {
+                    entry = { type: def.type, owner: 0, active: true };
+                    pool[count] = entry;
+                } else {
+                    entry.type = def.type;
+                    entry.owner = 0;
+                    entry.active = true;
+                }
+                list[count] = entry;
+                count++;
             }
         }
         return list;
     }
 
     public updateStats(precomputed?: {
-        playerBuildings?: { type: BuildingType; owner?: number; active?: boolean }[];
+        playerBuildings?: WorkforceBuildingEntry[];
         militaryPersonnel?: number;
+        workforce?: WorkforceStats;
     }) {
+        if (this.destroyed) return;
         const snap = this.context.state.getSnapshot();
         const remainingTreaty = Math.max(0, snap.treatyLength - snap.gameTime);
         const selB = this.context.systems.getInputManager()?.selectedBuilding as Phaser.GameObjects.Image | null;
@@ -969,7 +1092,7 @@ export class EconomySystem {
             playerTerritoryPercent: snap.playerTerritoryPercent,
             victoryType: snap.victoryType,
             mapSeed: snap.mapSeed,
-            workforce: this.refreshWorkforceStats(precomputed?.militaryPersonnel, playerBuildings),
+            workforce: precomputed?.workforce ?? this.refreshWorkforceStats(precomputed?.militaryPersonnel, playerBuildings),
             storage: this.getStorageStats(playerBuildings),
             logistics: this.context.systems.getLogisticsCartSystem?.()?.getStats(),
             queuedPopulation: (this.context.scene as unknown as { getQueuedTrainingPopulation?: () => number }).getQueuedTrainingPopulation?.() ?? 0,
@@ -1018,9 +1141,16 @@ export class EconomySystem {
                     resourceLabel = 'fertile land';
                     nearbyResources = 1; // Farms always produce if worker assigned
                 }
-                garrisonCount = def.type === BuildingType.CASTLE
-                    ? Object.values(selB.getData('garrison') || {} as Record<string, number>).reduce((s: number, n) => s + (n as number), 0)
-                    : undefined;
+                if (def.type === BuildingType.CASTLE) {
+                    const garrison = selB.getData('garrison') as Record<string, number> | undefined;
+                    let totalGarrison = 0;
+                    if (garrison) {
+                        for (const key in garrison) {
+                            totalGarrison += garrison[key] || 0;
+                        }
+                    }
+                    garrisonCount = totalGarrison;
+                }
                 production = this.getBuildingProduction(selB);
             }
 
@@ -1044,11 +1174,14 @@ export class EconomySystem {
             const logisticsSystem = this.context.systems.getLogisticsCartSystem?.();
             const district = districtSystem?.getDistrictAt?.(selB.x, selB.y) ?? null;
             const settlement = findSettlementAt(districtSystem?.getRealmOverview?.()?.settlements, selB.x, selB.y);
+            const hasRoadSampler = typeof terrainSystem?.getRoadTierAt === 'function';
+            this.activeTerrainForRoadSample = hasRoadSampler ? terrainSystem : undefined;
             const roadTier = sampleAdjacentRoadTier(
                 selB.x,
                 selB.y,
-                terrainSystem?.getRoadTierAt ? (rx, ry) => terrainSystem.getRoadTierAt(rx, ry) : undefined,
+                hasRoadSampler ? this.boundGetRoadTierAt : undefined,
             );
+            this.activeTerrainForRoadSample = undefined;
             const supplyRoutes = logisticsSystem?.getRouteSummaryNear?.(selB.x, selB.y, 0) ?? null;
             const terrainYield = def.type === BuildingType.FARM
                 ? (selB.getData('terrainYield') as number | undefined)
@@ -1118,7 +1251,8 @@ export class EconomySystem {
         amount: number,
     ): { market: Phaser.GameObjects.Image & { x: number; y: number }; quote: MarketExchangeQuote } | null {
         const buildings = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
-        const markets: Array<Phaser.GameObjects.Image & { x: number; y: number }> = [];
+        const markets = this.marketScratch;
+        markets.length = 0;
         for (let i = 0; i < buildings.length; i++) {
             const img = buildings[i] as Phaser.GameObjects.Image & { active?: boolean; x: number; y: number };
             const def = img.getData?.('def') as BuildingDef | undefined;
@@ -1132,11 +1266,11 @@ export class EconomySystem {
         const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
         const realm = districtSystem?.getRealmOverview?.();
         const terrainSystem = this.context.systems.getTerrainSystem?.();
-        const getRoadTierAt = terrainSystem?.getRoadTierAt
-            ? (rx: number, ry: number) => terrainSystem.getRoadTierAt(rx, ry)
-            : terrainSystem?.emergentRoads?.getRoadTierAt
-                ? (rx: number, ry: number) => terrainSystem.emergentRoads.getRoadTierAt(rx, ry)
-                : undefined;
+        const hasRoadSampler =
+            typeof terrainSystem?.getRoadTierAt === 'function'
+            || typeof terrainSystem?.emergentRoads?.getRoadTierAt === 'function';
+        this.activeTerrainForRoadSample = hasRoadSampler ? terrainSystem : undefined;
+        const getRoadTierAt = hasRoadSampler ? this.boundGetRoadTierAt : undefined;
 
         let best: { market: Phaser.GameObjects.Image & { x: number; y: number }; quote: MarketExchangeQuote } | null = null;
         for (let i = 0; i < markets.length; i++) {
@@ -1156,6 +1290,8 @@ export class EconomySystem {
                 best = { market, quote };
             }
         }
+        this.activeTerrainForRoadSample = undefined;
+        markets.length = 0;
         return best;
     }
 
@@ -1250,5 +1386,26 @@ export class EconomySystem {
                 }
             }
         }
+    }
+
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.events?.off?.(SCENE_SHUTDOWN_EVENT, this.destroy, this);
+        this.buildingProduction.clear();
+        this.pendingProduction.clear();
+        this.previousChainStatus.clear();
+        this.chainAlertCooldownUntil.clear();
+        this.houseScratch.length = 0;
+        this.vacantBuildingsScratch.length = 0;
+        this.playerTCsScratch.length = 0;
+        this.playerBarracksScratch.length = 0;
+        this.playerBonfiresScratch.length = 0;
+        this.idleVillagerScratch.length = 0;
+        this.nearbyAnimalsScratch.length = 0;
+        this.workforceBuildingsScratch.length = 0;
+        this.workforceBuildingPool.length = 0;
+        this.marketScratch.length = 0;
+        this.activeTerrainForRoadSample = undefined;
     }
 }
