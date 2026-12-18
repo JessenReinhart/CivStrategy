@@ -259,4 +259,33 @@ describe('StrongholdWorkforceSystem — Civic Militia Levy', () => {
     expect(h.scene.villagerSystem.destroyVillager).toHaveBeenCalledWith(vLumber);
     expect(h.playCivicBell).toHaveBeenCalledWith(400, 300, 'alarm');
   });
+
+  it('emits exactly one authoritative workforce snapshot when raising a militia levy (#808)', () => {
+    const tc = makeBuilding(BuildingType.TOWN_CENTER, 200, 200);
+    const farm = makeBuilding(BuildingType.FARM, 260, 200, { workerNeeds: 1 });
+    const v1 = makeVillager('v1', 260, 200, farm);
+    const v2 = makeVillager('v2', 180, 180);
+    const v3 = makeVillager('v3', 190, 180);
+
+    const h = createHarness({
+      buildings: [tc, farm],
+      villagers: [v1, v2, v3],
+      food: 100,
+      wood: 100,
+      gameTime: 30_000,
+    });
+
+    h.emitted.length = 0;
+    expect(h.system.callMilitiaLevy()).toBe(true);
+
+    const snapshotEvents = h.emitted.filter((e) => e.event === WORKFORCE_EVENTS.SNAPSHOT);
+    expect(snapshotEvents).toHaveLength(1);
+    const payload = snapshotEvents[0].payload as {
+      totalVillagers: number;
+      militiaLevy?: { available: boolean; reason?: string };
+    };
+    expect(payload.totalVillagers).toBe(2);
+    expect(payload.militiaLevy?.available).toBe(false);
+    expect(payload.militiaLevy?.reason).toBe('cooldown');
+  });
 });

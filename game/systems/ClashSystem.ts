@@ -20,8 +20,9 @@ export class ClashSystem {
     private static activeAlerts: ClashAlert[] = [];
     private destroyed = false;
 
-    private readonly clashStartHandler = (data: { x: number; y: number }): void => {
-        this.handleClash(data.x, data.y);
+    private readonly clashStartHandler = (data?: { x?: number; y?: number } | null): void => {
+        if (this.destroyed || !data) return;
+        this.handleClash(data.x as number, data.y as number);
     };
 
     private readonly handleSceneShutdown = (): void => {
@@ -39,11 +40,13 @@ export class ClashSystem {
     }
 
     private handleClash(x: number, y: number): void {
+        if (this.destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return;
         ClashSystem.recordClashAlert(x, y, Date.now());
         triggerMeatGrinder(this.context.scene, x, y);
     }
 
     public static recordClashAlert(x: number, y: number, timestamp: number): void {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(timestamp)) return;
         this.activeAlerts.push({ x, y, timestamp });
         if (this.activeAlerts.length > this.MAX_ALERTS) {
             this.activeAlerts.shift();
@@ -51,8 +54,18 @@ export class ClashSystem {
     }
 
     public static getActiveClashAlerts(currentTimeMs: number, maxAgeMs: number = 3000): ClashAlert[] {
-        if (this.activeAlerts.length === 0) return [];
-        return this.activeAlerts.filter(alert => (currentTimeMs - alert.timestamp) <= maxAgeMs);
+        const len = this.activeAlerts.length;
+        if (len === 0 || !Number.isFinite(currentTimeMs) || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+            return [];
+        }
+        const active: ClashAlert[] = [];
+        for (let i = 0; i < len; i++) {
+            const alert = this.activeAlerts[i];
+            if ((currentTimeMs - alert.timestamp) <= maxAgeMs) {
+                active.push(alert);
+            }
+        }
+        return active;
     }
 
     public static clearClashAlerts(): void {

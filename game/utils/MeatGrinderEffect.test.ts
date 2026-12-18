@@ -19,13 +19,19 @@ interface MockTimer {
   fire: () => void;
 }
 
-function createMockScene(options: { hasSmokeTexture?: boolean; bloomIntensity?: number } = {}) {
+function createMockScene(options: {
+  hasSmokeTexture?: boolean;
+  bloomIntensity?: number | undefined;
+  worldView?: { centerX: number; centerY: number; width: number; height: number };
+  withUiCamera?: boolean;
+  delayedCallReturnsNull?: boolean;
+} = {}) {
   const shutdownListeners = new Set<() => void>();
   const createdEmitters: MockEmitter[] = [];
   const createdTimers: MockTimer[] = [];
 
   const scene = {
-    bloomIntensity: options.bloomIntensity ?? 1.0,
+    bloomIntensity: 'bloomIntensity' in options ? options.bloomIntensity : 1.0,
     events: {
       once: vi.fn((event: string, fn: () => void) => {
         if (event === 'shutdown') shutdownListeners.add(fn);
@@ -45,9 +51,11 @@ function createMockScene(options: { hasSmokeTexture?: boolean; bloomIntensity?: 
         scrollY: 0,
         width: 800,
         height: 600,
+        worldView: options.worldView,
         shake: vi.fn(),
       },
     },
+    uiCamera: options.withUiCamera ? { ignore: vi.fn() } : undefined,
     textures: {
       exists: vi.fn((key: string) => (options.hasSmokeTexture ?? true) && key === 'smoke'),
     },
@@ -69,6 +77,7 @@ function createMockScene(options: { hasSmokeTexture?: boolean; bloomIntensity?: 
     },
     time: {
       delayedCall: vi.fn((_delay: number, cb: () => void) => {
+        if (options.delayedCallReturnsNull) return null;
         let cancelled = false;
         const timer: MockTimer = {
           remove: vi.fn(() => {
@@ -113,12 +122,15 @@ describe('MeatGrinderEffect (#789)', () => {
   });
 
   it('pools dust & spark emitters across clashes and throttles visuals while keeping clash audio', () => {
-    const { scene, createdEmitters } = createMockScene();
+    const { scene, createdEmitters } = createMockScene({ withUiCamera: true });
     const phaserScene = scene as unknown as Phaser.Scene;
 
-    // First clash creates 2 emitters (dust + sparks) and triggers shake, bloom, audio
+    // First clash creates 2 emitters (dust + sparks), ignores them on uiCamera, and triggers shake, bloom, audio
     triggerMeatGrinder(phaserScene, 400, 100);
     expect(scene.add.particles).toHaveBeenCalledTimes(2);
+    expect(scene.uiCamera?.ignore).toHaveBeenCalledTimes(2);
+    expect(scene.uiCamera?.ignore).toHaveBeenNthCalledWith(1, createdEmitters[0]);
+    expect(scene.uiCamera?.ignore).toHaveBeenNthCalledWith(2, createdEmitters[1]);
     expect(createdEmitters[0].explode).toHaveBeenCalledTimes(1);
     expect(createdEmitters[1].explode).toHaveBeenCalledTimes(1);
     expect(scene.cameras.main.shake).toHaveBeenCalledTimes(1);
@@ -142,6 +154,54 @@ describe('MeatGrinderEffect (#789)', () => {
     resetMeatGrinderState(phaserScene);
   });
 
+  it('uses cam.worldView center when available so zoomed camera shake measures true world distance', () => {
+    // World (1000, 200) -> iso (800, 600). Unzoomed scrollX+width/2 is (400, 300) (dist 500 -> 0 shake),
+    // while worldView center is (800, 600) (dist 0 -> max shake 0.0045).
+    const { scene } = createMockScene({
+      worldView: { centerX: 800, centerY: 600, width: 1600, height: 1200 },
+    });
+    const phaserScene = scene as unknown as Phaser.Scene;
+
+    triggerMeatGrinder(phaserScene, 1000, 200);
+    expect(scene.cameras.main.shake).toHaveBeenCalledTimes(1);
+    expect(scene.cameras.main.shake).toHaveBeenCalledWith(200, 0.0045);
+
+    resetMeatGrinderState(phaserScene);
+  });
+
+  it('ignores non-finite coordinates without consuming cooldown or spawning VFX', () => {
+    const { scene } = createMockScene();
+    const phaserScene = scene as unknown as Phaser.Scene;
+
+    triggerMeatGrinder(phaserScene, Number.NaN, 100);
+    triggerMeatGrinder(phaserScene, 100, Number.POSITIVE_INFINITY);
+    expect(scene.add.particles).not.toHaveBeenCalled();
+    expect(scene.cameras.main.shake).not.toHaveBeenCalled();
+    expect(scene.proceduralSound.playSwordClash).not.toHaveBeenCalled();
+
+    // Valid call immediately afterward is not blocked by cooldown
+    triggerMeatGrinder(phaserScene, 400, 100);
+    expect(scene.add.particles).toHaveBeenCalledTimes(2);
+
+    resetMeatGrinderState(phaserScene);
+  });
+
+  it('skips bloom pulse when bloomIntensity is non-finite and rolls back if delayedCall returns null', () => {
+    const { scene: nanScene } = createMockScene({ bloomIntensity: undefined });
+    triggerMeatGrinder(nanScene as unknown as Phaser.Scene, 400, 100);
+    expect(nanScene.atmosphericSystem.setBloomIntensity).not.toHaveBeenCalled();
+    resetMeatGrinderState(nanScene as unknown as Phaser.Scene);
+
+    const { scene: nullTimerScene } = createMockScene({
+      bloomIntensity: 1.1,
+      delayedCallReturnsNull: true,
+    });
+    triggerMeatGrinder(nullTimerScene as unknown as Phaser.Scene, 400, 100);
+    expect(nullTimerScene.atmosphericSystem.setBloomIntensity).toHaveBeenNthCalledWith(1, expect.closeTo(1.4, 6));
+    expect(nullTimerScene.atmosphericSystem.setBloomIntensity).toHaveBeenNthCalledWith(2, 1.1);
+    resetMeatGrinderState(nullTimerScene as unknown as Phaser.Scene);
+  });
+
   it('recreates emitters cleanly if an existing emitter was destroyed externally', () => {
     const { scene, createdEmitters } = createMockScene();
     const phaserScene = scene as unknown as Phaser.Scene;
@@ -162,7 +222,7 @@ describe('MeatGrinderEffect (#789)', () => {
     resetMeatGrinderState(phaserScene);
   });
 
-  it('cleans up emitters, cancels pending bloom timer, and resets bloom guard on scene SHUTDOWN', () => {
+  it('cleans up emitters, cancels pending bloom timer, restores baseline bloom, and resets bloom guard on scene SHUTDOWN', () => {
     const { scene, createdEmitters, createdTimers } = createMockScene({ bloomIntensity: 1.2 });
     const phaserScene = scene as unknown as Phaser.Scene;
 
@@ -170,9 +230,10 @@ describe('MeatGrinderEffect (#789)', () => {
     expect(scene.atmosphericSystem.setBloomIntensity).toHaveBeenCalledWith(1.5);
     expect(createdTimers).toHaveLength(1);
 
-    // Scene shuts down mid-bloom-pulse (within 600ms)
+    // Scene shuts down mid-bloom-pulse (within 600ms) -> restores baseline bloom 1.2
     scene.events.emitShutdown();
     expect(createdTimers[0].remove).toHaveBeenCalledWith(false);
+    expect(scene.atmosphericSystem.setBloomIntensity).toHaveBeenLastCalledWith(1.2);
     expect(createdEmitters[0].destroy).toHaveBeenCalledTimes(1);
     expect(createdEmitters[1].destroy).toHaveBeenCalledTimes(1);
 

@@ -437,4 +437,61 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
     ).length;
     expect(snapshotEmitsAfterPolicy).toBe(2);
   });
+
+  it('matches each workplace district only once per reconcile and guards post-SHUTDOWN calls (#808)', () => {
+    const farm = createBuilding(500, 500, BuildingType.FARM, { workerNeeds: 2 });
+    const lumber = createBuilding(520, 510, BuildingType.LUMBER_CAMP, { workerNeeds: 2 });
+    const v1 = createVillager('v1', 505, 505);
+
+    let radiusReads = 0;
+    const trackedDistrict = {
+      id: 'd-tracked',
+      name: 'Central Basin',
+      centroid: { x: 500, y: 500 },
+      status: 'active',
+      get radius() {
+        radiusReads++;
+        return 180;
+      },
+    };
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [farm, lumber],
+      villagers: [v1],
+      season: Season.SPRING,
+      food: 250,
+      districts: [trackedDistrict],
+    });
+    const buildingsSpy = vi.spyOn(scene.buildings, 'getChildren');
+    const villagersSpy = vi.spyOn(scene.villagerSystem, 'getAllVillagers');
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    // 2 buildings x 1 district = 2 radius reads in reconcile(), reused in createSnapshot() (not 4)
+    expect(radiusReads).toBe(2);
+    expect(getLastSnapshot()?.buildings.every((b) => b.districtName === 'Central Basin')).toBe(true);
+
+    // Trigger SHUTDOWN and verify all post-destroy calls safely no-op without scanning or emitting
+    const shutdownCall = scene.events.once.mock.calls.find(([evt]) => evt === 'shutdown');
+    expect(shutdownCall).toBeDefined();
+    (shutdownCall![1] as () => void)();
+
+    buildingsSpy.mockClear();
+    villagersSpy.mockClear();
+    scene.game.events.emit.mockClear();
+    scene.cameras.main.centerOn.mockClear();
+
+    const buildingId = getLastSnapshot()!.buildings[0].id;
+    system.reconcile();
+    system.publishSnapshot(true);
+    expect(system.focusBuilding(buildingId)).toBe(false);
+    expect(system.setWorkforceFocus('commerce')).toBe(false);
+    expect(system.callMilitiaLevy()).toBe(false);
+
+    expect(buildingsSpy).not.toHaveBeenCalled();
+    expect(villagersSpy).not.toHaveBeenCalled();
+    expect(scene.game.events.emit).not.toHaveBeenCalled();
+    expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
+  });
 });

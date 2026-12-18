@@ -21,6 +21,7 @@ const CLASH_MIN_SHAKE_INTENSITY = 0.0012;
 interface ClashEffectState {
     lastClashAt: number;
     bloomPulseActive: boolean;
+    bloomBaseline: number | null;
     bloomPulseTimer: Phaser.Time.TimerEvent | null;
     dust: Phaser.GameObjects.Particles.ParticleEmitter | null;
     sparks: Phaser.GameObjects.Particles.ParticleEmitter | null;
@@ -57,7 +58,13 @@ export function resetMeatGrinderState(scene: Phaser.Scene | null | undefined): v
         state.bloomPulseTimer.remove?.(false);
         state.bloomPulseTimer = null;
     }
+    if (state.bloomPulseActive && state.bloomBaseline !== null) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const anyScene = scene as any;
+        anyScene.atmosphericSystem?.setBloomIntensity?.(state.bloomBaseline);
+    }
     state.bloomPulseActive = false;
+    state.bloomBaseline = null;
     state.lastClashAt = 0;
 
     if (isEmitterAlive(state.dust)) {
@@ -80,6 +87,7 @@ function getClashState(scene: Phaser.Scene): ClashEffectState {
         state = {
             lastClashAt: 0,
             bloomPulseActive: false,
+            bloomBaseline: null,
             bloomPulseTimer: null,
             dust: null,
             sparks: null,
@@ -108,6 +116,8 @@ export function computeClashShakeIntensity(
 }
 
 export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: number): void {
+    if (!scene || !Number.isFinite(worldX) || !Number.isFinite(worldY)) return;
+
     const state = getClashState(scene);
 
     // Cooldown — only one clash per 400ms to prevent effect stacking
@@ -123,16 +133,26 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
 
     const iso = toIsoInto(isoScratch, worldX, worldY);
 
-    // 1. Distance-attenuated camera tremor — heavier at screen center, subtle near edges
+    // 1. Distance-attenuated camera tremor — heavier at screen center, subtle near edges.
+    // Prefer cam.worldView center so zoomed cameras measure true world-space distance.
     const cam = scene.cameras?.main;
     if (cam) {
-        const dx = iso.x - cam.scrollX - cam.width / 2;
-        const dy = iso.y - cam.scrollY - cam.height / 2;
+        const wv = cam.worldView;
+        const hasWorldView = Boolean(
+            wv && Number.isFinite(wv.centerX) && Number.isFinite(wv.centerY) && wv.width > 0 && wv.height > 0,
+        );
+        const centerX = hasWorldView ? wv.centerX : cam.scrollX + cam.width / 2;
+        const centerY = hasWorldView ? wv.centerY : cam.scrollY + cam.height / 2;
+        const dx = iso.x - centerX;
+        const dy = iso.y - centerY;
         const shakeIntensity = computeClashShakeIntensity(Math.hypot(dx, dy));
         if (shakeIntensity > 0) {
             cam.shake(200, shakeIntensity);
         }
     }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const anyScene = scene as any;
 
     // 2. Ground dust plume at clash point (uses 'smoke' texture)
     if (scene.textures?.exists('smoke')) {
@@ -147,6 +167,7 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
                 emitting: false,
                 gravityY: -30, // drift upward gently
             });
+            anyScene.uiCamera?.ignore?.(state.dust);
         }
         state.dust.setDepth(iso.y + 500);
         state.dust.explode(8, iso.x, iso.y + 10);
@@ -163,6 +184,7 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
                 emitting: false,
                 gravityY: 90,
             });
+            anyScene.uiCamera?.ignore?.(state.sparks);
         }
         state.sparks.setDepth(iso.y + 505);
         state.sparks.explode(6, iso.x, iso.y - 2);
@@ -171,17 +193,35 @@ export function triggerMeatGrinder(scene: Phaser.Scene, worldX: number, worldY: 
     // 3. Subtle bloom pulse — driven through the atmospheric system. Per-scene
     // guard so overlapping clashes in one scene don't stack, and different
     // scenes don't share a stale flag.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const anyScene = scene as any;
-    if (anyScene.atmosphericSystem && !state.bloomPulseActive) {
+    const baseBloom = anyScene.bloomIntensity;
+    if (
+        anyScene.atmosphericSystem
+        && typeof anyScene.atmosphericSystem.setBloomIntensity === 'function'
+        && !state.bloomPulseActive
+        && typeof baseBloom === 'number'
+        && Number.isFinite(baseBloom)
+        && typeof scene.time?.delayedCall === 'function'
+    ) {
         state.bloomPulseActive = true;
-        anyScene.atmosphericSystem.setBloomIntensity(Math.min(2.0, anyScene.bloomIntensity + 0.3));
-        state.bloomPulseTimer = scene.time?.delayedCall?.(600, () => {
+        state.bloomBaseline = baseBloom;
+        anyScene.atmosphericSystem.setBloomIntensity(Math.min(2.0, baseBloom + 0.3));
+        state.bloomPulseTimer = scene.time.delayedCall(600, () => {
             state.bloomPulseTimer = null;
+            const restoreTo = typeof anyScene.bloomIntensity === 'number' && Number.isFinite(anyScene.bloomIntensity)
+                ? anyScene.bloomIntensity
+                : state.bloomBaseline;
             state.bloomPulseActive = false;
+            state.bloomBaseline = null;
             if (sceneStates.get(scene) !== state) return;
-            anyScene.atmosphericSystem?.setBloomIntensity?.(anyScene.bloomIntensity);
+            if (restoreTo !== null) {
+                anyScene.atmosphericSystem?.setBloomIntensity?.(restoreTo);
+            }
         }) ?? null;
+        if (!state.bloomPulseTimer) {
+            state.bloomPulseActive = false;
+            state.bloomBaseline = null;
+            anyScene.atmosphericSystem.setBloomIntensity(baseBloom);
+        }
     }
 
     // 4. Audio — the primary feedback (sword clash + low thud)

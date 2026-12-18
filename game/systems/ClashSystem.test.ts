@@ -69,19 +69,40 @@ describe('ClashSystem listener ownership and alerts', () => {
     expect(unrelatedListener).toHaveBeenLastCalledWith(afterTeardown);
   });
 
-  it('records and filters active clash alerts', () => {
+  it('records and filters active clash alerts and ignores invalid inputs', () => {
     ClashSystem.clearClashAlerts();
     ClashSystem.recordClashAlert(100, 200, 1000);
     ClashSystem.recordClashAlert(150, 250, 2500);
+    ClashSystem.recordClashAlert(Number.NaN, 250, 2600);
+    ClashSystem.recordClashAlert(150, Number.POSITIVE_INFINITY, 2600);
+    ClashSystem.recordClashAlert(150, 250, Number.NaN);
 
     // At t=3500, alert from 1000 is 2500ms old (<=3000ms), alert from 2500 is 1000ms old
     const alertsNow = ClashSystem.getActiveClashAlerts(3500, 3000);
     expect(alertsNow).toHaveLength(2);
 
+    // Invalid query arguments return empty safely
+    expect(ClashSystem.getActiveClashAlerts(Number.NaN, 3000)).toEqual([]);
+    expect(ClashSystem.getActiveClashAlerts(3500, -100)).toEqual([]);
+
     // At t=4500, first alert is 3500ms old (>3000ms), so only second alert remains
     const alertsLater = ClashSystem.getActiveClashAlerts(4500, 3000);
     expect(alertsLater).toHaveLength(1);
     expect(alertsLater[0]).toEqual({ x: 150, y: 250, timestamp: 2500 });
+  });
+
+  it('ignores malformed or non-finite CLASH_START event payloads', () => {
+    const events = new TestEvents();
+    const clashSystem = new ClashSystem({ events } as never);
+
+    events.emit(EVENTS.CLASH_START, null);
+    events.emit(EVENTS.CLASH_START, { x: Number.NaN, y: 10 });
+    events.emit(EVENTS.CLASH_START, { x: 10, y: Number.POSITIVE_INFINITY });
+
+    expect(triggerMeatGrinder).not.toHaveBeenCalled();
+    expect(ClashSystem.getActiveClashAlerts(Date.now(), 60_000)).toHaveLength(0);
+
+    clashSystem.destroy();
   });
 
   it('auto-cleans up on scene SHUTDOWN, resets MeatGrinder state, clears alerts, and is idempotent (#789)', () => {

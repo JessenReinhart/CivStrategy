@@ -25,7 +25,7 @@ import {
   type WorkforceStaffingReason,
 } from '../runtime/WorkforcePriorityModel';
 import { canBuildingAcceptResource } from './villagerCommandPolicy';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 
 export const WORKFORCE_EVENTS = {
   SNAPSHOT: 'workforce-snapshot',
@@ -99,6 +99,7 @@ interface PrecomputedSnapshotContext {
   villagerScan: PlayerVillagerScan;
   priorityContext: WorkforcePriorityContext;
   districts: readonly WorkforceDistrictRef[];
+  districtByBuilding?: Map<WorkBuilding, WorkforceDistrictRef | undefined>;
 }
 
 const ACCEPTED_RESOURCE_TYPES = ['wood', 'food', 'stone', 'gold', 'iron'] as const;
@@ -145,8 +146,25 @@ function buildSnapshotKey(snapshot: WorkforceSnapshot): string {
  * into actively raided districts.
  */
 export class StrongholdWorkforceSystem {
+  private static readonly SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+  private static readonly MAX_POOLED_WORKER_LISTS = 256;
+
   private readonly targets = new Map<WorkBuilding, number>();
   private readonly liveBuildingScratch = new Set<WorkBuilding>();
+  private readonly workBuildingsScratch: WorkBuilding[] = [];
+  private readonly bonfiresScratch: WorkBuilding[] = [];
+  private readonly villagersScratch: VillagerData[] = [];
+  private readonly idleScratch: VillagerData[] = [];
+  private readonly workersByBuildingScratch = new Map<WorkBuilding, VillagerData[]>();
+  private readonly workerListPool: VillagerData[][] = [];
+  private readonly districtByBuildingScratch = new Map<WorkBuilding, WorkforceDistrictRef | undefined>();
+  private readonly scoreCacheScratch = new Map<WorkBuilding, number>();
+  private readonly militiaStrongholdCandidatesScratch: MilitiaStrongholdCandidate<WorkBuilding>[] = [];
+  private readonly isoScratch: Point2D = { x: 0, y: 0 };
+  private readonly onShutdown = (): void => {
+    this.destroy();
+  };
+  private destroyed = false;
   private nextBuildingId = 1;
   private lastSnapshotKey = '';
   private workforceFocus: WorkforceFocusPolicy = 'balanced';
@@ -166,19 +184,33 @@ export class StrongholdWorkforceSystem {
     scene.game.events.on(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
     scene.game.events.on(WORKFORCE_EVENTS.CALL_MILITIA, this.handleCallMilitia, this);
 
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      scene.game.events.off(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
-      scene.game.events.off(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
-      scene.game.events.off(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
-      scene.game.events.off(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
-      scene.game.events.off(WORKFORCE_EVENTS.CALL_MILITIA, this.handleCallMilitia, this);
-      this.targets.clear();
-      this.liveBuildingScratch.clear();
-      this.lastSnapshotKey = '';
-      if ((scene as LivingCityWorkforceScene).workforceSystem === this) {
-        (scene as LivingCityWorkforceScene).workforceSystem = undefined;
-      }
-    });
+    scene.events?.once?.(StrongholdWorkforceSystem.SHUTDOWN_EVENT, this.onShutdown);
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.scene.game?.events?.off?.(WORKFORCE_EVENTS.SET_TARGET, this.handleSetTarget, this);
+    this.scene.game?.events?.off?.(WORKFORCE_EVENTS.SET_FOCUS, this.handleSetFocus, this);
+    this.scene.game?.events?.off?.(WORKFORCE_EVENTS.REQUEST_SNAPSHOT, this.handleSnapshotRequest, this);
+    this.scene.game?.events?.off?.(WORKFORCE_EVENTS.FOCUS_BUILDING, this.handleFocusBuilding, this);
+    this.scene.game?.events?.off?.(WORKFORCE_EVENTS.CALL_MILITIA, this.handleCallMilitia, this);
+    this.scene.events?.off?.(StrongholdWorkforceSystem.SHUTDOWN_EVENT, this.onShutdown);
+    this.targets.clear();
+    this.liveBuildingScratch.clear();
+    this.resetWorkersByBuildingScratch();
+    this.workerListPool.length = 0;
+    this.workBuildingsScratch.length = 0;
+    this.bonfiresScratch.length = 0;
+    this.villagersScratch.length = 0;
+    this.idleScratch.length = 0;
+    this.districtByBuildingScratch.clear();
+    this.scoreCacheScratch.clear();
+    this.militiaStrongholdCandidatesScratch.length = 0;
+    this.lastSnapshotKey = '';
+    if ((this.scene as LivingCityWorkforceScene).workforceSystem === this) {
+      (this.scene as LivingCityWorkforceScene).workforceSystem = undefined;
+    }
   }
 
   public getWorkforceFocus(): WorkforceFocusPolicy {
@@ -189,7 +221,7 @@ export class StrongholdWorkforceSystem {
     policy: WorkforceFocusPolicy,
     options?: { reconcile?: boolean },
   ): boolean {
-    if (!isWorkforceFocusPolicy(policy)) return false;
+    if (this.destroyed || !isWorkforceFocusPolicy(policy)) return false;
     const shouldReconcile = options?.reconcile ?? true;
     if (this.workforceFocus === policy) {
       if (shouldReconcile) {
@@ -212,7 +244,8 @@ export class StrongholdWorkforceSystem {
     }
   }
 
-  public reconcile(): void {
+  public reconcile(forceSnapshot = false): void {
+    if (this.destroyed) return;
     const buildingScan = this.scanPlayerBuildings();
     const buildings = buildingScan.workBuildings;
     this.removeDestroyedBuildings(buildings);
@@ -240,7 +273,8 @@ export class StrongholdWorkforceSystem {
     // Then fill enabled vacancies from the shared idle workforce pool in
     // seasonal/food-crisis priority order, deferring raided workplaces.
     const rawIdle = this.scene.villagerSystem.getIdleVillagers(0);
-    const idle: VillagerData[] = [];
+    const idle = this.idleScratch;
+    idle.length = 0;
     for (let i = 0; i < rawIdle.length; i++) {
       const villager = rawIdle[i];
       if (!villager.jobBuilding) idle.push(villager);
@@ -248,6 +282,8 @@ export class StrongholdWorkforceSystem {
 
     const priorityContext = this.buildPriorityContext(villagerScan.villagers.length);
     const districts = this.getDistricts();
+    const districtByBuilding = this.districtByBuildingScratch;
+    districtByBuilding.clear();
 
     const prioritized = new Array<{
       building: WorkBuilding;
@@ -263,6 +299,7 @@ export class StrongholdWorkforceSystem {
       const workers = workersByBuilding.get(building);
       const workerCount = workers ? workers.length : 0;
       const district = matchWorkplaceDistrict(building.x, building.y, districts);
+      districtByBuilding.set(building, district);
       const decision = this.evaluateBuilding(building, workerCount, target, district, priorityContext);
       prioritized[index] = { building, index, target, decision };
     }
@@ -292,7 +329,7 @@ export class StrongholdWorkforceSystem {
         this.scene.villagerSystem.assignJob(worker, building);
         if (worker.jobBuilding === building) {
           if (!workers) {
-            workers = [];
+            workers = this.acquireWorkerList();
             workersByBuilding.set(building, workers);
           }
           workers.push(worker);
@@ -304,15 +341,19 @@ export class StrongholdWorkforceSystem {
       building.setData('assignedWorker', workers && workers.length > 0 ? workers[0] : undefined);
     }
 
-    this.publishSnapshot(false, {
+    idle.length = 0;
+    this.publishSnapshot(forceSnapshot, {
       buildingScan,
       villagerScan,
       priorityContext,
       districts,
+      districtByBuilding,
     });
+    districtByBuilding.clear();
   }
 
   public publishSnapshot(force = false, precomputed?: PrecomputedSnapshotContext): void {
+    if (this.destroyed) return;
     const snapshot = this.createSnapshot(precomputed);
     const key = buildSnapshotKey(snapshot);
     if (!force && key === this.lastSnapshotKey) return;
@@ -321,19 +362,18 @@ export class StrongholdWorkforceSystem {
   }
 
   private handleSnapshotRequest(): void {
+    if (this.destroyed) return;
     this.publishSnapshot(true);
   }
 
   public focusBuilding(buildingId: string): boolean {
-    if (!buildingId) return false;
-    const building = this.getWorkBuildings().find(
-      (candidate) => this.getBuildingId(candidate) === buildingId,
-    );
+    if (this.destroyed || !buildingId) return false;
+    const building = this.findWorkBuildingById(buildingId);
     const cam = this.scene.cameras?.main;
     if (!building || !cam?.centerOn) return false;
 
     const h = this.scene.terrainSystem?.getHeightAt?.(building.x, building.y) ?? 0;
-    const iso = toIsoElev(building.x, building.y, h);
+    const iso = toIsoElevInto(this.isoScratch, building.x, building.y, h);
     cam.centerOn(iso.x, iso.y);
     return true;
   }
@@ -376,6 +416,7 @@ export class StrongholdWorkforceSystem {
   }
 
   public callMilitiaLevy(): boolean {
+    if (this.destroyed) return false;
     const status = this.getMilitiaLevyStatus();
     if (!status.available) {
       this.publishSnapshot(true);
@@ -445,14 +486,14 @@ export class StrongholdWorkforceSystem {
       { x: stronghold.x, y: stronghold.y },
     );
 
-    this.reconcile();
+    this.reconcile(true);
     this.scene.economySystem.updateStats?.();
-    this.publishSnapshot(true);
     return true;
   }
 
   private findMilitiaStronghold(): MilitiaStrongholdCandidate<WorkBuilding> | null {
-    const candidates: MilitiaStrongholdCandidate<WorkBuilding>[] = [];
+    const candidates = this.militiaStrongholdCandidatesScratch;
+    candidates.length = 0;
     const allBuildings = this.scene.buildings.getChildren() as WorkBuilding[];
     for (let i = 0; i < allBuildings.length; i++) {
       const candidate = allBuildings[i];
@@ -462,7 +503,9 @@ export class StrongholdWorkforceSystem {
       if (type !== BuildingType.TOWN_CENTER && type !== BuildingType.CASTLE) continue;
       candidates.push({ building: candidate, type, x: candidate.x, y: candidate.y });
     }
-    return selectMilitiaStronghold(candidates);
+    const selected = selectMilitiaStronghold(candidates);
+    candidates.length = 0;
+    return selected;
   }
 
   private pickMilitiaRecruit(): VillagerData | null {
@@ -472,7 +515,8 @@ export class StrongholdWorkforceSystem {
 
     const priorityContext = this.buildPriorityContext(villagers.length);
     const districts = this.getDistricts();
-    const scoreCache = new Map<WorkBuilding, number>();
+    const scoreCache = this.scoreCacheScratch;
+    scoreCache.clear();
     const candidates = new Array<MilitiaRecruitCandidate<VillagerData>>(villagers.length);
 
     for (let i = 0; i < villagers.length; i++) {
@@ -494,15 +538,14 @@ export class StrongholdWorkforceSystem {
       candidates[i] = { villager, isIdle: false, workplacePriorityScore: score };
     }
 
+    scoreCache.clear();
     return selectMilitiaRecruit(candidates);
   }
 
   private handleSetTarget(payload: { buildingId?: string; target?: number }): void {
-    if (!payload?.buildingId || !Number.isFinite(payload.target)) return;
+    if (this.destroyed || !payload?.buildingId || !Number.isFinite(payload.target)) return;
 
-    const building = this.getWorkBuildings().find(
-      (candidate) => this.getBuildingId(candidate) === payload.buildingId,
-    );
+    const building = this.findWorkBuildingById(payload.buildingId);
     if (!building) return;
 
     const capacity = this.getCapacity(building);
@@ -586,7 +629,9 @@ export class StrongholdWorkforceSystem {
         ? 0
         : Math.round((Math.min(filled, target) / target) * 100);
       const acceptedResources = getAcceptedResources(type);
-      const district = matchWorkplaceDistrict(building.x, building.y, districts);
+      const district = precomputed?.districtByBuilding
+        ? precomputed.districtByBuilding.get(building)
+        : matchWorkplaceDistrict(building.x, building.y, districts);
       const decision = this.evaluateBuilding(building, filled, target, district, priorityContext);
 
       totalSlots += capacity;
@@ -638,10 +683,28 @@ export class StrongholdWorkforceSystem {
     };
   }
 
+  private acquireWorkerList(): VillagerData[] {
+    return this.workerListPool.pop() ?? [];
+  }
+
+  private resetWorkersByBuildingScratch(): void {
+    const pool = this.workerListPool;
+    const maxPool = StrongholdWorkforceSystem.MAX_POOLED_WORKER_LISTS;
+    for (const list of this.workersByBuildingScratch.values()) {
+      list.length = 0;
+      if (pool.length < maxPool) {
+        pool.push(list);
+      }
+    }
+    this.workersByBuildingScratch.clear();
+  }
+
   private scanPlayerBuildings(): PlayerBuildingScan {
     const allBuildings = this.scene.buildings.getChildren() as WorkBuilding[];
-    const workBuildings: WorkBuilding[] = [];
-    const bonfires: WorkBuilding[] = [];
+    const workBuildings = this.workBuildingsScratch;
+    const bonfires = this.bonfiresScratch;
+    workBuildings.length = 0;
+    bonfires.length = 0;
     let hasStronghold = false;
 
     for (let i = 0; i < allBuildings.length; i++) {
@@ -669,10 +732,29 @@ export class StrongholdWorkforceSystem {
     return { workBuildings, bonfires, hasStronghold };
   }
 
+  private findWorkBuildingById(buildingId: string): WorkBuilding | undefined {
+    const allBuildings = this.scene.buildings.getChildren() as WorkBuilding[];
+    for (let i = 0; i < allBuildings.length; i++) {
+      const candidate = allBuildings[i];
+      if (candidate.getData('owner') !== 0) continue;
+      if (Number(candidate.getData('hp') ?? 0) <= 0) continue;
+      const def = candidate.getData('def');
+      const type = def?.type as BuildingType | undefined;
+      const isGoldDropsite = type === BuildingType.TOWN_CENTER;
+      if ((def?.workerNeeds ?? 0) <= 0 && !isGoldDropsite) continue;
+      if (this.getBuildingId(candidate) === buildingId) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
   private scanPlayerVillagers(): PlayerVillagerScan {
     const allVillagers = this.scene.villagerSystem.getAllVillagers();
-    const villagers: VillagerData[] = [];
-    const workersByBuilding = new Map<WorkBuilding, VillagerData[]>();
+    const villagers = this.villagersScratch;
+    villagers.length = 0;
+    this.resetWorkersByBuildingScratch();
+    const workersByBuilding = this.workersByBuildingScratch;
     let assignedCount = 0;
 
     for (let i = 0; i < allVillagers.length; i++) {
@@ -684,7 +766,7 @@ export class StrongholdWorkforceSystem {
         assignedCount++;
         let list = workersByBuilding.get(job);
         if (!list) {
-          list = [];
+          list = this.acquireWorkerList();
           workersByBuilding.set(job, list);
         }
         list.push(villager);
@@ -701,10 +783,6 @@ export class StrongholdWorkforceSystem {
       if (allVillagers[i].owner === 0) count++;
     }
     return count;
-  }
-
-  private getWorkBuildings(): WorkBuilding[] {
-    return this.scanPlayerBuildings().workBuildings;
   }
 
   private getCapacity(building: WorkBuilding): number {
