@@ -190,8 +190,27 @@ export class EnemyAISystem {
     // Cached military unit lists (refreshed in place each tick)
     private myMilitaryCache: GameUnit[] = [];
     private enemyUnitCache: GameUnit[] = [];
-    // Reusable per-tick building count scratch map (avoids repeated .filter() allocations)
+    // Reusable per-tick scratch buffers (avoid repeated .filter() / .map() allocations)
     private readonly economyBuildingCounts = new Map<BuildingType, number>();
+    private readonly idleTroopsScratch: GameUnit[] = [];
+    private readonly raidCandidatePool: Array<{
+        index: number;
+        unitType: UnitType;
+        x: number;
+        y: number;
+        isIdle: boolean;
+    }> = [];
+    private readonly raidCandidatesScratch: Array<{
+        index: number;
+        unitType: UnitType;
+        x: number;
+        y: number;
+        isIdle: boolean;
+    }> = [];
+    private readonly raidSquadScratch: GameUnit[] = [];
+    private readonly shutdownEventName: string;
+    private readonly onShutdownBound: () => void;
+    private destroyed: boolean = false;
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -209,6 +228,26 @@ export class EnemyAISystem {
         const archetypes: AIPersonality[] = ['aggressor', 'defender', 'economist', 'balanced'];
         this.personality = archetypes[Phaser.Math.Between(0, 3)];
         this.applyPersonality();
+
+        this.shutdownEventName = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+        this.onShutdownBound = () => this.destroy();
+        this.context.events?.once?.(this.shutdownEventName, this.onShutdownBound);
+    }
+
+    /** Release retained entity references and unsubscribe scene shutdown listener. */
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.events?.off?.(this.shutdownEventName, this.onShutdownBound);
+        this.buildings.length = 0;
+        this.myMilitaryCache.length = 0;
+        this.enemyUnitCache.length = 0;
+        this.idleTroopsScratch.length = 0;
+        this.raidCandidatePool.length = 0;
+        this.raidCandidatesScratch.length = 0;
+        this.raidSquadScratch.length = 0;
+        this.economyBuildingCounts.clear();
+        this.attackTarget = null;
     }
 
     /** Apply personality archetype to AI parameters. */
@@ -283,6 +322,7 @@ export class EnemyAISystem {
     }
 
     public update(time: number, _delta: number): void {
+        if (this.destroyed) return;
         const snap = this.context.state.getSnapshot();
         if (snap.aiDisabled) return;
 
@@ -353,6 +393,7 @@ export class EnemyAISystem {
         this.enemyUnitCache.length = 0;
 
         for (const u of allUnits) {
+            if (!u || u.active === false) continue;
             const owner = u.getData('owner') as number;
             const unitType = (u.getData('unitType') || (u as GameUnit).unitType) as UnitType | undefined;
 
@@ -381,7 +422,7 @@ export class EnemyAISystem {
         let upkeepFood = 0;
         let upkeepGold = 0;
         for (const b of this.buildings) {
-            if (!b || !b.scene || (b.getData('hp') as number) <= 0) continue;
+            if (!b || b.active === false || !b.scene || (b.getData('hp') as number) <= 0) continue;
             const def = b.getData('def') as BuildingDef | undefined;
             if (!def) continue;
             const type = def.type;
@@ -436,6 +477,7 @@ export class EnemyAISystem {
             const worldBuildings = this.context.entities.getBuildings().getChildren();
             let playerHasMarket = false;
             for (const b of worldBuildings) {
+                if (!b || b.active === false) continue;
                 if (b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.MARKET) {
                     playerHasMarket = true;
                     break;
@@ -459,6 +501,7 @@ export class EnemyAISystem {
         const allUnits = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
         let aiPopulation = 0;
         for (const u of allUnits) {
+            if (!u || u.active === false) continue;
             if (u.getData('owner') === 1 && ((u.getData('hp') as number | undefined) ?? 0) > 0) {
                 aiPopulation++;
             }
@@ -772,6 +815,7 @@ export class EnemyAISystem {
         const worldBuildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
         let tc: Phaser.GameObjects.Image | null = null;
         for (const b of worldBuildings) {
+            if (!b || b.active === false) continue;
             if (b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.TOWN_CENTER) {
                 tc = b;
                 break;
@@ -810,9 +854,14 @@ export class EnemyAISystem {
 
             if (this.attackTarget && this.attackTarget.scene) {
                 // Find idle troops (those not already fighting/moving)
-                const idleTroops = mySoldiers.filter(
-                    (u) => (u.state === UnitState.IDLE || u.state === UnitState.WANDERING)
-                );
+                const idleTroops = this.idleTroopsScratch;
+                idleTroops.length = 0;
+                for (let i = 0; i < mySoldiers.length; i++) {
+                    const u = mySoldiers[i];
+                    if (u.state === UnitState.IDLE || u.state === UnitState.WANDERING) {
+                        idleTroops.push(u);
+                    }
+                }
 
                 if (idleTroops.length > 0) {
                     // Send personality taunt notification
@@ -871,9 +920,14 @@ export class EnemyAISystem {
         }
 
         // Gather idle military
-        const idleTroops = this.myMilitaryCache.filter(
-            (u) => ((u.getData('hp') as number | undefined) ?? 0) > 0 && (u.state === UnitState.IDLE || u.state === UnitState.WANDERING)
-        );
+        const idleTroops = this.idleTroopsScratch;
+        idleTroops.length = 0;
+        for (let i = 0; i < this.myMilitaryCache.length; i++) {
+            const u = this.myMilitaryCache[i];
+            if (((u.getData('hp') as number | undefined) ?? 0) > 0 && (u.state === UnitState.IDLE || u.state === UnitState.WANDERING)) {
+                idleTroops.push(u);
+            }
+        }
 
         if (idleTroops.length >= 2) {
             // Send personality taunt notification
@@ -906,7 +960,7 @@ export class EnemyAISystem {
         let firstOtherBuilding: Phaser.GameObjects.Image | null = null;
 
         for (const b of worldBuildings) {
-            if (b.getData('owner') !== 0 || ((b.getData('hp') as number | undefined) ?? 0) <= 0) continue;
+            if (!b || b.active === false || b.getData('owner') !== 0 || ((b.getData('hp') as number | undefined) ?? 0) <= 0) continue;
             const type = (b.getData('def') as BuildingDef | undefined)?.type;
             if (type === BuildingType.TOWN_CENTER) {
                 return b;
@@ -957,6 +1011,7 @@ export class EnemyAISystem {
      * stripping the AI's home garrison or diverting siege rams.
      */
     public tickLivingCityRaid(time: number): RaidPlan | null {
+        if (this.destroyed) return null;
         const snapshot = this.context.state.getSnapshot();
         if (snapshot.peacefulMode === true || snapshot.gameTime < snapshot.treatyLength) {
             return null;
@@ -964,20 +1019,45 @@ export class EnemyAISystem {
 
         const baseUnderThreat = this.isBaseUnderThreat(500);
         const buildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
-        const playerTC = buildings.find(
-            (b) => b.active !== false && b.getData('owner') === 0 && (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.TOWN_CENTER && ((b.getData('hp') as number | undefined) ?? 0) > 0,
-        );
+        let playerTC: Phaser.GameObjects.Image | null = null;
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i];
+            if (
+                b &&
+                b.active !== false &&
+                b.getData('owner') === 0 &&
+                (b.getData('def') as BuildingDef | undefined)?.type === BuildingType.TOWN_CENTER &&
+                ((b.getData('hp') as number | undefined) ?? 0) > 0
+            ) {
+                playerTC = b;
+                break;
+            }
+        }
 
         const logistics = this.context.systems.getLogisticsCartSystem?.();
         const districtSystem = this.context.systems.getEmergentDistrictSystem?.();
 
-        const idleCandidates = this.myMilitaryCache.map((u, index) => ({
-            index,
-            unitType: ((u.getData('unitType') || u.unitType) as UnitType),
-            x: u.x,
-            y: u.y,
-            isIdle: ((u.getData('hp') as number | undefined) ?? 0) > 0 && (u.state === UnitState.IDLE || u.state === UnitState.WANDERING),
-        }));
+        const idleCandidates = this.raidCandidatesScratch;
+        idleCandidates.length = 0;
+        const pool = this.raidCandidatePool;
+        for (let index = 0; index < this.myMilitaryCache.length; index++) {
+            const u = this.myMilitaryCache[index];
+            const unitType = (u.getData('unitType') || u.unitType) as UnitType;
+            const isIdle = ((u.getData('hp') as number | undefined) ?? 0) > 0 &&
+                (u.state === UnitState.IDLE || u.state === UnitState.WANDERING);
+            let entry = pool[index];
+            if (!entry) {
+                entry = { index, unitType, x: u.x, y: u.y, isIdle };
+                pool.push(entry);
+            } else {
+                entry.index = index;
+                entry.unitType = unitType;
+                entry.x = u.x;
+                entry.y = u.y;
+                entry.isIdle = isIdle;
+            }
+            idleCandidates.push(entry);
+        }
 
         const plan = planLivingCityRaid({
             personality: this.personality,
@@ -997,9 +1077,14 @@ export class EnemyAISystem {
 
         if (!plan) return null;
 
-        const squad = plan.squadIndices
-            .map((idx) => this.myMilitaryCache[idx])
-            .filter((u): u is GameUnit => Boolean(u && ((u.getData('hp') as number | undefined) ?? 0) > 0));
+        const squad = this.raidSquadScratch;
+        squad.length = 0;
+        for (let i = 0; i < plan.squadIndices.length; i++) {
+            const u = this.myMilitaryCache[plan.squadIndices[i]];
+            if (u && u.active !== false && ((u.getData('hp') as number | undefined) ?? 0) > 0) {
+                squad.push(u);
+            }
+        }
         if (squad.length === 0) return null;
 
         for (const u of squad) {
@@ -1013,7 +1098,7 @@ export class EnemyAISystem {
                 new Phaser.Math.Vector2(plan.x, plan.y),
             );
         } else {
-            const targetBuilding = this.findNearestPlayerBuildingNear(plan.x, plan.y, RAID_BUILDING_SEARCH_RADIUS);
+            const targetBuilding = this.findNearestPlayerBuildingNear(plan.x, plan.y, RAID_BUILDING_SEARCH_RADIUS, buildings);
             if (targetBuilding) {
                 unitSystem.commandAttack(squad as unknown as Phaser.GameObjects.GameObject[], targetBuilding);
             } else {
@@ -1045,8 +1130,13 @@ export class EnemyAISystem {
         return false;
     }
 
-    private findNearestPlayerBuildingNear(x: number, y: number, maxRadius: number): Phaser.GameObjects.GameObject | null {
-        const buildings = this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[];
+    private findNearestPlayerBuildingNear(
+        x: number,
+        y: number,
+        maxRadius: number,
+        worldBuildings?: Phaser.GameObjects.Image[],
+    ): Phaser.GameObjects.GameObject | null {
+        const buildings = worldBuildings ?? (this.context.entities.getBuildings().getChildren() as Phaser.GameObjects.Image[]);
         let best: Phaser.GameObjects.Image | null = null;
         let bestDistSq = maxRadius * maxRadius;
         for (const b of buildings) {
@@ -1078,10 +1168,10 @@ export class EnemyAISystem {
         const rm = this.context.systems.getResearchManager();
         if (!rm || rm.getActive(1)) return; // Already researching
 
-        // Priority: highest-age techs first (City-State → Town → Village)
+        // Priority: highest-age techs first among unlocked ages (City-State → Town → Village)
         const currentAgeIdx = RESEARCH_AGE_ORDER.indexOf(this.aiCurrentAge);
-        for (let ageIdx = 0; ageIdx < RESEARCH_AGE_ORDER.length; ageIdx++) {
-            if (ageIdx > currentAgeIdx) continue;
+        if (currentAgeIdx < 0) return;
+        for (let ageIdx = currentAgeIdx; ageIdx < RESEARCH_AGE_ORDER.length; ageIdx++) {
             const age = RESEARCH_AGE_ORDER[ageIdx];
 
             for (const def of ALL_TECH_DEFS) {

@@ -651,5 +651,141 @@ describe('SquadSystem', () => {
             squadSystem.update(16.6);
             expect(mockScene.terrainSystem.getHeightInterpolated).not.toHaveBeenCalled();
         });
+
+        it('hides soldier sprites, vehicle stacks, and Graphics once on direct LOD_FULL -> LOD_DOT transition and redraws on return', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 0, squadSize: 4 });
+            unit.isSelected = true;
+            const vehicleStacks = [
+                { setVisible: vi.fn(), setPosition: vi.fn(), smoothTurnToIsoAngle: vi.fn(), destroy: vi.fn(), isDestroyed: () => false },
+                { setVisible: vi.fn(), setPosition: vi.fn(), smoothTurnToIsoAngle: vi.fn(), destroy: vi.fn(), isDestroyed: () => false },
+            ];
+            unit.setData('vehicleStacks', vehicleStacks);
+            mockScene.units.getChildren = () => [unit];
+
+            const container = unit.getData('squadContainer') as any;
+            const gfx = container.getAt(container.length - 1);
+            const sprites = unit.getData('soldierSprites') as any[];
+
+            // Frame 1: close-up at LOD_FULL draws selection ring and shows vehicle stacks
+            squadSystem.update(16.6);
+            expect(unit.getData('squadLod')).toBe(0);
+            expect(gfx.clear).toHaveBeenCalledTimes(1);
+            expect(gfx.strokeEllipse).toHaveBeenCalledTimes(1);
+
+            // Frame 2: sudden camera jump -> direct LOD_FULL -> LOD_DOT (dist = 3500 > 3050)
+            unit.x = 3500;
+            squadSystem.update(16.6);
+            expect(unit.getData('squadLod')).toBe(3);
+            expect(sprites.every((s) => s.visible === false)).toBe(true);
+            expect(vehicleStacks[0].setVisible).toHaveBeenLastCalledWith(false);
+            expect(vehicleStacks[1].setVisible).toHaveBeenLastCalledWith(false);
+            expect(gfx.clear).toHaveBeenCalledTimes(2);
+
+            // Frame 3: staying in LOD_DOT does not redundantly clear Graphics or re-hide sprites
+            const spriteHideCallsBefore = sprites[0].setVisible.mock.calls.length;
+            const stackHideCallsBefore = vehicleStacks[0].setVisible.mock.calls.length;
+            squadSystem.update(16.6);
+            expect(gfx.clear).toHaveBeenCalledTimes(2);
+            expect(sprites[0].setVisible).toHaveBeenCalledTimes(spriteHideCallsBefore);
+            expect(vehicleStacks[0].setVisible).toHaveBeenCalledTimes(stackHideCallsBefore);
+
+            // Frame 4: jumping back to LOD_FULL immediately redraws Graphics
+            unit.x = 100;
+            squadSystem.update(16.6);
+            expect(unit.getData('squadLod')).toBe(0);
+            expect(gfx.clear).toHaveBeenCalledTimes(3);
+            expect(gfx.strokeEllipse).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not redundantly clear Graphics or re-scan sprites while remaining in LOD_LOW', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 0, squadSize: 4 });
+            mockScene.units.getChildren = () => [unit];
+
+            const container = unit.getData('squadContainer') as any;
+            const gfx = container.getAt(container.length - 1);
+            const sprites = unit.getData('soldierSprites') as any[];
+
+            // Frame 1: LOD_FULL
+            squadSystem.update(16.6);
+            expect(unit.getData('squadLod')).toBe(0);
+            expect(gfx.clear).toHaveBeenCalledTimes(1);
+
+            // Frame 2: transition into LOD_LOW (dist = 2000)
+            unit.x = 2000;
+            squadSystem.update(16.6);
+            expect(unit.getData('squadLod')).toBe(2);
+            expect(sprites.every((s) => s.visible === false)).toBe(true);
+            expect(gfx.clear).toHaveBeenCalledTimes(2);
+
+            // Frames 3 & 4: stay in LOD_LOW -> zero extra Graphics clears or sprite setVisible calls
+            const hideCalls = sprites[0].setVisible.mock.calls.length;
+            squadSystem.update(16.6);
+            squadSystem.update(16.6);
+            expect(gfx.clear).toHaveBeenCalledTimes(2);
+            expect(sprites[0].setVisible).toHaveBeenCalledTimes(hideCalls);
+        });
+
+        it('destroys released sprites instead of re-pooling when destroySquad runs after destroy()', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 3 });
+            const sprites = unit.getData('soldierSprites') as any[];
+
+            squadSystem.destroy();
+            squadSystem.destroySquad(unit as any);
+
+            for (const sprite of sprites) {
+                expect(sprite.destroy).toHaveBeenCalledTimes(1);
+            }
+            expect(unit.getData('soldierSprites')).toBeNull();
+            expect(unit.getData('squadContainer')).toBeNull();
+            expect(unit.getData('squadRoleIcon')).toBeNull();
+            expect(unit.getData('soldierStates')).toBeNull();
+            expect(unit.getData('squadLod')).toBeUndefined();
+        });
+
+        it('bounds sprite and vehicleStack visibility to live soldierStates.length when exiting stress mode', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 0, hp: 50, maxHp: 100, squadSize: 4 });
+            // Simulate damaged squad: 2 live soldier states out of 4 sprite slots
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            soldiers.length = 2;
+            const sprites = unit.getData('soldierSprites') as any[];
+            const vehicleStacks = [
+                { setVisible: vi.fn(), setPosition: vi.fn(), smoothTurnToIsoAngle: vi.fn(), destroy: vi.fn(), isDestroyed: () => false },
+                { setVisible: vi.fn(), setPosition: vi.fn(), smoothTurnToIsoAngle: vi.fn(), destroy: vi.fn(), isDestroyed: () => false },
+                { setVisible: vi.fn(), setPosition: vi.fn(), smoothTurnToIsoAngle: vi.fn(), destroy: vi.fn(), isDestroyed: () => false },
+            ];
+            unit.setData('vehicleStacks', vehicleStacks);
+            mockScene.units.getChildren = () => [unit];
+
+            // Enter stress mode -> hides all sprites & stacks
+            mockScene.stressTestConfig = { unitCount: 1000 };
+            squadSystem.update(16.6);
+            expect(sprites.every((s) => s.visible === false)).toBe(true);
+            expect(
+                vehicleStacks.every((st) => {
+                    const calls = st.setVisible.mock.calls;
+                    return calls.length > 0 && calls[calls.length - 1][0] === false;
+                }),
+            ).toBe(true);
+
+            // Exit stress mode -> restores only the 2 live slots, leaving dead slots hidden
+            mockScene.stressTestConfig = null;
+            const fullSize = UNIT_STATS[UnitType.PIKESMAN].squadSize;
+            unit.setData('hp', 2);
+            unit.setData('maxHp', fullSize);
+
+            squadSystem.update(16.6);
+
+            expect(sprites[0].visible).toBe(true);
+            expect(sprites[1].visible).toBe(true);
+            expect(sprites[2].visible).toBe(false);
+            expect(sprites[3].visible).toBe(false);
+            expect(vehicleStacks[0].setVisible).toHaveBeenLastCalledWith(true);
+            expect(vehicleStacks[1].setVisible).toHaveBeenLastCalledWith(true);
+            expect(vehicleStacks[2].setVisible).toHaveBeenLastCalledWith(false);
+        });
     });
 });

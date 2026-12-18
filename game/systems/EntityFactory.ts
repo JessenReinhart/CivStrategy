@@ -23,23 +23,80 @@ import {
     resolveBuildingRoadOrientation,
 } from './buildingPlacementSnap';
 
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+const GAMEOBJECT_DESTROY_EVENT = Phaser.GameObjects?.Events?.DESTROY ?? 'destroy';
+const DAMAGE_TYPES: readonly DamageType[] = Object.values(DamageType);
+
+interface SpatialHashQueryLike<T> {
+    query: (x: number, y: number, radius: number) => T[];
+    queryInto?: (x: number, y: number, radius: number, out: T[]) => T[];
+}
+
 export class EntityFactory {
     private readonly context: GameContext<MainScene>;
+    private destroyed = false;
+    private wallQueryScratch: Phaser.GameObjects.GameObject[] = [];
     private readonly onPlayerAgeAdvanced = (age: Age) => {
         this.refreshHouseVariantsForOwner(0, age);
     };
     private readonly onAiAgeAdvanced = (age: Age) => {
         this.refreshHouseVariantsForOwner(1, age);
     };
+    private readonly handleShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
         this.context.events?.on?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
         this.context.events?.on?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
-        this.context.scene?.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, () => {
-            this.context.events?.off?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
-            this.context.events?.off?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
-        });
+        const shutdownEmitter = this.context.events ?? this.context.scene?.events;
+        shutdownEmitter?.once?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+    }
+
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.context.events?.off?.(EVENTS.AGE_ADVANCED, this.onPlayerAgeAdvanced);
+        this.context.events?.off?.(EVENTS.AI_AGE_ADVANCED, this.onAiAgeAdvanced);
+        this.context.events?.off?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+        this.context.scene?.events?.off?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+        this.wallQueryScratch.length = 0;
+    }
+
+    private cleanupBuildingVisual(visual: Phaser.GameObjects.Container | undefined): void {
+        if (!visual) return;
+        this.stopGlowEffect(visual);
+        const vacantIcon = visual.getData?.('vacantIcon') as Phaser.GameObjects.GameObject | undefined;
+        if (vacantIcon) {
+            vacantIcon.destroy?.();
+            visual.setData?.('vacantIcon', undefined);
+        }
+        const noResIcon = visual.getData?.('noResIcon') as Phaser.GameObjects.GameObject | undefined;
+        if (noResIcon) {
+            noResIcon.destroy?.();
+            visual.setData?.('noResIcon', undefined);
+        }
+        const wallStack = visual.getData?.('wallStack') as SpriteStackInstance | undefined;
+        if (wallStack) {
+            if (!wallStack.isDestroyed()) wallStack.destroy();
+            visual.setData?.('wallStack', undefined);
+        }
+        const bonfireTween = visual.getData?.('bonfireTween') as Phaser.Tweens.Tween | undefined;
+        if (bonfireTween) {
+            bonfireTween.stop();
+            bonfireTween.destroy?.();
+            visual.setData?.('bonfireTween', undefined);
+        }
+    }
+
+    private cleanupUnitVisual(visual: Phaser.GameObjects.Container | undefined): void {
+        if (!visual) return;
+        const vehicleStack = visual.getData?.('vehicleStack') as SpriteStackInstance | undefined;
+        if (vehicleStack) {
+            if (!vehicleStack.isDestroyed()) vehicleStack.destroy();
+            visual.setData?.('vehicleStack', undefined);
+        }
     }
 
     /**
@@ -99,30 +156,62 @@ export class EntityFactory {
         return qualityLevel !== 'low';
     }
 
-    private collectActiveWallEntries(): Array<{
-        building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
-        node: WallPlacementNode;
-    }> {
-        const children = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+    private collectActiveWallEntries(
+        centerX?: number,
+        centerY?: number,
+        radius?: number,
+        ownerFilter?: number,
+    ): {
+        entries: Array<{
+            building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+            node: WallPlacementNode;
+        }>;
+        nodes: WallPlacementNode[];
+    } {
+        const hasBounds = centerX !== undefined && centerY !== undefined && radius !== undefined;
+        const buildingsHash = hasBounds
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            ? ((this.context.scene as any)?.buildingsSpatialHash as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | undefined)
+            : undefined;
+        let usedScratch = false;
+        let candidates: Phaser.GameObjects.GameObject[];
+        if (hasBounds && buildingsHash && typeof buildingsHash.queryInto === 'function') {
+            this.wallQueryScratch.length = 0;
+            buildingsHash.queryInto(centerX, centerY, radius, this.wallQueryScratch);
+            candidates = this.wallQueryScratch;
+            usedScratch = true;
+        } else if (hasBounds && buildingsHash && typeof buildingsHash.query === 'function') {
+            candidates = buildingsHash.query(centerX, centerY, radius);
+        } else {
+            candidates = this.context.entities.getBuildings?.()?.getChildren?.() ?? [];
+        }
+
         const entries: Array<{
             building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
             node: WallPlacementNode;
         }> = [];
-        for (let i = 0; i < children.length; i++) {
-            const b = children[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
-            if (!b || !b.active) continue;
-            const hp = b.getData?.('hp') as number | undefined;
-            if (typeof hp === 'number' && hp <= 0) continue;
-            const bDef = b.getData?.('def') as BuildingDef | undefined;
-            if (!bDef || bDef.type !== BuildingType.WALL) continue;
-            const bOwner = b.getData?.('owner') as number | undefined;
-            if (typeof b.x !== 'number' || typeof b.y !== 'number' || typeof bOwner !== 'number') continue;
-            entries.push({
-                building: b,
-                node: { x: b.x, y: b.y, width: bDef.width, height: bDef.height, owner: bOwner },
-            });
+        const nodes: WallPlacementNode[] = [];
+        try {
+            for (let i = 0; i < candidates.length; i++) {
+                const b = candidates[i] as Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+                if (!b || !b.active) continue;
+                if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+                if (hasBounds && (Math.abs(b.x - centerX) > radius || Math.abs(b.y - centerY) > radius)) continue;
+                const hp = b.getData?.('hp') as number | undefined;
+                if (typeof hp === 'number' && hp <= 0) continue;
+                const bDef = b.getData?.('def') as BuildingDef | undefined;
+                if (!bDef || bDef.type !== BuildingType.WALL) continue;
+                const bOwner = b.getData?.('owner') as number | undefined;
+                if (typeof bOwner !== 'number') continue;
+                if (ownerFilter !== undefined && bOwner !== ownerFilter) continue;
+                const node: WallPlacementNode = { x: b.x, y: b.y, width: bDef.width, height: bDef.height, owner: bOwner };
+                entries.push({ building: b, node });
+                nodes.push(node);
+            }
+        } finally {
+            if (usedScratch) this.wallQueryScratch.length = 0;
         }
-        return entries;
+        return { entries, nodes };
     }
 
     private syncWallVisualTopology(
@@ -152,9 +241,10 @@ export class EntityFactory {
         owner: number,
         exclude?: Phaser.GameObjects.GameObject,
     ): void {
-        const entries = this.collectActiveWallEntries();
-        if (entries.length === 0) return;
         const wallDef = BUILDINGS[BuildingType.WALL];
+        const searchRadius = Math.max(wallDef.width, wallDef.height) * 3;
+        const { entries, nodes } = this.collectActiveWallEntries(x, y, searchRadius, owner);
+        if (entries.length === 0) return;
         const pivot: WallPlacementNode = {
             x,
             y,
@@ -162,12 +252,11 @@ export class EntityFactory {
             height: wallDef.height,
             owner,
         };
-        const allNodes = entries.map((e) => e.node);
         for (let i = 0; i < entries.length; i++) {
             const entry = entries[i];
             if (exclude && entry.building === exclude) continue;
             if (!isCardinalWallNeighbor(pivot, entry.node)) continue;
-            this.syncWallVisualTopology(entry.building, entry.node, allNodes);
+            this.syncWallVisualTopology(entry.building, entry.node, nodes);
         }
     }
 
@@ -176,11 +265,10 @@ export class EntityFactory {
      * save/reload so restored city fortifications reconnect seamlessly).
      */
     public refreshConnectedWalls(): void {
-        const entries = this.collectActiveWallEntries();
+        const { entries, nodes } = this.collectActiveWallEntries();
         if (entries.length === 0) return;
-        const allNodes = entries.map((e) => e.node);
         for (let i = 0; i < entries.length; i++) {
-            this.syncWallVisualTopology(entries[i].building, entries[i].node, allNodes);
+            this.syncWallVisualTopology(entries[i].building, entries[i].node, nodes);
         }
     }
 
@@ -193,7 +281,8 @@ export class EntityFactory {
         const hpMult = this.context.systems.getResearchManager()?.getSnapshot(owner).buildingHpMult ?? 1;
         let adjustedMaxHp = Math.round(def.maxHp * hpMult);
         // Apply faction building HP bonus (multiplicative with research)
-        const factionBonus = FACTION_BONUSES[owner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction];
+        const initialSnap = this.context.state.getSnapshot();
+        const factionBonus = FACTION_BONUSES[owner === 0 ? initialSnap.faction : initialSnap.enemyFaction];
         if (factionBonus) {
             const isWall = type === BuildingType.WALL;
             const factionHpMult = isWall ? (factionBonus.wallHpMult ?? factionBonus.buildingHpMult ?? 1) : (factionBonus.buildingHpMult ?? 1);
@@ -220,6 +309,9 @@ export class EntityFactory {
 
 
         const visual = this.context.scene.add.container(0, 0);
+        visual.once?.(GAMEOBJECT_DESTROY_EVENT, () => {
+            this.cleanupBuildingVisual(visual);
+        });
         this.context.entities.getWorldVisuals().add(visual); // Add to ignored group
         if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual); // Add to rendering layer
         if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
@@ -250,11 +342,27 @@ export class EntityFactory {
 
         let wallStackUsed = false;
         let buildingSprite: Phaser.GameObjects.Image | null = null;
+        let spawnedWallNeighborContext: {
+            pivot: WallPlacementNode;
+            entries: Array<{
+                building: Phaser.GameObjects.Rectangle & { visual?: Phaser.GameObjects.Container };
+                node: WallPlacementNode;
+            }>;
+            nodes: WallPlacementNode[];
+        } | null = null;
         if (type === BuildingType.WALL) {
-            const wallEntries = this.collectActiveWallEntries();
-            const wallNodes = wallEntries.map((e) => e.node);
+            const searchRadius = Math.max(def.width, def.height) * 3;
+            const collected = this.collectActiveWallEntries(x, y, searchRadius, owner);
             const selfNode: WallPlacementNode = { x, y, width: def.width, height: def.height, owner };
-            const topology = resolveWallTopology(computeWallNeighborMask(selfNode, wallNodes));
+            if (!collected.entries.some((e) => e.building === b)) {
+                collected.nodes.push(selfNode);
+            }
+            spawnedWallNeighborContext = {
+                pivot: selfNode,
+                entries: collected.entries,
+                nodes: collected.nodes,
+            };
+            const topology = resolveWallTopology(computeWallNeighborMask(selfNode, collected.nodes));
             b.setData('wallMask', topology.mask);
             b.setData('wallShape', topology.shape);
 
@@ -284,7 +392,8 @@ export class EntityFactory {
         if (!spriteUsed) {
             if (type === BuildingType.BONFIRE) {
                 this.drawBonfire(gfx);
-                this.context.scene.tweens.add({ targets: gfx, scaleX: 1.05, scaleY: 1.05, alpha: 0.9, yoyo: true, repeat: -1, duration: 150 });
+                const bonfireTween = this.context.scene.tweens?.add?.({ targets: gfx, scaleX: 1.05, scaleY: 1.05, alpha: 0.9, yoyo: true, repeat: -1, duration: 150 });
+                if (bonfireTween) visual.setData?.('bonfireTween', bonfireTween);
             } else if (type === BuildingType.SMALL_PARK) {
                 this.drawPark(gfx);
             } else {
@@ -398,8 +507,14 @@ export class EntityFactory {
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
         (b as any).visual = visual; // eslint-disable-line @typescript-eslint/no-explicit-any
-        if (type === BuildingType.WALL) {
-            this.refreshWallsNear(x, y, owner, b);
+        if (spawnedWallNeighborContext) {
+            const { pivot, entries, nodes } = spawnedWallNeighborContext;
+            for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i];
+                if (entry.building === b) continue;
+                if (!isCardinalWallNeighbor(pivot, entry.node)) continue;
+                this.syncWallVisualTopology(entry.building, entry.node, nodes);
+            }
         }
 
         // Position set earlier
@@ -421,9 +536,10 @@ export class EntityFactory {
             }
         };
 
-        if (owner === 0) {
-            if (def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation + def.populationBonus);
-            if (def.happinessBonus) this.context.state.setHappiness(this.context.state.getSnapshot().happiness + def.happinessBonus);
+        if (owner === 0 && (def.populationBonus || def.happinessBonus)) {
+            const snap = this.context.state.getSnapshot();
+            if (def.populationBonus) this.context.state.setMaxPopulation(snap.maxPopulation + def.populationBonus);
+            if (def.happinessBonus) this.context.state.setHappiness(snap.happiness + def.happinessBonus);
         }
 
         (b as any).takeDamage = (amount: number, attackShare = 1) => this.handleDamage(b, amount, false, attackShare); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -536,7 +652,10 @@ export class EntityFactory {
         // 800 killed liquid forces entirely; 80 caused overshoot past attack range.
         body.setDrag(250);
         const damageProfile = UNIT_DAMAGE[type] || {};
-        const attackTotal = Object.values(DamageType).reduce((s, t) => s + (damageProfile[t] || 0), 0);
+        let attackTotal = 0;
+        for (let i = 0; i < DAMAGE_TYPES.length; i++) {
+            attackTotal += damageProfile[DAMAGE_TYPES[i]] || 0;
+        }
         unit.setData({
             owner,
             unitType: type,
@@ -570,7 +689,8 @@ export class EntityFactory {
         }
 
         // Store faction melee attack multiplier for combat resolution
-        const unitFaction = owner === 0 ? this.context.state.getSnapshot().faction : this.context.state.getSnapshot().enemyFaction;
+        const unitSnap = this.context.state.getSnapshot();
+        const unitFaction = owner === 0 ? unitSnap.faction : unitSnap.enemyFaction;
         const unitFactionBonus = FACTION_BONUSES[unitFaction];
         if (unitFactionBonus?.meleeAttackMult) {
             unit.setData('factionMeleeMult', unitFactionBonus.meleeAttackMult);
@@ -585,10 +705,13 @@ export class EntityFactory {
 
         // Increment population for player-owned units
         if (owner === 0) {
-            this.context.state.setPopulation(this.context.state.getSnapshot().population + 1);
+            this.context.state.setPopulation(unitSnap.population + 1);
         }
 
         const visual = this.context.scene.add.container(0, 0);
+        visual.once?.(GAMEOBJECT_DESTROY_EVENT, () => {
+            this.cleanupUnitVisual(visual);
+        });
         this.context.entities.getWorldVisuals().add(visual); // Add to ignored group
         if (this.context.scene.worldLayer) this.context.scene.worldLayer.add(visual); // Add to rendering layer
         if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(visual);
@@ -802,9 +925,11 @@ export class EntityFactory {
             entity.setData('_dead', true);
             // Cycle 5 critic: kill walk/attack bob tweens so death mid-walk
             // cannot leak a frozen-offset sprite tween.
-            if (visual && this.context.scene.tweens) {
-                for (const child of visual.list as Phaser.GameObjects.GameObject[]) {
-                    if (child instanceof Phaser.GameObjects.Image) {
+            if (visual && this.context.scene.tweens && Array.isArray(visual.list)) {
+                const imageCtor = Phaser.GameObjects?.Image;
+                for (let i = 0; i < visual.list.length; i++) {
+                    const child = visual.list[i] as Phaser.GameObjects.GameObject;
+                    if (imageCtor && child instanceof imageCtor) {
                         this.context.scene.tweens.killTweensOf(child);
                     }
                 }
@@ -817,6 +942,8 @@ export class EntityFactory {
                 this.context.systems.getProceduralSound().playDeath(e.x, e.y, unitType);
                 this.context.systems.getFeedbackSystem()?.showDeathEffect(e.x, e.y);
                 this.context.systems.getSquadSystem().destroySquad(entity);
+                this.context.entities.getUnitSpatialHash?.()?.remove?.(entity);
+                this.cleanupUnitVisual(visual);
                 if (entity.getData('owner') === 0) this.context.state.setPopulation(Math.max(0, this.context.state.getSnapshot().population - 1));
                 // AI taunts when losing military units
                 if (entity.getData('owner') === 1 && unitType !== UnitType.VILLAGER && unitType !== UnitType.ANIMAL) {
@@ -840,9 +967,12 @@ export class EntityFactory {
                 this.context.systems.getProceduralSound().playDemolition((entity as any).x, (entity as any).y); // eslint-disable-line @typescript-eslint/no-explicit-any
                 this.context.systems.getPathfinder().markGrid((entity as any).x, (entity as any).y, def.width, def.height, false); // eslint-disable-line @typescript-eslint/no-explicit-any
                 const hadBuildingBenefits = entity.getData('constructionComplete') !== false;
-                if (entity.getData('owner') === 0 && hadBuildingBenefits && def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation - def.populationBonus);
-                if (entity.getData('owner') === 0 && hadBuildingBenefits && def.happinessBonus) {
-                    this.context.state.setHappiness(Math.max(0, this.context.state.getSnapshot().happiness - def.happinessBonus));
+                if (entity.getData('owner') === 0 && hadBuildingBenefits && (def.populationBonus || def.happinessBonus)) {
+                    const snap = this.context.state.getSnapshot();
+                    if (def.populationBonus) this.context.state.setMaxPopulation(snap.maxPopulation - def.populationBonus);
+                    if (def.happinessBonus) {
+                        this.context.state.setHappiness(Math.max(0, snap.happiness - def.happinessBonus));
+                    }
                 }
 
                 // Trigger explosion effect
@@ -867,6 +997,7 @@ export class EntityFactory {
             const destroyedWallPos = !isUnit && entity.getData('def')?.type === BuildingType.WALL
                 ? { x: (entity as any).x as number, y: (entity as any).y as number, owner: entity.getData('owner') as number } // eslint-disable-line @typescript-eslint/no-explicit-any
                 : null;
+            if (!isUnit) this.cleanupBuildingVisual(visual);
             if (visual) visual.destroy();
             entity.destroy();
             if (destroyedWallPos) {
@@ -939,15 +1070,24 @@ export class EntityFactory {
     }
 
     public drawIsoBuilding(gfx: Phaser.GameObjects.Graphics, def: BuildingDef, color: number, alpha = 1) {
-        const w = def.width, h = def.height, height = Math.min(w, h) * 0.45;
-        const corners = [{ x: -w / 2, y: -h / 2 }, { x: w / 2, y: -h / 2 }, { x: w / 2, y: h / 2 }, { x: -w / 2, y: h / 2 }];
-        const isoCorners = corners.map(c => toIso(c.x, c.y));
+        const hw = def.width * 0.5;
+        const hh = def.height * 0.5;
+        const height = Math.min(def.width, def.height) * 0.45;
+        // Inline toIso(x, y) = { x: x - y, y: (x + y) * 0.5 } for the 4 footprint corners (zero allocs)
+        const c0x = -hw + hh;
+        const c0y = (-hw - hh) * 0.5;
+        const c1x = hw + hh;
+        const c1y = (hw - hh) * 0.5;
+        const c2x = hw - hh;
+        const c2y = (hw + hh) * 0.5;
+        const c3x = -hw - hh;
+        const c3y = (-hw + hh) * 0.5;
         gfx.fillStyle(color, alpha).beginPath();
-        gfx.moveTo(isoCorners[0].x, isoCorners[0].y - height).lineTo(isoCorners[1].x, isoCorners[1].y - height)
-            .lineTo(isoCorners[2].x, isoCorners[2].y - height).lineTo(isoCorners[3].x, isoCorners[3].y - height).closePath().fillPath();
+        gfx.moveTo(c0x, c0y - height).lineTo(c1x, c1y - height)
+            .lineTo(c2x, c2y - height).lineTo(c3x, c3y - height).closePath().fillPath();
         gfx.fillStyle(Phaser.Display.Color.IntegerToColor(color).darken(20).color, alpha).beginPath()
-            .moveTo(isoCorners[2].x, isoCorners[2].y - height).lineTo(isoCorners[1].x, isoCorners[1].y - height)
-            .lineTo(isoCorners[1].x, isoCorners[1].y).lineTo(isoCorners[2].x, isoCorners[2].y).closePath().fillPath();
+            .moveTo(c2x, c2y - height).lineTo(c1x, c1y - height)
+            .lineTo(c1x, c1y).lineTo(c2x, c2y).closePath().fillPath();
     }
 
     private drawBonfire(gfx: Phaser.GameObjects.Graphics) {
@@ -966,20 +1106,35 @@ export class EntityFactory {
         // Remove any existing glow
         this.stopGlowEffect(visual);
 
-        // Find all sprites/images in the container and create additive overlays
-        const glowOverlays: Phaser.GameObjects.Image[] = [];
-        visual.each((child: Phaser.GameObjects.GameObject) => {
-            if (child instanceof Phaser.GameObjects.Image) {
-                // Create a duplicate sprite on top with ADD blend mode
-                const overlay = this.context.scene.add.image(child.x, child.y, child.texture.key);
-                overlay.setOrigin(child.originX, child.originY);
-                overlay.setScale(child.scaleX, child.scaleY);
-                overlay.setBlendMode(Phaser.BlendModes.ADD);
-                overlay.setAlpha(0);
-                visual.add(overlay);
-                glowOverlays.push(overlay);
+        // Snapshot existing image children BEFORE mutating visual so appended overlays are never re-visited
+        const imageCtor = Phaser.GameObjects?.Image;
+        const sourceImages: Phaser.GameObjects.Image[] = [];
+        if (Array.isArray(visual.list)) {
+            for (let i = 0; i < visual.list.length; i++) {
+                const child = visual.list[i] as Phaser.GameObjects.GameObject;
+                if (imageCtor && child instanceof imageCtor) {
+                    sourceImages.push(child);
+                }
             }
-        });
+        } else if (typeof visual.each === 'function') {
+            visual.each((child: Phaser.GameObjects.GameObject) => {
+                if (imageCtor && child instanceof imageCtor) {
+                    sourceImages.push(child);
+                }
+            });
+        }
+
+        const glowOverlays: Phaser.GameObjects.Image[] = [];
+        for (let i = 0; i < sourceImages.length; i++) {
+            const child = sourceImages[i];
+            const overlay = this.context.scene.add.image(child.x, child.y, child.texture.key);
+            overlay.setOrigin(child.originX, child.originY);
+            overlay.setScale(child.scaleX, child.scaleY);
+            overlay.setBlendMode(Phaser.BlendModes.ADD);
+            overlay.setAlpha(0);
+            visual.add(overlay);
+            glowOverlays.push(overlay);
+        }
 
         if (glowOverlays.length === 0) return;
 
@@ -998,18 +1153,20 @@ export class EntityFactory {
     }
 
     private stopGlowEffect(visual: Phaser.GameObjects.Container) {
-        const tween = visual.getData('glowTween') as Phaser.Tweens.Tween;
+        const tween = visual.getData?.('glowTween') as Phaser.Tweens.Tween | null | undefined;
         if (tween) {
             tween.stop();
-            tween.destroy();
-            visual.setData('glowTween', null);
+            tween.destroy?.();
+            visual.setData?.('glowTween', null);
         }
 
         // Destroy overlay sprites
-        const glowOverlays = visual.getData('glowOverlays') as Phaser.GameObjects.Image[];
+        const glowOverlays = visual.getData?.('glowOverlays') as Phaser.GameObjects.Image[] | null | undefined;
         if (glowOverlays) {
-            glowOverlays.forEach(overlay => overlay.destroy());
-            visual.setData('glowOverlays', null);
+            for (let i = 0; i < glowOverlays.length; i++) {
+                glowOverlays[i].destroy?.();
+            }
+            visual.setData?.('glowOverlays', null);
         }
     }
 }

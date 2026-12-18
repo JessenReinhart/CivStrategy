@@ -31,6 +31,8 @@ export interface DropsiteCandidate {
 const DROPSITE_RESOURCE_MAP: Readonly<Record<string, readonly string[]>> = {
   TownCenter: ['wood', 'food', 'stone', 'gold', 'iron'],
   'Town Center': ['wood', 'food', 'stone', 'gold', 'iron'],
+  Market: ['wood', 'food', 'gold'],
+  Castle: ['wood', 'food', 'gold'],
   LumberCamp: ['wood'],
   'Lumber Camp': ['wood'],
   HuntersLodge: ['food'],

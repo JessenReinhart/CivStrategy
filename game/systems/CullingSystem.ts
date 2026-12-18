@@ -62,6 +62,8 @@ export class CullingSystem {
   private swayingTrees: Set<TreeEntity> = new Set();
   // Reusable scratch set for per-pass tree visibility (avoids Set allocation every camera pan).
   private treesInView: Set<Phaser.GameObjects.GameObject> = new Set();
+  // Reusable scratch array for SpatialHash.queryInto() tree queries (avoids per-pass array allocation).
+  private readonly treeQueryScratch: TreeEntity[] = [];
   // Static elevated isometric coordinates cached per tree entity across pan exit/re-entry cycles.
   private readonly treeIsoCache = new WeakMap<TreeEntity, { x: number; y: number }>();
   private cullTimer = 0;
@@ -312,7 +314,11 @@ export class CullingSystem {
     const midY = (minY + maxY) * 0.5;
     const searchRadius = Math.max(maxX - minX, maxY - minY) * 0.5;
 
-    const candidates = this.scene.treeSpatialHash.query(midX, midY, searchRadius);
+    const treeHash = this.scene.treeSpatialHash;
+    const useScratch = typeof treeHash.queryInto === 'function';
+    const candidates = useScratch
+      ? treeHash.queryInto<TreeEntity>(midX, midY, searchRadius, this.treeQueryScratch)
+      : (treeHash.query(midX, midY, searchRadius) as TreeEntity[]);
     const activeSeason = this.lastAppliedSeason;
 
     const treesInView = this.treesInView;
@@ -324,6 +330,9 @@ export class CullingSystem {
       if (cullBounds.contains(isoX, isoY)) {
         treesInView.add(tree);
       }
+    }
+    if (useScratch) {
+      this.treeQueryScratch.length = 0;
     }
 
     // Exiting: release pooled visual immediately
@@ -472,5 +481,6 @@ export class CullingSystem {
     this.visibleTrees.clear();
     this.swayingTrees.clear();
     this.treesInView.clear();
+    this.treeQueryScratch.length = 0;
   }
 }

@@ -29,14 +29,27 @@ const IDLE_VOLUME = 0.34;
 const BATTLE_VOLUME = 0.4;
 const LIVE_VOLUME_SLEW_STEP = 0.015;
 
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+const SCENE_PAUSE_EVENT = Phaser.Scenes?.Events?.PAUSE ?? 'pause';
+const SCENE_SLEEP_EVENT = Phaser.Scenes?.Events?.SLEEP ?? 'sleep';
+const SCENE_RESUME_EVENT = Phaser.Scenes?.Events?.RESUME ?? 'resume';
+const SCENE_WAKE_EVENT = Phaser.Scenes?.Events?.WAKE ?? 'wake';
+
 type MusicTarget = Phaser.GameObjects.GameObject & {
   active: boolean;
 };
 
+type MutableUrbanMusicSignals = {
+  -readonly [K in keyof UrbanMusicSignals]: UrbanMusicSignals[K];
+};
+
+type SettlementStatusLike = { owner?: number; status?: string };
+
 type LivingCityMusicScene = MainScene & {
   emergentDistrictSystem?: {
     getDistricts?: () => ReadonlyArray<{ owner?: number; status?: string }>;
-    getSettlements?: () => ReadonlyArray<{ owner?: number; status?: string }>;
+    getRealmOverview?: () => { settlements?: ReadonlyArray<SettlementStatusLike> } | null | undefined;
+    getSettlements?: () => ReadonlyArray<SettlementStatusLike>;
   };
   ambientPopulationSystem?: {
     getPanicStats?: (owner?: number) => { panickingCount?: number };
@@ -89,6 +102,20 @@ export class DynamicMusicSystem {
   private readonly controller = new MusicStateController();
   private readonly idleTrack: HTMLAudioElement | null;
   private readonly battleTrack: HTMLAudioElement | null;
+  private readonly urbanSignalsScratch: MutableUrbanMusicSignals = {
+    underAttackDistrictCount: 0,
+    thrivingDistrictCount: 0,
+    damagedDistrictCount: 0,
+    activeSettlementCount: undefined,
+    underAttackSettlementCount: 0,
+    raidedSettlementCount: 0,
+    townBellActive: false,
+    repairingBuildingCount: 0,
+    season: undefined,
+    panickingCitizenCount: 0,
+    disruptedSupplyRoutes: 0,
+    sunIntensity: undefined,
+  };
   private currentMode: MusicMode | null = null;
   private pollEvent: Phaser.Time.TimerEvent | null = null;
   private fadeTween: Phaser.Tweens.Tween | null = null;
@@ -102,12 +129,15 @@ export class DynamicMusicSystem {
   private unsubscribeAudioSettings: (() => void) | null = null;
 
   private readonly unlockAudio = (): void => {
+    if (this.destroyed) return;
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     if (!activeTrack) return;
 
     const result = activeTrack.play();
     if (result) {
-      void result.then(() => this.removeUnlockListeners()).catch(() => undefined);
+      void result.then(() => {
+        if (!this.destroyed) this.removeUnlockListeners();
+      }).catch(() => undefined);
     }
   };
 
@@ -137,11 +167,11 @@ export class DynamicMusicSystem {
       callbackScope: this,
     });
 
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
-    scene.events.on(Phaser.Scenes.Events.PAUSE, this.pause, this);
-    scene.events.on(Phaser.Scenes.Events.SLEEP, this.pause, this);
-    scene.events.on(Phaser.Scenes.Events.RESUME, this.resume, this);
-    scene.events.on(Phaser.Scenes.Events.WAKE, this.resume, this);
+    scene.events.once(SCENE_SHUTDOWN_EVENT, this.destroy, this);
+    scene.events.on(SCENE_PAUSE_EVENT, this.pause, this);
+    scene.events.on(SCENE_SLEEP_EVENT, this.pause, this);
+    scene.events.on(SCENE_RESUME_EVENT, this.resume, this);
+    scene.events.on(SCENE_WAKE_EVENT, this.resume, this);
   }
 
   private createTrack(src: string): HTMLAudioElement {
@@ -185,7 +215,9 @@ export class DynamicMusicSystem {
     let playerSettlementCount = 0;
     let underAttackSettlementCount = 0;
     let raidedSettlementCount = 0;
-    const settlements = livingScene.emergentDistrictSystem?.getSettlements?.();
+    const settlements =
+      livingScene.emergentDistrictSystem?.getRealmOverview?.()?.settlements
+      ?? livingScene.emergentDistrictSystem?.getSettlements?.();
     if (settlements) {
       for (let i = 0; i < settlements.length; i++) {
         const s = settlements[i];
@@ -213,27 +245,20 @@ export class DynamicMusicSystem {
       }
     }
 
-    const activeSettlementCount = playerSettlementCount > 0 ? playerSettlementCount : undefined;
-    const season = livingScene.gameState?.getSnapshot?.()?.currentSeason ?? livingScene.currentSeason;
-    const panickingCitizenCount = livingScene.ambientPopulationSystem?.getPanicStats?.(0)?.panickingCount ?? 0;
-    const disruptedSupplyRoutes = livingScene.logisticsCartSystem?.getStats?.()?.disruptedRoutes ?? 0;
-    const sunIntensity = livingScene.dayNightSystem?.getState?.()?.sunIntensity;
-    const townBellActive = livingScene.villagerSystem?.isTownBellActive?.(0) === true;
-
-    return {
-      underAttackDistrictCount,
-      thrivingDistrictCount,
-      damagedDistrictCount,
-      activeSettlementCount,
-      underAttackSettlementCount,
-      raidedSettlementCount,
-      townBellActive,
-      repairingBuildingCount,
-      season,
-      panickingCitizenCount,
-      disruptedSupplyRoutes,
-      sunIntensity,
-    };
+    const signals = this.urbanSignalsScratch;
+    signals.underAttackDistrictCount = underAttackDistrictCount;
+    signals.thrivingDistrictCount = thrivingDistrictCount;
+    signals.damagedDistrictCount = damagedDistrictCount;
+    signals.activeSettlementCount = playerSettlementCount > 0 ? playerSettlementCount : undefined;
+    signals.underAttackSettlementCount = underAttackSettlementCount;
+    signals.raidedSettlementCount = raidedSettlementCount;
+    signals.townBellActive = livingScene.villagerSystem?.isTownBellActive?.(0) === true;
+    signals.repairingBuildingCount = repairingBuildingCount;
+    signals.season = livingScene.gameState?.getSnapshot?.()?.currentSeason ?? livingScene.currentSeason;
+    signals.panickingCitizenCount = livingScene.ambientPopulationSystem?.getPanicStats?.(0)?.panickingCount ?? 0;
+    signals.disruptedSupplyRoutes = livingScene.logisticsCartSystem?.getStats?.()?.disruptedRoutes ?? 0;
+    signals.sunIntensity = livingScene.dayNightSystem?.getState?.()?.sunIntensity;
+    return signals;
   }
 
   private countEngagedUnits(units: readonly GameUnit[]): number {
@@ -293,7 +318,7 @@ export class DynamicMusicSystem {
     urbanSignals?: UrbanMusicSignals,
     units?: GameUnit[],
   ): void {
-    if (!this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
+    if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
 
     const resolvedSignals = urbanSignals ?? this.sampleUrbanSignals();
     const resolvedUnits = units ?? ((this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[]);
@@ -338,11 +363,13 @@ export class DynamicMusicSystem {
       duration: crossfadeDurationMs,
       ease: 'Sine.easeInOut',
       onUpdate: (tween) => {
+        if (this.destroyed) return;
         const progress = tween.getValue() ?? 0;
         previous.volume = Phaser.Math.Linear(previousStart, 0, progress);
         next.volume = Phaser.Math.Linear(nextStart, nextVolume, progress);
       },
       onComplete: () => {
+        if (this.destroyed) return;
         previous.volume = 0;
         previous.pause();
         next.volume = nextVolume;
@@ -357,7 +384,7 @@ export class DynamicMusicSystem {
    * tween and this method would otherwise both write `volume`.
    */
   private applyMasterVolume(): void {
-    if (!this.idleTrack || !this.battleTrack || this.currentMode === null) return;
+    if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === null) return;
     this.fadeTween?.stop();
     this.fadeTween = null;
     this.idleTrack.volume = this.currentMode === 'idle' ? this.idleBaseVolume * this.masterVolume : 0;
@@ -376,14 +403,14 @@ export class DynamicMusicSystem {
   }
 
   private installUnlockListeners(): void {
-    this.scene.game.canvas.addEventListener('pointerdown', this.unlockAudio);
+    this.scene.game?.canvas?.addEventListener?.('pointerdown', this.unlockAudio);
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.unlockAudio);
     }
   }
 
   private removeUnlockListeners(): void {
-    this.scene.game.canvas.removeEventListener('pointerdown', this.unlockAudio);
+    this.scene.game?.canvas?.removeEventListener?.('pointerdown', this.unlockAudio);
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.unlockAudio);
     }
@@ -395,6 +422,7 @@ export class DynamicMusicSystem {
   }
 
   private resume(): void {
+    if (this.destroyed) return;
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     if (activeTrack) this.tryPlay(activeTrack);
   }
@@ -411,10 +439,11 @@ export class DynamicMusicSystem {
     this.unsubscribeAudioSettings?.();
     this.unsubscribeAudioSettings = null;
 
-    this.scene.events.off(Phaser.Scenes.Events.PAUSE, this.pause, this);
-    this.scene.events.off(Phaser.Scenes.Events.SLEEP, this.pause, this);
-    this.scene.events.off(Phaser.Scenes.Events.RESUME, this.resume, this);
-    this.scene.events.off(Phaser.Scenes.Events.WAKE, this.resume, this);
+    this.scene.events?.off?.(SCENE_SHUTDOWN_EVENT, this.destroy, this);
+    this.scene.events?.off?.(SCENE_PAUSE_EVENT, this.pause, this);
+    this.scene.events?.off?.(SCENE_SLEEP_EVENT, this.pause, this);
+    this.scene.events?.off?.(SCENE_RESUME_EVENT, this.resume, this);
+    this.scene.events?.off?.(SCENE_WAKE_EVENT, this.resume, this);
 
     for (const track of [this.idleTrack, this.battleTrack]) {
       if (!track) continue;

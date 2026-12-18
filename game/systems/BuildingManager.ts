@@ -30,6 +30,12 @@ import { NO_TERRAIN, isTerrainValid } from '../utils/terrain';
 export const BUILD_PLACEMENT_GRID_SIZE = TILE_SIZE / 2;
 export const PLAYER_HOUSE_CONSTRUCTION_MS = 5000;
 const DEMOLITION_COMPLETED_REFUND_RATE = 0.75;
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
+interface SpatialHashQueryLike<T> {
+    query: (x: number, y: number, radius: number) => T[];
+    queryInto?: (x: number, y: number, radius: number, out: T[]) => T[];
+}
 
 
 export class BuildingManager {
@@ -63,6 +69,11 @@ export class BuildingManager {
     private lastPreviewFeedbackText: string | null = null;
     private lastPreviewFeedbackColor: string | null = null;
     private demolishHoverVisual: Phaser.GameObjects.Container | null = null;
+    private destroyed: boolean = false;
+    private queryScratch: Phaser.GameObjects.GameObject[] = [];
+    private readonly handleShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
@@ -71,6 +82,7 @@ export class BuildingManager {
         this.context.scene.worldLayer.add(this.treeHighlightGraphics);
         this.context.scene.worldLayer.add(this.territoryGraphics);
 
+        this.context.events?.once?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
         this.context.scene.game.events.on('request-build', this.enterBuildMode, this);
         this.context.scene.game.events.on(EVENTS.TOGGLE_DEMOLISH, this.toggleDemolishMode, this);
         this.context.scene.game.events.on(EVENTS.REGROW_FOREST, this.handleRegrowForest, this);
@@ -79,7 +91,68 @@ export class BuildingManager {
         this.context.scene.game.events.on(EVENTS.REQUEST_REPAIR, this.handleRequestRepair, this);
     }
 
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+
+        this.context.events?.off?.(SCENE_SHUTDOWN_EVENT, this.handleShutdown, this);
+
+        const gameEvents = this.context.scene?.game?.events;
+        if (gameEvents?.off) {
+            gameEvents.off('request-build', this.enterBuildMode, this);
+            gameEvents.off(EVENTS.TOGGLE_DEMOLISH, this.toggleDemolishMode, this);
+            gameEvents.off(EVENTS.REGROW_FOREST, this.handleRegrowForest, this);
+            gameEvents.off(EVENTS.DEMOLISH_SELECTED, this.handleDemolishSelected, this);
+            gameEvents.off(EVENTS.BUILDING_SELECTED, this.handleBuildingSelection, this);
+            gameEvents.off(EVENTS.REQUEST_REPAIR, this.handleRequestRepair, this);
+        }
+
+        this.clearDemolishHoverHighlight();
+        this.wallDragActive = false;
+        this.wallDragStart = null;
+        this.wallDragPlan = null;
+        this.isDemolishMode = false;
+        this.previewBuildingType = null;
+        this.lastPreviewKey = null;
+        this.lastHighlightKey = null;
+        this.lastPreviewFeedbackText = null;
+        this.lastPreviewFeedbackColor = null;
+
+        this.previewBuilding?.destroy?.();
+        this.previewBuilding = null;
+        this.previewText?.destroy?.();
+        this.previewText = null;
+        this.wallDragGraphics?.destroy?.();
+        this.wallDragGraphics = null;
+        this.activeSelectionBeam?.destroy?.();
+        this.activeSelectionBeam = null;
+        this.treeHighlightGraphics?.destroy?.();
+        this.territoryGraphics?.destroy?.();
+
+        if (this.queryScratch) this.queryScratch.length = 0;
+    }
+
+    private querySpatialHash(
+        hash: SpatialHashQueryLike<Phaser.GameObjects.GameObject> | null | undefined,
+        x: number,
+        y: number,
+        radius: number,
+        fallback: () => Phaser.GameObjects.GameObject[],
+    ): { items: Phaser.GameObjects.GameObject[]; usedScratch: boolean } {
+        if (hash && typeof hash.queryInto === 'function') {
+            const scratch = this.queryScratch ?? (this.queryScratch = []);
+            scratch.length = 0;
+            hash.queryInto(x, y, radius, scratch);
+            return { items: scratch, usedScratch: true };
+        }
+        if (hash && typeof hash.query === 'function') {
+            return { items: hash.query(x, y, radius), usedScratch: false };
+        }
+        return { items: fallback(), usedScratch: false };
+    }
+
     public update() {
+        if (this.destroyed) return;
         const buildings = this.context.entities.getBuildings().getChildren();
         let gameTime: number | undefined;
         let craftedGoodsActive: boolean | undefined;
@@ -124,14 +197,15 @@ export class BuildingManager {
         if (!def || def.type !== BuildingType.HOUSE || building.getData('owner') !== 0) return;
 
         const duration = Number.isFinite(remainingMs) ? Math.max(0, remainingMs) : PLAYER_HOUSE_CONSTRUCTION_MS;
+        const snap = this.context.state.getSnapshot();
         building.setData('constructionComplete', false);
-        building.setData('constructionStartedAt', this.context.state.getSnapshot().gameTime);
-        building.setData('constructionCompletesAt', this.context.state.getSnapshot().gameTime + duration);
+        building.setData('constructionStartedAt', snap.gameTime);
+        building.setData('constructionCompletesAt', snap.gameTime + duration);
 
         // spawnBuilding applies finished-building bonuses. An under-construction
         // House must not affect authoritative economy/population until completion.
-        if (def.populationBonus) this.context.state.setMaxPopulation(this.context.state.getSnapshot().maxPopulation - def.populationBonus);
-        if (def.happinessBonus) this.context.state.setHappiness(this.context.state.getSnapshot().happiness - def.happinessBonus);
+        if (def.populationBonus) this.context.state.setMaxPopulation(snap.maxPopulation - def.populationBonus);
+        if (def.happinessBonus) this.context.state.setHappiness(snap.happiness - def.happinessBonus);
 
         const visual = (building as any).visual as Phaser.GameObjects.Container | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
         visual?.setAlpha(0.55);
@@ -689,13 +763,6 @@ export class BuildingManager {
     }
 
 
-    private rectanglesHaveAreaOverlap(a: Phaser.Geom.Rectangle, b: Phaser.Geom.Rectangle): boolean {
-        return a.x < b.x + b.width
-            && a.x + a.width > b.x
-            && a.y < b.y + b.height
-            && a.y + a.height > b.y;
-    }
-
     public canPlace(
         type: BuildingType,
         x: number,
@@ -722,7 +789,7 @@ export class BuildingManager {
             const buildings = buildingsGroup?.getChildren ? buildingsGroup.getChildren() : [];
             for (let i = 0; i < buildings.length; i++) {
                 const b = buildings[i];
-                if (b.getData('owner') !== owner) continue;
+                if (b.active === false || b.getData('owner') !== owner) continue;
                 const bDef = b.getData('def') as BuildingDef;
                 if (bDef && bDef.territoryRadius) {
                     const img = b as Phaser.GameObjects.Image;
@@ -738,44 +805,74 @@ export class BuildingManager {
             if (!inTerritory && hasBuildings) return { valid: false, reason: "Outside Territory" };
         }
 
-        const bounds = new Phaser.Geom.Rectangle(x - def.width / 2, y - def.height / 2, def.width, def.height);
+        const hw = def.width * 0.5;
+        const hh = def.height * 0.5;
+        const bLeft = x - hw;
+        const bRight = x + hw;
+        const bTop = y - hh;
+        const bBottom = y + hh;
         const queryRadius = Math.max(def.width, def.height) + 64;
         let overlaps = false;
 
-        // Buildings overlap check (S17: spatial hash when available, fallback to scan)
-        const buildingCandidates = (this.context.scene as any).buildingsSpatialHash // eslint-disable-line @typescript-eslint/no-explicit-any
-            ? (this.context.scene as any).buildingsSpatialHash.query(x, y, queryRadius) // eslint-disable-line @typescript-eslint/no-explicit-any
-            : (this.context.entities.getBuildings()?.getChildren ? this.context.entities.getBuildings().getChildren() : []);
-
-        for (const b of buildingCandidates) {
-            if (!b || !b.scene) continue;
-            if (this.rectanglesHaveAreaOverlap(bounds, (b as Phaser.GameObjects.Image).getBounds())) {
-                overlaps = true;
-                break;
-            }
-        }
-
-        // Units overlap check (S17: unitSpatialHash when available)
-        if (!overlaps) {
-            const unitCandidates = this.context.entities.getUnitSpatialHash()
-                ? this.context.entities.getUnitSpatialHash().query(x, y, queryRadius)
-                : (this.context.entities.getUnits()?.getChildren ? this.context.entities.getUnits().getChildren() : []);
-
-            for (const u of unitCandidates) {
-                if (!u || !u.scene) continue;
-                if (bounds.contains((u as Phaser.GameObjects.Image).x, (u as Phaser.GameObjects.Image).y)) {
+        // Buildings overlap check (S17: spatial hash with zero-alloc queryInto when available)
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const buildingsHash = (this.context.scene as any)?.buildingsSpatialHash as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | undefined;
+        const buildingQuery = this.querySpatialHash(
+            buildingsHash,
+            x,
+            y,
+            queryRadius,
+            () => (this.context.entities.getBuildings()?.getChildren ? this.context.entities.getBuildings().getChildren() : []),
+        );
+        try {
+            const items = buildingQuery.items;
+            for (let i = 0; i < items.length; i++) {
+                const b = items[i];
+                if (!b || !b.scene || b.active === false) continue;
+                const ob = (b as Phaser.GameObjects.Image).getBounds();
+                if (bLeft < ob.x + ob.width && bRight > ob.x && bTop < ob.y + ob.height && bBottom > ob.y) {
                     overlaps = true;
                     break;
                 }
+            }
+        } finally {
+            if (buildingQuery.usedScratch) buildingQuery.items.length = 0;
+        }
+
+        // Units overlap check (S17: unitSpatialHash with queryInto when available)
+        if (!overlaps) {
+            const unitHash = this.context.entities.getUnitSpatialHash?.() as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | null | undefined;
+            const unitQuery = this.querySpatialHash(
+                unitHash,
+                x,
+                y,
+                queryRadius,
+                () => (this.context.entities.getUnits()?.getChildren ? this.context.entities.getUnits().getChildren() : []),
+            );
+            try {
+                const items = unitQuery.items;
+                for (let i = 0; i < items.length; i++) {
+                    const u = items[i];
+                    if (!u || !u.scene || u.active === false) continue;
+                    const ux = (u as Phaser.GameObjects.Image).x;
+                    const uy = (u as Phaser.GameObjects.Image).y;
+                    if (ux >= bLeft && ux <= bRight && uy >= bTop && uy <= bBottom) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+            } finally {
+                if (unitQuery.usedScratch) unitQuery.items.length = 0;
             }
         }
 
         // Villager overlap check
         if (!overlaps && this.context.systems.getVillagerSystem()?.getAllVillagers) {
             const villagers = this.context.systems.getVillagerSystem().getAllVillagers();
-            for (const v of villagers) {
+            for (let i = 0; i < villagers.length; i++) {
+                const v = villagers[i];
                 if (!v) continue;
-                if (bounds.contains(v.x, v.y)) {
+                if (v.x >= bLeft && v.x <= bRight && v.y >= bTop && v.y <= bBottom) {
                     overlaps = true;
                     break;
                 }
@@ -784,32 +881,41 @@ export class BuildingManager {
 
         if (overlaps) return { valid: false, reason: "Space Occupied" };
 
-        // Trees overlap check (S17: treeSpatialHash when available)
+        // Trees overlap check (S17: treeSpatialHash with queryInto when available)
         let treeOverlap = false;
-        const treeCandidates = this.context.entities.getTreeSpatialHash()
-            ? this.context.entities.getTreeSpatialHash().query(x, y, queryRadius)
-            : (this.context.entities.getTrees()?.getChildren ? this.context.entities.getTrees().getChildren() : []);
-
-        for (const t of treeCandidates) {
-            if (!t || !t.scene) continue;
-            if (bounds.contains((t as Phaser.GameObjects.Image).x, (t as Phaser.GameObjects.Image).y)) {
-                treeOverlap = true;
-                break;
+        const treeHash = this.context.entities.getTreeSpatialHash?.() as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | null | undefined;
+        const treeQuery = this.querySpatialHash(
+            treeHash,
+            x,
+            y,
+            queryRadius,
+            () => (this.context.entities.getTrees()?.getChildren ? this.context.entities.getTrees().getChildren() : []),
+        );
+        try {
+            const items = treeQuery.items;
+            for (let i = 0; i < items.length; i++) {
+                const t = items[i];
+                if (!t || !t.scene || t.active === false) continue;
+                const tx = (t as Phaser.GameObjects.Image).x;
+                const ty = (t as Phaser.GameObjects.Image).y;
+                if (tx >= bLeft && tx <= bRight && ty >= bTop && ty <= bBottom) {
+                    treeOverlap = true;
+                    break;
+                }
             }
+        } finally {
+            if (treeQuery.usedScratch) treeQuery.items.length = 0;
         }
         if (treeOverlap) return { valid: false, reason: "Tree in way" };
 
-        // Check terrain slope
-        const slopeInfo = this.context.systems.getTerrainSystem().getSlopeAt(x, y);
+        // Check terrain slope & reject water (center + footprint corners)
+        const terrainSystem = this.context.systems.getTerrainSystem();
+        const slopeInfo = terrainSystem.getSlopeAt(x, y);
         if (!slopeInfo.isBuildable) {
             return { valid: false, reason: "Terrain too steep" };
         }
 
-        // Reject water (center + footprint corners)
-        const terrainSystem = this.context.systems.getTerrainSystem();
         const waterLevel = TERRAIN_CONFIG.WATER_LEVEL;
-        const hw = def.width / 2;
-        const hh = def.height / 2;
         const hCenter = terrainSystem.getHeightAt(x, y);
         const hTL = terrainSystem.getHeightAt(x - hw, y - hh);
         const hTR = terrainSystem.getHeightAt(x + hw, y - hh);
@@ -1329,34 +1435,45 @@ export class BuildingManager {
         if (def.type !== BuildingType.LUMBER_CAMP) return;
 
         const cost = 50;
-        if (this.context.state.getSnapshot().resources.wood < cost) {
+        const snap = this.context.state.getSnapshot();
+        if (snap.resources.wood < cost) {
             this.context.systems.getFeedbackSystem().showFloatingText(b.x, b.y, "Not enough wood!", "#ff0000");
             return;
         }
 
-
         this.context.state.spendResources({ wood: cost });
 
         let regrownCount = 0;
-        const regrowthChance = Math.min(1, SEASON_CONFIG[this.context.state.getSnapshot().currentSeason].treeRegrowth);
+        const regrowthChance = Math.min(1, SEASON_CONFIG[snap.currentSeason].treeRegrowth);
         const radius = def.effectRadius || 200;
         const radiusSq = radius * radius;
-        const treeHash = this.context.entities.getTreeSpatialHash?.();
-        const treeCandidates = treeHash?.query
-            ? treeHash.query(b.x, b.y, radius)
-            : this.context.entities.getTrees().getChildren();
-        for (let i = 0; i < treeCandidates.length; i++) {
-            const t = treeCandidates[i] as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-            if (t.getData('isChopped') && !t.getData('isGoldMine')) {
-                const dx = t.x - b.x;
-                const dy = t.y - b.y;
-                if (dx * dx + dy * dy < radiusSq) {
-                    if (Math.random() < regrowthChance) {
-                        this.context.systems.getEntityFactory().updateTreeVisual(t, false);
-                        regrownCount++;
+        const treeHash = this.context.entities.getTreeSpatialHash?.() as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | null | undefined;
+        const treeQuery = this.querySpatialHash(
+            treeHash,
+            b.x,
+            b.y,
+            radius,
+            () => this.context.entities.getTrees().getChildren(),
+        );
+        try {
+            const entityFactory = this.context.systems.getEntityFactory();
+            const treeCandidates = treeQuery.items;
+            for (let i = 0; i < treeCandidates.length; i++) {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                const t = treeCandidates[i] as any;
+                if (t.getData('isChopped') && !t.getData('isGoldMine')) {
+                    const dx = t.x - b.x;
+                    const dy = t.y - b.y;
+                    if (dx * dx + dy * dy < radiusSq) {
+                        if (Math.random() < regrowthChance) {
+                            entityFactory.updateTreeVisual(t, false);
+                            regrownCount++;
+                        }
                     }
                 }
             }
+        } finally {
+            if (treeQuery.usedScratch) treeQuery.items.length = 0;
         }
 
         if (regrownCount > 0) {
@@ -1375,10 +1492,14 @@ export class BuildingManager {
             this.context.scene.worldLayer.add(this.territoryGraphics);
         }
         this.territoryGraphics.clear();
-        this.context.entities.getBuildings().getChildren().forEach((bObj: Phaser.GameObjects.GameObject) => {
-            const b = bObj as Phaser.GameObjects.Rectangle;
-            const def = b.getData('def') as BuildingDef;
-            const iso = toIsoElev(b.x, b.y, this.context.systems.getTerrainSystem().getHeightAt(b.x, b.y));
+        const buildings = this.context.entities.getBuildings().getChildren();
+        const terrainSystem = this.context.systems.getTerrainSystem();
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Rectangle;
+            if (b.active === false) continue;
+            const def = b.getData('def') as BuildingDef | undefined;
+            if (!def || (!def.territoryRadius && !def.effectRadius)) continue;
+            const iso = toIsoElev(b.x, b.y, terrainSystem.getHeightAt(b.x, b.y));
             if (def.territoryRadius) {
                 const color = this.context.scene.getFactionColor(b.getData('owner'));
                 this.territoryGraphics.fillStyle(color, 0.08);
@@ -1390,7 +1511,7 @@ export class BuildingManager {
                 this.territoryGraphics.lineStyle(2, 0xffd700, 0.3);
                 this.territoryGraphics.strokeEllipse(iso.x, iso.y, def.effectRadius * 2, def.effectRadius);
             }
-        });
+        }
     }
 
     public emitDustParticles(isoX: number, isoY: number, buildingWidth: number) {
@@ -1498,17 +1619,37 @@ export class BuildingManager {
         graphics.strokeEllipse(0, 0, radius * 2, radius);
     }
 
-    /** Return wall buildings within `radius` of (x, y). Optionally filter by owner. */
+    /** Return active wall buildings within `radius` of (x, y). Optionally filter by owner. */
     public getWallsNear(x: number, y: number, radius: number, owner?: number): Phaser.GameObjects.GameObject[] {
         const r2 = radius * radius;
-        return this.context.entities.getBuildings().getChildren().filter((b) => {
-            const def = b.getData('def') as BuildingDef | undefined;
-            if (!def || def.type !== BuildingType.WALL) return false;
-            if (owner !== undefined && b.getData('owner') !== owner) return false;
-            const dx = (b as Phaser.GameObjects.Image).x - x;
-            const dy = (b as Phaser.GameObjects.Image).y - y;
-            return dx * dx + dy * dy <= r2;
-        });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const buildingsHash = (this.context.scene as any)?.buildingsSpatialHash as SpatialHashQueryLike<Phaser.GameObjects.GameObject> | undefined;
+        const wallQuery = this.querySpatialHash(
+            buildingsHash,
+            x,
+            y,
+            radius,
+            () => this.context.entities.getBuildings().getChildren(),
+        );
+        const result: Phaser.GameObjects.GameObject[] = [];
+        try {
+            const items = wallQuery.items;
+            for (let i = 0; i < items.length; i++) {
+                const b = items[i];
+                if (!b || b.active === false) continue;
+                const def = b.getData('def') as BuildingDef | undefined;
+                if (!def || def.type !== BuildingType.WALL) continue;
+                if (owner !== undefined && b.getData('owner') !== owner) continue;
+                const dx = (b as Phaser.GameObjects.Image).x - x;
+                const dy = (b as Phaser.GameObjects.Image).y - y;
+                if (dx * dx + dy * dy <= r2) {
+                    result.push(b);
+                }
+            }
+        } finally {
+            if (wallQuery.usedScratch) wallQuery.items.length = 0;
+        }
+        return result;
     }
 
 

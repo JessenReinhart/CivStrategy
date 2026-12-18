@@ -44,7 +44,7 @@ function summaryContext(options: {
                 population: 14,
                 maxPopulation: 22,
                 currentAge: Age.TOWN,
-                gameTime: 754,
+                gameTime: 754_000,
                 gameResult: options.result,
                 victoryType: options.victoryType,
                 playerTerritoryPercent: options.playerTerritoryPercent ?? 0,
@@ -174,6 +174,17 @@ describe('match summary', () => {
         });
 
         expect(collectLivingCityMatchSummary(ctx)).toBeUndefined();
+    });
+
+    it('converts the simulation millisecond clock into report seconds', () => {
+        const context = summaryContext({});
+        const withGameTime = (gameTime: number) => ({
+            ...context,
+            state: { getSnapshot: () => ({ population: 14, maxPopulation: 22, currentAge: Age.TOWN, gameTime }) },
+        } as unknown as GameContext);
+
+        expect(buildMatchSummary(withGameTime(125_000)).matchTimeSeconds).toBe(125);
+        expect(buildMatchSummary(withGameTime(Number.NaN)).matchTimeSeconds).toBe(0);
     });
 
     it('includes the held territory for a dominance win', () => {

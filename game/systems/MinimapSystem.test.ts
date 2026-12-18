@@ -401,9 +401,9 @@ describe('MinimapSystem Living City & Realm overlay', () => {
     expect(lineColors).toContain(0x38bdf8); // connected satellite ring
     expect(lineColors).toContain(0xf59e0b); // isolated satellite ring
 
-    // Living City brush drawn to main render texture (3 batched passes: roads, routes, settlement hubs).
+    // Living City brush drawn to main render texture (2 batched passes: under-building [roads+routes] and over-building [hubs]).
     const livingCityDraws = mainRT.drawCalls.filter((obj) => obj === livingCityGraphics);
-    expect(livingCityDraws).toHaveLength(3);
+    expect(livingCityDraws).toHaveLength(2);
 
     minimap.destroy();
     expect(livingCityGraphics._log.destroyed).toBe(true);
@@ -1062,6 +1062,211 @@ describe('MinimapSystem army command', () => {
 
     const minimap = new MinimapSystem(ctx as never);
     expect(() => advanceToContentRefresh(minimap)).not.toThrow();
+    minimap.destroy();
+  });
+
+  it('skips inactive buildings and units across dots, territory, Fog of War, and Town Bell fallback (#864)', () => {
+    const buildings = [
+      {
+        x: 400,
+        y: 400,
+        active: false,
+        getData: (key: string) => (key === 'owner' ? 0 : { type: 'TownCenter', width: 64, territoryRadius: 200 }),
+      },
+      {
+        x: 900,
+        y: 900,
+        active: true,
+        getData: (key: string) => (key === 'owner' ? 0 : { type: 'House', width: 32, territoryRadius: 120 }),
+      },
+    ];
+    const units = [
+      { x: 500, y: 500, active: false, unitType: UnitType.PIKESMAN, getData: () => 0 },
+      { x: 950, y: 950, active: true, unitType: UnitType.VILLAGER, getData: () => 0 },
+    ];
+    const { ctx, createdGraphics, getSnapshotSpy } = makeMockMinimapContext({
+      buildings,
+      units,
+      isTownBellActive: () => true,
+    });
+    getSnapshotSpy.mockReturnValue({
+      mapMode: MapMode.FIXED,
+      mapWidth: 2048,
+      mapHeight: 2048,
+      isFowEnabled: true,
+      currentSeason: undefined,
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const unitDot = createdGraphics[0];
+    const buildingRect = createdGraphics[1];
+    const viewportGraphics = createdGraphics[2];
+    const fogBrush = createdGraphics[3];
+
+    advanceToContentRefresh(minimap);
+
+    // Only the 1 active building and 1 active unit should be drawn and reveal fog.
+    expect(buildingRect._log.fillRects).toHaveLength(1);
+    expect(unitDot._log.fillCircles).toHaveLength(1);
+    expect(fogBrush._log.fillCircles).toHaveLength(2);
+    // Inactive Town Center must not emit a Town Bell pulse ring.
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(0);
+
+    minimap.destroy();
+  });
+
+  it('batches all 5 Living City layers into 2 RenderTexture draws and fetches getRealmOverview once per refresh (#864)', () => {
+    const realm: RealmOverview = {
+      settlements: [
+        {
+          id: 'cap-1',
+          owner: 0,
+          role: 'capital',
+          name: 'Capital',
+          centroid: { x: 400, y: 400 },
+          anchor: { x: 400, y: 400 },
+          radius: 200,
+          buildingCount: 5,
+          militaryGarrison: 3,
+          status: 'connected',
+        },
+      ],
+      regionalRoutes: [
+        {
+          id: 'r-1',
+          owner: 0,
+          fromSettlementId: 'sat-1',
+          toSettlementId: 'cap-1',
+          fromName: 'Farms',
+          toName: 'Capital',
+          cargo: 'food',
+          fromX: 1000,
+          fromY: 400,
+          toX: 400,
+          toY: 400,
+          distance: 600,
+          disrupted: false,
+        },
+      ],
+      satelliteCount: 1,
+      connectedSatellites: 1,
+      raidedRoutes: 0,
+    };
+    const districts: EmergentDistrict[] = [
+      {
+        id: 'd-civic',
+        archetype: 'civic',
+        defaultName: 'Civic Center',
+        name: 'Civic Center',
+        isCustomNamed: false,
+        centroid: { x: 420, y: 420 },
+        radius: 180,
+        buildingCount: 4,
+        avgHpRatio: 1,
+        prosperity: 0.9,
+        status: 'thriving',
+      },
+    ];
+    const { ctx, createdGraphics, createdRTs } = makeMockMinimapContext({
+      districts,
+      roadCells: [{ wx: 500, wy: 500, tier: RoadTier.PAVED_ROAD }],
+      realm,
+      carts: [{ routeId: 'r-1', owner: 0, cargo: 'food', x: 700, y: 400, progress: 0.5, returning: false, escorted: true }],
+    });
+    const getRealmOverviewSpy = vi.fn(() => realm);
+    ctx.systems.getEmergentDistrictSystem = () => ({
+      getDistricts: () => districts,
+      getRealmOverview: getRealmOverviewSpy,
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const livingCityGraphics = createdGraphics[5];
+    const mainRT = createdRTs[0];
+
+    // Run 44 idle frames, reset spy, then run frame 45 (viewport + content refresh).
+    for (let i = 0; i < 44; i++) minimap.update();
+    getRealmOverviewSpy.mockClear();
+    minimap.update();
+
+    // 1 call in drawViewport + 1 shared call in content refresh (previously 3 total).
+    expect(getRealmOverviewSpy).toHaveBeenCalledTimes(2);
+    // All 5 layers (districts, roads, routes | hubs, caravans) flush in exactly 2 RT draws.
+    expect(mainRT.drawCalls.filter((obj) => obj === livingCityGraphics)).toHaveLength(2);
+
+    minimap.destroy();
+  });
+
+  it('deduplicates right-click minimap commands when pointerdown and contextmenu both fire (#864)', () => {
+    const commandMove = vi.fn();
+    const { ctx, documentListeners } = makeMockMinimapContext({
+      selectedUnits: [{ active: true }],
+      unitSystem: { commandMove },
+    });
+    ctx.scene.time.now = 1_000;
+    const minimap = new MinimapSystem(ctx as never);
+    const pointerDownCall = (ctx.scene.input.on as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === 'pointerdown',
+    )!;
+    const pointerDownHandler = pointerDownCall[1] as (pointer: unknown) => void;
+    const pointerDownCtx = pointerDownCall[2];
+
+    // Simulate Phaser right-click pointerdown immediately followed by DOM contextmenu (Shift-queued).
+    pointerDownHandler.call(pointerDownCtx, {
+      x: 120,
+      y: 600,
+      rightButtonDown: () => true,
+      leftButtonDown: () => false,
+      event: { shiftKey: true },
+    });
+    const preventDefault = vi.fn();
+    ctx.scene.time.now = 1_012;
+    documentListeners.get('contextmenu')!({
+      clientX: 120,
+      clientY: 600,
+      shiftKey: true,
+      preventDefault,
+    });
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(commandMove).toHaveBeenCalledTimes(1);
+    expect(commandMove.mock.calls[0][2]).toBe(true);
+
+    // A later HUD-only contextmenu outside the dedup window still issues a new command.
+    ctx.scene.time.now = 1_200;
+    documentListeners.get('contextmenu')!({
+      clientX: 140,
+      clientY: 600,
+      shiftKey: false,
+      preventDefault,
+    });
+    expect(commandMove).toHaveBeenCalledTimes(2);
+
+    minimap.destroy();
+  });
+
+  it('clamps FIXED-mode minimap move-order targets to map bounds (#864)', () => {
+    const commandMove = vi.fn();
+    const { ctx, documentListeners } = makeMockMinimapContext({
+      selectedUnits: [{ active: true }],
+      unitSystem: { commandMove },
+    });
+    const minimap = new MinimapSystem(ctx as never);
+
+    // Click at the exact left rim of the minimap circle (padding = 24, mapSize = 192 -> x=24 -> miniX=0).
+    // Even if slightly negative due to sub-pixel rounding (e.g. clientX = 24), coordinates stay in [0, 2048].
+    documentListeners.get('contextmenu')!({
+      clientX: 24,
+      clientY: 600,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+    });
+    expect(commandMove).toHaveBeenCalledTimes(1);
+    const target = commandMove.mock.calls[0][1] as { x: number; y: number };
+    expect(target.x).toBeGreaterThanOrEqual(0);
+    expect(target.x).toBeLessThanOrEqual(2048);
+    expect(target.y).toBeGreaterThanOrEqual(0);
+    expect(target.y).toBeLessThanOrEqual(2048);
+
     minimap.destroy();
   });
 });

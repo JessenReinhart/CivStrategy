@@ -1,0 +1,1 @@
+- Fixed the placement preview claiming a detached Market `Founds Satellite Village` when `RealmSettlementModel` actually classifies the Market outpost as a Mining Outpost (`+1 Wood/s, +1 Gold/s`); the preview now says `Founds Mining Outpost` and Town Centers keep the Satellite Village label.
