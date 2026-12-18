@@ -85,21 +85,30 @@ export function scoreBuildSiteTerrain(
   offsetY: number,
   precomputedDistance?: number,
 ): number {
-  const distancePenalty = precomputedDistance ?? Math.hypot(offsetX, offsetY);
+  let distancePenalty: number;
+  if (precomputedDistance !== undefined && Number.isFinite(precomputedDistance)) {
+    distancePenalty = precomputedDistance;
+  } else if (Number.isFinite(offsetX) && Number.isFinite(offsetY)) {
+    distancePenalty = Math.hypot(offsetX, offsetY);
+  } else {
+    return Number.POSITIVE_INFINITY;
+  }
+
+  const safeHeight = Number.isFinite(height) ? height : 0.5;
   let terrainBonus = 0;
   if (type === BuildingType.FARM) {
-    terrainBonus = Math.max(0, 0.66 - height) * 120;
+    terrainBonus = Math.max(0, 0.66 - safeHeight) * 120;
   } else if (
     type === BuildingType.BARRACKS
     || type === BuildingType.CASTLE
     || type === BuildingType.WALL
   ) {
-    terrainBonus = Math.max(0, height - 0.5) * 80;
+    terrainBonus = Math.max(0, safeHeight - 0.5) * 80;
   } else if (
     type === BuildingType.LUMBER_CAMP
     || type === BuildingType.HUNTERS_LODGE
   ) {
-    const midBandCloseness = Math.max(0, 0.14 - Math.abs(height - 0.56));
+    const midBandCloseness = Math.max(0, 0.14 - Math.abs(safeHeight - 0.56));
     terrainBonus = midBandCloseness * 90;
   }
   return distancePenalty - terrainBonus;
@@ -116,14 +125,17 @@ export function prioritizeExpansionPool(
   startOffset: number = 0,
 ): BuildingType[] {
   if (pool.length === 0) return [];
-  const safeOffset = ((startOffset % pool.length) + pool.length) % pool.length;
-  const rotated = pool.map((_, step) => ({
-    type: pool[(safeOffset + step) % pool.length],
-    step,
-  }));
-  rotated.sort((a, b) => {
-    const countDiff = (existingCounts[a.type] ?? 0) - (existingCounts[b.type] ?? 0);
-    return countDiff !== 0 ? countDiff : a.step - b.step;
+  const normalizedStart = Number.isFinite(startOffset) ? Math.trunc(startOffset) : 0;
+  const safeOffset = ((normalizedStart % pool.length) + pool.length) % pool.length;
+  const rotated = pool.map((_, step) => {
+    const type = pool[(safeOffset + step) % pool.length];
+    const rawCount = existingCounts[type];
+    return {
+      type,
+      count: typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : 0,
+      step,
+    };
   });
-  return rotated.map(entry => entry.type);
+  rotated.sort((a, b) => (a.count !== b.count ? a.count - b.count : a.step - b.step));
+  return rotated.map((entry) => entry.type);
 }
