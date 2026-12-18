@@ -426,4 +426,54 @@ describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
     expect(capturedScratchRefs[0].length).toBe(0);
     expect(tree.visual).toBeDefined();
   });
+
+  it('ignores non-finite or negative delta without poisoning the 200ms cull timer', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const culling = new CullingSystem(scene as never);
+
+    // Initial pass at t=1000
+    culling.update(1000, 250);
+    expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(1);
+
+    // Non-finite and negative deltas must not latch cullTimer to NaN or negative
+    culling.update(1016, Number.NaN);
+    culling.update(1032, Number.POSITIVE_INFINITY);
+    culling.update(1048, -500);
+    expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(1);
+
+    // Subsequent valid deltas totaling >200ms still trigger the periodic cull
+    culling.update(1160, 110);
+    culling.update(1270, 110);
+    expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips culling on non-finite camera worldView or scroll/zoom and keeps tree sway finite on bad time/wind', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const culling = new CullingSystem(scene as never);
+
+    culling.update(1000, 250);
+    expect(tree.visual).toBeDefined();
+    const prevRotation = tree.visual!.rotation;
+
+    // Transient non-finite camera state must not hide visible trees or poison lastScrollX
+    scene.cameras.main.scrollX = Number.NaN;
+    scene.cameras.main.worldView = {
+      x: Number.NaN,
+      y: -2000,
+      right: 2000,
+      bottom: 2000,
+      width: 4000,
+      height: 4000,
+    };
+    culling.update(Number.NaN, 250);
+    expect(tree.visual).toBeDefined();
+    expect(tree.visual!.rotation).toBe(prevRotation);
+
+    // Non-finite wind multiplier falls back to 1 instead of producing NaN rotation
+    scene.atmosphericSystem.getSeasonalWindMultiplier.mockReturnValue(Number.NaN);
+    culling.update(1500, 16);
+    expect(Number.isFinite(tree.visual!.rotation)).toBe(true);
+  });
 });
