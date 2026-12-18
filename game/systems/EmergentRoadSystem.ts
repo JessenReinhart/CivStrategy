@@ -445,7 +445,7 @@ export class EmergentRoadSystem {
    * Returns true if the cell transitioned to a new RoadTier.
    */
   public recordTrafficAt(wx: number, wy: number, amount: number, ageOverride?: Age): boolean {
-    if (amount <= 0) return false;
+    if (this.destroyed || !Number.isFinite(amount) || amount <= 0) return false;
     const idx = this.getCellIndex(wx, wy);
     if (idx < 0) return false;
 
@@ -486,14 +486,22 @@ export class EmergentRoadSystem {
    * buildings of the same owner (used on first tick when loading a mature city).
    */
   public seedSettlementPaths(buildings: readonly RoadBuildingAnchor[], ageOverride?: Age): number {
-    if (buildings.length < 2) return 0;
+    if (!Array.isArray(buildings) || buildings.length < 2) return 0;
+    const validBuildings = buildings.filter(
+      (b): b is RoadBuildingAnchor =>
+        Boolean(b)
+        && Number.isFinite(b.x)
+        && Number.isFinite(b.y)
+        && Number.isFinite(b.owner),
+    );
+    if (validBuildings.length < 2) return 0;
     const age = ageOverride ?? this.getCurrentAge();
     const baseHeat = age === Age.VILLAGE
       ? ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 0.6
       : ROAD_HEAT_THRESHOLDS.DIRT_ROAD + 0.6;
 
     // Sort deterministically by owner, x, y so seeding is order-independent.
-    const sorted = [...buildings].sort((a, b) => (a.owner - b.owner) || (a.x - b.x) || (a.y - b.y));
+    const sorted = validBuildings.sort((a, b) => (a.owner - b.owner) || (a.x - b.x) || (a.y - b.y));
     const maxDistSq = SEED_MAX_LINK_DIST * SEED_MAX_LINK_DIST;
     let linksSeeded = 0;
     const prevSuppress = this.suppressMilestones;
@@ -555,9 +563,14 @@ export class EmergentRoadSystem {
    * Throttled update hook called from TerrainSystem / scene update.
    */
   public update(gameTimeMs: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(gameTimeMs)) return;
     const scene = this.context.scene;
     if ((scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig) return;
+
+    if (this.lastSampleTimeMs >= 0 && gameTimeMs < this.lastSampleTimeMs) {
+      this.lastSampleTimeMs = gameTimeMs;
+      this.lastDecayTimeMs = gameTimeMs;
+    }
 
     if (gameTimeMs - this.lastSampleTimeMs < ROAD_SAMPLE_INTERVAL_MS) {
       return;
@@ -578,8 +591,8 @@ export class EmergentRoadSystem {
       if (buildingsGroup.length >= 2) {
         const anchors: RoadBuildingAnchor[] = [];
         for (let i = 0; i < buildingsGroup.length; i++) {
-          const b = buildingsGroup[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
-          if (!b.active || typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+          const b = buildingsGroup[i] as (Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean }) | undefined;
+          if (!b || !b.active || typeof b.x !== 'number' || typeof b.y !== 'number' || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
           const owner = (b.getData?.('owner') as number | undefined) ?? 0;
           anchors.push({ x: b.x, y: b.y, owner });
         }
@@ -592,17 +605,17 @@ export class EmergentRoadSystem {
     // 1. Sample moving villagers
     const villagers = this.context.systems?.getVillagerSystem?.()?.getAllVillagers?.() ?? [];
     for (let i = 0; i < villagers.length; i++) {
-      const v = villagers[i] as { x?: number; y?: number; hp?: number };
-      if (!v || typeof v.x !== 'number' || typeof v.y !== 'number') continue;
-      if (typeof v.hp === 'number' && v.hp <= 0) continue;
+      const v = villagers[i] as { x?: number; y?: number; hp?: number } | undefined;
+      if (!v || typeof v.x !== 'number' || typeof v.y !== 'number' || !Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+      if (typeof v.hp === 'number' && (!Number.isFinite(v.hp) || v.hp <= 0)) continue;
       this.sampleActor(v, v.x, v.y, VILLAGER_TRAFFIC_HEAT, age);
     }
 
     // 2. Sample moving military units
     const units = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
     for (let i = 0; i < units.length; i++) {
-      const u = units[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean };
-      if (!u || !u.active || typeof u.x !== 'number' || typeof u.y !== 'number') continue;
+      const u = units[i] as (Phaser.GameObjects.GameObject & { x?: number; y?: number; active?: boolean }) | undefined;
+      if (!u || !u.active || typeof u.x !== 'number' || typeof u.y !== 'number' || !Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
       this.sampleActor(u, u.x, u.y, UNIT_TRAFFIC_HEAT, age);
     }
 
@@ -623,6 +636,7 @@ export class EmergentRoadSystem {
   }
 
   private sampleActor(actor: object, x: number, y: number, heatAmount: number, age: Age): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const prev = this.lastActorPos.get(actor);
     if (!prev) {
       this.lastActorPos.set(actor, { x, y });
@@ -710,6 +724,7 @@ export class EmergentRoadSystem {
 
     for (let i = 0; i < districts.length; i++) {
       const district = districts[i];
+      if (!district || !district.centroid || !Number.isFinite(district.centroid.x) || !Number.isFinite(district.centroid.y)) continue;
       const promo = resolveDistrictPlazaPromotion(district.archetype, district.status, age);
       if (promo.heatPerCycle <= 0) continue;
 
@@ -786,8 +801,6 @@ export class EmergentRoadSystem {
     this.wornCellCount = 0;
     this.dirtCellCount = 0;
     this.pavedCellCount = 0;
-    this.lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
-    this.lastDecayTimeMs = 0;
     this.dirtyVisuals = false;
     this.unlockedMilestones.clear();
     this.promotedPlazaDistrictIds.clear();
@@ -888,6 +901,7 @@ export class EmergentRoadSystem {
     if (districts && districts.length > 0) {
       for (let i = 0; i < districts.length; i++) {
         const d = districts[i];
+        if (!d || !d.centroid || !Number.isFinite(d.centroid.x) || !Number.isFinite(d.centroid.y)) continue;
         const idx = this.getCellIndex(d.centroid.x, d.centroid.y);
         if (idx >= 0 && (this.tierGrid[idx] as RoadTier) === RoadTier.PAVED_ROAD) {
           this.promotedPlazaDistrictIds.add(d.id);
@@ -1150,7 +1164,7 @@ export class EmergentRoadSystem {
    * classical Roman road atlas and repaints the terrain-aligned road layer.
    */
   public applyPaintedRoadAtlas(source: CanvasImageSource & { width: number; height: number }): boolean {
-    if (this.destroyed || source.width <= 0 || source.height <= 0) return false;
+    if (this.destroyed || !source || !Number.isFinite(source.width) || !Number.isFinite(source.height) || source.width <= 0 || source.height <= 0) return false;
     const ctx = this.roadCanvasTex?.context ?? this.roadCanvasTex?.getContext?.();
     if (!ctx || typeof document === 'undefined' || typeof ctx.createPattern !== 'function') {
       return false;
