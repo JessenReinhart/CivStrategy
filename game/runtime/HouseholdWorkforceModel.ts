@@ -92,19 +92,19 @@ const AGE_OCCUPATION_WEIGHTS: Record<Age, Record<Occupation, number>> = {
 
 /**
  * Default worker requirements per building type across statistical occupations.
+ *
+ * Keep this aligned with the jobs the game can actually staff: FARM,
+ * LUMBER_CAMP and HUNTERS_LODGE carry `workerNeeds`, and TOWN_CENTER owns one
+ * gold slot. Service buildings (Market, Barracks, Castle, Cathedral, Tavern,
+ * Bathhouse, Amphitheater) have no worker slots, so counting them here creates
+ * phantom demand, false labor shortfall and unemployment figures that never
+ * match villager assignments.
  */
 const BUILDING_JOB_REQUIREMENTS: Partial<Record<BuildingType, { occupation: Occupation; count: number }>> = {
   [BuildingType.FARM]: { occupation: Occupation.FARMER, count: 1 },
   [BuildingType.HUNTERS_LODGE]: { occupation: Occupation.FARMER, count: 1 },
   [BuildingType.LUMBER_CAMP]: { occupation: Occupation.LABORER, count: 1 },
-  [BuildingType.BARRACKS]: { occupation: Occupation.ARTISAN, count: 1 },
-  [BuildingType.CASTLE]: { occupation: Occupation.ARTISAN, count: 2 },
-  [BuildingType.MARKET]: { occupation: Occupation.MERCHANT, count: 2 },
   [BuildingType.TOWN_CENTER]: { occupation: Occupation.MERCHANT, count: 1 },
-  [BuildingType.CATHEDRAL]: { occupation: Occupation.SPECIALIST, count: 2 },
-  [BuildingType.TAVERN]: { occupation: Occupation.MERCHANT, count: 1 },
-  [BuildingType.BATHHOUSE]: { occupation: Occupation.SPECIALIST, count: 1 },
-  [BuildingType.AMPHITHEATER]: { occupation: Occupation.SPECIALIST, count: 2 },
 };
 
 /**

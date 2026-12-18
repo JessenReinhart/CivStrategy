@@ -265,25 +265,54 @@ describe('HouseholdWorkforceModel', () => {
       expect(dist[Occupation.LABORER]).toBeGreaterThan(dist[Occupation.SPECIALIST]);
     });
 
-    it('derives building job demands correctly from building list', () => {
+    it('derives building job demands only from buildings with real worker slots', () => {
       const model = new HouseholdWorkforceModel();
       const buildings = [
         { type: BuildingType.FARM, owner: 0, active: true },
         { type: BuildingType.FARM, owner: 0, active: true },
         { type: BuildingType.LUMBER_CAMP, owner: 0, active: true },
+        { type: BuildingType.HUNTERS_LODGE, owner: 0, active: true },
+        { type: BuildingType.TOWN_CENTER, owner: 0, active: true },
         { type: BuildingType.MARKET, owner: 0, active: true },
         { type: BuildingType.BARRACKS, owner: 0, active: true },
+        { type: BuildingType.CASTLE, owner: 0, active: true },
         { type: BuildingType.CATHEDRAL, owner: 0, active: true },
+        { type: BuildingType.TAVERN, owner: 0, active: true },
+        { type: BuildingType.BATHHOUSE, owner: 0, active: true },
+        { type: BuildingType.AMPHITHEATER, owner: 0, active: true },
         { type: BuildingType.FARM, owner: 1, active: true }, // AI building - ignored
         { type: BuildingType.FARM, owner: 0, active: false }, // Inactive building - ignored
       ];
 
       const demands = model.deriveBuildingJobDemands(buildings);
-      expect(demands[Occupation.FARMER]).toBe(2);
+      // Only FARM/HUNTERS_LODGE (farmer), LUMBER_CAMP (laborer) and TOWN_CENTER
+      // (one gold slot) are staffed in the game; service buildings add no jobs.
+      expect(demands[Occupation.FARMER]).toBe(3);
       expect(demands[Occupation.LABORER]).toBe(1);
-      expect(demands[Occupation.MERCHANT]).toBe(2);
-      expect(demands[Occupation.ARTISAN]).toBe(1);
-      expect(demands[Occupation.SPECIALIST]).toBe(2);
+      expect(demands[Occupation.MERCHANT]).toBe(1);
+      expect(demands[Occupation.ARTISAN]).toBe(0);
+      expect(demands[Occupation.SPECIALIST]).toBe(0);
+    });
+
+    it('reports no labor shortfall or phantom merchant jobs for an unstaffed market', () => {
+      const model = new HouseholdWorkforceModel();
+      const demands = model.deriveBuildingJobDemands([
+        { type: BuildingType.MARKET, owner: 0, active: true },
+        { type: BuildingType.MARKET, owner: 0, active: true },
+      ]);
+      const stats = model.calculate({
+        population: 12,
+        maxPopulation: 30,
+        militaryPersonnel: 0,
+        happiness: 60,
+        foodStock: 100,
+        jobDemands: demands,
+        currentAge: Age.VILLAGE,
+      });
+
+      expect(stats.employedWorkforce).toBe(0);
+      expect(stats.laborShortfall).toBe(0);
+      expect(stats.occupationDistribution[Occupation.MERCHANT]).toBe(0);
     });
   });
 

@@ -1,0 +1,1 @@
+- Fixed household workforce job demand so it only counts buildings with real worker slots (Farms, Hunter's Lodges, Lumber Camps and the Town Center gold slot); Markets, Barracks, Castles, Cathedrals, Taverns, Bathhouses and Amphitheaters no longer create phantom jobs, false labor shortfalls, or hidden unemployment in the workforce panel and commerce/migration calculations.
