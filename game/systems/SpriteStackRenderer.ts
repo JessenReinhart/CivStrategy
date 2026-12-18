@@ -23,6 +23,7 @@ export interface SpriteStackSceneLike {
     exists?: (key: string) => boolean;
     get?: (key: string) => { has?: (frame: string) => boolean } | undefined;
     createCanvas?: (key: string, width: number, height: number) => Phaser.Textures.CanvasTexture | null;
+    remove?: (key: string) => unknown;
   };
   add?: {
     container?: (x?: number, y?: number) => Phaser.GameObjects.Container;
@@ -176,8 +177,15 @@ export function ensureSpriteStackTextures(
 
   const atlasKey = getStackAtlasTextureKey(spec.id, factionAccentColor);
   const firstSliceKey = getSliceTextureKey(spec.id, 0, factionAccentColor);
-  if (scene.textures.exists(atlasKey) || scene.textures.exists(firstSliceKey)) {
+  if (scene.textures.exists(firstSliceKey)) {
     return true;
+  }
+  if (scene.textures.exists(atlasKey)) {
+    const existingAtlas = scene.textures.get?.(atlasKey);
+    if (!existingAtlas || typeof existingAtlas.has !== 'function' || existingAtlas.has(getSliceFrameName(0))) {
+      return true;
+    }
+    scene.textures.remove?.(atlasKey);
   }
 
   const accentCssHex =
@@ -206,7 +214,10 @@ export function ensureSpriteStackTextures(
 
   if (typeof addFrame === 'function') {
     const ctx = atlasTex.getContext();
-    if (!ctx) return false;
+    if (!ctx) {
+      scene.textures.remove?.(atlasKey);
+      return false;
+    }
 
     ctx.clearRect(0, 0, cellW * slotCount, cellH);
 
@@ -244,6 +255,9 @@ export function ensureSpriteStackTextures(
     return true;
   }
 
+  // Clean up the unused atlas canvas before falling back to per-slice textures
+  scene.textures.remove?.(atlasKey);
+
   // Fallback for minimal headless test mocks that do not implement CanvasTexture.add(frame)
   const canvasW = Math.max(4, Math.round(spec.sliceWidth * SLICE_BAKE_SUPERSAMPLE));
   const canvasH = Math.max(4, Math.round(spec.sliceHeight * SLICE_BAKE_SUPERSAMPLE));
@@ -255,7 +269,10 @@ export function ensureSpriteStackTextures(
     const canvasTex = scene.textures.createCanvas(key, canvasW, canvasH);
     if (!canvasTex) return false;
     const ctx = canvasTex.getContext();
-    if (!ctx) return false;
+    if (!ctx) {
+      scene.textures.remove?.(key);
+      return false;
+    }
 
     ctx.clearRect(0, 0, canvasW, canvasH);
     ctx.save();
@@ -314,7 +331,7 @@ export class SpriteStackInstance {
     this.foreshortenY = this.computeForeshortenY();
     this.factionAccentColor = options.factionAccentColor;
     this.scaleMultiplier =
-      typeof options.scaleMultiplier === 'number' && options.scaleMultiplier > 0
+      typeof options.scaleMultiplier === 'number' && Number.isFinite(options.scaleMultiplier) && options.scaleMultiplier > 0
         ? options.scaleMultiplier
         : 1;
     this.isoAngle = normalizeAngle(options.initialIsoAngle ?? spec.defaultIsoAngle ?? 0);
@@ -332,14 +349,14 @@ export class SpriteStackInstance {
 
   private clearVisualLayers(): void {
     if (this.shadow) {
-      this.shadow.destroy();
+      this.shadow.destroy?.();
       this.shadow = null;
     }
     for (let i = 0; i < this.layers.length; i++) {
-      this.layers[i].destroy();
+      this.layers[i]?.destroy?.();
     }
     if (this.slicePlane) {
-      this.slicePlane.destroy();
+      this.slicePlane.destroy?.();
       this.slicePlane = null;
     }
     this.layers.length = 0;
@@ -451,9 +468,9 @@ export class SpriteStackInstance {
   }
 
   public setSpec(nextSpec: SpriteStackSpec, factionAccentColor?: number): boolean {
-    if (this.destroyed) return false;
+    if (this.isDestroyed()) return false;
     const nextAccent = factionAccentColor !== undefined ? factionAccentColor : this.factionAccentColor;
-    if (nextSpec.id === this.spec.id && nextAccent === this.factionAccentColor) {
+    if (nextSpec.id === this.spec.id && getAccentKey(nextAccent) === getAccentKey(this.factionAccentColor)) {
       return true;
     }
     if (!ensureSpriteStackTextures(this.scene, nextSpec, nextAccent)) {
@@ -467,7 +484,7 @@ export class SpriteStackInstance {
   }
 
   public setHeading(isoAngle: number): void {
-    if (this.destroyed || !Number.isFinite(isoAngle)) return;
+    if (this.isDestroyed() || !Number.isFinite(isoAngle)) return;
     const normalized = normalizeAngle(isoAngle);
     if (Math.abs(normalizeAngle(normalized - this.isoAngle)) < HEADING_UPDATE_EPSILON) {
       return;
@@ -482,6 +499,7 @@ export class SpriteStackInstance {
   }
 
   public setWorldHeading(dx: number, dy: number): boolean {
+    if (this.isDestroyed()) return false;
     const isoAngle = worldVectorToIsoAngle(dx, dy);
     if (isoAngle === null) return false;
     this.setHeading(isoAngle);
@@ -489,12 +507,15 @@ export class SpriteStackInstance {
   }
 
   public smoothTurnToIsoAngle(targetIsoAngle: number, maxStepRad: number): void {
-    if (this.destroyed || !Number.isFinite(targetIsoAngle)) return;
+    if (this.isDestroyed() || !Number.isFinite(targetIsoAngle) || !Number.isFinite(maxStepRad) || maxStepRad <= 0) {
+      return;
+    }
     const next = stepIsoAngle(this.isoAngle, targetIsoAngle, maxStepRad);
     this.setHeading(next);
   }
 
   public smoothTurnToWorldHeading(dx: number, dy: number, maxStepRad: number): boolean {
+    if (this.isDestroyed() || !Number.isFinite(maxStepRad) || maxStepRad <= 0) return false;
     const targetIsoAngle = worldVectorToIsoAngle(dx, dy);
     if (targetIsoAngle === null) return false;
     this.smoothTurnToIsoAngle(targetIsoAngle, maxStepRad);
@@ -502,15 +523,17 @@ export class SpriteStackInstance {
   }
 
   public setPosition(x: number, y: number): void {
-    if (this.destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (this.isDestroyed() || !Number.isFinite(x) || !Number.isFinite(y)) return;
     if (this.lastX === x && this.lastY === y) return;
     this.lastX = x;
     this.lastY = y;
-    this.container.setPosition(x, y);
+    if (typeof this.container.setPosition === 'function') {
+      this.container.setPosition(x, y);
+    }
   }
 
   public setDepth(depth: number): void {
-    if (this.destroyed || !Number.isFinite(depth)) return;
+    if (this.isDestroyed() || !Number.isFinite(depth)) return;
     if (this.lastDepth === depth) return;
     this.lastDepth = depth;
     if (typeof this.container.setDepth === 'function') {
@@ -519,14 +542,14 @@ export class SpriteStackInstance {
   }
 
   public setVisible(visible: boolean): void {
-    if (this.destroyed) return;
-    if (this.container.visible !== visible) {
+    if (this.isDestroyed()) return;
+    if (this.container.visible !== visible && typeof this.container.setVisible === 'function') {
       this.container.setVisible(visible);
     }
   }
 
   public setAlpha(alpha: number): void {
-    if (this.destroyed || !Number.isFinite(alpha)) return;
+    if (this.isDestroyed() || !Number.isFinite(alpha)) return;
     if (this.lastAlpha === alpha) return;
     this.lastAlpha = alpha;
     if (typeof this.container.setAlpha === 'function') {
@@ -535,7 +558,8 @@ export class SpriteStackInstance {
   }
 
   public setTintOverride(color: number | null): void {
-    if (this.destroyed) return;
+    if (this.isDestroyed()) return;
+    if (color !== null && !Number.isFinite(color)) return;
     if (this.tintOverride === color) return;
     this.tintOverride = color;
     for (let i = 0; i < this.layers.length; i++) {
@@ -569,8 +593,13 @@ export class SpriteStackInstance {
   public destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.tintOverride = null;
+    this.lastX = Number.NaN;
+    this.lastY = Number.NaN;
+    this.lastDepth = Number.NaN;
+    this.lastAlpha = Number.NaN;
     this.clearVisualLayers();
-    this.container.destroy();
+    this.container?.destroy?.();
   }
 }
 
