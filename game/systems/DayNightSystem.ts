@@ -125,12 +125,38 @@ export class DayNightSystem {
   private readonly shadowEmitterProfiles = new Map<string, ShadowEmitterProfile>();
   private readonly shadowEmitterProfilesByConfig = new Map<BuildingSpriteVisualConfig, Map<string, ShadowEmitterProfile>>();
   private readonly buildingProjectionCache = new Map<number, ReturnType<typeof calculateShadowProjection>>();
+  private lastProjectionAngleRad = Number.NaN;
+  private lastProjectionLength = Number.NaN;
+  private cachedTreeProjection: ReturnType<typeof calculateShadowProjection> | null = null;
+  private cachedUnitProjection: ReturnType<typeof calculateShadowProjection> | null = null;
+  private cachedAmbientProjection: ReturnType<typeof calculateShadowProjection> | null = null;
   private lastBlobRotation = Number.NaN;
   private lastBlobCos = 1;
   private lastBlobSin = 0;
   private currentBufferIndex = 0;
   private previousBufferIndex = 1;
   private crossfadeStartedAt = Number.NEGATIVE_INFINITY;
+  private lastCrossfadeProgress = Number.NaN;
+  private ambientShadowBuffer: ShadowBuffer | null = null;
+  private ambientShadowLayout: ShadowBufferLayout | null = null;
+  private ambientShadowProjection: ReturnType<typeof calculateShadowProjection> | null = null;
+  private ambientShadowAlphaScale = 0;
+  private readonly boundStampAmbientCitizenShadow = (x: number, y: number, alpha: number): void => {
+    const buffer = this.ambientShadowBuffer;
+    const layout = this.ambientShadowLayout;
+    const projection = this.ambientShadowProjection;
+    if (!buffer || !layout || !projection) return;
+    if (!this.contains(layout, x, y)) return;
+    this.stampUnitProjection(
+      buffer,
+      layout,
+      x,
+      y + 1,
+      2.5,
+      projection,
+      this.ambientShadowAlphaScale * alpha,
+    );
+  };
   private hasRenderedShadows = false;
   private lastShadowRefresh = Number.NEGATIVE_INFINITY;
   private lastStatePublish = Number.NEGATIVE_INFINITY;
@@ -497,13 +523,32 @@ export class DayNightSystem {
       0,
       1,
     );
+    if (progress === this.lastCrossfadeProgress) return;
+    this.lastCrossfadeProgress = progress;
+
     this.shadowBuffers[this.currentBufferIndex].image.setAlpha(progress);
     this.shadowBuffers[this.previousBufferIndex].image.setAlpha(1 - progress);
 
     if (progress >= 1) {
       this.shadowBuffers[this.previousBufferIndex].image.setAlpha(0);
       this.crossfadeStartedAt = Number.NEGATIVE_INFINITY;
+      this.lastCrossfadeProgress = Number.NaN;
     }
+  }
+
+  private syncProjectionCache(state: Readonly<DayNightState>): void {
+    if (
+      state.shadowAngleRad === this.lastProjectionAngleRad &&
+      state.shadowLength === this.lastProjectionLength
+    ) {
+      return;
+    }
+    this.lastProjectionAngleRad = state.shadowAngleRad;
+    this.lastProjectionLength = state.shadowLength;
+    this.buildingProjectionCache.clear();
+    this.cachedTreeProjection = null;
+    this.cachedUnitProjection = null;
+    this.cachedAmbientProjection = null;
   }
 
   private recordRefreshGap(sceneTimeMs: number): void {
@@ -528,7 +573,8 @@ export class DayNightSystem {
     ctx.fillRect(0, 0, nextBuffer.texture.width, nextBuffer.texture.height);
     ctx.restore();
 
-    this.lastScannedBuildings = this.scene.buildings.getLength();
+    this.syncProjectionCache(state);
+    this.lastScannedBuildings = this.scene.buildings?.getLength?.() ?? 0;
     this.lastDrawnBuildings = 0;
     this.lastStampedBuildingSilhouettes = 0;
     this.lastStampedBuildingContacts = 0;
@@ -563,6 +609,7 @@ export class DayNightSystem {
     this.shadowBuffers[this.currentBufferIndex].image.setAlpha(0);
     this.shadowBuffers[this.previousBufferIndex].image.setAlpha(1);
     this.crossfadeStartedAt = sceneTimeMs;
+    this.lastCrossfadeProgress = Number.NaN;
   }
 
   private layoutShadowBuffer(buffer: ShadowBuffer): ShadowBufferLayout {
@@ -604,12 +651,11 @@ export class DayNightSystem {
     layout: ShadowBufferLayout,
     state: Readonly<DayNightState>,
   ): void {
+    const buildings = this.scene.buildings?.getChildren?.();
+    if (!buildings || buildings.length === 0) return;
     const canProjectBuildings =
       state.shadowAlpha > MIN_VISIBLE_SHADOW_ALPHA && state.shadowLength > 0;
-    if (canProjectBuildings) {
-      this.buildingProjectionCache.clear();
-    }
-    for (const building of this.scene.buildings.getChildren()) {
+    for (const building of buildings) {
       if (!building.active || building.getData('hp') <= 0) continue;
 
       const visual = (building as BuildingWithVisual).visual;
@@ -717,16 +763,21 @@ export class DayNightSystem {
     layout: ShadowBufferLayout,
     state: Readonly<DayNightState>,
   ): void {
-    const visuals = this.scene.treeVisuals.getChildren() as Phaser.GameObjects.Image[];
+    const visuals = this.scene.treeVisuals?.getChildren?.() as Phaser.GameObjects.Image[] | undefined;
+    if (!visuals || visuals.length === 0) return;
     const canProjectTrees =
       state.shadowAlpha > MIN_VISIBLE_SHADOW_ALPHA && state.shadowLength > 0;
-    const projection = canProjectTrees
-      ? calculateShadowProjection({
+    let projection: ReturnType<typeof calculateShadowProjection> | null = null;
+    if (canProjectTrees) {
+      if (!this.cachedTreeProjection) {
+        this.cachedTreeProjection = calculateShadowProjection({
           shadowAngleRad: state.shadowAngleRad,
           shadowLength: state.shadowLength,
           shadowHeightScale: TREE_SHADOW_HEIGHT_SCALE,
-        })
-      : null;
+        });
+      }
+      projection = this.cachedTreeProjection;
+    }
 
     for (const visual of visuals) {
       this.lastScannedTreeVisuals++;
@@ -830,90 +881,111 @@ export class DayNightSystem {
   ): void {
     if (state.shadowAlpha <= MIN_VISIBLE_SHADOW_ALPHA || state.shadowLength <= 0) return;
 
-    const unitProjection = calculateShadowProjection({
-      shadowAngleRad: state.shadowAngleRad,
-      shadowLength: state.shadowLength,
-      shadowHeightScale: UNIT_SHADOW_HEIGHT_SCALE,
-    });
+    if (!this.cachedUnitProjection) {
+      this.cachedUnitProjection = calculateShadowProjection({
+        shadowAngleRad: state.shadowAngleRad,
+        shadowLength: state.shadowLength,
+        shadowHeightScale: UNIT_SHADOW_HEIGHT_SCALE,
+      });
+    }
+    const unitProjection = this.cachedUnitProjection;
 
     const villagers = this.scene.villagerSystem?.getAllVillagers();
     if (villagers) {
       for (const villager of villagers) {
-      const visual = villager.visual;
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
-      if (!this.contains(layout, visual.x, visual.y)) continue;
-      const sprite = visual.getData('villagerSprite') as Phaser.GameObjects.Image | undefined;
-      const rootWidth = Phaser.Math.Clamp(Math.abs(sprite?.displayWidth ?? 28) * 0.13, 3, 7);
-      this.stampUnitProjection(
-        buffer,
-        layout,
-        visual.x,
-        visual.y + 2,
-        rootWidth,
-        unitProjection,
-        state.shadowAlpha * visual.alpha * UNIT_PROJECTED_ALPHA_SCALE,
-      );
-      }
-    }
-
-    for (const unitObject of this.scene.units.getChildren()) {
-      const unit = unitObject as unknown as GameUnit;
-      if (!unit.active) continue;
-
-      const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
-      const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
-      if (container?.active && container.visible && soldierSprites?.length) {
-        for (const sprite of soldierSprites) {
-          if (!sprite.active || !sprite.visible || sprite.alpha <= 0.01) continue;
-          const worldX = container.x + sprite.x;
-          const worldY = container.y + sprite.y + 2;
-          if (!this.contains(layout, worldX, worldY)) continue;
-          const rootWidth = Phaser.Math.Clamp(Math.abs(sprite.displayWidth) * 0.12, 3, 10);
-          this.stampUnitProjection(
-            buffer,
-            layout,
-            worldX,
-            worldY,
-            rootWidth,
-            unitProjection,
-            state.shadowAlpha * container.alpha * sprite.alpha * UNIT_PROJECTED_ALPHA_SCALE,
-          );
-        }
-        continue;
-      }
-
-      const visual = unit.visual;
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
-      if (!this.contains(layout, visual.x, visual.y)) continue;
-      this.stampUnitProjection(
-        buffer,
-        layout,
-        visual.x,
-        visual.y + 2,
-        4,
-        unitProjection,
-        state.shadowAlpha * visual.alpha * UNIT_PROJECTED_ALPHA_SCALE,
-      );
-    }
-
-    if (this.scene.ambientSystem) {
-      const ambientProjection = calculateShadowProjection({
-        shadowAngleRad: state.shadowAngleRad,
-        shadowLength: state.shadowLength,
-        shadowHeightScale: AMBIENT_CITIZEN_HEIGHT_SCALE,
-      });
-      this.scene.ambientSystem.forEachVisibleCitizen((x, y, alpha) => {
-        if (!this.contains(layout, x, y)) return;
+        if (!villager) continue;
+        const villagerLike = villager as { active?: boolean; hp?: number; getData?: (key: string) => unknown };
+        if (villagerLike.active === false) continue;
+        const villagerHp = typeof villagerLike.hp === 'number'
+          ? villagerLike.hp
+          : (typeof villagerLike.getData === 'function' ? villagerLike.getData('hp') : undefined);
+        if (typeof villagerHp === 'number' && villagerHp <= 0) continue;
+        const visual = villager.visual;
+        if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+        if (!this.contains(layout, visual.x, visual.y)) continue;
+        const sprite = visual.getData('villagerSprite') as Phaser.GameObjects.Image | undefined;
+        const rootWidth = Phaser.Math.Clamp(Math.abs(sprite?.displayWidth ?? 28) * 0.13, 3, 7);
         this.stampUnitProjection(
           buffer,
           layout,
-          x,
-          y + 1,
-          2.5,
-          ambientProjection,
-          state.shadowAlpha * alpha * AMBIENT_CITIZEN_ALPHA_SCALE,
+          visual.x,
+          visual.y + 2,
+          rootWidth,
+          unitProjection,
+          state.shadowAlpha * visual.alpha * UNIT_PROJECTED_ALPHA_SCALE,
         );
-      });
+      }
+    }
+
+    const units = this.scene.units?.getChildren?.();
+    if (units) {
+      for (const unitObject of units) {
+        const unit = unitObject as unknown as GameUnit;
+        if (!unit || !unit.active) continue;
+        const unitHp = typeof unit.getData === 'function' ? unit.getData('hp') : undefined;
+        if (typeof unitHp === 'number' && unitHp <= 0) continue;
+
+        const container = typeof unit.getData === 'function'
+          ? (unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined)
+          : undefined;
+        const soldierSprites = typeof unit.getData === 'function'
+          ? (unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined)
+          : undefined;
+        if (soldierSprites?.length) {
+          if (!container?.active || !container.visible || container.alpha <= 0.01) {
+            continue;
+          }
+          for (const sprite of soldierSprites) {
+            if (!sprite.active || !sprite.visible || sprite.alpha <= 0.01) continue;
+            const worldX = container.x + sprite.x;
+            const worldY = container.y + sprite.y + 2;
+            if (!this.contains(layout, worldX, worldY)) continue;
+            const rootWidth = Phaser.Math.Clamp(Math.abs(sprite.displayWidth) * 0.12, 3, 10);
+            this.stampUnitProjection(
+              buffer,
+              layout,
+              worldX,
+              worldY,
+              rootWidth,
+              unitProjection,
+              state.shadowAlpha * container.alpha * sprite.alpha * UNIT_PROJECTED_ALPHA_SCALE,
+            );
+          }
+          continue;
+        }
+
+        const visual = unit.visual;
+        if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+        if (!this.contains(layout, visual.x, visual.y)) continue;
+        this.stampUnitProjection(
+          buffer,
+          layout,
+          visual.x,
+          visual.y + 2,
+          4,
+          unitProjection,
+          state.shadowAlpha * visual.alpha * UNIT_PROJECTED_ALPHA_SCALE,
+        );
+      }
+    }
+
+    if (this.scene.ambientSystem) {
+      if (!this.cachedAmbientProjection) {
+        this.cachedAmbientProjection = calculateShadowProjection({
+          shadowAngleRad: state.shadowAngleRad,
+          shadowLength: state.shadowLength,
+          shadowHeightScale: AMBIENT_CITIZEN_HEIGHT_SCALE,
+        });
+      }
+      this.ambientShadowBuffer = buffer;
+      this.ambientShadowLayout = layout;
+      this.ambientShadowProjection = this.cachedAmbientProjection;
+      this.ambientShadowAlphaScale = state.shadowAlpha * AMBIENT_CITIZEN_ALPHA_SCALE;
+      this.scene.ambientSystem.forEachVisibleCitizen(this.boundStampAmbientCitizenShadow);
+      this.ambientShadowBuffer = null;
+      this.ambientShadowLayout = null;
+      this.ambientShadowProjection = null;
+      this.ambientShadowAlphaScale = 0;
     }
   }
 
@@ -1217,6 +1289,20 @@ export class DayNightSystem {
     this.shadowBuffers[1].image.destroy();
     this.ambientOverlay.destroy();
     this.contactShadowSource = null;
+    this.ambientShadowBuffer = null;
+    this.ambientShadowLayout = null;
+    this.ambientShadowProjection = null;
+    this.ambientShadowAlphaScale = 0;
+    this.cachedTreeProjection = null;
+    this.cachedUnitProjection = null;
+    this.cachedAmbientProjection = null;
+    this.lastProjectionAngleRad = Number.NaN;
+    this.lastProjectionLength = Number.NaN;
+    this.lastBlobRotation = Number.NaN;
+    this.hasRenderedShadows = false;
+    this.crossfadeStartedAt = Number.NEGATIVE_INFINITY;
+    this.lastCrossfadeProgress = Number.NaN;
+    this.visualsVisible = false;
     this.shadowEmitterProfiles.clear();
     this.shadowEmitterProfilesByConfig.clear();
     this.buildingProjectionCache.clear();
@@ -1224,6 +1310,7 @@ export class DayNightSystem {
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);
     }
+    this.generatedTextureKeys.length = 0;
 
     if (this.scene.data.get('dayNightSystem') === this) {
       this.scene.data.remove('dayNightSystem');

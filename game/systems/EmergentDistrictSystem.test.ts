@@ -684,4 +684,65 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
 
     system.destroy();
   });
+  it('skips redundant territory overlay redraws and HUD snapshot emissions on unchanged 1Hz recomputes (#821)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, createdGraphics } = makeHarness(buildings, 1000);
+    const snapshots: unknown[] = [];
+    scene.game.events.on(DISTRICT_EVENTS.SNAPSHOT, (snap: unknown) => snapshots.push(snap));
+
+    system.recompute();
+    expect(snapshots).toHaveLength(1);
+    expect(createdGraphics).toHaveLength(1);
+    const g = createdGraphics[0];
+    const initialClears = g.clear.mock.calls.length;
+
+    // Repeated unchanged 1Hz recomputes emit 0 redundant snapshots and perform 0 overlay clears
+    system.recompute();
+    system.recompute();
+    expect(snapshots).toHaveLength(1);
+    expect(g.clear.mock.calls.length).toBe(initialClears);
+
+    // Explicit REQUEST_SNAPSHOT always emits immediately
+    scene.game.events.emit(DISTRICT_EVENTS.REQUEST_SNAPSHOT);
+    expect(snapshots).toHaveLength(2);
+
+    // restoreCustomNames forces a fresh recompute & snapshot even when names are unchanged
+    system.restoreCustomNames(undefined);
+    expect(snapshots).toHaveLength(3);
+
+    system.destroy();
+  });
+
+  it('prefers smooth inputManager.focusCameraOn over cameras.main.centerOn for district, settlement, route, and ambush focus (#821)', () => {
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.MARKET, 430, 460),
+      makeBuilding(BuildingType.FARM, 1400, 400),
+      makeBuilding(BuildingType.FARM, 1460, 420),
+    ];
+    const { scene, system, centerOn } = makeHarness(buildings, 1000);
+    const focusCameraOn = vi.fn();
+    scene.inputManager = { focusCameraOn };
+
+    system.recompute();
+    const districtId = system.getDistricts()[0].id;
+    const satellite = system.getRealmOverview().settlements.find((s) => s.role !== 'capital')!;
+    const route = system.getRealmOverview().regionalRoutes[0];
+
+    expect(system.focusDistrict(districtId)).toBe(true);
+    expect(system.focusSettlement(satellite.id)).toBe(true);
+    expect(system.focusRoute(route.id)).toBe(true);
+    expect(system.focusAmbush(700, 500)).toBe(true);
+
+    expect(focusCameraOn).toHaveBeenCalledTimes(4);
+    expect(centerOn).not.toHaveBeenCalled();
+
+    system.destroy();
+  });
+
 });

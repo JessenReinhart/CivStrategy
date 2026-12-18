@@ -14,7 +14,7 @@ import {
   formatDistrictPlazaMilestone,
   type RoadMilestoneId,
 } from '../runtime/RoadMilestoneModel';
-import { toIso, toIsoElev } from '../utils/iso';
+import { toIso, toIsoElevInto } from '../utils/iso';
 import { isTerrainValid } from '../utils/terrain';
 import { EMERGENT_ROAD_ATLAS_DATA_URI } from '../../assets/textures/generated/emergentRoadAtlasData';
 
@@ -148,6 +148,8 @@ export function buildSmoothRoadSegments(
   rows: number,
   targetTier: RoadTier,
   projectCell: (gx: number, gy: number) => { x: number; y: number },
+  activeCellIndices?: readonly number[],
+  projectedCache?: Map<number, { x: number; y: number }>,
 ): SmoothRoadGeometry {
   const strokes: RoadStrokePrimitive[] = [];
   const plazas: RoadPlazaQuad[] = [];
@@ -159,7 +161,7 @@ export function buildSmoothRoadSegments(
     gx >= 0 && gx < cols && gy >= 0 && gy < rows && tierGrid[gy * cols + gx] >= targetTier
   );
 
-  const projected = new Map<number, { x: number; y: number }>();
+  const projected = projectedCache ?? new Map<number, { x: number; y: number }>();
   const getPoint = (gx: number, gy: number): { x: number; y: number } => {
     const idx = gy * cols + gx;
     let pt = projected.get(idx);
@@ -172,79 +174,94 @@ export function buildSmoothRoadSegments(
 
   const neighbors: Array<{ x: number; y: number }> = [];
 
-  for (let gy = 0; gy < rows; gy++) {
-    for (let gx = 0; gx < cols; gx++) {
-      if (!hasCell(gx, gy)) continue;
-      const p = getPoint(gx, gy);
-      neighbors.length = 0;
+  const emitCell = (gx: number, gy: number): void => {
+    const p = getPoint(gx, gy);
+    neighbors.length = 0;
 
-      const hasN = hasCell(gx, gy - 1);
-      const hasE = hasCell(gx + 1, gy);
-      const hasS = hasCell(gx, gy + 1);
-      const hasW = hasCell(gx - 1, gy);
+    const hasN = hasCell(gx, gy - 1);
+    const hasE = hasCell(gx + 1, gy);
+    const hasS = hasCell(gx, gy + 1);
+    const hasW = hasCell(gx - 1, gy);
 
-      if (hasN) neighbors.push(getPoint(gx, gy - 1));
-      if (hasE) neighbors.push(getPoint(gx + 1, gy));
-      if (hasS) neighbors.push(getPoint(gx, gy + 1));
-      if (hasW) neighbors.push(getPoint(gx - 1, gy));
+    if (hasN) neighbors.push(getPoint(gx, gy - 1));
+    if (hasE) neighbors.push(getPoint(gx + 1, gy));
+    if (hasS) neighbors.push(getPoint(gx, gy + 1));
+    if (hasW) neighbors.push(getPoint(gx - 1, gy));
 
-      // Diagonal links only when neither shared cardinal cell is active (smooth diagonal paths without X-clutter)
-      if (!hasN && !hasE && hasCell(gx + 1, gy - 1)) neighbors.push(getPoint(gx + 1, gy - 1));
-      if (!hasS && !hasE && hasCell(gx + 1, gy + 1)) neighbors.push(getPoint(gx + 1, gy + 1));
-      if (!hasS && !hasW && hasCell(gx - 1, gy + 1)) neighbors.push(getPoint(gx - 1, gy + 1));
-      if (!hasN && !hasW && hasCell(gx - 1, gy - 1)) neighbors.push(getPoint(gx - 1, gy - 1));
+    // Diagonal links only when neither shared cardinal cell is active (smooth diagonal paths without X-clutter)
+    if (!hasN && !hasE && hasCell(gx + 1, gy - 1)) neighbors.push(getPoint(gx + 1, gy - 1));
+    if (!hasS && !hasE && hasCell(gx + 1, gy + 1)) neighbors.push(getPoint(gx + 1, gy + 1));
+    if (!hasS && !hasW && hasCell(gx - 1, gy + 1)) neighbors.push(getPoint(gx - 1, gy + 1));
+    if (!hasN && !hasW && hasCell(gx - 1, gy - 1)) neighbors.push(getPoint(gx - 1, gy - 1));
 
-      if (neighbors.length === 0) {
-        strokes.push({ kind: 'dot', x: p.x, y: p.y });
-      } else if (neighbors.length === 1) {
-        const n = neighbors[0];
-        strokes.push({
-          kind: 'line',
-          x0: (n.x + p.x) * 0.5,
-          y0: (n.y + p.y) * 0.5,
-          x1: p.x,
-          y1: p.y,
-        });
-      } else {
-        for (let a = 0; a < neighbors.length; a++) {
-          const na = neighbors[a];
-          const midAx = (na.x + p.x) * 0.5;
-          const midAy = (na.y + p.y) * 0.5;
-          for (let b = a + 1; b < neighbors.length; b++) {
-            const nb = neighbors[b];
-            strokes.push({
-              kind: 'quad',
-              x0: midAx,
-              y0: midAy,
-              cx: p.x,
-              cy: p.y,
-              x1: (p.x + nb.x) * 0.5,
-              y1: (p.y + nb.y) * 0.5,
-            });
-          }
+    if (neighbors.length === 0) {
+      strokes.push({ kind: 'dot', x: p.x, y: p.y });
+    } else if (neighbors.length === 1) {
+      const n = neighbors[0];
+      strokes.push({
+        kind: 'line',
+        x0: (n.x + p.x) * 0.5,
+        y0: (n.y + p.y) * 0.5,
+        x1: p.x,
+        y1: p.y,
+      });
+    } else {
+      for (let a = 0; a < neighbors.length; a++) {
+        const na = neighbors[a];
+        const midAx = (na.x + p.x) * 0.5;
+        const midAy = (na.y + p.y) * 0.5;
+        for (let b = a + 1; b < neighbors.length; b++) {
+          const nb = neighbors[b];
+          strokes.push({
+            kind: 'quad',
+            x0: midAx,
+            y0: midAy,
+            cx: p.x,
+            cy: p.y,
+            x1: (p.x + nb.x) * 0.5,
+            y1: (p.y + nb.y) * 0.5,
+          });
         }
       }
+    }
 
-      // Fill interior 2x2 plazas smoothly so Town Center squares have no central gap
-      if (
-        targetTier >= RoadTier.DIRT_ROAD
-        && hasE
-        && hasS
-        && hasCell(gx + 1, gy + 1)
-      ) {
-        const pE = getPoint(gx + 1, gy);
-        const pSE = getPoint(gx + 1, gy + 1);
-        const pS = getPoint(gx, gy + 1);
-        plazas.push({
-          x0: p.x,
-          y0: p.y,
-          x1: pE.x,
-          y1: pE.y,
-          x2: pSE.x,
-          y2: pSE.y,
-          x3: pS.x,
-          y3: pS.y,
-        });
+    // Fill interior 2x2 plazas smoothly so Town Center squares have no central gap
+    if (
+      targetTier >= RoadTier.DIRT_ROAD
+      && hasE
+      && hasS
+      && hasCell(gx + 1, gy + 1)
+    ) {
+      const pE = getPoint(gx + 1, gy);
+      const pSE = getPoint(gx + 1, gy + 1);
+      const pS = getPoint(gx, gy + 1);
+      plazas.push({
+        x0: p.x,
+        y0: p.y,
+        x1: pE.x,
+        y1: pE.y,
+        x2: pSE.x,
+        y2: pSE.y,
+        x3: pS.x,
+        y3: pS.y,
+      });
+    }
+  };
+
+  if (activeCellIndices) {
+    const totalCells = cols * rows;
+    for (let i = 0; i < activeCellIndices.length; i++) {
+      const idx = activeCellIndices[i];
+      if (idx < 0 || idx >= totalCells || tierGrid[idx] < targetTier) continue;
+      const gy = (idx / cols) | 0;
+      const gx = idx - gy * cols;
+      emitCell(gx, gy);
+    }
+  } else {
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        if (tierGrid[gy * cols + gx] < targetTier) continue;
+        emitCell(gx, gy);
       }
     }
   }
@@ -308,6 +325,23 @@ export class EmergentRoadSystem {
   private rasterScale = 1;
   private dirtPattern: CanvasPattern | null = null;
   private pavedPattern: CanvasPattern | null = null;
+  /** Reused projection cache shared across all 3 road-tier passes during a visual rebuild. */
+  private readonly rebuildProjectedCache = new Map<number, { x: number; y: number }>();
+  private readonly isoScratch = { x: 0, y: 0 };
+
+  private readonly projectCellForRebuild = (gx: number, gy: number): { x: number; y: number } => {
+    const idx = gy * this.cols + gx;
+    if (this.cellProjected[idx] === 0) {
+      const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
+      const h = this.terrain.getHeightAt(cx, cy);
+      toIsoElevInto(this.isoScratch, cx, cy, isTerrainValid(h) ? h : 0);
+      this.cellIsoX[idx] = this.isoScratch.x;
+      this.cellIsoY[idx] = this.isoScratch.y;
+      this.cellProjected[idx] = 1;
+    }
+    return { x: this.cellIsoX[idx] - this.originX, y: this.cellIsoY[idx] - this.originY };
+  };
 
   private readonly handleSceneUpdate = (): void => {
     if (this.destroyed) return;
@@ -468,8 +502,11 @@ export class EmergentRoadSystem {
     try {
     for (let i = 0; i < sorted.length && linksSeeded < SEED_MAX_LINKS; i++) {
       const a = sorted[i];
-      // Connect each building to up to 2 nearest same-owner neighbors with higher index
-      const candidates: Array<{ idx: number; distSq: number }> = [];
+      // Connect each building to up to 2 nearest same-owner neighbors with higher index (O(N) top-2, preserving (distSq, idx) tie-break)
+      let best1Idx = -1;
+      let best1DistSq = Infinity;
+      let best2Idx = -1;
+      let best2DistSq = Infinity;
       for (let j = i + 1; j < sorted.length; j++) {
         const b = sorted[j];
         if (b.owner !== a.owner) continue;
@@ -477,14 +514,22 @@ export class EmergentRoadSystem {
         const dy = b.y - a.y;
         const dSq = dx * dx + dy * dy;
         if (dSq > 16 && dSq <= maxDistSq) {
-          candidates.push({ idx: j, distSq: dSq });
+          if (dSq < best1DistSq) {
+            best2Idx = best1Idx;
+            best2DistSq = best1DistSq;
+            best1Idx = j;
+            best1DistSq = dSq;
+          } else if (dSq < best2DistSq) {
+            best2Idx = j;
+            best2DistSq = dSq;
+          }
         }
       }
-      candidates.sort((u, v) => u.distSq - v.distSq || u.idx - v.idx);
-      const limit = Math.min(2, candidates.length);
-      for (let c = 0; c < limit && linksSeeded < SEED_MAX_LINKS; c++) {
-        const b = sorted[candidates[c].idx];
-        const dist = Math.sqrt(candidates[c].distSq);
+      for (let c = 0; c < 2 && linksSeeded < SEED_MAX_LINKS; c++) {
+        const targetIdx = c === 0 ? best1Idx : best2Idx;
+        if (targetIdx < 0) break;
+        const b = sorted[targetIdx];
+        const dist = Math.sqrt(c === 0 ? best1DistSq : best2DistSq);
         const steps = Math.max(2, Math.ceil(dist / (ROAD_CELL_SIZE * 0.75)));
         for (let s = 0; s <= steps; s++) {
           const t = s / steps;
@@ -816,10 +861,20 @@ export class EmergentRoadSystem {
   private noteCellPromotion(cx: number, cy: number, nextTier: RoadTier): void {
     if (this.suppressMilestones) return;
     if (nextTier === RoadTier.DIRT_ROAD) {
-      this.lastDirtPromotionPos = { x: cx, y: cy };
+      if (this.lastDirtPromotionPos) {
+        this.lastDirtPromotionPos.x = cx;
+        this.lastDirtPromotionPos.y = cy;
+      } else {
+        this.lastDirtPromotionPos = { x: cx, y: cy };
+      }
       this.pendingMilestoneCheck = true;
     } else if (nextTier === RoadTier.PAVED_ROAD) {
-      this.lastPavedPromotionPos = { x: cx, y: cy };
+      if (this.lastPavedPromotionPos) {
+        this.lastPavedPromotionPos.x = cx;
+        this.lastPavedPromotionPos.y = cy;
+      } else {
+        this.lastPavedPromotionPos = { x: cx, y: cy };
+      }
       this.pendingMilestoneCheck = true;
     }
   }
@@ -890,7 +945,8 @@ export class EmergentRoadSystem {
         };
       } | undefined)?.feedbackSystem;
 
-    feedback?.addNotification?.(message, severity, 4800, undefined, undefined, location);
+    const notificationLocation = location ? { x: location.x, y: location.y } : undefined;
+    feedback?.addNotification?.(message, severity, 4800, undefined, undefined, notificationLocation);
     if (location) {
       feedback?.showFloatingText?.(location.x, location.y - 36, floatingText, floatingColor);
     }
@@ -1244,27 +1300,21 @@ export class EmergentRoadSystem {
       return;
     }
 
-    const originX = this.originX;
-    const originY = this.originY;
-    const projectCell = (gx: number, gy: number): { x: number; y: number } => {
-      const idx = gy * this.cols + gx;
-      if (this.cellProjected[idx] === 0) {
-        const cx = gx * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-        const cy = gy * ROAD_CELL_SIZE + ROAD_CELL_SIZE * 0.5;
-        const h = this.terrain.getHeightAt(cx, cy);
-        const iso = toIsoElev(cx, cy, isTerrainValid(h) ? h : 0);
-        this.cellIsoX[idx] = iso.x;
-        this.cellIsoY[idx] = iso.y;
-        this.cellProjected[idx] = 1;
-      }
-      return { x: this.cellIsoX[idx] - originX, y: this.cellIsoY[idx] - originY };
-    };
+    this.rebuildProjectedCache.clear();
 
     ctx.save();
     ctx.scale?.(this.rasterScale, this.rasterScale);
 
     // 1. Worn footpath trails (slender grass-blended desire paths)
-    const worn = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.WORN_TRAIL, projectCell);
+    const worn = buildSmoothRoadSegments(
+      this.tierGrid,
+      this.cols,
+      this.rows,
+      RoadTier.WORN_TRAIL,
+      this.projectCellForRebuild,
+      this.activeCells,
+      this.rebuildProjectedCache,
+    );
     if (worn.strokes.length > 0) {
       this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL] + 6, palette.wornVerge);
       this.strokePrimitives(ctx, worn.strokes, ROAD_STROKE_WIDTHS[RoadTier.WORN_TRAIL], palette.wornCore);
@@ -1272,7 +1322,15 @@ export class EmergentRoadSystem {
 
     // 2. Dirt roads (sleek compacted earth with seasonal verge & cart-track highlight)
     if (this.dirtCellCount + this.pavedCellCount > 0) {
-      const dirt = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.DIRT_ROAD, projectCell);
+      const dirt = buildSmoothRoadSegments(
+        this.tierGrid,
+        this.cols,
+        this.rows,
+        RoadTier.DIRT_ROAD,
+        this.projectCellForRebuild,
+        this.activeCells,
+        this.rebuildProjectedCache,
+      );
       if (dirt.strokes.length > 0 || dirt.plazas.length > 0) {
         const dirtFill: string | CanvasPattern = this.dirtPattern ?? palette.dirtFallback;
         this.strokePrimitives(ctx, dirt.strokes, ROAD_STROKE_WIDTHS[RoadTier.DIRT_ROAD] + 8, palette.dirtVerge);
@@ -1284,7 +1342,15 @@ export class EmergentRoadSystem {
 
     // 3. Paved Roman cobblestone roads (crisp curb + flagstones + optional seasonal frost/rain glaze)
     if (this.pavedCellCount > 0) {
-      const paved = buildSmoothRoadSegments(this.tierGrid, this.cols, this.rows, RoadTier.PAVED_ROAD, projectCell);
+      const paved = buildSmoothRoadSegments(
+        this.tierGrid,
+        this.cols,
+        this.rows,
+        RoadTier.PAVED_ROAD,
+        this.projectCellForRebuild,
+        this.activeCells,
+        this.rebuildProjectedCache,
+      );
       if (paved.strokes.length > 0 || paved.plazas.length > 0) {
         const pavedFill: string | CanvasPattern = this.pavedPattern ?? palette.pavedFallback;
         this.strokePrimitives(ctx, paved.strokes, ROAD_STROKE_WIDTHS[RoadTier.PAVED_ROAD] + 10, palette.pavedVerge);
@@ -1299,6 +1365,7 @@ export class EmergentRoadSystem {
     }
 
     ctx.restore();
+    this.rebuildProjectedCache.clear();
     this.roadCanvasTex.refresh?.();
   }
 
@@ -1316,5 +1383,11 @@ export class EmergentRoadSystem {
     this.roadCanvasTex = null;
     this.dirtPattern = null;
     this.pavedPattern = null;
+    this.activeCells.length = 0;
+    this.rebuildProjectedCache.clear();
+    this.unlockedMilestones.clear();
+    this.promotedPlazaDistrictIds.clear();
+    this.lastDirtPromotionPos = null;
+    this.lastPavedPromotionPos = null;
   }
 }

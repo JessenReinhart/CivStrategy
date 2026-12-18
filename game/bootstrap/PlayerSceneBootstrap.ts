@@ -45,6 +45,56 @@ interface SceneInternals {
   profileEnd(label: string, startTime: number): void;
 }
 
+export interface ResearchEventScene {
+  currentAge: Age;
+  researchManager: {
+    tryStart(
+      playerId: number,
+      techId: TechId,
+      age: Age,
+      hostType: BuildingType,
+    ): { ok: true } | { ok: false; reason: string };
+  };
+  economySystem: { updateStats(): void };
+  feedbackSystem: {
+    addNotification(
+      message: string,
+      type?: 'info' | 'warning' | 'success' | 'danger',
+      duration?: number,
+    ): void;
+    notifyResearchComplete(name: string): void;
+  };
+  cameras: { main: { scrollX: number; scrollY: number; width: number; height: number } };
+  proceduralSound: { playResearchComplete(x: number, y: number): void };
+}
+
+export function handleStartResearchEvent(scene: ResearchEventScene, techId: TechId): boolean {
+  const def = TECH_DEFS[techId];
+  if (!def) return false;
+  const result = scene.researchManager.tryStart(0, techId, scene.currentAge, def.hostBuildingTypes[0]);
+  if (result.ok) {
+    scene.economySystem.updateStats();
+    return true;
+  }
+  scene.feedbackSystem?.addNotification?.(result.reason, 'warning', 3500);
+  return false;
+}
+
+export function handleResearchCompletedEvent(
+  scene: ResearchEventScene,
+  data: { playerId: number; techId: TechId },
+): void {
+  if (data.playerId !== 0) return;
+  const def = TECH_DEFS[data.techId];
+  if (def) scene.feedbackSystem.notifyResearchComplete(def.name);
+  const camera = scene.cameras.main;
+  scene.proceduralSound.playResearchComplete(
+    camera.scrollX + camera.width / 2,
+    camera.scrollY + camera.height / 2,
+  );
+  scene.economySystem.updateStats();
+}
+
 /**
  * Cooperative startup path used by PlayerMainScene.
  *
@@ -392,19 +442,10 @@ export async function bootstrapPlayerScene(scene: MainScene): Promise<void> {
 
   scene.registerGameEvent(EVENTS.ADVANCE_AGE, () => scene.startAgeAdvancement());
   scene.registerGameEvent(EVENTS.START_RESEARCH, (techId: TechId) => {
-    const def = TECH_DEFS[techId];
-    if (def && scene.researchManager.tryStart(0, techId, scene.currentAge, def.hostBuildingTypes[0])) {
-      scene.economySystem.updateStats();
-    }
+    handleStartResearchEvent(scene, techId);
   });
   scene.events.on(EVENTS.RESEARCH_COMPLETED, (data: { playerId: number; techId: TechId }) => {
-    const def = TECH_DEFS[data.techId];
-    if (def) scene.feedbackSystem.notifyResearchComplete(def.name);
-    if (data.playerId === 0) {
-      const camera = scene.cameras.main;
-      scene.proceduralSound.playResearchComplete(camera.scrollX + camera.width / 2, camera.scrollY + camera.height / 2);
-    }
-    scene.economySystem.updateStats();
+    handleResearchCompletedEvent(scene, data);
   });
   scene.events.on(EVENTS.SEASON_CHANGED, (data: { season: import('../../types').Season }) => {
     scene.atmosphericSystem.applySeasonalTint(data.season);

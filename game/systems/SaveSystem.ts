@@ -87,6 +87,61 @@ const VILLAGER_TRANSIENT_STATES = new Set<UnitState>([
   UnitState.CARRYING,
   UnitState.MOVING_TO_RALLY,
 ]);
+const VALID_UNIT_TYPES: ReadonlySet<string> = new Set(Object.values(UnitType));
+const VALID_BUILDING_TYPES: ReadonlySet<string> = new Set(Object.values(BuildingType));
+const VALID_FORMATIONS: ReadonlySet<string> = new Set(Object.values(FormationType));
+const VALID_STANCES: ReadonlySet<string> = new Set(Object.values(UnitStance));
+
+const COORD_BUCKET_OFFSET = 100000;
+const COORD_BUCKET_STRIDE = 200000;
+
+function coordBucketKey(rx: number, ry: number): number {
+  return (rx + COORD_BUCKET_OFFSET) * COORD_BUCKET_STRIDE + (ry + COORD_BUCKET_OFFSET);
+}
+
+function indexByRoundedCoord<T extends { x: number; y: number }>(items: readonly T[]): Map<number, T[]> {
+  const buckets = new Map<number, T[]>();
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!isFiniteNumber(item.x) || !isFiniteNumber(item.y)) continue;
+    const key = coordBucketKey(Math.round(item.x), Math.round(item.y));
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+    }
+    bucket.push(item);
+  }
+  return buckets;
+}
+
+function findNearCoord<T extends { x: number; y: number }>(
+  buckets: Map<number, T[]>,
+  targetX: number,
+  targetY: number,
+  predicate?: (candidate: T) => boolean,
+): T | null {
+  if (!isFiniteNumber(targetX) || !isFiniteNumber(targetY)) return null;
+  const rx = Math.round(targetX);
+  const ry = Math.round(targetY);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = -1; dy <= 1; dy++) {
+      const bucket = buckets.get(coordBucketKey(rx + dx, ry + dy));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const candidate = bucket[i];
+        if (
+          Math.abs(candidate.x - targetX) <= 0.5
+          && Math.abs(candidate.y - targetY) <= 0.5
+          && (!predicate || predicate(candidate))
+        ) {
+          return candidate;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 /**
  * Villager work/navigation states depend on runtime-only references such as a
@@ -225,6 +280,7 @@ function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexM
   // Military units from scene.units group
   for (const child of scene.units.getChildren()) {
     const u = child as any;
+    if (u.active === false) continue;
     const type: UnitType | undefined = u.getData('unitType') ?? u.unitType;
     if (!type || type === UnitType.ANIMAL) continue;
     const hp: number = u.getData('hp') ?? 0;
@@ -313,6 +369,7 @@ function serializeBuildings(scene: MainScene): SerializedBuilding[] {
   const buildings: SerializedBuilding[] = [];
   for (const child of scene.buildings.getChildren()) {
     const b = child as any;
+    if (b.active === false) continue;
     const def = b.getData('def');
     if (!def) continue;
     const hp: number = b.getData('hp') ?? 0;
@@ -557,16 +614,67 @@ export function deserializeGame(scene: MainScene, save: SaveGame): void {
   }
 }
 
+function cleanupEntityAttachedVisuals(entity: any, isBuilding: boolean): void {
+  if (typeof entity?.getData !== 'function') return;
+  const clear = (key: string) => {
+    if (typeof entity.setData === 'function') entity.setData(key, null);
+  };
+
+  const glowTween = entity.getData('glowTween');
+  if (glowTween) {
+    glowTween.stop?.();
+    clear('glowTween');
+  }
+  const glowOverlays = entity.getData('glowOverlays');
+  if (Array.isArray(glowOverlays)) {
+    for (let i = 0; i < glowOverlays.length; i++) {
+      glowOverlays[i]?.destroy?.();
+    }
+    clear('glowOverlays');
+  }
+
+  if (isBuilding) {
+    const vacantIcon = entity.getData('vacantIcon');
+    if (vacantIcon) {
+      vacantIcon.destroy?.();
+      clear('vacantIcon');
+    }
+    const noResIcon = entity.getData('noResIcon');
+    if (noResIcon) {
+      noResIcon.destroy?.();
+      clear('noResIcon');
+    }
+    const wallStack = entity.getData('wallStack');
+    if (wallStack) {
+      wallStack.destroy?.();
+      clear('wallStack');
+    }
+    const bonfireTween = entity.getData('bonfireTween');
+    if (bonfireTween) {
+      bonfireTween.stop?.();
+      clear('bonfireTween');
+    }
+  } else {
+    const vehicleStack = entity.getData('vehicleStack');
+    if (vehicleStack) {
+      vehicleStack.destroy?.();
+      clear('vehicleStack');
+    }
+  }
+}
+
 function destroyAllEntities(scene: MainScene): void {
-  // Destroy military units
+  // Destroy military units (including SquadSystem containers, pools, and banners)
   const unitChildren = [...scene.units.getChildren()];
   for (const child of unitChildren) {
     const u = child as any;
+    scene.squadSystem?.destroySquad?.(u);
+    cleanupEntityAttachedVisuals(u, false);
     // Clean up visual
     if (u.visual) {
       u.visual.destroy();
     }
-    scene.unitSpatialHash.remove(u);
+    scene.unitSpatialHash?.remove?.(u);
     scene.units.remove(u, true, true);
   }
 
@@ -585,14 +693,17 @@ function destroyAllEntities(scene: MainScene): void {
     }
   }
 
-  // Destroy buildings (with pathfinder cleanup)
+  // Destroy buildings (with pathfinder, spatial hash, and attached visual cleanup)
+  const buildingsSpatialHash = (scene as any).buildingsSpatialHash as { remove?: (entity: any) => void } | undefined;
   const buildingChildren = [...scene.buildings.getChildren()];
   for (const child of buildingChildren) {
     const b = child as any;
-    const def = b.getData('def');
+    const def = b.getData?.('def');
     if (def) {
-      scene.pathfinder.markGrid(b.x, b.y, def.width, def.height, false);
+      scene.pathfinder?.markGrid?.(b.x, b.y, def.width, def.height, false);
     }
+    buildingsSpatialHash?.remove?.(b);
+    cleanupEntityAttachedVisuals(b, true);
     // Clean up visual container
     if (b.visual) {
       b.visual.destroy();
@@ -658,14 +769,16 @@ function restoreResourceNodes(scene: MainScene, save: SaveGame): void {
   const savedMines = (save as SaveGameWithResourceNodes).resourceNodes?.goldMines;
   if (!savedMines?.length) return;
 
-  const liveMines = (scene.trees?.getChildren?.() ?? []).filter(
-    (child) => (child as any).getData?.('isGoldMine') === true,
-  ) as any[];
+  const liveMines: any[] = [];
+  const treeChildren = scene.trees?.getChildren?.() ?? [];
+  for (let i = 0; i < treeChildren.length; i++) {
+    const child = treeChildren[i] as any;
+    if (child.getData?.('isGoldMine') === true) liveMines.push(child);
+  }
+  const mineBuckets = indexByRoundedCoord(liveMines);
 
   for (const saved of savedMines) {
-    const mine = liveMines.find((candidate) =>
-      Math.abs(candidate.x - saved.x) <= 0.5 && Math.abs(candidate.y - saved.y) <= 0.5,
-    );
+    const mine = findNearCoord(mineBuckets, saved.x, saved.y);
     if (!mine) continue;
 
     const remaining = Number.isFinite(saved.goldRemaining) ? Math.max(0, saved.goldRemaining) : 0;
@@ -855,21 +968,26 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
     gold: BuildingType.TOWN_CENTER,
   };
   const buildings = scene.buildings.getChildren() as Phaser.GameObjects.Image[];
-  const goldMines = (scene.trees?.getChildren?.() ?? []).filter(
-    (child) => (child as any).getData?.('isGoldMine') === true,
-  ) as Phaser.GameObjects.Image[];
+  const goldMines: Phaser.GameObjects.Image[] = [];
+  const treeChildren = scene.trees?.getChildren?.() ?? [];
+  for (let i = 0; i < treeChildren.length; i++) {
+    const child = treeChildren[i] as any;
+    if (child.getData?.('isGoldMine') === true) goldMines.push(child);
+  }
+  const buildingBuckets = indexByRoundedCoord(buildings);
+  const goldMineBuckets = indexByRoundedCoord(goldMines);
 
   for (const { villager, saved } of restoredVillagers) {
     if (villager.jobBuilding) continue;
 
     const savedGoldMine = saved.jobGoldMine;
     if (savedGoldMine && isFiniteNumber(savedGoldMine.x) && isFiniteNumber(savedGoldMine.y)) {
-      const mine = goldMines.find((candidate) =>
-        candidate.active !== false
-        && Math.abs(candidate.x - savedGoldMine.x) <= 0.5
-        && Math.abs(candidate.y - savedGoldMine.y) <= 0.5
-        && !candidate.getData('assignedWorker'),
-      ) ?? null;
+      const mine = findNearCoord(
+        goldMineBuckets,
+        savedGoldMine.x,
+        savedGoldMine.y,
+        (candidate) => candidate.active !== false && !candidate.getData('assignedWorker'),
+      );
 
       if (mine) {
         const carryingGold = villager.state === UnitState.CARRYING
@@ -889,14 +1007,17 @@ function reconnectVillagerJobs(scene: MainScene, restoredVillagers: RestoredVill
 
     const savedJob = saved.jobBuilding;
     const exact = savedJob
-      ? buildings.find((building) => {
-        const def = building.getData('def');
-        return building.getData('owner') === villager.owner
-          && def?.type === savedJob.type
-          && Math.abs(building.x - savedJob.x) <= 0.5
-          && Math.abs(building.y - savedJob.y) <= 0.5
-          && !building.getData('assignedWorker');
-      }) ?? null
+      ? findNearCoord(
+        buildingBuckets,
+        savedJob.x,
+        savedJob.y,
+        (building) => {
+          const def = building.getData('def');
+          return building.getData('owner') === villager.owner
+            && def?.type === savedJob.type
+            && !building.getData('assignedWorker');
+        },
+      )
       : null;
 
     if (exact) {
@@ -972,7 +1093,8 @@ function hasFiniteResources(value: unknown): boolean {
 
 function isSerializedUnitShape(value: unknown): boolean {
   return isRecord(value)
-    && Object.values(UnitType).includes(value.type as UnitType)
+    && typeof value.type === 'string'
+    && VALID_UNIT_TYPES.has(value.type)
     && value.type !== UnitType.ANIMAL
     && isFiniteNumber(value.owner)
     && isFiniteNumber(value.x)
@@ -985,20 +1107,21 @@ function isSerializedUnitShape(value: unknown): boolean {
 }
 
 function normalizeFormation(value: unknown): FormationType {
-  return Object.values(FormationType).includes(value as FormationType)
+  return typeof value === 'string' && VALID_FORMATIONS.has(value)
     ? (value as FormationType)
     : FormationType.BOX;
 }
 
 function normalizeStance(value: unknown): UnitStance {
-  return Object.values(UnitStance).includes(value as UnitStance)
+  return typeof value === 'string' && VALID_STANCES.has(value)
     ? (value as UnitStance)
     : UnitStance.HOLD;
 }
 
 function isSerializedBuildingShape(value: unknown): boolean {
   return isRecord(value)
-    && Object.values(BuildingType).includes(value.type as BuildingType)
+    && typeof value.type === 'string'
+    && VALID_BUILDING_TYPES.has(value.type)
     && isFiniteNumber(value.owner)
     && isFiniteNumber(value.x)
     && isFiniteNumber(value.y)
@@ -1009,7 +1132,8 @@ function isSerializedBuildingShape(value: unknown): boolean {
 
 function isBlueprintItemShape(value: unknown): boolean {
   return isRecord(value)
-    && Object.values(BuildingType).includes(value.type as BuildingType)
+    && typeof value.type === 'string'
+    && VALID_BUILDING_TYPES.has(value.type)
     && isFiniteNumber(value.x)
     && isFiniteNumber(value.y);
 }

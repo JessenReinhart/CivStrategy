@@ -30,3 +30,22 @@ export function resolveControlsHelpKeyAction(
   }
   return null;
 }
+
+/** `data-testid` on the modal F4 controls sheet while it is open. */
+export const CONTROLS_SHEET_TEST_ID = 'controls-help';
+
+export interface ControlsSheetDocumentLike {
+  querySelector(selector: string): unknown;
+}
+
+/**
+ * True while the F4 controls sheet is mounted over the match. Capture-phase
+ * game listeners registered before the sheet (such as the speed hotkey on the
+ * game bridge) run before the sheet's keyboard guard, so they must check this
+ * themselves instead of relying on the guard to stop the event first.
+ */
+export function isControlsSheetOpen(
+  doc: ControlsSheetDocumentLike | undefined = typeof document === 'undefined' ? undefined : document,
+): boolean {
+  return Boolean(doc?.querySelector?.(`[data-testid="${CONTROLS_SHEET_TEST_ID}"]`));
+}

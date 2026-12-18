@@ -1,0 +1,1 @@
+- HUD: the Living City status pill now shows "Citizens Sheltering" for sheltered civilians instead of calling them "Citizens Fleeing", and lists fleeing and sheltered counts separately when both are present.

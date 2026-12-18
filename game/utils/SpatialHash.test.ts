@@ -93,4 +93,43 @@ describe('SpatialHash', () => {
 
         expect(hash.query(25, 25, 10)).not.toContain(entity);
     });
+
+    it('reuses and clears caller-provided scratch array via queryInto', () => {
+        const hash = new SpatialHash(100);
+        const a = createEntity(25, 25);
+        const b = createEntity(225, 225);
+        hash.insert(a);
+        hash.insert(b);
+
+        const scratch: TestEntity[] = [b];
+        const result1 = hash.queryInto(25, 25, 10, scratch);
+        expect(result1).toBe(scratch);
+        expect(scratch).toEqual([a]);
+
+        const result2 = hash.queryInto(225, 225, 10, scratch);
+        expect(result2).toBe(scratch);
+        expect(scratch).toEqual([b]);
+
+        const result3 = hash.queryInto(Number.NaN, 25, 10, scratch);
+        expect(result3).toBe(scratch);
+        expect(scratch).toEqual([]);
+    });
+
+    it('interns spatialKey strings across entities in the same cell and clears all buckets via clear()', () => {
+        const hash = new SpatialHash(100);
+        const a = createEntity(10, 20);
+        const b = createEntity(40, 60);
+        hash.insert(a);
+        hash.insert(b);
+
+        expect(a.getData('spatialKey')).toBe('0,0');
+        expect(b.getData('spatialKey')).toBe('0,0');
+
+        hash.clear();
+        expect(hash.query(10, 20, 50)).toEqual([]);
+
+        // Re-inserting after clear works cleanly
+        hash.insert(a);
+        expect(hash.query(10, 20, 50)).toEqual([a]);
+    });
 });

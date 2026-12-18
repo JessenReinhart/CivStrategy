@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveControlsHelpKeyAction } from './controlsHelpHotkey';
+import { isControlsSheetOpen, resolveControlsHelpKeyAction } from './controlsHelpHotkey';
 
 describe('resolveControlsHelpKeyAction', () => {
   it('toggles on unmodified F4 regardless of open state', () => {
@@ -19,5 +19,15 @@ describe('resolveControlsHelpKeyAction', () => {
     expect(resolveControlsHelpKeyAction({ key: 'Escape' }, false)).toBeNull();
     expect(resolveControlsHelpKeyAction({ key: 'Escape' }, true)).toBe('close');
     expect(resolveControlsHelpKeyAction({ key: 'Escape', altKey: true }, true)).toBeNull();
+  });
+});
+
+describe('isControlsSheetOpen', () => {
+  it('is true only while the controls sheet dialog is mounted', () => {
+    const openDoc = { querySelector: (selector: string) => (selector === '[data-testid="controls-help"]' ? {} : null) };
+    const closedDoc = { querySelector: () => null };
+    expect(isControlsSheetOpen(openDoc)).toBe(true);
+    expect(isControlsSheetOpen(closedDoc)).toBe(false);
+    expect(isControlsSheetOpen(undefined)).toBe(false);
   });
 });

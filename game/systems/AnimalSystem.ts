@@ -99,6 +99,7 @@ export class AnimalSystem {
   private readonly isoScratch: Point2D = { x: 0, y: 0 };
   private readonly wanderDestPool: Phaser.Math.Vector2[] = [];
   private readonly pendingDeathTimers = new Set<Phaser.Time.TimerEvent>();
+  private readonly fleeQueueScratch: AnimalData[] = [];
   private readonly speciesCountScratch: Record<AnimalSpecies, number> = {
     [AnimalSpecies.DEER]: 0,
     [AnimalSpecies.WOLF]: 0,
@@ -193,7 +194,8 @@ export class AnimalSystem {
 
         this.syncVisual(animal, view, terrainSystem);
       }
-      this.updateOffset = (this.updateOffset + count) % Math.max(len, 1);
+      const postLen = this.animals.length;
+      this.updateOffset = postLen > 0 ? (this.updateOffset + count) % postLen : 0;
     }
 
     // ─── Respawn check (runs even when all animals are dead) ─────────
@@ -223,7 +225,7 @@ export class AnimalSystem {
   }
 
   public takeDamage(animal: AnimalData, amount: number): void {
-    if (animal.hp <= 0) return;
+    if (this.destroyed || animal.state === DEAD || animal.hp <= 0) return;
     animal.hp -= amount;
     if (animal.hp <= 0) this.killAnimal(animal);
   }
@@ -243,6 +245,9 @@ export class AnimalSystem {
     }
     this.animals = [];
     this.wanderDestPool.length = 0;
+    this.fleeQueueScratch.length = 0;
+    this.updateOffset = 0;
+    this.respawnTimer = 0;
   }
 
   // ─── Internal helpers ────────────────────────────────────────────────
@@ -341,28 +346,42 @@ export class AnimalSystem {
   }
 
   private startFleeing(animal: AnimalData, threatX: number, threatY: number): void {
-    const dx = animal.x - threatX;
-    const dy = animal.y - threatY;
-    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+    const queue = this.fleeQueueScratch;
+    queue.length = 0;
+    queue.push(animal);
+    let head = 0;
 
-    this.setWanderDest(
-      animal,
-      Phaser.Math.Clamp(animal.x + (dx / dist) * WANDER_RADIUS * 1.5, 0, MAP_WIDTH),
-      Phaser.Math.Clamp(animal.y + (dy / dist) * WANDER_RADIUS * 1.5, 0, MAP_HEIGHT),
-    );
-    animal.state = UnitState.CHASING;
+    try {
+      while (head < queue.length) {
+        const current = queue[head++];
+        const dx = current.x - threatX;
+        const dy = current.y - threatY;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
 
-    // Alert herd
-    if (animal.herdId >= 0) {
-      for (const other of this.animals) {
-        if (other === animal || other.herdId !== animal.herdId) continue;
-        if (other.hp <= 0 || other.state === DEAD) continue;
-        const ddx = other.x - animal.x;
-        const ddy = other.y - animal.y;
-        if (ddx * ddx + ddy * ddy < HERD_FLEE_RADIUS_SQ && other.state !== UnitState.CHASING) {
-          this.startFleeing(other, threatX, threatY);
+        this.setWanderDest(
+          current,
+          Phaser.Math.Clamp(current.x + (dx / dist) * WANDER_RADIUS * 1.5, 0, MAP_WIDTH),
+          Phaser.Math.Clamp(current.y + (dy / dist) * WANDER_RADIUS * 1.5, 0, MAP_HEIGHT),
+        );
+        current.state = UnitState.CHASING;
+
+        // Alert nearby herd members iteratively to avoid recursive call-stack growth
+        if (current.herdId >= 0) {
+          for (let i = 0; i < this.animals.length; i++) {
+            const other = this.animals[i];
+            if (other === current || other.herdId !== current.herdId) continue;
+            if (other.hp <= 0 || other.state === DEAD || other.state === UnitState.CHASING) continue;
+            const ddx = other.x - current.x;
+            const ddy = other.y - current.y;
+            if (ddx * ddx + ddy * ddy < HERD_FLEE_RADIUS_SQ) {
+              other.state = UnitState.CHASING;
+              queue.push(other);
+            }
+          }
         }
       }
+    } finally {
+      queue.length = 0;
     }
   }
 
@@ -460,8 +479,9 @@ export class AnimalSystem {
         takeDamage(animal.attackDamage);
       }
       // Show feedback on melee hit
-      this.context.systems.getFeedbackSystem().showDamageNumber(targetImg.x, targetImg.y, animal.attackDamage, 'Hack');
-      this.context.systems.getFeedbackSystem().showHitSpark(targetImg.x, targetImg.y, 'Hack');
+      const feedback = this.context.systems.getFeedbackSystem();
+      feedback.showDamageNumber(targetImg.x, targetImg.y, animal.attackDamage, 'Hack');
+      feedback.showHitSpark(targetImg.x, targetImg.y, 'Hack');
     }
   }
 
@@ -472,8 +492,9 @@ export class AnimalSystem {
     if (this.tickAttackCooldown(attacker, delta)) {
       this.takeDamage(target, attacker.attackDamage);
       // Show feedback on melee hit
-      this.context.systems.getFeedbackSystem().showDamageNumber(target.x, target.y, attacker.attackDamage, 'Hack');
-      this.context.systems.getFeedbackSystem().showHitSpark(target.x, target.y, 'Hack');
+      const feedback = this.context.systems.getFeedbackSystem();
+      feedback.showDamageNumber(target.x, target.y, attacker.attackDamage, 'Hack');
+      feedback.showHitSpark(target.x, target.y, 'Hack');
     }
   }
 
@@ -568,6 +589,7 @@ export class AnimalSystem {
     let best: Phaser.GameObjects.GameObject | null = null;
 
     for (const unit of nearby) {
+      if (unit.active === false) continue;
       const owner = unit.getData?.('owner') as number | undefined;
       if (filter === 'player' && owner !== 0) continue;
       if (filter === 'nonNeutral' && (owner === undefined || owner === -1)) continue;
@@ -688,8 +710,10 @@ export class AnimalSystem {
   // ─── Death ───────────────────────────────────────────────────────────
 
   private killAnimal(animal: AnimalData): void {
+    if (this.destroyed || animal.state === DEAD) return;
     animal.state = DEAD;
     animal.hp = 0;
+    this.clearWanderDest(animal);
 
     this.context.systems.getProceduralSound()?.playDeath(animal.x, animal.y, animal.species);
 
