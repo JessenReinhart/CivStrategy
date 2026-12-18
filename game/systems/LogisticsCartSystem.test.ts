@@ -1239,4 +1239,88 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
 
     sys.destroy();
   });
+
+  it('reuses a shared frozen empty array and pooled snapshot entries in getActiveCartSnapshots() (#802)', () => {
+    const emptyEnv = makeMockContext({ buildings: [] });
+    const emptySys = new LogisticsCartSystem(emptyEnv.ctx);
+
+    const emptyFirst = emptySys.getActiveCartSnapshots();
+    const emptySecond = emptySys.getActiveCartSnapshots();
+    expect(emptyFirst).toHaveLength(0);
+    expect(emptyFirst).toBe(emptySecond);
+    expect(Object.isFrozen(emptyFirst)).toBe(true);
+    emptySys.destroy();
+
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(420, 200, 0, BuildingType.TOWN_CENTER);
+    const env = makeMockContext({ buildings: [farm, tc] });
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+    sys.step(100, 100);
+
+    const first = sys.getActiveCartSnapshots();
+    expect(first).toHaveLength(1);
+    const firstEntry = first[0];
+    const firstX = firstEntry.x;
+
+    sys.step(500, 600);
+    const second = sys.getActiveCartSnapshots();
+    expect(second).toBe(first);
+    expect(second[0]).toBe(firstEntry);
+    expect(second[0].x).not.toBe(firstX);
+
+    sys.destroy();
+  });
+
+  it('reuses scratch containers and pooled entries in getActiveAmbushSites() and getDisruptedRouteIds() (#802)', () => {
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(420, 200, 0, BuildingType.TOWN_CENTER);
+    const env = makeMockContext({ buildings: [farm, tc] });
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.syncRoutes(0);
+
+    const emptyDisrupted1 = sys.getDisruptedRouteIds(0);
+    const emptyDisrupted2 = sys.getDisruptedRouteIds(100);
+    expect(emptyDisrupted1.size).toBe(0);
+    expect(emptyDisrupted1).toBe(emptyDisrupted2);
+
+    // Place an enemy raider directly on the active cart to trigger a raid and ambush site
+    sys.step(100, 100);
+    const activeCart = sys.getActiveCartSnapshots()[0];
+    env.units.push(makeUnitObj(activeCart.x, activeCart.y, 1, 'SWORDSMAN', 100));
+    sys.step(16, 600);
+
+    const sites1 = sys.getActiveAmbushSites(600);
+    expect(sites1).toHaveLength(1);
+    const siteEntry1 = sites1[0];
+    const remaining1 = siteEntry1.remainingMs;
+
+    const sites2 = sys.getActiveAmbushSites(700);
+    expect(sites2).toBe(sites1);
+    expect(sites2[0]).toBe(siteEntry1);
+    expect(sites2[0].remainingMs).toBeLessThan(remaining1);
+
+    const disrupted1 = sys.getDisruptedRouteIds(600);
+    expect(disrupted1.size).toBe(1);
+    const disrupted2 = sys.getDisruptedRouteIds(700);
+    expect(disrupted2).toBe(disrupted1);
+    expect(disrupted2.size).toBe(1);
+
+    // Once disruption expires, getDisruptedRouteIds returns the shared empty set again
+    const expired = sys.getDisruptedRouteIds(600 + ROUTE_DISRUPTION_MS + 100);
+    expect(expired.size).toBe(0);
+    expect(expired).toBe(emptyDisrupted1);
+
+    sys.destroy();
+  });
+
+  it('detaches both UPDATE and SHUTDOWN scene listeners in destroy() (#802)', () => {
+    const env = makeMockContext({ buildings: [] });
+    const sys = new LogisticsCartSystem(env.ctx);
+
+    sys.destroy();
+
+    expect(env.eventsOff).toHaveBeenCalledWith('update', expect.any(Function), sys);
+    expect(env.eventsOff).toHaveBeenCalledWith('shutdown', sys.destroy, sys);
+  });
 });

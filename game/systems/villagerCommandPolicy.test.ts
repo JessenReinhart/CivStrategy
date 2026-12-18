@@ -48,6 +48,16 @@ describe('villager carried-resource command policy', () => {
     expect(canBuildingAcceptResource('Quarry', 'stone')).toBe(true);
   });
 
+  it('treats player Markets and Castles as dropsites for wood, food, and gold', () => {
+    expect(canBuildingAcceptResource('Market', 'wood')).toBe(true);
+    expect(canBuildingAcceptResource('Market', 'food')).toBe(true);
+    expect(canBuildingAcceptResource('Market', 'gold')).toBe(true);
+    expect(canBuildingAcceptResource('Castle', 'wood')).toBe(true);
+    expect(canBuildingAcceptResource('Castle', 'food')).toBe(true);
+    expect(canBuildingAcceptResource('Castle', 'gold')).toBe(true);
+    expect(canBuildingAcceptResource('Castle', 'gem')).toBe(false);
+  });
+
   it('selects the nearest living dropsite that accepts the carried resource', () => {
     const candidates: DropsiteCandidate[] = [
       { id: 'tc-1', type: 'Town Center', x: 500, y: 500, hp: 1200 },
@@ -61,6 +71,25 @@ describe('villager carried-resource command policy', () => {
 
     const bestGold = findOptimalDropsite(100, 100, 'gold', candidates);
     expect(bestGold?.id).toBe('tc-1');
+  });
+
+  it('routes gold to a closer Market or Castle dropsite instead of only Town Centers', () => {
+    const candidates: DropsiteCandidate[] = [
+      { id: 'tc-far', type: 'Town Center', x: 500, y: 500, hp: 1200 },
+      { id: 'market-near', type: 'Market', x: 130, y: 120, hp: 400 },
+      { id: 'castle-mid', type: 'Castle', x: 240, y: 200, hp: 600 },
+    ];
+
+    const bestGold = findOptimalDropsite(100, 100, 'gold', candidates);
+    expect(bestGold?.id).toBe('market-near');
+
+    const bestWood = findOptimalDropsite(100, 100, 'wood', candidates);
+    expect(bestWood?.id).toBe('market-near');
+
+    const noMarket = findOptimalDropsite(100, 100, 'gold', [
+      { id: 'tc-only', type: 'Town Center', x: 500, y: 500, hp: 1200 },
+    ]);
+    expect(noMarket?.id).toBe('tc-only');
   });
 
   it('formats carried resource badges cleanly and returns null when empty', () => {

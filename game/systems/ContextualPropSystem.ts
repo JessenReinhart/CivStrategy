@@ -64,6 +64,12 @@ export const ENTRANCE_CLEARANCE_RADIUS = 20;
 const ENTRANCE_CLEARANCE_SQ = ENTRANCE_CLEARANCE_RADIUS * ENTRANCE_CLEARANCE_RADIUS;
 const PLACEMENT_ATTEMPTS = 8;
 const ROADSIDE_PROBE_OFFSET = 28;
+const SPATIAL_CELL_SIZE = 64;
+const INV_SPATIAL_CELL_SIZE = 1 / SPATIAL_CELL_SIZE;
+const MAX_CACHED_SPATIAL_BUCKETS = 512;
+
+const SCENE_UPDATE_EVENT = Phaser.Scenes?.Events?.UPDATE ?? 'update';
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
 
 const SOURCE_TEXTURE_KEY = 'props-atlas';
 const TEXTURE_KEY = 'props-atlas-world-scale';
@@ -101,15 +107,18 @@ interface PropFrameSpec {
 }
 
 interface ActiveBuildingRecord {
-  readonly x: number;
-  readonly y: number;
-  readonly owner: number;
-  readonly type: BuildingType;
-  readonly clearanceSq: number;
-  readonly healthTier: BuildingHealthTier;
-  readonly entranceX?: number;
-  readonly entranceY?: number;
-  readonly district: DistrictPropContext | null;
+  x: number;
+  y: number;
+  owner: number;
+  type: BuildingType;
+  clearanceSq: number;
+  clearanceRadius: number;
+  healthTier: BuildingHealthTier;
+  hasEntrance: boolean;
+  entranceX: number;
+  entranceY: number;
+  districtArchetype: DistrictPropContext['archetype'] | null;
+  districtStatus: DistrictPropContext['status'] | null;
 }
 
 interface PlacedProp {
@@ -256,6 +265,32 @@ function hashString(seed: number, text: string): number {
   return h >>> 0;
 }
 
+function hashIntA(h: number, value: number): number {
+  return Math.imul((h ^ (value | 0)) >>> 0, 16777619) >>> 0;
+}
+
+function hashIntB(h: number, value: number): number {
+  return Math.imul((h ^ ((value | 0) + 0x9e3779b9)) >>> 0, 2246822519) >>> 0;
+}
+
+function hashStrA(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul((h ^ text.charCodeAt(i)) >>> 0, 16777619) >>> 0;
+  }
+  return Math.imul((h ^ 0xff) >>> 0, 16777619) >>> 0;
+}
+
+function hashStrB(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul((h ^ text.charCodeAt(i)) >>> 0, 2246822519) >>> 0;
+  }
+  return Math.imul((h ^ 0x5a) >>> 0, 2246822519) >>> 0;
+}
+
+function packCellKey(cx: number, cy: number): number {
+  return (cx + 32768) * 65536 + (cy + 32768);
+}
+
 function createMulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -284,16 +319,37 @@ export class ContextualPropSystem {
   }
   private readonly blitter: Phaser.GameObjects.Blitter;
   private readonly props: PlacedProp[] = [];
+  private readonly activeBuildingPool: ActiveBuildingRecord[] = [];
   private readonly activeBuildingsScratch: ActiveBuildingRecord[] = [];
+  private readonly buildingBuckets = new Map<number, ActiveBuildingRecord[]>();
+  private readonly propBuckets = new Map<number, PlacedProp[]>();
   private readonly placementScratch = { x: 0, y: 0, height: 0 };
+  private readonly districtScratch: {
+    archetype: DistrictPropContext['archetype'];
+    status: DistrictPropContext['status'];
+  } = { archetype: 'residential', status: 'stable' };
+  private readonly modifiersScratch: {
+    age: Age;
+    stockpile: StockpileProfile;
+    district: DistrictPropContext | null;
+    season: Season;
+  } = {
+    age: Age.VILLAGE,
+    stockpile: STEADY_STOCKPILE_PROFILE,
+    district: null,
+    season: Season.SPRING,
+  };
   private activePropCount = 0;
   private visiblePropCount = 0;
   private lastReconcile = -Infinity;
-  private lastBuildingFingerprint = '';
+  private hasFingerprint = false;
+  private lastFingerprintA = 0;
+  private lastFingerprintB = 0;
+  private lastFingerprintCount = -1;
   private lastBlitterVisible = true;
   private lastAtmosphereSeason: Season | null = null;
   private lastAtmosphereTimeBand: PropTimeBand | null = null;
-  private currentAtmosphereState: {
+  private readonly currentAtmosphereState: {
     season: Season;
     timeBand: PropTimeBand;
     tint: number;
@@ -321,8 +377,8 @@ export class ContextualPropSystem {
     this.blitter.setDepth(-9998.2);
     scene.worldLayer?.add(this.blitter);
 
-    scene.events.on(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    scene.events.on(SCENE_UPDATE_EVENT, this.handleUpdate, this);
+    scene.events.once(SCENE_SHUTDOWN_EVENT, this.destroy, this);
   }
 
   /** Read-only prop placement config for a building type (or null if excluded). */
@@ -380,6 +436,8 @@ export class ContextualPropSystem {
         return;
       }
     }
+
+    if (typeof document === 'undefined') return;
 
     // Fallback procedural sprite sheet for headless tests or while PNG atlas loads.
     const canvas = document.createElement('canvas');
@@ -458,6 +516,7 @@ export class ContextualPropSystem {
   }
 
   private handleUpdate(): void {
+    if (this.destroyed) return;
     const stressConfig = this.scene.stressTestConfig as { city?: boolean; density?: string } | null | undefined;
     if (stressConfig && !stressConfig.city) {
       this.setBlitterVisible(false);
@@ -486,7 +545,7 @@ export class ContextualPropSystem {
       this.lastViewTop = view.top;
       this.lastViewRight = view.right;
       this.lastViewBottom = view.bottom;
-      this.updateFrustumVisibility(view);
+      this.updateFrustumVisibility(view, placementsChanged);
     }
   }
 
@@ -529,12 +588,10 @@ export class ContextualPropSystem {
     this.lastAtmosphereSeason = season;
     this.lastAtmosphereTimeBand = timeBand;
     const atmosphere = resolvePropAtmosphere(season, timeOfDay);
-    this.currentAtmosphereState = {
-      season,
-      timeBand,
-      tint: atmosphere.tint,
-      alpha: atmosphere.alpha,
-    };
+    this.currentAtmosphereState.season = season;
+    this.currentAtmosphereState.timeBand = timeBand;
+    this.currentAtmosphereState.tint = atmosphere.tint;
+    this.currentAtmosphereState.alpha = atmosphere.alpha;
 
     const blitterWithAlpha = this.blitter as Phaser.GameObjects.Blitter & {
       setAlpha?: (value?: number) => unknown;
@@ -561,24 +618,17 @@ export class ContextualPropSystem {
     return utilization ? resolveStockpileProfile(utilization) : STEADY_STOCKPILE_PROFILE;
   }
 
-  private getDistrictContextAt(x: number, y: number, owner: number): DistrictPropContext | null {
-    if (owner !== 0) return null;
-    const districtSystem =
+  private getDistrictSystem(): {
+    getDistrictAt?: (wx: number, wy: number) => DistrictPropContext | null;
+  } | undefined {
+    return (
       this.context.systems?.getEmergentDistrictSystem?.() ??
       (this.scene as MainScene & {
         emergentDistrictSystem?: {
           getDistrictAt?: (wx: number, wy: number) => DistrictPropContext | null;
         };
-      }).emergentDistrictSystem;
-    const district = districtSystem?.getDistrictAt?.(x, y);
-    if (!district) return null;
-    return { archetype: district.archetype, status: district.status };
-  }
-
-  private getRoadFingerprint(): string {
-    const stats = this.scene.terrainSystem?.emergentRoads?.getStats?.();
-    if (!stats) return '0';
-    return `${stats.wornCells}:${stats.dirtCells}:${stats.pavedCells}`;
+      }).emergentDistrictSystem
+    );
   }
 
   private isOnEmergentRoad(x: number, y: number): boolean {
@@ -597,18 +647,39 @@ export class ContextualPropSystem {
     );
   }
 
+  private clearSpatialBuckets<T>(buckets: Map<number, T[]>): void {
+    if (buckets.size > MAX_CACHED_SPATIAL_BUCKETS) {
+      buckets.clear();
+      return;
+    }
+    for (const list of buckets.values()) {
+      list.length = 0;
+    }
+  }
+
+  private insertSpatialBucket<T>(buckets: Map<number, T[]>, key: number, item: T): void {
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+    }
+    list.push(item);
+  }
+
   private reconcileProps(): boolean {
     const buildings = this.scene.buildings?.getChildren?.() ?? [];
     const activeBuildings = this.activeBuildingsScratch;
+    const buildingPool = this.activeBuildingPool;
     activeBuildings.length = 0;
 
     const playerProsperity = this.getPlayerProsperityTier();
     const playerAge = this.getPlayerAge();
     const currentSeason = this.getCurrentSeason();
     const playerStockpile = this.getPlayerStockpileProfile();
-    const stockpileKey = `${playerStockpile.food}:${playerStockpile.wood}:${playerStockpile.gold}`;
-    let fingerprint = `${this.scene.mapSeed ?? 0}|${playerProsperity}|${playerAge}|${currentSeason}|${stockpileKey}|${this.getRoadFingerprint()}|`;
+    const districtSystem = this.getDistrictSystem();
+    const roadStats = this.scene.terrainSystem?.emergentRoads?.getStats?.();
 
+    let buildingCount = 0;
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
       const hp = building.getData?.('hp') as number | undefined;
@@ -634,26 +705,45 @@ export class ContextualPropSystem {
         typeof entrance.y === 'number' &&
         Number.isFinite(entrance.x) &&
         Number.isFinite(entrance.y);
-      const district = this.getDistrictContextAt(building.x, building.y, owner);
+      const district = owner === 0 ? (districtSystem?.getDistrictAt?.(building.x, building.y) ?? null) : null;
 
-      activeBuildings.push(
-        hasEntrance
-          ? {
-              x: building.x,
-              y: building.y,
-              owner,
-              type,
-              clearanceSq,
-              healthTier,
-              entranceX: entrance.x,
-              entranceY: entrance.y,
-              district,
-            }
-          : { x: building.x, y: building.y, owner, type, clearanceSq, healthTier, district },
-      );
+      let rec = buildingPool[buildingCount];
+      if (!rec) {
+        rec = {
+          x: building.x,
+          y: building.y,
+          owner,
+          type,
+          clearanceSq,
+          clearanceRadius: clearance,
+          healthTier,
+          hasEntrance,
+          entranceX: hasEntrance ? entrance.x! : 0,
+          entranceY: hasEntrance ? entrance.y! : 0,
+          districtArchetype: district ? district.archetype : null,
+          districtStatus: district ? district.status : null,
+        };
+        buildingPool[buildingCount] = rec;
+      } else {
+        rec.x = building.x;
+        rec.y = building.y;
+        rec.owner = owner;
+        rec.type = type;
+        rec.clearanceSq = clearanceSq;
+        rec.clearanceRadius = clearance;
+        rec.healthTier = healthTier;
+        rec.hasEntrance = hasEntrance;
+        rec.entranceX = hasEntrance ? entrance.x! : 0;
+        rec.entranceY = hasEntrance ? entrance.y! : 0;
+        rec.districtArchetype = district ? district.archetype : null;
+        rec.districtStatus = district ? district.status : null;
+      }
+      activeBuildings[buildingCount] = rec;
+      buildingCount++;
     }
+    activeBuildings.length = buildingCount;
 
-    if (activeBuildings.length > 1) {
+    if (buildingCount > 1) {
       activeBuildings.sort((a, b) => {
         if (a.type !== b.type) return a.type < b.type ? -1 : 1;
         const rx = Math.round(a.x) - Math.round(b.x);
@@ -664,27 +754,115 @@ export class ContextualPropSystem {
       });
     }
 
-    for (let i = 0; i < activeBuildings.length; i++) {
+    const mapSeed = typeof this.scene.mapSeed === 'number' ? this.scene.mapSeed : 0;
+    let hashA = 2166136261;
+    let hashB = 0x811c9dc5 ^ 0x9e3779b9;
+    hashA = hashIntA(hashA, mapSeed);
+    hashB = hashIntB(hashB, mapSeed);
+    hashA = hashStrA(hashA, playerProsperity);
+    hashB = hashStrB(hashB, playerProsperity);
+    hashA = hashStrA(hashA, String(playerAge));
+    hashB = hashStrB(hashB, String(playerAge));
+    hashA = hashStrA(hashA, String(currentSeason));
+    hashB = hashStrB(hashB, String(currentSeason));
+    hashA = hashStrA(hashA, playerStockpile.food);
+    hashB = hashStrB(hashB, playerStockpile.food);
+    hashA = hashStrA(hashA, playerStockpile.wood);
+    hashB = hashStrB(hashB, playerStockpile.wood);
+    hashA = hashStrA(hashA, playerStockpile.gold);
+    hashB = hashStrB(hashB, playerStockpile.gold);
+    hashA = hashIntA(hashA, roadStats ? roadStats.wornCells : 0);
+    hashB = hashIntB(hashB, roadStats ? roadStats.wornCells : 0);
+    hashA = hashIntA(hashA, roadStats ? roadStats.dirtCells : 0);
+    hashB = hashIntB(hashB, roadStats ? roadStats.dirtCells : 0);
+    hashA = hashIntA(hashA, roadStats ? roadStats.pavedCells : 0);
+    hashB = hashIntB(hashB, roadStats ? roadStats.pavedCells : 0);
+
+    for (let i = 0; i < buildingCount; i++) {
       const bld = activeBuildings[i];
-      const entranceKey =
-        bld.entranceX !== undefined && bld.entranceY !== undefined
-          ? `@${Math.round(bld.entranceX)},${Math.round(bld.entranceY)}`
-          : '';
-      const districtKey = bld.district ? `#${bld.district.archetype}:${bld.district.status}` : '';
-      fingerprint += `${bld.type}:${Math.round(bld.x)},${Math.round(bld.y)},${bld.owner},${bld.healthTier}${entranceKey}${districtKey};`;
+      const rx = Math.round(bld.x);
+      const ry = Math.round(bld.y);
+      hashA = hashStrA(hashA, bld.type);
+      hashB = hashStrB(hashB, bld.type);
+      hashA = hashIntA(hashA, rx);
+      hashB = hashIntB(hashB, rx);
+      hashA = hashIntA(hashA, ry);
+      hashB = hashIntB(hashB, ry);
+      hashA = hashIntA(hashA, bld.owner);
+      hashB = hashIntB(hashB, bld.owner);
+      hashA = hashStrA(hashA, bld.healthTier);
+      hashB = hashStrB(hashB, bld.healthTier);
+      if (bld.hasEntrance) {
+        const erx = Math.round(bld.entranceX);
+        const ery = Math.round(bld.entranceY);
+        hashA = hashIntA(hashA, 1);
+        hashB = hashIntB(hashB, 1);
+        hashA = hashIntA(hashA, erx);
+        hashB = hashIntB(hashB, erx);
+        hashA = hashIntA(hashA, ery);
+        hashB = hashIntB(hashB, ery);
+      } else {
+        hashA = hashIntA(hashA, 0);
+        hashB = hashIntB(hashB, 0);
+      }
+      if (bld.districtArchetype !== null && bld.districtStatus !== null) {
+        hashA = hashStrA(hashA, bld.districtArchetype);
+        hashB = hashStrB(hashB, bld.districtArchetype);
+        hashA = hashStrA(hashA, bld.districtStatus);
+        hashB = hashStrB(hashB, bld.districtStatus);
+      } else {
+        hashA = hashIntA(hashA, -1);
+        hashB = hashIntB(hashB, -1);
+      }
     }
 
-    if (fingerprint === this.lastBuildingFingerprint) {
+    if (
+      this.hasFingerprint &&
+      hashA === this.lastFingerprintA &&
+      hashB === this.lastFingerprintB &&
+      buildingCount === this.lastFingerprintCount
+    ) {
       activeBuildings.length = 0;
       return false;
     }
-    this.lastBuildingFingerprint = fingerprint;
+    this.hasFingerprint = true;
+    this.lastFingerprintA = hashA;
+    this.lastFingerprintB = hashB;
+    this.lastFingerprintCount = buildingCount;
+
+    // Populate reusable spatial hash buckets for O(1) building/entrance clearance & prop separation checks.
+    const buildingBuckets = this.buildingBuckets;
+    const propBuckets = this.propBuckets;
+    this.clearSpatialBuckets(buildingBuckets);
+    this.clearSpatialBuckets(propBuckets);
+
+    let maxBuildingRadius = ENTRANCE_CLEARANCE_RADIUS;
+    for (let i = 0; i < buildingCount; i++) {
+      const bld = activeBuildings[i];
+      if (bld.clearanceRadius > maxBuildingRadius) {
+        maxBuildingRadius = bld.clearanceRadius;
+      }
+      const bcx = Math.floor(bld.x * INV_SPATIAL_CELL_SIZE);
+      const bcy = Math.floor(bld.y * INV_SPATIAL_CELL_SIZE);
+      const centerKey = packCellKey(bcx, bcy);
+      this.insertSpatialBucket(buildingBuckets, centerKey, bld);
+      if (bld.hasEntrance) {
+        const ecx = Math.floor(bld.entranceX * INV_SPATIAL_CELL_SIZE);
+        const ecy = Math.floor(bld.entranceY * INV_SPATIAL_CELL_SIZE);
+        const entranceKey = packCellKey(ecx, ecy);
+        if (entranceKey !== centerKey) {
+          this.insertSpatialBucket(buildingBuckets, entranceKey, bld);
+        }
+      }
+    }
+    const buildingCellRadius = Math.max(1, Math.ceil(maxBuildingRadius * INV_SPATIAL_CELL_SIZE));
 
     const waterLevel = this.scene.terrainSystem.getWaterLevel();
-    const mapSeed = typeof this.scene.mapSeed === 'number' ? this.scene.mapSeed : 0;
+    const modifiers = this.modifiersScratch;
+    const districtScratch = this.districtScratch;
     let nextIndex = 0;
 
-    for (let b = 0; b < activeBuildings.length && nextIndex < MAX_PROPS; b++) {
+    for (let b = 0; b < buildingCount && nextIndex < MAX_PROPS; b++) {
       const bld = activeBuildings[b];
       const config = BUILDING_PROP_CONFIG[bld.type];
       if (!config) continue;
@@ -694,10 +872,23 @@ export class ContextualPropSystem {
       const countSpan = config.maxCount - config.minCount + 1;
       const baseDesired = config.minCount + Math.floor(rng() * countSpan);
       const prosperityTier = bld.owner === 0 ? playerProsperity : 'steady';
-      const modifiers: PropEvolutionModifiers =
-        bld.owner === 0
-          ? { age: playerAge, stockpile: playerStockpile, district: bld.district, season: currentSeason }
-          : { age: Age.VILLAGE, stockpile: STEADY_STOCKPILE_PROFILE, district: null, season: currentSeason };
+      if (bld.owner === 0) {
+        modifiers.age = playerAge;
+        modifiers.stockpile = playerStockpile;
+        if (bld.districtArchetype !== null && bld.districtStatus !== null) {
+          districtScratch.archetype = bld.districtArchetype;
+          districtScratch.status = bld.districtStatus;
+          modifiers.district = districtScratch;
+        } else {
+          modifiers.district = null;
+        }
+        modifiers.season = currentSeason;
+      } else {
+        modifiers.age = Age.VILLAGE;
+        modifiers.stockpile = STEADY_STOCKPILE_PROFILE;
+        modifiers.district = null;
+        modifiers.season = currentSeason;
+      }
       const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier, modifiers);
       const effectiveKinds = resolveContextualPropKinds(config.kinds, bld.type, modifiers);
 
@@ -710,8 +901,7 @@ export class ContextualPropSystem {
           !this.findValidPropPosition(
             bld,
             config,
-            activeBuildings,
-            nextIndex,
+            buildingCellRadius,
             waterLevel,
             rng,
           )
@@ -735,6 +925,9 @@ export class ContextualPropSystem {
           slot.frameKey = frameKey;
           slot.bob.setFrame(frameKey);
         }
+        const pcx = Math.floor(px * INV_SPATIAL_CELL_SIZE);
+        const pcy = Math.floor(py * INV_SPATIAL_CELL_SIZE);
+        this.insertSpatialBucket(propBuckets, packCellKey(pcx, pcy), slot);
         nextIndex++;
       }
     }
@@ -757,8 +950,7 @@ export class ContextualPropSystem {
   private findValidPropPosition(
     anchor: ActiveBuildingRecord,
     config: PropPlacementConfig,
-    allBuildings: readonly ActiveBuildingRecord[],
-    placedCount: number,
+    buildingCellRadius: number,
     waterLevel: number,
     rng: () => number,
   ): boolean {
@@ -769,6 +961,8 @@ export class ContextualPropSystem {
     const maxMapX = this.scene.mapWidth - 16;
     const maxMapY = this.scene.mapHeight - 16;
     const minLandHeight = waterLevel + 0.015;
+    const buildingBuckets = this.buildingBuckets;
+    const propBuckets = this.propBuckets;
     let hasFallback = false;
     let fallbackX = 0;
     let fallbackY = 0;
@@ -793,33 +987,50 @@ export class ContextualPropSystem {
         continue;
       }
 
+      const cellX = Math.floor(x * INV_SPATIAL_CELL_SIZE);
+      const cellY = Math.floor(y * INV_SPATIAL_CELL_SIZE);
+
       let blocked = false;
-      for (let i = 0; i < allBuildings.length; i++) {
-        const other = allBuildings[i];
-        const dx = x - other.x;
-        const dy = y - other.y;
-        if (dx * dx + dy * dy < other.clearanceSq) {
-          blocked = true;
-          break;
-        }
-        if (other.entranceX !== undefined && other.entranceY !== undefined) {
-          const edx = x - other.entranceX;
-          const edy = y - other.entranceY;
-          if (edx * edx + edy * edy < ENTRANCE_CLEARANCE_SQ) {
-            blocked = true;
-            break;
+      for (let cy = cellY - buildingCellRadius; cy <= cellY + buildingCellRadius && !blocked; cy++) {
+        for (let cx = cellX - buildingCellRadius; cx <= cellX + buildingCellRadius; cx++) {
+          const bucket = buildingBuckets.get(packCellKey(cx, cy));
+          if (!bucket || bucket.length === 0) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const other = bucket[i];
+            const dx = x - other.x;
+            const dy = y - other.y;
+            if (dx * dx + dy * dy < other.clearanceSq) {
+              blocked = true;
+              break;
+            }
+            if (other.hasEntrance) {
+              const edx = x - other.entranceX;
+              const edy = y - other.entranceY;
+              if (edx * edx + edy * edy < ENTRANCE_CLEARANCE_SQ) {
+                blocked = true;
+                break;
+              }
+            }
           }
+          if (blocked) break;
         }
       }
       if (blocked) continue;
 
-      for (let i = 0; i < placedCount; i++) {
-        const existing = this.props[i];
-        const dx = x - existing.x;
-        const dy = y - existing.y;
-        if (dx * dx + dy * dy < MIN_PROP_SEPARATION_SQ) {
-          blocked = true;
-          break;
+      for (let cy = cellY - 1; cy <= cellY + 1 && !blocked; cy++) {
+        for (let cx = cellX - 1; cx <= cellX + 1; cx++) {
+          const bucket = propBuckets.get(packCellKey(cx, cy));
+          if (!bucket || bucket.length === 0) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const existing = bucket[i];
+            const dx = x - existing.x;
+            const dy = y - existing.y;
+            if (dx * dx + dy * dy < MIN_PROP_SEPARATION_SQ) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) break;
         }
       }
       if (blocked) continue;
@@ -866,7 +1077,10 @@ export class ContextualPropSystem {
     return this.props[index];
   }
 
-  private updateFrustumVisibility(view: { left: number; top: number; right: number; bottom: number }): void {
+  private updateFrustumVisibility(
+    view: { left: number; top: number; right: number; bottom: number },
+    forceReposition: boolean,
+  ): void {
     if (this.activePropCount === 0 && this.visiblePropCount === 0) return;
 
     const minX = view.left - VIEW_PADDING;
@@ -879,9 +1093,11 @@ export class ContextualPropSystem {
       const prop = this.props[i];
       if (!prop.active) continue;
       if (prop.isoX >= minX && prop.isoX <= maxX && prop.isoY >= minY && prop.isoY <= maxY) {
-        prop.bob.x = prop.isoX;
-        prop.bob.y = prop.isoY;
-        prop.visibleInFrustum = true;
+        if (forceReposition || !prop.visibleInFrustum) {
+          prop.bob.x = prop.isoX;
+          prop.bob.y = prop.isoY;
+          prop.visibleInFrustum = true;
+        }
         visible++;
       } else if (prop.visibleInFrustum) {
         prop.bob.x = OFFSCREEN_POS;
@@ -893,13 +1109,21 @@ export class ContextualPropSystem {
   }
 
   public destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
-    this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    this.scene.events.off(SCENE_UPDATE_EVENT, this.handleUpdate, this);
+    this.scene.events.off(SCENE_SHUTDOWN_EVENT, this.destroy, this);
     this.props.length = 0;
+    this.activeBuildingPool.length = 0;
     this.activeBuildingsScratch.length = 0;
+    this.buildingBuckets.clear();
+    this.propBuckets.clear();
     this.activePropCount = 0;
     this.visiblePropCount = 0;
-    this.lastBuildingFingerprint = '';
+    this.hasFingerprint = false;
+    this.lastFingerprintA = 0;
+    this.lastFingerprintB = 0;
+    this.lastFingerprintCount = -1;
     this.lastAtmosphereSeason = null;
     this.lastAtmosphereTimeBand = null;
     this.lastBlitterVisible = false;

@@ -1,7 +1,6 @@
 import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
-import { toIso } from '../utils/iso';
 import { BuildingDef, BuildingType, DamageType, Season } from '../../types';
 import {
     computeLivingCitySoundscape,
@@ -11,6 +10,10 @@ import {
     type LivingCitySoundscapeState,
 } from '../runtime/LivingCityAmbienceModel';
 import { loadAllSFXBuffers, SFXBufferMap } from './SFXAssetLoader';
+
+function clamp(value: number, min: number, max: number): number {
+    return Math.min(max, Math.max(min, value));
+}
 
 /**
  * ProceduralSoundSystem — Hybrid SFX via Web Audio API.
@@ -82,9 +85,14 @@ export class ProceduralSoundSystem {
 
     private _muted = false;
     private _volume = 0.6;
+    private destroyed = false;
+    private readonly handleSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
+        this.scene?.events?.once?.('shutdown', this.handleSceneShutdown);
     }
 
     /**
@@ -92,7 +100,7 @@ export class ProceduralSoundSystem {
      * Browsers block AudioContext creation until a user gesture.
      */
     private ensureAudioContext(): AudioContext | null {
-        if (this._muted) return null;
+        if (this.destroyed || this._muted) return null;
         if (!this.ctx) {
             try {
                 const AudioCtx =
@@ -172,8 +180,11 @@ export class ProceduralSoundSystem {
     private cleanupFinishedSources(): void {
         while (this.activeSources.length > this.MAX_CONCURRENT) {
             const oldest = this.activeSources.shift();
-            try { oldest?.stop(); } catch { /* already stopped */ }
-            try { oldest?.disconnect(); } catch { /* already disconnected */ }
+            if (oldest) {
+                oldest.onended = null;
+                try { oldest.stop(); } catch { /* already stopped */ }
+                try { oldest.disconnect(); } catch { /* already disconnected */ }
+            }
         }
     }
 
@@ -194,7 +205,11 @@ export class ProceduralSoundSystem {
 
         if (this.activeSources.length >= this.MAX_CONCURRENT) {
             const oldest = this.activeSources.shift();
-            try { oldest?.stop(); } catch { /* already stopped */ }
+            if (oldest) {
+                oldest.onended = null;
+                try { oldest.stop(); } catch { /* already stopped */ }
+                try { oldest.disconnect(); } catch { /* already disconnected */ }
+            }
         }
 
         const startTime = this.ctx!.currentTime;
@@ -280,23 +295,30 @@ export class ProceduralSoundSystem {
      * Close-up tactical views widen stereo separation and preserve crisp highs;
      * strategic zoomed-out views soften high-frequency harshness and narrow pan spread.
      */
+    private computeStereoWidth(cameraZoom: number): number {
+        const safeZoom = Number.isFinite(cameraZoom) && cameraZoom > 0
+            ? clamp(cameraZoom, 0.4, 2.5)
+            : 1.0;
+        return clamp(1 + (safeZoom - 1.0) * 0.22, 0.72, 1.22);
+    }
+
     public computeSpatialAcousticProfile(
         distanceRatio: number,
         cameraZoom: number = 1.0,
     ): { gain: number; filterFreq: number; stereoWidth: number } {
-        const t = Phaser.Math.Clamp(distanceRatio, 0, 1);
+        const t = clamp(distanceRatio, 0, 1);
         const safeZoom = Number.isFinite(cameraZoom) && cameraZoom > 0
-            ? Phaser.Math.Clamp(cameraZoom, 0.4, 2.5)
+            ? clamp(cameraZoom, 0.4, 2.5)
             : 1.0;
         const zoomDelta = safeZoom - 1.0;
-        const zoomGainFactor = Phaser.Math.Clamp(1 + zoomDelta * 0.12, 0.85, 1.15);
-        const zoomFilterFactor = Phaser.Math.Clamp(1 + zoomDelta * 0.18, 0.78, 1.25);
-        const stereoWidth = Phaser.Math.Clamp(1 + zoomDelta * 0.22, 0.72, 1.22);
+        const zoomGainFactor = clamp(1 + zoomDelta * 0.12, 0.85, 1.15);
+        const zoomFilterFactor = clamp(1 + zoomDelta * 0.18, 0.78, 1.25);
+        const stereoWidth = clamp(1 + zoomDelta * 0.22, 0.72, 1.22);
         const baseGain = 1 - t * 0.85;
         const baseFilter = 3000 - t * 2600;
         return {
-            gain: Phaser.Math.Clamp(baseGain * zoomGainFactor, 0.05, 1.15),
-            filterFreq: Math.round(Phaser.Math.Clamp(baseFilter * zoomFilterFactor, 280, 4200)),
+            gain: clamp(baseGain * zoomGainFactor, 0.05, 1.15),
+            filterFreq: Math.round(clamp(baseFilter * zoomFilterFactor, 280, 4200)),
             stereoWidth,
         };
     }
@@ -305,32 +327,39 @@ export class ProceduralSoundSystem {
      * Get stereo pan value (-1 = full left, 1 = full right) based on world position.
      */
     private getPan(worldX: number, worldY: number): number {
-        const iso = toIso(worldX, worldY);
-        const cam = this.scene.cameras.main;
-        const screenX = iso.x - cam.scrollX;
-        const screenMid = cam.width / 2;
+        const cam = this.scene?.cameras?.main;
+        if (!cam || !Number.isFinite(cam.width) || cam.width <= 0) return 0;
+        const isoX = worldX - worldY;
+        const screenX = isoX - cam.scrollX;
+        const screenMid = cam.width * 0.5;
         const rawPan = (screenX - screenMid) / (cam.width * 0.4);
-        const { stereoWidth } = this.computeSpatialAcousticProfile(0, typeof cam.zoom === 'number' ? cam.zoom : 1.0);
-        return Phaser.Math.Clamp(rawPan * stereoWidth, -1, 1);
+        const stereoWidth = this.computeStereoWidth(typeof cam.zoom === 'number' ? cam.zoom : 1.0);
+        return clamp(rawPan * stereoWidth, -1, 1);
     }
 
     /**
      * Get distance-based gain and filter cutoff for spatial audio.
      */
     private getDistanceGain(worldX: number, worldY: number): { gain: number; filterFreq: number } {
-        const iso = toIso(worldX, worldY);
-        const cam = this.scene.cameras.main;
-        const screenX = iso.x - cam.scrollX;
-        const screenY = iso.y - cam.scrollY;
-        const centerX = cam.width / 2;
-        const centerY = cam.height / 2;
-        const dist = Math.sqrt((screenX - centerX) ** 2 + (screenY - centerY) ** 2);
+        const cam = this.scene?.cameras?.main;
+        if (!cam || !Number.isFinite(cam.width) || !Number.isFinite(cam.height) || (cam.width <= 0 && cam.height <= 0)) {
+            return { gain: 1, filterFreq: 3000 };
+        }
+        const isoX = worldX - worldY;
+        const isoY = (worldX + worldY) * 0.5;
+        const screenX = isoX - cam.scrollX;
+        const screenY = isoY - cam.scrollY;
+        const centerX = cam.width * 0.5;
+        const centerY = cam.height * 0.5;
+        const dx = screenX - centerX;
+        const dy = screenY - centerY;
+        const dist = Math.sqrt(dx * dx + dy * dy);
         const maxDist = Math.max(cam.width, cam.height) * 0.6;
-        const t = Phaser.Math.Clamp(dist / maxDist, 0, 1);
+        const t = maxDist > 0 ? clamp(dist / maxDist, 0, 1) : 0;
         const profile = this.computeSpatialAcousticProfile(t, typeof cam.zoom === 'number' ? cam.zoom : 1.0);
         return {
             gain: profile.gain,
-            filterFreq: profile.filterFreq
+            filterFreq: profile.filterFreq,
         };
     }
 
@@ -346,7 +375,7 @@ export class ProceduralSoundSystem {
         const pannerCtx = ctx as any;
         if (typeof pannerCtx.createStereoPanner === 'function') {
             const panner = pannerCtx.createStereoPanner() as StereoPannerNode;
-            panner.pan.value = Phaser.Math.Clamp(pan, -1, 1);
+            panner.pan.value = clamp(pan, -1, 1);
             gainNode.connect(panner);
             panner.connect(this.masterGain!);
             return;
@@ -354,8 +383,8 @@ export class ProceduralSoundSystem {
         const merger = ctx.createChannelMerger(2);
         const leftGain = ctx.createGain();
         const rightGain = ctx.createGain();
-        leftGain.gain.value = Phaser.Math.Clamp(1 - pan, 0, 1);
-        rightGain.gain.value = Phaser.Math.Clamp(1 + pan, 0, 1);
+        leftGain.gain.value = clamp(1 - pan, 0, 1);
+        rightGain.gain.value = clamp(1 + pan, 0, 1);
         gainNode.connect(leftGain);
         gainNode.connect(rightGain);
         leftGain.connect(merger, 0, 0);
@@ -368,11 +397,14 @@ export class ProceduralSoundSystem {
      * fallback runs until buffers arrive.
      */
     private loadSFXBuffers(): void {
-        if (this.sfxLoadAttempted || !this.ctx) return;
+        if (this.destroyed || this.sfxLoadAttempted || !this.ctx) return;
         this.sfxLoadAttempted = true;
-        loadAllSFXBuffers(this.ctx).then(buffers => {
+        const targetCtx = this.ctx;
+        loadAllSFXBuffers(targetCtx).then(buffers => {
+            if (this.destroyed || this.ctx !== targetCtx) return;
             this.sfxBuffers = buffers;
         }).catch(e => {
+            if (this.destroyed || this.ctx !== targetCtx) return;
             console.warn('[SFXAssets] Load failed, using procedural fallback:', e);
         });
     }
@@ -1547,7 +1579,7 @@ export class ProceduralSoundSystem {
      * Set master volume (0.0 to 1.0).
      */
     public setVolume(volume: number): void {
-        this._volume = Phaser.Math.Clamp(volume, 0, 1);
+        this._volume = clamp(volume, 0, 1);
         if (this.masterGain) {
             this.masterGain.gain.value = this._volume;
         }
@@ -1558,6 +1590,7 @@ export class ProceduralSoundSystem {
      */
     public setMuted(muted: boolean): void {
         this._muted = muted;
+        if (this.destroyed) return;
         if (muted) {
             if (this.masterGain) this.masterGain.gain.value = 0;
             this.stopAmbientWind();
@@ -1571,7 +1604,7 @@ export class ProceduralSoundSystem {
      * Call once per frame to clean up completed audio nodes.
      */
     public update(deltaMs?: number): void {
-        if (!this.ctx || this.ctx.state === 'closed') return;
+        if (this.destroyed || !this.ctx || this.ctx.state === 'closed') return;
         this.cleanupFinishedSources();
         const sceneDelta = (this.scene as unknown as { game?: { loop?: { delta?: number } } })?.game?.loop?.delta;
         const resolvedDelta = typeof deltaMs === 'number' && Number.isFinite(deltaMs)
@@ -1586,13 +1619,26 @@ export class ProceduralSoundSystem {
      * Fully destroy the audio context and all nodes.
      */
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.scene?.events?.off?.('shutdown', this.handleSceneShutdown);
         this.stopAmbientWind();
-        this.cleanupFinishedSources();
+        for (let i = 0; i < this.activeSources.length; i++) {
+            const src = this.activeSources[i];
+            src.onended = null;
+            try { src.stop(); } catch { /* already stopped */ }
+            try { src.disconnect(); } catch { /* already disconnected */ }
+        }
+        this.activeSources.length = 0;
+        try { this.ambienceGain?.disconnect(); } catch { /* already disconnected */ }
+        try { this.masterGain?.disconnect(); } catch { /* already disconnected */ }
+        try { this.masterCompressor?.disconnect(); } catch { /* already disconnected */ }
         if (this.ctx && this.ctx.state !== 'closed') {
-            this.ctx.close();
+            try { this.ctx.close(); } catch { /* already closed */ }
         }
         this.ctx = null;
         this.masterGain = null;
+        this.masterCompressor = null;
         this.ambienceGain = null;
         this.noiseBufferShort = null;
         this.noiseBufferMedium = null;
@@ -1603,5 +1649,8 @@ export class ProceduralSoundSystem {
         this.buildingSampleScratch.length = 0;
         this.buildingSamplePool.length = 0;
         this.sfxBuffers = {};
+        this.sfxLoadAttempted = false;
+        this.lastSoundscapeState = null;
+        this.lastDayNightHour = null;
     }
 }

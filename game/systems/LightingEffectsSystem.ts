@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 
 import { BuildingType, Season } from '../../types';
 import { MainScene } from '../MainScene';
-import { toIsoElev } from '../utils/iso';
+import { toIsoElevInto, type Point2D } from '../utils/iso';
 import { RoadTier } from './EmergentRoadSystem';
 import {
   calculateCaravanLanternAlpha,
@@ -245,6 +245,7 @@ export class LightingEffectsSystem {
   private readonly caravanLanternPool: Phaser.GameObjects.Image[] = [];
   private activeCaravanLanternCount = 0;
   private readonly generatedTextureKeys: string[] = [];
+  private readonly isoScratch: Point2D = { x: 0, y: 0 };
   private readonly settlementTintCache = new Map<number, number>();
   private lastTintSeason: Season | undefined = undefined;
   private lastTintHappiness: number | undefined = undefined;
@@ -786,13 +787,18 @@ export class LightingEffectsSystem {
     const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
     const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
 
+    const terrainSystem = this.scene.terrainSystem;
     const districtSystem = this.scene.getGameContext?.()?.systems?.getEmergentDistrictSystem?.();
     const candidates = this.scratchRoadBrazierCandidates;
     candidates.length = 0;
 
     emergentRoads.forEachActiveRoadCell((wx, wy) => {
-      const h = this.scene.terrainSystem?.getHeightAt?.(wx, wy) ?? 0;
-      const iso = toIsoElev(wx, wy, h);
+      // isoX = wx - wy is elevation-invariant; reject horizontally off-screen cells before probing terrain.
+      const rawIsoX = wx - wy;
+      if (rawIsoX < minX || rawIsoX > maxX) return;
+
+      const h = terrainSystem?.getHeightAt?.(wx, wy) ?? 0;
+      const iso = toIsoElevInto(this.isoScratch, wx, wy, h);
       if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) return;
 
       const underAttack = districtSystem?.getDistrictAt?.(wx, wy)?.status === 'under_attack';
@@ -849,14 +855,20 @@ export class LightingEffectsSystem {
       return;
     }
 
-    const raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true, season, happiness);
+    let raidAlpha: number | undefined;
     const peacefulTint = this.getTintedSettlementColor(ROAD_BRAZIER_PEACEFUL_TINT, season, happiness);
     let activeCount = 0;
     const count = Math.min(this.visibleRoadBraziers.length, MAX_ROAD_BRAZIERS);
 
     for (let i = 0; i < count; i++) {
       const target = this.visibleRoadBraziers[i];
-      const baseAlpha = target.underAttack ? raidAlpha : peacefulAlpha;
+      let baseAlpha = peacefulAlpha;
+      if (target.underAttack) {
+        if (raidAlpha === undefined) {
+          raidAlpha = calculateRoadBrazierAlpha(sunIntensity, ambientAlpha, true, season, happiness);
+        }
+        baseAlpha = raidAlpha;
+      }
       if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) continue;
 
       const glow = calculateLanternGlow(timeMs, target.seed, target.underAttack ? 0.65 : 0.40);
@@ -917,13 +929,18 @@ export class LightingEffectsSystem {
     const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
     const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
     const maxY = view.top + view.height + SETTLEMENT_LIGHT_VIEW_PAD;
+    const terrainSystem = this.scene.terrainSystem;
 
     let activeCount = 0;
 
     for (let i = 0; i < carts.length && activeCount < MAX_CARAVAN_LANTERNS; i++) {
       const cart = carts[i];
-      const h = this.scene.terrainSystem?.getHeightAt?.(cart.x, cart.y) ?? 0;
-      const iso = toIsoElev(cart.x, cart.y, h);
+      // isoX = cart.x - cart.y is elevation-invariant; reject horizontally off-screen carts before terrain height lookup.
+      const rawIsoX = cart.x - cart.y;
+      if (rawIsoX < minX || rawIsoX > maxX) continue;
+
+      const h = terrainSystem?.getHeightAt?.(cart.x, cart.y) ?? 0;
+      const iso = toIsoElevInto(this.isoScratch, cart.x, cart.y, h);
       if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) continue;
 
       const seed = this.getCachedRouteSeed(cart.routeId, i);
@@ -969,7 +986,8 @@ export class LightingEffectsSystem {
     for (const [building, light] of this.bonfireLights) {
       const visual = this.getBuildingVisual(building);
       if (
-        !visual?.active
+        !building.active
+        || !visual?.active
         || !visual.visible
         || visual.alpha <= 0.01
         || visual.x < minX
@@ -1102,5 +1120,11 @@ export class LightingEffectsSystem {
     for (const textureKey of this.generatedTextureKeys) {
       if (this.scene.textures.exists(textureKey)) this.scene.textures.remove(textureKey);
     }
+    this.generatedTextureKeys.length = 0;
+    this.lastBonfireSync = Number.NEGATIVE_INFINITY;
+    this.hasTintCacheKey = false;
+    this.lastTintSeason = undefined;
+    this.lastTintHappiness = undefined;
+    this.masterVisible = false;
   }
 }

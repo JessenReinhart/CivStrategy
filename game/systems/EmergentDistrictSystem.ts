@@ -80,6 +80,32 @@ const FORMATION_NOTIFY_GRACE_MS = 5000;
 const MAX_WORLD_LABELS = 16;
 const MAX_SETTLEMENT_LABELS = 10;
 const SETTLEMENT_ALERT_COOLDOWN_MS = 20_000;
+const SCENE_UPDATE_EVENT = Phaser.Scenes?.Events?.UPDATE ?? 'update';
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+function hashIntA(h: number, value: number): number {
+  return Math.imul((h ^ (value | 0)) >>> 0, 16777619) >>> 0;
+}
+
+function hashIntB(h: number, value: number): number {
+  return Math.imul((h ^ ((value | 0) + 0x9e3779b9)) >>> 0, 2246822519) >>> 0;
+}
+
+function hashStrA(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul((h ^ text.charCodeAt(i)) >>> 0, 16777619) >>> 0;
+  }
+  return Math.imul((h ^ 0xff) >>> 0, 16777619) >>> 0;
+}
+
+function hashStrB(h: number, text: string): number {
+  for (let i = 0; i < text.length; i++) {
+    h = Math.imul((h ^ text.charCodeAt(i)) >>> 0, 2246822519) >>> 0;
+  }
+  return Math.imul((h ^ 0x5a) >>> 0, 2246822519) >>> 0;
+}
 
 const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
   thriving: '#fde68a',
@@ -162,12 +188,26 @@ export class EmergentDistrictSystem {
   private lastOverlayOpacity = -1;
   private overlayDirty = true;
   private overlayNeedsPulse = false;
+  private readonly buildingInputPool: Mutable<DistrictBuildingInput>[] = [];
   private readonly buildingInputScratch: DistrictBuildingInput[] = [];
+  private readonly enemyUnitPool: Mutable<DistrictEnemyInput>[] = [];
   private readonly enemyUnitScratch: DistrictEnemyInput[] = [];
+  private readonly realmUnitPool: Mutable<RealmUnitInput>[] = [];
   private readonly realmUnitScratch: RealmUnitInput[] = [];
   private readonly activeIdScratch = new Set<string>();
+  private readonly escortedRouteIdSet = new Set<string>();
   private readonly districtIsoXScratch: number[] = [];
   private readonly districtIsoYScratch: number[] = [];
+  private cachedTerrainRef: unknown;
+  private cachedWaterLevel = NaN;
+  private cachedIsWaterAt: ((x: number, y: number) => boolean) | undefined;
+  private hasVisualSignature = false;
+  private lastVisualSigA = 0;
+  private lastVisualSigB = 0;
+  private hasSnapshotSignature = false;
+  private lastSnapshotSigA = 0;
+  private lastSnapshotSigB = 0;
+  private readonly sigScratch = { a: 0, b: 0 };
   private labelsVisible = true;
   private updateAccumulator = DISTRICT_UPDATE_INTERVAL_MS;
   private initializedBaseline = false;
@@ -226,8 +266,8 @@ export class EmergentDistrictSystem {
     };
 
     const sceneEvents = this.context.scene?.events;
-    sceneEvents?.on?.(Phaser.Scenes.Events.UPDATE, this.onUpdate);
-    sceneEvents?.once?.(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown);
+    sceneEvents?.on?.(SCENE_UPDATE_EVENT, this.onUpdate);
+    sceneEvents?.once?.(SCENE_SHUTDOWN_EVENT, this.onShutdown);
 
     const gameEvents = this.context.scene?.game?.events;
     gameEvents?.on?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
@@ -298,9 +338,7 @@ export class EmergentDistrictSystem {
     const disruptedRouteIds = this.context.systems?.getLogisticsCartSystem?.()?.getDisruptedRouteIds?.();
     this.realm = detectRealmOverview(buildingInputs, this.realmUnitScratch, {
       owner: 0,
-      isWaterAt: terrain?.getHeightAt
-        ? (x, y) => terrain.getHeightAt(x, y) < waterLevel
-        : undefined,
+      isWaterAt: this.getCachedIsWaterAt(terrain, waterLevel),
       disruptedRouteIds,
       previousSettlements: this.realm.settlements,
       customSettlementNames: this.customSettlementNames,
@@ -312,10 +350,34 @@ export class EmergentDistrictSystem {
     this.convoySecurity = this.collectConvoySecurity();
     this.processSettlementAlerts(wasInitialized, gameTime);
     this.overlayNeedsPulse = needsOverlayPulse(this.districts, this.realm);
-    this.syncWorldLabels();
-    this.overlayDirty = true;
-    this.syncTerritoryOverlay();
-    this.emitSnapshot();
+
+    const visualSig = this.computeVisualSignature();
+    const visualChanged =
+      !this.hasVisualSignature ||
+      visualSig.a !== this.lastVisualSigA ||
+      visualSig.b !== this.lastVisualSigB;
+    if (visualChanged) {
+      this.hasVisualSignature = true;
+      this.lastVisualSigA = visualSig.a;
+      this.lastVisualSigB = visualSig.b;
+      this.syncWorldLabels();
+      this.overlayDirty = true;
+      this.syncTerritoryOverlay();
+    } else if (this.overlayDirty) {
+      this.syncTerritoryOverlay();
+    }
+
+    const snapSig = this.computeSnapshotSignature(visualSig.a, visualSig.b);
+    const snapshotChanged =
+      !this.hasSnapshotSignature ||
+      snapSig.a !== this.lastSnapshotSigA ||
+      snapSig.b !== this.lastSnapshotSigB;
+    if (snapshotChanged) {
+      this.hasSnapshotSignature = true;
+      this.lastSnapshotSigA = snapSig.a;
+      this.lastSnapshotSigB = snapSig.b;
+      this.emitSnapshot();
+    }
     return this.districts;
   }
 
@@ -369,6 +431,7 @@ export class EmergentDistrictSystem {
     });
 
     this.syncWorldLabels();
+    this.recordCurrentSignatures();
     this.emitSnapshot();
     return true;
   }
@@ -413,54 +476,52 @@ export class EmergentDistrictSystem {
     };
 
     this.syncWorldLabels();
+    this.recordCurrentSignatures();
     this.emitSnapshot();
+    return true;
+  }
+
+  private focusWorldPoint(worldX: number, worldY: number): boolean {
+    const scene = this.context.scene;
+    const inputManager = scene?.inputManager as { focusCameraOn?: (x: number, y: number) => void } | undefined;
+    const cam = scene?.cameras?.main;
+    const hasGlide = typeof inputManager?.focusCameraOn === 'function';
+    const hasCenter = typeof cam?.centerOn === 'function';
+    if (!hasGlide && !hasCenter) return false;
+
+    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(worldX, worldY) ?? 0;
+    const isoX = worldX - worldY;
+    const isoY = isoElevDepth(worldX, worldY, h);
+    if (hasGlide) {
+      inputManager!.focusCameraOn!(isoX, isoY);
+    } else {
+      cam!.centerOn(isoX, isoY);
+    }
     return true;
   }
 
   public focusDistrict(id: string): boolean {
     const district = this.districts.find((d) => d.id === id);
-    const cam = this.context.scene?.cameras?.main;
-    if (!district || !cam?.centerOn) return false;
-
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(district.centroid.x, district.centroid.y) ?? 0;
-    cam.centerOn(
-      district.centroid.x - district.centroid.y,
-      isoElevDepth(district.centroid.x, district.centroid.y, h),
-    );
-    return true;
+    if (!district) return false;
+    return this.focusWorldPoint(district.centroid.x, district.centroid.y);
   }
 
   public focusSettlement(id: string): boolean {
     const settlement = this.realm.settlements.find((s) => s.id === id);
-    const cam = this.context.scene?.cameras?.main;
-    if (!settlement || !cam?.centerOn) return false;
-
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(settlement.centroid.x, settlement.centroid.y) ?? 0;
-    cam.centerOn(
-      settlement.centroid.x - settlement.centroid.y,
-      isoElevDepth(settlement.centroid.x, settlement.centroid.y, h),
-    );
-    return true;
+    if (!settlement) return false;
+    return this.focusWorldPoint(settlement.centroid.x, settlement.centroid.y);
   }
 
   public focusRoute(id: string): boolean {
     const route = this.realm.regionalRoutes.find((r) => r.id === id);
-    const cam = this.context.scene?.cameras?.main;
-    if (!route || !cam?.centerOn) return false;
-
+    if (!route) return false;
     const target = resolveRouteFocusTarget(route, this.convoySecurity);
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(target.x, target.y) ?? 0;
-    cam.centerOn(target.x - target.y, isoElevDepth(target.x, target.y, h));
-    return true;
+    return this.focusWorldPoint(target.x, target.y);
   }
 
   public focusAmbush(x: number, y: number): boolean {
-    const cam = this.context.scene?.cameras?.main;
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !cam?.centerOn) return false;
-
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(x, y) ?? 0;
-    cam.centerOn(x - y, isoElevDepth(x, y, h));
-    return true;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    return this.focusWorldPoint(x, y);
   }
 
   public setLabelsVisible(visible: boolean): void {
@@ -468,6 +529,7 @@ export class EmergentDistrictSystem {
     this.syncWorldLabels();
     this.overlayDirty = true;
     this.syncTerritoryOverlay();
+    this.recordCurrentSignatures();
     this.emitSnapshot();
   }
 
@@ -494,7 +556,9 @@ export class EmergentDistrictSystem {
         }
       }
     }
-    // Always recompute so legacy saves clear prior-session districts/realm immediately.
+    // Always recompute & emit so loaded saves refresh labels, overlays, and HUD state immediately.
+    this.hasVisualSignature = false;
+    this.hasSnapshotSignature = false;
     this.recompute();
   }
 
@@ -507,6 +571,8 @@ export class EmergentDistrictSystem {
   }
 
   public restoreCustomSettlementNames(names: Record<string, string> | undefined): void {
+    this.hasVisualSignature = false;
+    this.hasSnapshotSignature = false;
     this.customSettlementNames.clear();
     if (names && typeof names === 'object') {
       for (const [id, name] of Object.entries(names)) {
@@ -525,8 +591,8 @@ export class EmergentDistrictSystem {
     this.destroyed = true;
 
     const sceneEvents = this.context.scene?.events;
-    sceneEvents?.off?.(Phaser.Scenes.Events.UPDATE, this.onUpdate);
-    sceneEvents?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.onShutdown);
+    sceneEvents?.off?.(SCENE_UPDATE_EVENT, this.onUpdate);
+    sceneEvents?.off?.(SCENE_SHUTDOWN_EVENT, this.onShutdown);
 
     const gameEvents = this.context.scene?.game?.events;
     gameEvents?.off?.(DISTRICT_EVENTS.REQUEST_SNAPSHOT, this.onRequestSnapshot);
@@ -563,12 +629,21 @@ export class EmergentDistrictSystem {
     this.districtAlertCooldownUntil.clear();
     this.previousSettlementStatus.clear();
     this.settlementAlertCooldownUntil.clear();
+    this.buildingInputPool.length = 0;
     this.buildingInputScratch.length = 0;
+    this.enemyUnitPool.length = 0;
     this.enemyUnitScratch.length = 0;
+    this.realmUnitPool.length = 0;
     this.realmUnitScratch.length = 0;
     this.activeIdScratch.clear();
+    this.escortedRouteIdSet.clear();
     this.districtIsoXScratch.length = 0;
     this.districtIsoYScratch.length = 0;
+    this.cachedTerrainRef = undefined;
+    this.cachedWaterLevel = NaN;
+    this.cachedIsWaterAt = undefined;
+    this.hasVisualSignature = false;
+    this.hasSnapshotSignature = false;
   }
 
   private collectConvoySecurity(): RealmConvoySecuritySnapshot | undefined {
@@ -579,6 +654,8 @@ export class EmergentDistrictSystem {
     let activeConvoys = 0;
     let escortedConvoys = 0;
     const escortedRouteIds: string[] = [];
+    const seenRouteIds = this.escortedRouteIdSet;
+    seenRouteIds.clear();
 
     for (let i = 0; i < carts.length; i++) {
       const cart = carts[i];
@@ -586,11 +663,13 @@ export class EmergentDistrictSystem {
       activeConvoys++;
       if (cart.escorted) {
         escortedConvoys++;
-        if (!escortedRouteIds.includes(cart.routeId)) {
+        if (!seenRouteIds.has(cart.routeId)) {
+          seenRouteIds.add(cart.routeId);
           escortedRouteIds.push(cart.routeId);
         }
       }
     }
+    seenRouteIds.clear();
 
     const ambushSites = logistics.getActiveAmbushSites?.() ?? [];
     const activeAmbushes: RealmConvoyAmbushAlert[] = [];
@@ -630,10 +709,194 @@ export class EmergentDistrictSystem {
     this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);
   }
 
+  private getCachedIsWaterAt(
+    terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
+    waterLevel: number,
+  ): ((x: number, y: number) => boolean) | undefined {
+    if (terrain === this.cachedTerrainRef && waterLevel === this.cachedWaterLevel) {
+      return this.cachedIsWaterAt;
+    }
+    this.cachedTerrainRef = terrain;
+    this.cachedWaterLevel = waterLevel;
+    this.cachedIsWaterAt = typeof terrain?.getHeightAt === 'function'
+      ? (x: number, y: number) => terrain.getHeightAt!(x, y) < waterLevel
+      : undefined;
+    return this.cachedIsWaterAt;
+  }
+
+  private computeVisualSignature(): { a: number; b: number } {
+    let a = 2166136261;
+    let b = 0x811c9dc5 ^ 0x9e3779b9;
+    const vis = this.labelsVisible ? 1 : 0;
+    a = hashIntA(a, vis);
+    b = hashIntB(b, vis);
+
+    const districts = this.districts;
+    a = hashIntA(a, districts.length);
+    b = hashIntB(b, districts.length);
+    for (let i = 0; i < districts.length; i++) {
+      const d = districts[i];
+      a = hashStrA(a, d.id);
+      b = hashStrB(b, d.id);
+      a = hashStrA(a, d.name);
+      b = hashStrB(b, d.name);
+      a = hashStrA(a, d.archetype);
+      b = hashStrB(b, d.archetype);
+      a = hashStrA(a, d.status);
+      b = hashStrB(b, d.status);
+      a = hashIntA(a, Math.round(d.centroid.x));
+      b = hashIntB(b, Math.round(d.centroid.x));
+      a = hashIntA(a, Math.round(d.centroid.y));
+      b = hashIntB(b, Math.round(d.centroid.y));
+      a = hashIntA(a, Math.round(d.radius));
+      b = hashIntB(b, Math.round(d.radius));
+      a = hashIntA(a, d.buildingCount);
+      b = hashIntB(b, d.buildingCount);
+    }
+
+    const settlements = this.realm.settlements;
+    a = hashIntA(a, settlements.length);
+    b = hashIntB(b, settlements.length);
+    for (let i = 0; i < settlements.length; i++) {
+      const s = settlements[i];
+      a = hashStrA(a, s.id);
+      b = hashStrB(b, s.id);
+      a = hashStrA(a, s.name);
+      b = hashStrB(b, s.name);
+      a = hashStrA(a, s.role);
+      b = hashStrB(b, s.role);
+      a = hashStrA(a, s.status);
+      b = hashStrB(b, s.status);
+      a = hashIntA(a, Math.round(s.centroid.x));
+      b = hashIntB(b, Math.round(s.centroid.x));
+      a = hashIntA(a, Math.round(s.centroid.y));
+      b = hashIntB(b, Math.round(s.centroid.y));
+      a = hashIntA(a, Math.round(s.radius));
+      b = hashIntB(b, Math.round(s.radius));
+      a = hashIntA(a, s.buildingCount);
+      b = hashIntB(b, s.buildingCount);
+    }
+
+    const routes = this.realm.regionalRoutes;
+    a = hashIntA(a, routes.length);
+    b = hashIntB(b, routes.length);
+    for (let i = 0; i < routes.length; i++) {
+      const r = routes[i];
+      a = hashStrA(a, r.id);
+      b = hashStrB(b, r.id);
+      a = hashStrA(a, r.fromName);
+      b = hashStrB(b, r.fromName);
+      a = hashStrA(a, r.toName);
+      b = hashStrB(b, r.toName);
+      a = hashIntA(a, Math.round(r.fromX));
+      b = hashIntB(b, Math.round(r.fromX));
+      a = hashIntA(a, Math.round(r.fromY));
+      b = hashIntB(b, Math.round(r.fromY));
+      a = hashIntA(a, Math.round(r.toX));
+      b = hashIntB(b, Math.round(r.toX));
+      a = hashIntA(a, Math.round(r.toY));
+      b = hashIntB(b, Math.round(r.toY));
+      a = hashIntA(a, r.disrupted ? 1 : 0);
+      b = hashIntB(b, r.disrupted ? 1 : 0);
+    }
+
+    this.sigScratch.a = a;
+    this.sigScratch.b = b;
+    return this.sigScratch;
+  }
+
+  private computeSnapshotSignature(visA: number, visB: number): { a: number; b: number } {
+    let a = visA;
+    let b = visB;
+    const db = this.districtBonuses;
+    a = hashIntA(a, db.thrivingCount);
+    b = hashIntB(b, db.thrivingCount);
+    a = hashIntA(a, db.disruptedCount);
+    b = hashIntB(b, db.disruptedCount);
+    a = hashIntA(a, db.foodBonusPerTick);
+    b = hashIntB(b, db.foodBonusPerTick);
+    a = hashIntA(a, db.woodBonusPerTick);
+    b = hashIntB(b, db.woodBonusPerTick);
+    a = hashIntA(a, db.goldBonusPerTick);
+    b = hashIntB(b, db.goldBonusPerTick);
+    a = hashIntA(a, db.happinessBonus);
+    b = hashIntB(b, db.happinessBonus);
+    a = hashIntA(a, Math.round(db.trainingSpeedMultiplier * 100));
+    b = hashIntB(b, Math.round(db.trainingSpeedMultiplier * 100));
+
+    const rb = this.realmBonuses;
+    a = hashIntA(a, rb.activeSatelliteCount);
+    b = hashIntB(b, rb.activeSatelliteCount);
+    a = hashIntA(a, rb.disruptedSatelliteCount);
+    b = hashIntB(b, rb.disruptedSatelliteCount);
+    a = hashIntA(a, rb.foodBonusPerTick);
+    b = hashIntB(b, rb.foodBonusPerTick);
+    a = hashIntA(a, rb.woodBonusPerTick);
+    b = hashIntB(b, rb.woodBonusPerTick);
+    a = hashIntA(a, rb.goldBonusPerTick);
+    b = hashIntB(b, rb.goldBonusPerTick);
+    a = hashIntA(a, rb.happinessBonus);
+    b = hashIntB(b, rb.happinessBonus);
+    a = hashIntA(a, Math.round(rb.trainingSpeedMultiplier * 100));
+    b = hashIntB(b, Math.round(rb.trainingSpeedMultiplier * 100));
+    a = hashIntA(a, rb.suppliedFortCount);
+    b = hashIntB(b, rb.suppliedFortCount);
+
+    const cs = this.convoySecurity;
+    if (cs) {
+      a = hashIntA(a, 1);
+      b = hashIntB(b, 1);
+      a = hashIntA(a, cs.activeConvoys);
+      b = hashIntB(b, cs.activeConvoys);
+      a = hashIntA(a, cs.escortedConvoys);
+      b = hashIntB(b, cs.escortedConvoys);
+      a = hashIntA(a, cs.escortedRouteIds.length);
+      b = hashIntB(b, cs.escortedRouteIds.length);
+      for (let i = 0; i < cs.escortedRouteIds.length; i++) {
+        a = hashStrA(a, cs.escortedRouteIds[i]);
+        b = hashStrB(b, cs.escortedRouteIds[i]);
+      }
+      a = hashIntA(a, cs.activeAmbushes.length);
+      b = hashIntB(b, cs.activeAmbushes.length);
+      for (let i = 0; i < cs.activeAmbushes.length; i++) {
+        const amb = cs.activeAmbushes[i];
+        a = hashStrA(a, amb.routeId);
+        b = hashStrB(b, amb.routeId);
+        a = hashIntA(a, Math.round(amb.x));
+        b = hashIntB(b, Math.round(amb.x));
+        a = hashIntA(a, Math.round(amb.y));
+        b = hashIntB(b, Math.round(amb.y));
+        a = hashIntA(a, amb.isRegional ? 1 : 0);
+        b = hashIntB(b, amb.isRegional ? 1 : 0);
+        a = hashIntA(a, Math.ceil(amb.remainingMs / 1000));
+        b = hashIntB(b, Math.ceil(amb.remainingMs / 1000));
+      }
+    } else {
+      a = hashIntA(a, 0);
+      b = hashIntB(b, 0);
+    }
+
+    this.sigScratch.a = a;
+    this.sigScratch.b = b;
+    return this.sigScratch;
+  }
+
+  private recordCurrentSignatures(): void {
+    const visualSig = this.computeVisualSignature();
+    this.hasVisualSignature = true;
+    this.lastVisualSigA = visualSig.a;
+    this.lastVisualSigB = visualSig.b;
+    const snapSig = this.computeSnapshotSignature(visualSig.a, visualSig.b);
+    this.hasSnapshotSignature = true;
+    this.lastSnapshotSigA = snapSig.a;
+    this.lastSnapshotSigB = snapSig.b;
+  }
+
   private collectPlayerBuildings(): DistrictBuildingInput[] {
     const children = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
     const list = this.buildingInputScratch;
-    list.length = 0;
+    const pool = this.buildingInputPool;
+    let count = 0;
 
     for (let i = 0; i < children.length; i++) {
       const b = children[i] as Phaser.GameObjects.Image;
@@ -647,24 +910,40 @@ export class EmergentDistrictSystem {
       const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
       const hasWorker = Boolean(b.getData?.('assignedWorker'));
 
-      list.push({
-        type: def.type,
-        x: b.x,
-        y: b.y,
-        owner: 0,
-        active: true,
-        hp,
-        maxHp,
-        hasWorker,
-      });
+      let entry = pool[count];
+      if (!entry) {
+        entry = {
+          type: def.type,
+          x: b.x,
+          y: b.y,
+          owner: 0,
+          active: true,
+          hp,
+          maxHp,
+          hasWorker,
+        };
+        pool[count] = entry;
+      } else {
+        entry.type = def.type;
+        entry.x = b.x;
+        entry.y = b.y;
+        entry.hp = hp;
+        entry.maxHp = maxHp;
+        entry.hasWorker = hasWorker;
+      }
+      list[count] = entry;
+      count++;
     }
+    list.length = count;
     return list;
   }
 
   private collectUnits(enemyOut: DistrictEnemyInput[], realmOut: RealmUnitInput[]): void {
     const children = this.context.entities?.getUnits?.()?.getChildren?.() ?? [];
-    enemyOut.length = 0;
-    realmOut.length = 0;
+    const enemyPool = this.enemyUnitPool;
+    const realmPool = this.realmUnitPool;
+    let enemyCount = 0;
+    let realmCount = 0;
 
     for (let i = 0; i < children.length; i++) {
       const u = children[i] as Phaser.GameObjects.Image;
@@ -675,12 +954,38 @@ export class EmergentDistrictSystem {
       if (hp <= 0) continue;
 
       if (owner > 0) {
-        enemyOut.push({ x: u.x, y: u.y, owner, active: true, hp });
+        let eEntry = enemyPool[enemyCount];
+        if (!eEntry) {
+          eEntry = { x: u.x, y: u.y, owner, active: true, hp };
+          enemyPool[enemyCount] = eEntry;
+        } else {
+          eEntry.x = u.x;
+          eEntry.y = u.y;
+          eEntry.owner = owner;
+          eEntry.hp = hp;
+        }
+        enemyOut[enemyCount] = eEntry;
+        enemyCount++;
       }
       const unitType = u.getData?.('unitType') as string | undefined;
       if (unitType === 'Animal') continue;
-      realmOut.push({ x: u.x, y: u.y, owner, active: true, hp, isMilitary: unitType !== 'Villager' });
+      const isMilitary = unitType !== 'Villager';
+      let rEntry = realmPool[realmCount];
+      if (!rEntry) {
+        rEntry = { x: u.x, y: u.y, owner, active: true, hp, isMilitary };
+        realmPool[realmCount] = rEntry;
+      } else {
+        rEntry.x = u.x;
+        rEntry.y = u.y;
+        rEntry.owner = owner;
+        rEntry.hp = hp;
+        rEntry.isMilitary = isMilitary;
+      }
+      realmOut[realmCount] = rEntry;
+      realmCount++;
     }
+    enemyOut.length = enemyCount;
+    realmOut.length = realmCount;
   }
 
   private processDistrictAlerts(wasInitialized: boolean, gameTime: number): void {

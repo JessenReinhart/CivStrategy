@@ -12,6 +12,9 @@ import {
 import { EVENTS, TECH_DEFS } from '../../constants';
 import { getResourceShortfall } from './resourceShortfall';
 
+const AGE_ORDER: readonly Age[] = [Age.VILLAGE, Age.TOWN, Age.CITY_STATE];
+const ALL_TECH_DEFS: readonly TechDef[] = Object.values(TECH_DEFS);
+
 /**
  * Sole mutator for per-player tech state.
  * Ages stay on MainScene; this owns research timers, escrow, and snapshots.
@@ -24,6 +27,7 @@ export class ResearchManager {
   private completed = new Map<number, Set<TechId>>();
   private active = new Map<number, ActiveResearch>();
   private snapshots = new Map<number, PlayerTechSnapshot>();
+  private readonly activePlayerIdsScratch: number[] = [];
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
     this.context = normalizeGameContext(ctx);
@@ -55,7 +59,7 @@ export class ResearchManager {
 
   /** Techs the player can start at this age on this host building type. */
   public getAvailableTechs(playerId: number, age: Age, hostType: BuildingType): TechDef[] {
-    return Object.values(TECH_DEFS).filter((def) => this.canStart(playerId, def.id, age, hostType, false).ok);
+    return ALL_TECH_DEFS.filter((def) => this.canStart(playerId, def.id, age, hostType, false).ok);
   }
 
   public tryStart(
@@ -66,7 +70,7 @@ export class ResearchManager {
     hostBuildingKey: string | null = null,
     resources: { wood: number; food: number; gold: number } | null = null
   ): { ok: true } | { ok: false; reason: string } {
-    const check = this.canStart(playerId, techId, age, hostType, true);
+    const check = this.canStart(playerId, techId, age, hostType, true, resources);
     if (!check.ok) return check;
 
     const def = TECH_DEFS[techId];
@@ -115,8 +119,14 @@ export class ResearchManager {
    *  Returns true if any player still has active research (for UI progress refresh).
    */
   public tick(dt: number): boolean {
-    if (dt <= 0) return this.active.size > 0;
-    for (const playerId of [...this.active.keys()]) {
+    if (dt <= 0 || this.active.size === 0) return this.active.size > 0;
+    const playerIds = this.activePlayerIdsScratch;
+    playerIds.length = 0;
+    for (const playerId of this.active.keys()) {
+      playerIds.push(playerId);
+    }
+    for (let i = 0; i < playerIds.length; i++) {
+      const playerId = playerIds[i];
       const active = this.active.get(playerId);
       if (!active) continue;
       active.remainingMs -= dt;
@@ -124,6 +134,7 @@ export class ResearchManager {
         this.complete(playerId);
       }
     }
+    playerIds.length = 0;
     return this.active.size > 0;
   }
 
@@ -141,15 +152,15 @@ export class ResearchManager {
     techId: TechId,
     age: Age,
     hostType: BuildingType,
-    checkResources: boolean
+    checkResources: boolean,
+    resources: { wood: number; food: number; gold: number } | null = null
   ): { ok: true } | { ok: false; reason: string } {
     const def = TECH_DEFS[techId];
     if (!def) return { ok: false, reason: 'Unknown tech' };
     if (this.isCompleted(playerId, techId)) return { ok: false, reason: 'Already researched' };
     if (this.active.has(playerId)) return { ok: false, reason: 'Research already in progress' };
 
-    const ageOrder: Age[] = [Age.VILLAGE, Age.TOWN, Age.CITY_STATE];
-    if (ageOrder.indexOf(age) < ageOrder.indexOf(def.requiredAge)) {
+    if (AGE_ORDER.indexOf(age) < AGE_ORDER.indexOf(def.requiredAge)) {
       return { ok: false, reason: 'Age requirement not met' };
     }
     if (!def.hostBuildingTypes.includes(hostType)) {
@@ -158,8 +169,9 @@ export class ResearchManager {
     for (const pre of def.prereqs) {
       if (!this.isCompleted(playerId, pre)) return { ok: false, reason: 'Missing prerequisite: ' + pre };
     }
-    if (checkResources && playerId === 0) {
-      const shortfall = getResourceShortfall(def.cost, this.scene.resources);
+    if (checkResources && (playerId === 0 || resources)) {
+      const pool = resources ?? this.scene.gameState?.getSnapshot?.()?.resources ?? this.scene.resources;
+      const shortfall = getResourceShortfall(def.cost, pool);
       if (shortfall) {
         return { ok: false, reason: shortfall.message };
       }
@@ -245,9 +257,12 @@ export class ResearchManager {
   public setActiveResearch(playerId: number, techId: TechId, remainingMs: number): void {
     const def = TECH_DEFS[techId];
     if (!def) return;
+    const clampedRemainingMs = Number.isFinite(remainingMs)
+      ? Math.max(1, Math.min(def.researchTimeMs, remainingMs))
+      : def.researchTimeMs;
     this.active.set(playerId, {
       techId,
-      remainingMs,
+      remainingMs: clampedRemainingMs,
       totalMs: def.researchTimeMs,
       hostBuildingKey: null,
       escrow: { ...def.cost },

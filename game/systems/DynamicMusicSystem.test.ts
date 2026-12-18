@@ -44,7 +44,11 @@ type Internals = {
   idleTrack: FakeTrack;
   battleTrack: FakeTrack;
   currentMode: 'idle' | 'battle' | null;
+  sampleUrbanSignals: () => Record<string, unknown>;
   updateMusicState: () => void;
+  unlockAudio: () => void;
+  resume: () => void;
+  switchMode: (mode: 'idle' | 'battle', immediate?: boolean) => void;
   destroy: () => void;
 };
 
@@ -106,12 +110,26 @@ describe('DynamicMusicSystem master audio', () => {
     expect(internals.idleTrack.volume).toBe(0);
   });
 
-  it('stops following the setting after it is destroyed', () => {
-    const { internals } = createSystem();
+  it('stops following the setting and detaches all lifecycle listeners after destroy', () => {
+    const { internals, scene } = createSystem();
+    const initialPlayCalls = internals.idleTrack.play.mock.calls.length;
+
     internals.destroy();
+
+    expect(scene.events.off).toHaveBeenCalledWith('shutdown', expect.any(Function), expect.anything());
+    expect(scene.events.off).toHaveBeenCalledWith('pause', expect.any(Function), expect.anything());
+    expect(scene.events.off).toHaveBeenCalledWith('sleep', expect.any(Function), expect.anything());
+    expect(scene.events.off).toHaveBeenCalledWith('resume', expect.any(Function), expect.anything());
+    expect(scene.events.off).toHaveBeenCalledWith('wake', expect.any(Function), expect.anything());
 
     publishAudioSettings({ volume: 0.2, muted: true });
     expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME);
+
+    internals.unlockAudio();
+    internals.resume();
+    internals.switchMode('battle', true);
+    expect(internals.currentMode).toBe('idle');
+    expect(internals.idleTrack.play.mock.calls.length).toBe(initialPlayCalls);
   });
 });
 
@@ -259,12 +277,70 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     );
   });
 
+  it('reads live satellite settlements from getRealmOverview().settlements for raid escalation and ignores enemy settlements', () => {
+    const enemyRealm = createSystem([], {
+      emergentDistrictSystem: {
+        getRealmOverview: () => ({
+          settlements: [{ owner: 1, status: 'under_attack' }],
+        }),
+      },
+    });
+    enemyRealm.internals.updateMusicState();
+    expect(enemyRealm.internals.currentMode).toBe('idle');
+
+    const playerRealmRaid = createSystem([], {
+      emergentDistrictSystem: {
+        getRealmOverview: () => ({
+          settlements: [
+            { owner: 0, status: 'thriving' },
+            { owner: 0, status: 'under_attack' },
+            { owner: 1, status: 'under_attack' },
+          ],
+        }),
+      },
+      logisticsCartSystem: {
+        getStats: () => ({ disruptedRoutes: 2 }),
+      },
+    });
+    playerRealmRaid.internals.updateMusicState();
+    expect(playerRealmRaid.internals.currentMode).toBe('battle');
+    expect(playerRealmRaid.scene.tweens.addCounter).toHaveBeenCalledWith(
+      expect.objectContaining({ duration: 850 }),
+    );
+  });
+
+  it('reuses a single scratch UrbanMusicSignals object across polls without leaking stale state', () => {
+    let settlements: Array<{ owner: number; status: string }> = [
+      { owner: 0, status: 'under_attack' },
+      { owner: 0, status: 'raided' },
+    ];
+    const { internals } = createSystem([], {
+      emergentDistrictSystem: {
+        getRealmOverview: () => ({ settlements }),
+      },
+    });
+
+    const first = internals.sampleUrbanSignals();
+    expect(first.activeSettlementCount).toBe(2);
+    expect(first.underAttackSettlementCount).toBe(1);
+    expect(first.raidedSettlementCount).toBe(1);
+
+    settlements = [];
+    const second = internals.sampleUrbanSignals();
+    expect(second).toBe(first);
+    expect(second.activeSettlementCount).toBeUndefined();
+    expect(second.underAttackSettlementCount).toBe(0);
+    expect(second.raidedSettlementCount).toBe(0);
+  });
+
   it('lifts subdued post-raid peacetime volume when player buildings are actively repairing (#691)', () => {
     let repairing = false;
     const { internals } = createSystem([], {
       emergentDistrictSystem: {
         getDistricts: () => [{ owner: 0, status: 'damaged' }],
-        getSettlements: () => [{ owner: 0, status: 'raided' }],
+        getRealmOverview: () => ({
+          settlements: [{ owner: 0, status: 'raided' }],
+        }),
       },
       buildings: {
         getChildren: () => [

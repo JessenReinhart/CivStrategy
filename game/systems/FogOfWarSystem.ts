@@ -21,6 +21,12 @@ import {
 
 const TWO_PI = Math.PI * 2;
 const EMPTY_ARRAY: readonly never[] = [];
+// Coarse 24px isometric cell deduplication for live fog reveal stamps: eliminates
+// redundant WebGL erase/noise/explored-disk work when dense armies or crowds stack,
+// while still allowing larger-radius scouts or buildings in the same cell to expand vision.
+const VISION_DEDUP_CELL_SIZE = 24;
+const VISION_CELL_OFFSET = 0x100000;
+const VISION_CELL_STRIDE = 0x200000;
 
 /** Snapshot of internal FogOfWarSystem profiling for the last update() call. */
 export interface FogProfSnapshot {
@@ -73,6 +79,11 @@ export class FogOfWarSystem {
     private _lastRtScale = Number.NaN;
     private _lastRtOffsetX = Number.NaN;
     private _lastRtOffsetY = Number.NaN;
+
+    // Reusable per-update map of packed 24px iso cell -> max vision radius already stamped.
+    private readonly visionCellMaxRadius = new Map<number, number>();
+    // Static player-building vision cache to avoid per-frame getData('def') and isForestAt() lookups.
+    private readonly buildingVisionCache = new WeakMap<object, { x: number; y: number; range: number }>();
 
     // Cached camera/RT state for drawVision (set each update)
     private _topLeftX = 0;
@@ -143,6 +154,7 @@ export class FogOfWarSystem {
         // at POST_UPDATE lets camera-bound fog catch up in the same frame, before
         // Phaser renders, while idle fog updates can remain throttled in MainScene.
         this.context.events.on(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
+        this.context.events.once?.(Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown', this.destroy, this);
     }
 
     private createRenderTexture() {
@@ -266,6 +278,7 @@ export class FogOfWarSystem {
 
         const perfStart = performance.now();
         this._exploredStampsThisUpdate = 0;
+        this.visionCellMaxRadius.clear();
 
         const season = this.context.state?.getSnapshot?.().currentSeason ?? this.context.scene.currentSeason ?? Season.SPRING;
         const timeOfDay = this.context.systems?.getDayNightSystem?.()?.getState?.()?.hour ?? 12;
@@ -382,13 +395,9 @@ export class FogOfWarSystem {
             const effectiveRange = resolveEffectiveVisionRadius(range, inForest, atmosphere.unitVisionMultiplier);
             // Explored memory is world state, not a view artifact: a unit that
             // scouts off-screen must still leave its trail behind.
-            this.stampExplored(isoX, isoY, effectiveRange);
-
-            if (isoX < viewLeft || isoX > viewRight ||
-                isoY < viewTop || isoY > viewBottom) continue;
-
-            this.drawVision(isoX, isoY, effectiveRange);
-            eraseCalls++;
+            if (this.revealVision(isoX, isoY, effectiveRange, viewLeft, viewRight, viewTop, viewBottom)) {
+                eraseCalls++;
+            }
         }
         // Villagers are gameplay agents, but VillagerSystem owns their visuals
         // outside the units group, so they need their own vision pass. Without it
@@ -406,15 +415,9 @@ export class FogOfWarSystem {
             if (v.hp !== undefined && v.hp <= 0) continue;
             if (!v.visual || !v.visual.active) continue;
 
-            const vIsoX = v.visual.x;
-            const vIsoY = v.visual.y;
-            this.stampExplored(vIsoX, vIsoY, effectiveVillagerRange);
-
-            if (vIsoX < viewLeft || vIsoX > viewRight ||
-                vIsoY < viewTop || vIsoY > viewBottom) continue;
-
-            this.drawVision(vIsoX, vIsoY, effectiveVillagerRange);
-            eraseCalls++;
+            if (this.revealVision(v.visual.x, v.visual.y, effectiveVillagerRange, viewLeft, viewRight, viewTop, viewBottom)) {
+                eraseCalls++;
+            }
         }
         const unitsMs = performance.now() - unitsStart;
 
@@ -433,13 +436,9 @@ export class FogOfWarSystem {
             // Forest concealment: reduce vision in forests (same 0.7x as units)
             const animalInForest = terrainSystem?.isForestAt(animal.x, animal.y) ?? false;
             const animalRange = animalInForest ? 70 : 100; // 100 * 0.7
-            this.stampExplored(aIsoX, aIsoY, animalRange);
-
-            if (aIsoX < viewLeft || aIsoX > viewRight ||
-                aIsoY < viewTop || aIsoY > viewBottom) continue;
-
-            this.drawVision(aIsoX, aIsoY, animalRange); // small reveal radius
-            eraseCalls++;
+            if (this.revealVision(aIsoX, aIsoY, animalRange, viewLeft, viewRight, viewTop, viewBottom)) {
+                eraseCalls++;
+            }
         }
         const animalsMs = performance.now() - animalsStart;
 
@@ -453,13 +452,9 @@ export class FogOfWarSystem {
             const cIsoY = (cart.x + cart.y) * 0.5;
             const cartInForest = terrainSystem?.isForestAt(cart.x, cart.y) ?? false;
             const cartRange = resolveEffectiveVisionRadius(CARAVAN_VISION_RADIUS, cartInForest, atmosphere.unitVisionMultiplier);
-            this.stampExplored(cIsoX, cIsoY, cartRange);
-
-            if (cIsoX < viewLeft || cIsoX > viewRight ||
-                cIsoY < viewTop || cIsoY > viewBottom) continue;
-
-            this.drawVision(cIsoX, cIsoY, cartRange);
-            eraseCalls++;
+            if (this.revealVision(cIsoX, cIsoY, cartRange, viewLeft, viewRight, viewTop, viewBottom)) {
+                eraseCalls++;
+            }
         }
 
         // 3. Process Buildings
@@ -474,17 +469,18 @@ export class FogOfWarSystem {
             const bIsoX = b.x - b.y;
             const bIsoY = (b.x + b.y) * 0.5;
 
-            const def = b.getData('def');
-            const range = def.territoryRadius || def.visionRadius || 200;
-            const buildingInForest = terrainSystem?.isForestAt(b.x, b.y) ?? false;
-            const effectiveRange = resolveEffectiveVisionRadius(range, buildingInForest, 1);
-            this.stampExplored(bIsoX, bIsoY, effectiveRange);
-
-            if (bIsoX < viewLeft || bIsoX > viewRight ||
-                bIsoY < viewTop || bIsoY > viewBottom) continue;
-
-            this.drawVision(bIsoX, bIsoY, effectiveRange);
-            eraseCalls++;
+            let cached = this.buildingVisionCache.get(b);
+            if (!cached || cached.x !== b.x || cached.y !== b.y) {
+                const def = b.getData('def');
+                const range = def?.territoryRadius || def?.visionRadius || 200;
+                const buildingInForest = terrainSystem?.isForestAt(b.x, b.y) ?? false;
+                const effectiveRange = resolveEffectiveVisionRadius(range, buildingInForest, 1);
+                cached = { x: b.x, y: b.y, range: effectiveRange };
+                this.buildingVisionCache.set(b, cached);
+            }
+            if (this.revealVision(bIsoX, bIsoY, cached.range, viewLeft, viewRight, viewTop, viewBottom)) {
+                eraseCalls++;
+            }
         }
         const buildingsMs = performance.now() - buildingsStart;
 
@@ -623,6 +619,40 @@ export class FogOfWarSystem {
         canvas.refresh();
     }
 
+    /**
+     * Deduplicate vision stamps per 24px isometric cell during a single update pass:
+     * skips redundant explored-mask and WebGL erase calls for tightly stacked entities
+     * while allowing larger-radius scouts or buildings in the same cell to expand vision.
+     */
+    private revealVision(
+        isoX: number,
+        isoY: number,
+        worldRadius: number,
+        viewLeft: number,
+        viewRight: number,
+        viewTop: number,
+        viewBottom: number,
+    ): boolean {
+        if (!Number.isFinite(isoX) || !Number.isFinite(isoY) || worldRadius <= 0) {
+            return false;
+        }
+        const cellX = Math.floor(isoX / VISION_DEDUP_CELL_SIZE);
+        const cellY = Math.floor(isoY / VISION_DEDUP_CELL_SIZE);
+        const cellKey = (cellX + VISION_CELL_OFFSET) * VISION_CELL_STRIDE + (cellY + VISION_CELL_OFFSET);
+        const prevRadius = this.visionCellMaxRadius.get(cellKey);
+        if (prevRadius !== undefined && prevRadius >= worldRadius) {
+            return false;
+        }
+        this.visionCellMaxRadius.set(cellKey, worldRadius);
+        this.stampExplored(isoX, isoY, worldRadius);
+
+        if (isoX < viewLeft || isoX > viewRight || isoY < viewTop || isoY > viewBottom) {
+            return false;
+        }
+        this.drawVision(isoX, isoY, worldRadius);
+        return true;
+    }
+
     /** Draw a single vision hole at world (iso) coordinates */
     private drawVision(worldX: number, worldY: number, worldRadius: number) {
         // 1. Calculate World Delta from Camera Top-Left
@@ -668,8 +698,10 @@ export class FogOfWarSystem {
         if (this.visionBrush) this.visionBrush.destroy?.();
         if (this.fogCloudLayer) this.fogCloudLayer.destroy?.();
         if (this.exploredImage) this.exploredImage.destroy?.();
+        this.visionCellMaxRadius.clear();
         this.context.scene.scale.off?.('resize', this.handleResize, this);
         this.context.events.off?.(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
+        this.context.events.off?.(Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown', this.destroy, this);
     }
     /**
      * Capture the explored memory for a save. The lifted shroud is durable

@@ -52,6 +52,13 @@ export const AMBIENT_FOOT_TRAFFIC_INTERVAL_MS = 1200;
 const ROAD_STEER_ANGLE_RAD = Math.PI / 5.5;
 const ROAD_STEER_COS = Math.cos(ROAD_STEER_ANGLE_RAD);
 const ROAD_STEER_SIN = Math.sin(ROAD_STEER_ANGLE_RAD);
+const THREAT_CELL_SIZE = 300;
+const SCENE_UPDATE_EVENT = Phaser.Scenes?.Events?.UPDATE ?? 'update';
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
+function packThreatCellKey(cx: number, cy: number): number {
+  return ((cx + 32768) << 16) | ((cy + 32768) & 0xffff);
+}
 
 const SOURCE_TEXTURE_KEY = 'civilian-atlas';
 const TEXTURE_KEY = 'civilian-atlas-world-scale';
@@ -392,15 +399,28 @@ export class AmbientPopulationSystem {
   }
   private readonly citizens: AmbientCitizen[] = [];
   private hiddenByStress = false;
+  private readonly anchorPool: AmbientAnchor[] = [];
   private anchors: AmbientAnchor[] = [];
+  private readonly anchorCumulativeWeights: number[] = [];
+  private anchorWeightsDirty = true;
+  private cachedAnchorWeightSun = NaN;
+  private cachedAnchorWeightSeason: Season | undefined = undefined;
+  private cachedAnchorWeightHappiness = NaN;
   private desiredCitizenCount = 0;
   private lastAnchorRefresh = -Infinity;
   private lastThreatScan = -Infinity;
   private lastFootTrafficStamp = -Infinity;
   private readonly threats: ThreatPoint[] = [];
   private threatCount = 0;
+  private threatNext = new Int32Array(64);
+  private readonly threatBucketHead = new Map<number, number>();
+  private threatMinX = Infinity;
+  private threatMaxX = -Infinity;
+  private threatMinY = Infinity;
+  private threatMaxY = -Infinity;
   private wasPlayerTownBellActive = false;
   private frameCounter = 0;
+  private pendingAtlasImage: HTMLImageElement | null = null;
   private destroyed = false;
   private readonly steerDir = { x: 0, y: 0 };
   private readonly isoScratch: Point2D = { x: 0, y: 0 };
@@ -421,9 +441,8 @@ export class AmbientPopulationSystem {
     const scene = this.context.scene;
     this.ensureTextures();
 
-
-    scene.events.on(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
-    scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    scene.events?.on?.(SCENE_UPDATE_EVENT, this.handleUpdate, this);
+    scene.events?.once?.(SCENE_SHUTDOWN_EVENT, this.destroy, this);
   }
 
   /**
@@ -662,7 +681,11 @@ export class AmbientPopulationSystem {
       return;
     }
     const img = new Image();
+    this.pendingAtlasImage = img;
     img.onload = () => {
+      if (this.pendingAtlasImage === img) {
+        this.pendingAtlasImage = null;
+      }
       if (this.destroyed || !this.scene.textures) return;
       if (!this.buildScaledAtlasTexture(img)) return;
       for (let i = 0; i < this.citizens.length; i++) {
@@ -689,6 +712,7 @@ export class AmbientPopulationSystem {
   }
 
   private handleUpdate(_time: number, delta: number): void {
+    if (this.destroyed) return;
     const stressConfig = this.scene.stressTestConfig as { city?: boolean; density?: string } | null | undefined;
     if (stressConfig && !stressConfig.city) {
       if (!this.hiddenByStress) {
@@ -757,6 +781,7 @@ export class AmbientPopulationSystem {
     const playerTownBellActive = this.isTownBellActive(0);
     const prevPlayerTownBellActive = this.wasPlayerTownBellActive;
     this.wasPlayerTownBellActive = playerTownBellActive;
+    let enemyTownBellActive: boolean | undefined;
     const bellInput = this.townBellInput;
     const isoScratch = this.isoScratch;
     const frameMod2 = this.frameCounter % 2;
@@ -766,14 +791,26 @@ export class AmbientPopulationSystem {
       const citizen = this.citizens[i];
       if (!citizen.active) continue;
 
-      const townBellActive = citizen.owner === 0 ? playerTownBellActive : this.isTownBellActive(citizen.owner);
+      let townBellActive: boolean;
+      if (citizen.owner === 0) {
+        townBellActive = playerTownBellActive;
+      } else if (citizen.owner === 1) {
+        if (enemyTownBellActive === undefined) {
+          enemyTownBellActive = this.isTownBellActive(1);
+        }
+        townBellActive = enemyTownBellActive;
+      } else {
+        townBellActive = this.isTownBellActive(citizen.owner);
+      }
       const wasTownBellActive = citizen.owner === 0 ? prevPlayerTownBellActive : false;
 
       if (citizen.shelteredUntil > 0) {
         if (citizen.sprite.visible) {
           citizen.sprite.setVisible(false);
         }
-        const hasLocalThreat = this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ) !== null;
+        const hasLocalThreat =
+          this.threatCount > 0
+          && this.findNearestThreat(citizen.x, citizen.y, citizen.owner, ALL_CLEAR_RADIUS_SQ) !== null;
         bellInput.townBellActive = townBellActive;
         bellInput.wasTownBellActive = wasTownBellActive;
         bellInput.isSheltered = true;
@@ -1006,11 +1043,15 @@ export class AmbientPopulationSystem {
   }
 
   private refreshAnchors(): void {
-    const anchors: AmbientAnchor[] = [];
+    const anchors = this.anchors;
+    const pool = this.anchorPool;
     const buildings = this.scene.buildings.getChildren();
+    let count = 0;
+    let anchorCapacity = 0;
 
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
+      if (!building || building.active === false) continue;
       if ((building.getData('hp') as number) <= 0) continue;
 
       const type = building.getData('def')?.type as BuildingType | undefined;
@@ -1027,20 +1068,34 @@ export class AmbientPopulationSystem {
         entrance && typeof entrance.y === 'number' && Number.isFinite(entrance.y)
           ? entrance.y
           : building.y;
+      const owner = (building.getData('owner') as number) ?? 0;
 
-      anchors.push({
-        x: anchorX,
-        y: anchorY,
-        owner: (building.getData('owner') as number) ?? 0,
-        weight: config.weight,
-        radius: config.radius,
-        type,
-      });
+      let entry = pool[count];
+      if (!entry) {
+        entry = {
+          x: anchorX,
+          y: anchorY,
+          owner,
+          weight: config.weight,
+          radius: config.radius,
+          type,
+        };
+        pool[count] = entry;
+      } else {
+        entry.x = anchorX;
+        entry.y = anchorY;
+        entry.owner = owner;
+        entry.weight = config.weight;
+        entry.radius = config.radius;
+        entry.type = type;
+      }
+      anchors[count] = entry;
+      anchorCapacity += config.weight;
+      count++;
     }
 
-    this.anchors = anchors;
-
-    const anchorCapacity = anchors.reduce((sum, anchor) => sum + anchor.weight, 0);
+    anchors.length = count;
+    this.anchorWeightsDirty = true;
     const populationRatio = this.scene.population / Math.max(1, this.scene.maxPopulation);
     const prosperity = resolveProsperityCrowdProfile(this.scene.happiness);
     const fromPopulation = Math.min(
@@ -1154,11 +1209,29 @@ export class AmbientPopulationSystem {
     this.assignTarget(citizen, now);
   }
 
+  private getDaylightPauseBonus(sunIntensity: number, role: AmbientRole): number {
+    const sun = Math.max(0, Math.min(1, sunIntensity));
+    if (sun >= 0.75) return 0;
+    const nightFactor = (0.75 - sun) / 0.75;
+    switch (role) {
+      case AmbientRole.FARMER:
+      case AmbientRole.WORKER:
+        return nightFactor * 0.18;
+      case AmbientRole.MERCHANT:
+        return nightFactor * 0.14;
+      case AmbientRole.CIVILIAN:
+      default:
+        return nightFactor * 0.12;
+    }
+  }
+
   private assignTarget(citizen: AmbientCitizen, now: number): void {
     if (this.anchors.length === 0) return;
 
     let anchorIndex = citizen.anchorIndex;
-    if (anchorIndex < 0 || anchorIndex >= this.anchors.length || Math.random() < 0.18) {
+    const currentAnchor =
+      anchorIndex >= 0 && anchorIndex < this.anchors.length ? this.anchors[anchorIndex] : undefined;
+    if (!currentAnchor || currentAnchor.owner !== citizen.owner || Math.random() < 0.18) {
       anchorIndex = this.pickNearbyAnchor(citizen);
     }
 
@@ -1179,7 +1252,7 @@ export class AmbientPopulationSystem {
       this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
     ).dayNightSystem?.getState?.().sunIntensity;
     const daylightPause = typeof rawSun === 'number'
-      ? this.getDaylightActivityTempo(rawSun, citizen.role).pauseBonus
+      ? this.getDaylightPauseBonus(rawSun, citizen.role)
       : 0;
     const seasonalPause = getSeasonalActivityTempo(this.scene.currentSeason).pauseBonus;
     const prosperityPause = resolveProsperityCrowdProfile(this.scene.happiness).pauseBonus;
@@ -1212,6 +1285,11 @@ export class AmbientPopulationSystem {
    */
   private refreshThreats(): void {
     this.threatCount = 0;
+    this.threatBucketHead.clear();
+    this.threatMinX = Infinity;
+    this.threatMaxX = -Infinity;
+    this.threatMinY = Infinity;
+    this.threatMaxY = -Infinity;
     const units = this.scene.units?.getChildren?.();
     if (!units || units.length === 0) return;
 
@@ -1226,30 +1304,70 @@ export class AmbientPopulationSystem {
       const owner = unit.getData?.('owner') as number | undefined;
       if (typeof owner !== 'number') continue;
 
-      if (this.threatCount < this.threats.length) {
-        const slot = this.threats[this.threatCount];
-        slot.x = unit.x;
-        slot.y = unit.y;
+      const idx = this.threatCount;
+      if (idx >= this.threatNext.length) {
+        const grown = new Int32Array(this.threatNext.length << 1);
+        grown.set(this.threatNext);
+        this.threatNext = grown;
+      }
+      const ux = unit.x;
+      const uy = unit.y;
+      if (idx < this.threats.length) {
+        const slot = this.threats[idx];
+        slot.x = ux;
+        slot.y = uy;
         slot.owner = owner;
       } else {
-        this.threats.push({ x: unit.x, y: unit.y, owner });
+        this.threats.push({ x: ux, y: uy, owner });
       }
-      this.threatCount++;
+      if (ux < this.threatMinX) this.threatMinX = ux;
+      if (ux > this.threatMaxX) this.threatMaxX = ux;
+      if (uy < this.threatMinY) this.threatMinY = uy;
+      if (uy > this.threatMaxY) this.threatMaxY = uy;
+
+      const key = packThreatCellKey(Math.floor(ux / THREAT_CELL_SIZE), Math.floor(uy / THREAT_CELL_SIZE));
+      const prevHead = this.threatBucketHead.get(key);
+      this.threatNext[idx] = prevHead !== undefined ? prevHead : -1;
+      this.threatBucketHead.set(key, idx);
+      this.threatCount = idx + 1;
     }
   }
 
   private findNearestThreat(x: number, y: number, citizenOwner: number, maxDistSq: number): ThreatPoint | null {
+    if (this.threatCount === 0) return null;
+    const maxDist = Math.sqrt(maxDistSq);
+    if (
+      x < this.threatMinX - maxDist ||
+      x > this.threatMaxX + maxDist ||
+      y < this.threatMinY - maxDist ||
+      y > this.threatMaxY + maxDist
+    ) {
+      return null;
+    }
+
+    const minCx = Math.floor((x - maxDist) / THREAT_CELL_SIZE);
+    const maxCx = Math.floor((x + maxDist) / THREAT_CELL_SIZE);
+    const minCy = Math.floor((y - maxDist) / THREAT_CELL_SIZE);
+    const maxCy = Math.floor((y + maxDist) / THREAT_CELL_SIZE);
+
     let best: ThreatPoint | null = null;
     let bestDistSq = maxDistSq;
-    for (let i = 0; i < this.threatCount; i++) {
-      const threat = this.threats[i];
-      if (threat.owner === citizenOwner) continue;
-      const dx = threat.x - x;
-      const dy = threat.y - y;
-      const dSq = dx * dx + dy * dy;
-      if (dSq <= bestDistSq) {
-        bestDistSq = dSq;
-        best = threat;
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        let idx = this.threatBucketHead.get(packThreatCellKey(cx, cy));
+        while (idx !== undefined && idx >= 0) {
+          const threat = this.threats[idx];
+          if (threat.owner !== citizenOwner) {
+            const dx = threat.x - x;
+            const dy = threat.y - y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq <= bestDistSq) {
+              bestDistSq = dSq;
+              best = threat;
+            }
+          }
+          idx = this.threatNext[idx];
+        }
       }
     }
     return best;
@@ -1354,9 +1472,32 @@ export class AmbientPopulationSystem {
     return typeof rawSun === 'number' && Number.isFinite(rawSun) ? rawSun : 1;
   }
 
+  private findNearestSameOwnerAnchor(x: number, y: number, owner: number): number {
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < this.anchors.length; i++) {
+      const a = this.anchors[i];
+      if (a.owner !== owner) continue;
+      const dx = a.x - x;
+      const dy = a.y - y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
   private pickNearbyAnchor(citizen: AmbientCitizen): number {
-    const current = this.anchors[citizen.anchorIndex];
-    if (!current) return this.pickWeightedAnchor();
+    if (this.anchors.length === 0) return -1;
+    const current =
+      citizen.anchorIndex >= 0 && citizen.anchorIndex < this.anchors.length
+        ? this.anchors[citizen.anchorIndex]
+        : undefined;
+    const currentValidForOwner = Boolean(current && current.owner === citizen.owner);
+    const refX = currentValidForOwner ? current!.x : citizen.x;
+    const refY = currentValidForOwner ? current!.y : citizen.y;
 
     const sun = this.getContextualSunIntensity();
     const season = this.scene.currentSeason;
@@ -1369,8 +1510,8 @@ export class AmbientPopulationSystem {
       const candidateIndex = Math.floor(Math.random() * this.anchors.length);
       const candidate = this.anchors[candidateIndex];
       if (candidate.owner !== citizen.owner) continue;
-      const dx = candidate.x - current.x;
-      const dy = candidate.y - current.y;
+      const dx = candidate.x - refX;
+      const dy = candidate.y - refY;
       if (dx * dx + dy * dy > maxDistSq) continue;
       const weight = computeContextualAnchorWeight(candidate.type, candidate.weight, sun, season, this.scene.happiness);
       if (weight <= 0) continue;
@@ -1380,7 +1521,9 @@ export class AmbientPopulationSystem {
     }
 
     if (this.nearbyIndexScratch.length === 0 || totalWeight <= 0) {
-      return citizen.anchorIndex;
+      if (currentValidForOwner) return citizen.anchorIndex;
+      const fallbackSameOwner = this.findNearestSameOwnerAnchor(citizen.x, citizen.y, citizen.owner);
+      return fallbackSameOwner >= 0 ? fallbackSameOwner : this.pickWeightedAnchor();
     }
 
     let roll = Math.random() * totalWeight;
@@ -1391,25 +1534,59 @@ export class AmbientPopulationSystem {
     return this.nearbyIndexScratch[this.nearbyIndexScratch.length - 1];
   }
 
+  private ensureAnchorCumulativeWeights(
+    sun: number,
+    season: Season | undefined,
+    happiness: number | undefined,
+  ): void {
+    const hKey = typeof happiness === 'number' && Number.isFinite(happiness) ? happiness : NaN;
+    if (
+      !this.anchorWeightsDirty &&
+      sun === this.cachedAnchorWeightSun &&
+      season === this.cachedAnchorWeightSeason &&
+      Object.is(hKey, this.cachedAnchorWeightHappiness)
+    ) {
+      return;
+    }
+    this.anchorWeightsDirty = false;
+    this.cachedAnchorWeightSun = sun;
+    this.cachedAnchorWeightSeason = season;
+    this.cachedAnchorWeightHappiness = hKey;
+
+    const len = this.anchors.length;
+    let total = 0;
+    for (let i = 0; i < len; i++) {
+      const anchor = this.anchors[i];
+      total += computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season, happiness);
+      this.anchorCumulativeWeights[i] = total;
+    }
+    this.anchorCumulativeWeights.length = len;
+  }
+
   private pickWeightedAnchor(): number {
-    if (this.anchors.length <= 1) return 0;
+    const len = this.anchors.length;
+    if (len <= 1) return 0;
 
     const sun = this.getContextualSunIntensity();
     const season = this.scene.currentSeason;
-    let total = 0;
-    for (let i = 0; i < this.anchors.length; i++) {
-      const anchor = this.anchors[i];
-      total += computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season, this.scene.happiness);
-    }
+    this.ensureAnchorCumulativeWeights(sun, season, this.scene.happiness);
+
+    const cumulative = this.anchorCumulativeWeights;
+    const total = cumulative[len - 1];
     if (total <= 0) return 0;
 
-    let roll = Math.random() * total;
-    for (let i = 0; i < this.anchors.length; i++) {
-      const anchor = this.anchors[i];
-      roll -= computeContextualAnchorWeight(anchor.type, anchor.weight, sun, season, this.scene.happiness);
-      if (roll <= 0) return i;
+    const roll = Math.random() * total;
+    let lo = 0;
+    let hi = len - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cumulative[mid] >= roll) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
     }
-    return this.anchors.length - 1;
+    return lo;
   }
 
   private pickDryPoint(anchor: AmbientAnchor): Point2D {
@@ -1501,14 +1678,27 @@ export class AmbientPopulationSystem {
   }
 
   public destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
-    this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
+    this.scene.events?.off?.(SCENE_UPDATE_EVENT, this.handleUpdate, this);
+    this.scene.events?.off?.(SCENE_SHUTDOWN_EVENT, this.destroy, this);
+    if (this.pendingAtlasImage) {
+      this.pendingAtlasImage.onload = null;
+      this.pendingAtlasImage = null;
+    }
     for (let i = 0; i < this.citizens.length; i++) {
       this.citizens[i].sprite.destroy();
     }
     this.citizens.length = 0;
-    this.anchors = [];
+    this.anchors.length = 0;
+    this.anchorPool.length = 0;
+    this.anchorCumulativeWeights.length = 0;
+    this.anchorWeightsDirty = true;
     this.threats.length = 0;
     this.threatCount = 0;
+    this.threatBucketHead.clear();
+    this.nearbyIndexScratch.length = 0;
+    this.nearbyWeightScratch.length = 0;
+    this.desiredCitizenCount = 0;
   }
 }
