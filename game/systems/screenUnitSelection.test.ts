@@ -73,4 +73,30 @@ describe('double-click same-type selection', () => {
     expect(collectUnitsOfTypeInView([near, far], UnitType.SLINGER, 0, null, identityProject))
       .toEqual([near, far]);
   });
+
+  it('rejects non-finite unit coordinates, projected points, and view bounds, and normalizes inverted views', () => {
+    const valid = unit(150, 150, 0, UnitType.PIKESMAN);
+    const nanPos = unit(Number.NaN, 150, 0, UnitType.PIKESMAN);
+    const infPos = unit(150, Number.POSITIVE_INFINITY, 0, UnitType.PIKESMAN);
+
+    expect(
+      collectUnitsOfTypeInView([valid, nanPos, infPos], UnitType.PIKESMAN, 0, VIEW, identityProject),
+    ).toEqual([valid]);
+
+    // Inverted camera bounds still select units inside the normalized rectangle
+    const invertedView = { left: 800, right: 0, top: 600, bottom: 0 };
+    expect(
+      collectUnitsOfTypeInView([valid], UnitType.PIKESMAN, 0, invertedView, identityProject),
+    ).toEqual([valid]);
+
+    // Non-finite camera view bounds select nothing instead of passing NaN comparisons
+    expect(
+      collectUnitsOfTypeInView([valid], UnitType.PIKESMAN, 0, { ...VIEW, left: Number.NaN }, identityProject),
+    ).toEqual([]);
+
+    // Non-finite projected points are rejected
+    expect(
+      collectUnitsOfTypeInView([valid], UnitType.PIKESMAN, 0, VIEW, () => ({ x: Number.NaN, y: 100 })),
+    ).toEqual([]);
+  });
 });
