@@ -73,8 +73,15 @@ interface MockSceneInit {
     units: GameUnit[];
     stressTestConfig?: { unitCount: number; enableEnemies?: boolean } | null;
     peacefulMode?: boolean;
-    spatialHash?: { query: (x: number, y: number, r: number) => GameUnit[] };
-    events?: { emit: (event: string, ...args: unknown[]) => void };
+    spatialHash?: {
+        query: (x: number, y: number, r: number) => GameUnit[];
+        queryInto?: (x: number, y: number, r: number, out: GameUnit[]) => GameUnit[];
+    };
+    events?: {
+        emit: (event: string, ...args: unknown[]) => void;
+        once?: (event: string, handler: () => void) => void;
+        off?: (event: string, handler: () => void) => void;
+    };
 }
 
 function makeScene(init: MockSceneInit): MainScene {
@@ -565,5 +572,72 @@ describe('LiquidCombatSystem - single-pass pooling, (-1,-1) cell fix, and spatia
         const frontBFrame2 = system.getContactForce(1550, 1550, 0);
         expect(frontAFrame2).toEqual(frontAFrame1);
         expect(frontBFrame2).toEqual(frontBFrame1);
+    });
+
+    it('prefers unitSpatialHash.queryInto() for alignment queries, reuses the scratch array, and clears it after each call', () => {
+        const unit = makeUnit({ unitType: UnitType.LEGION, x: 100, y: 100, owner: 0, spatialKey: '0,0', velocity: { x: 0, y: 0 } });
+        const neighbors = [
+            makeUnit({ unitType: UnitType.LEGION, x: 110, y: 100, owner: 0, spatialKey: '0,0', velocity: { x: 100, y: 0 } }),
+            makeUnit({ unitType: UnitType.LEGION, x: 90, y: 100, owner: 0, spatialKey: '0,0', velocity: { x: 100, y: 0 } }),
+            makeUnit({ unitType: UnitType.LEGION, x: 100, y: 110, owner: 0, spatialKey: '0,0', velocity: { x: 100, y: 0 } }),
+        ];
+        const capturedScratchRefs: unknown[][] = [];
+        const querySpy = vi.fn(() => [unit, ...neighbors]);
+        const queryIntoSpy = vi.fn((_x: number, _y: number, _r: number, out: GameUnit[]): GameUnit[] => {
+            capturedScratchRefs.push(out as unknown[]);
+            out.length = 0;
+            out.push(unit, ...neighbors);
+            return out;
+        });
+
+        const scene = makeScene({
+            units: [unit, ...neighbors],
+            spatialHash: { query: querySpy, queryInto: queryIntoSpy },
+        });
+        const system = new LiquidCombatSystem(scene);
+
+        const alignment = system.getAlignmentVelocity(unit);
+        expect(alignment).toEqual({ vx: 100, vy: 0, count: 3 });
+
+        system.applyAlignment(unit);
+        const body = unit.body as { velocity: { x: number; y: number } };
+        expect(body.velocity.x).toBeCloseTo(9, 5);
+
+        expect(querySpy).not.toHaveBeenCalled();
+        expect(queryIntoSpy).toHaveBeenCalledTimes(2);
+        expect(capturedScratchRefs[0]).toBe(capturedScratchRefs[1]);
+        // Scratch array must not retain unit references after returning
+        expect(capturedScratchRefs[0].length).toBe(0);
+    });
+
+    it('subscribes to scene shutdown for automatic idempotent destroy() and detaches listener on manual destroy()', () => {
+        const units: GameUnit[] = [
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 50, y: 50, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 105, y: 50, owner: 1, spatialKey: '0,0' }),
+        ];
+        const shutdownHandlers: Array<() => void> = [];
+        const onceSpy = vi.fn((event: string, handler: () => void) => {
+            if (event === 'shutdown') shutdownHandlers.push(handler);
+        });
+        const offSpy = vi.fn();
+
+        const scene = makeScene({
+            units,
+            events: { emit: () => {}, once: onceSpy, off: offSpy },
+        });
+        const system = new LiquidCombatSystem(scene);
+        system.precompute();
+        expect(system.contactLineCount).toBeGreaterThan(0);
+        expect(onceSpy).toHaveBeenCalledWith('shutdown', expect.any(Function));
+
+        // Firing scene shutdown cleans up all state
+        shutdownHandlers[0]();
+        expect(system.pressureCellCount).toBe(0);
+        expect(system.contactLineCount).toBe(0);
+        expect(offSpy).toHaveBeenCalledTimes(1);
+
+        // Second destroy() is an idempotent no-op
+        system.destroy();
+        expect(offSpy).toHaveBeenCalledTimes(1);
     });
 });

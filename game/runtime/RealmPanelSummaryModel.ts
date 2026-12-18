@@ -131,9 +131,11 @@ export function buildCombinedRealmYieldSummary(
   const goldPerTick = (districtBonuses?.goldBonusPerTick ?? 0) + (realmBonuses?.goldBonusPerTick ?? 0);
   const happinessBonus = (districtBonuses?.happinessBonus ?? 0) + (realmBonuses?.happinessBonus ?? 0);
 
-  const districtTrainingMult = districtBonuses?.trainingSpeedMultiplier ?? 1.0;
-  const realmTrainingMult = realmBonuses?.trainingSpeedMultiplier ?? 1.0;
-  const combinedTrainingMult = Math.max(1.0, districtTrainingMult * realmTrainingMult);
+  // EconomySystem adds each training source's bonus (district + fort + armaments)
+  // instead of multiplying the multipliers, so mirror that additive rule here.
+  const districtTrainingBonus = Math.max(0, (districtBonuses?.trainingSpeedMultiplier ?? 1.0) - 1.0);
+  const realmTrainingBonus = Math.max(0, (realmBonuses?.trainingSpeedMultiplier ?? 1.0) - 1.0);
+  const combinedTrainingMult = 1.0 + districtTrainingBonus + realmTrainingBonus;
   const trainingSpeedBonusPct = Math.round((combinedTrainingMult - 1.0) * 100);
 
   const suppliedFortCount = realmBonuses?.suppliedFortCount ?? 0;

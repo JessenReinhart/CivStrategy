@@ -22,6 +22,8 @@ import {
   resolveMilitaryWeatherSpeedMultiplier,
 } from '../runtime/MilitaryMarchModel';
 
+const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+
 export class TerrainSystem {
   private readonly context: GameContext<MainScene>;
   private get scene(): MainScene {
@@ -44,6 +46,8 @@ export class TerrainSystem {
   private lastVisualUpdateMs = -TERRAIN_VISUAL_REFRESH_INTERVAL_MS;
   private lastAppliedTint = -1;
   private readonly seasonChangedHandler: (data?: { season?: Season }) => void;
+  private readonly onShutdown: () => void;
+  private destroyed = false;
   private lastMilitaryRoadStampMs = -MILITARY_ROAD_STAMP_INTERVAL_MS;
   private readonly invCellSize = 1 / TERRAIN_CONFIG.CELL_SIZE;
   private readonly slopeThresholdSq = TERRAIN_CONFIG.SLOPE_THRESHOLD * TERRAIN_CONFIG.SLOPE_THRESHOLD;
@@ -60,6 +64,7 @@ export class TerrainSystem {
     this.currentSeason = this.scene?.currentSeason ?? Season.SPRING;
     this.previousSeason = this.currentSeason;
     this.seasonChangedHandler = (data?: { season?: Season }) => {
+      if (this.destroyed) return;
       const nextSeason = data?.season ?? this.scene?.currentSeason ?? Season.SPRING;
       if (nextSeason === this.currentSeason) return;
       this.previousSeason = this.currentSeason;
@@ -69,7 +74,11 @@ export class TerrainSystem {
       this.lastVisualUpdateMs = -TERRAIN_VISUAL_REFRESH_INTERVAL_MS;
       this.updateSeasonalVisuals(now, true);
     };
+    this.onShutdown = () => {
+      this.destroy();
+    };
     this.context.events?.on?.(EVENTS.SEASON_CHANGED, this.seasonChangedHandler);
+    this.scene?.events?.once?.(SCENE_SHUTDOWN_EVENT, this.onShutdown);
   }
 
   private getActiveSeason(): Season {
@@ -107,6 +116,7 @@ export class TerrainSystem {
     const maxDist = Math.min(mapCenterX, mapCenterY);
 
     for (let gy = 0; gy < h; gy++) {
+      if (this.destroyed) return;
       for (let gx = 0; gx < w; gx++) {
         // World position at center of this grid cell
         const wx = gx * TERRAIN_CONFIG.CELL_SIZE + TERRAIN_CONFIG.CELL_SIZE / 2;
@@ -248,7 +258,7 @@ export class TerrainSystem {
    * updates seasonal/diurnal terrain ground tinting (throttled & stress-gated).
    */
   update(gameTimeMs: number): void {
-    if (this.scene?.stressTestConfig) return;
+    if (this.destroyed || this.scene?.stressTestConfig) return;
     this.updateEmergentRoads(gameTimeMs);
     this.updateSeasonalVisuals(gameTimeMs);
   }
@@ -258,7 +268,7 @@ export class TerrainSystem {
    * `visualSprite` via an O(1) GPU sprite tint (zero canvas re-bakes).
    */
   updateSeasonalVisuals(gameTimeMs: number, force = false): void {
-    if (this.scene?.stressTestConfig) return;
+    if (this.destroyed || this.scene?.stressTestConfig) return;
 
     const sceneSeason = this.scene?.currentSeason;
     if (sceneSeason && sceneSeason !== this.currentSeason) {
@@ -267,6 +277,8 @@ export class TerrainSystem {
       this.seasonTransitionStartMs = gameTimeMs - TERRAIN_SEASON_TRANSITION_MS;
       force = true;
     }
+
+    if (!this.visualSprite) return;
 
     if (!force && gameTimeMs - this.lastVisualUpdateMs < TERRAIN_VISUAL_REFRESH_INTERVAL_MS) {
       return;
@@ -286,7 +298,6 @@ export class TerrainSystem {
       normalizedDay,
     });
 
-    if (!this.visualSprite) return;
     if (tint === this.lastAppliedTint) return;
     this.lastAppliedTint = tint;
     this.visualSprite.setTint?.(tint);
@@ -306,6 +317,7 @@ export class TerrainSystem {
   }
 
   updateEmergentRoads(gameTimeMs: number): void {
+    if (this.destroyed) return;
     this.stampMilitaryRoadTraffic(gameTimeMs);
     this.emergentRoads.update(gameTimeMs);
     if (gameTimeMs - this.lastRoadCostSyncTime < 4000) return;
@@ -424,6 +436,7 @@ export class TerrainSystem {
   }
 
   private *applyVisualTintingWork(): Generator<LoadingWorkProgress, void, void> {
+    if (this.destroyed) return;
     if (this.visualSprite) { this.visualSprite.destroy(); this.visualSprite = null; }
     if (this.scene.textures.exists('_terrainTint')) this.scene.textures.remove('_terrainTint');
 
@@ -475,17 +488,8 @@ export class TerrainSystem {
       // Tile-able wrap: draw the canvas's edge row/col back over itself.
       nctx.drawImage(noiseCvs, -256, 0); nctx.drawImage(noiseCvs, 0, -256); nctx.drawImage(noiseCvs, -256, -256);
     }
-    const noisePatterns: (CanvasPattern | string | null)[] = BIOMES.map((_, i) => {
-      if (i === 0) return null;
-      return nctxPattern(i);
-    });
-    function nctxPattern(_i: number): CanvasPattern | string | null {
-      const c = document.createElement('canvas');
-      c.width = noiseCvs.width; c.height = noiseCvs.height;
-      const cc = c.getContext('2d')!;
-      cc.drawImage(noiseCvs, 0, 0);
-      return cc.createPattern(c, 'repeat') ?? null;
-    }
+    const sharedNoisePattern: CanvasPattern | null =
+      noiseCvs.getContext('2d')?.createPattern(noiseCvs, 'repeat') ?? null;
 
     const patterns: (CanvasPattern | string | null)[] = BIOMES.map((b, i) => {
       if (i === 0) return null;
@@ -745,7 +749,7 @@ export class TerrainSystem {
 
         // Cycle 5 — noise overlay: multiply the shared value-noise mask over
         // the diamond so albedo varies within and across cells (no flat fill).
-        const nPat = noisePatterns[baseIdx];
+        const nPat = baseIdx > 0 ? sharedNoisePattern : null;
         if (nPat) {
           path();
           ctx.globalAlpha = 0.22;
@@ -853,8 +857,10 @@ export class TerrainSystem {
 
       completedWork++;
       yield { processed: completedWork, total: totalWork, detail: 'Painting terrain biomes' };
+      if (this.destroyed) return;
     }
 
+    if (this.destroyed) return;
     this.scene.textures.addCanvas('_terrainTint', cvs);
     // Compensate the 1px translate used for AA overscan.
     this.visualSprite = this.scene.add.sprite(ox - 1, oy - 1, '_terrainTint').setOrigin(0);
@@ -975,7 +981,7 @@ export class TerrainSystem {
         }
 
         // Stop if reached water or no lower neighbor
-        if (bestHeight < TERRAIN_CONFIG.WATER_LEVEL || (bestGx === gx && bestGy === gy)) {
+        if (bestHeight < this.presetConfig.waterLevel || (bestGx === gx && bestGy === gy)) {
           break;
         }
 
@@ -1096,8 +1102,13 @@ export class TerrainSystem {
     return TERRAIN_CONFIG.BIOMES[idx]?.label ?? 'grass';
   }
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.context.events?.off?.(EVENTS.SEASON_CHANGED, this.seasonChangedHandler);
+    this.scene?.events?.off?.(SCENE_SHUTDOWN_EVENT, this.onShutdown);
     this.emergentRoads.destroy();
+    this.riverCells.clear();
+    this.lastAppliedTint = -1;
     if (this.visualSprite) {
       this.visualSprite.destroy();
       this.visualSprite = null;

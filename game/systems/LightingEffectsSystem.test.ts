@@ -29,6 +29,11 @@ vi.mock('../MainScene', () => ({
 
 vi.mock('../utils/iso', () => ({
   toIsoElev: (wx: number, wy: number) => ({ x: wx, y: wy }),
+  toIsoElevInto: (out: { x: number; y: number }, wx: number, wy: number) => {
+    out.x = wx;
+    out.y = wy;
+    return out;
+  },
 }));
 
 import Phaser from 'phaser';
@@ -699,6 +704,90 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
       expect(img.setAlpha).not.toHaveBeenCalled();
     }
 
+    system.destroy();
+  });
+
+  it('skips terrain getHeightAt() for horizontally off-screen road cells and caravan carts (#870)', () => {
+    const getHeightAt = vi.fn(() => 0);
+    mockScene.terrainSystem.getHeightAt = getHeightAt;
+
+    // worldView is left: 0, top: 0, width: 1280, height: 720 (pad 140 => isoX in [-140, 1420])
+    // On-screen cell: isoX = 200 - 100 = 100
+    // Horizontally off-screen cell: isoX = 5000 - 100 = 4900 (> 1420)
+    roadCells.push(
+      { wx: 200, wy: 100, tier: RoadTier.PAVED_ROAD },
+      { wx: 5000, wy: 100, tier: RoadTier.PAVED_ROAD },
+    );
+    // On-screen cart: isoX = 300 - 150 = 150
+    // Horizontally off-screen cart: isoX = 100 - 4000 = -3900 (< -140)
+    cartSnapshots.push(
+      {
+        routeId: 'route-onscreen',
+        owner: 0,
+        cargo: 'goods',
+        x: 300,
+        y: 150,
+        progress: 0.5,
+        returning: false,
+      },
+      {
+        routeId: 'route-offscreen',
+        owner: 0,
+        cargo: 'goods',
+        x: 100,
+        y: 4000,
+        progress: 0.5,
+        returning: false,
+      },
+    );
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    expect(system.getActiveRoadBrazierCount()).toBe(1);
+    expect(system.getActiveCaravanLanternCount()).toBe(1);
+    // Only the 1 on-screen road cell and 1 on-screen cart should query terrain height
+    expect(getHeightAt).toHaveBeenCalledTimes(2);
+    expect(getHeightAt).toHaveBeenCalledWith(200, 100);
+    expect(getHeightAt).toHaveBeenCalledWith(300, 150);
+
+    system.destroy();
+  });
+
+  it('extinguishes a bonfire light immediately when building.active becomes false between 250ms sync ticks (#870)', () => {
+    const bonfire = createMockBuilding({
+      type: BuildingType.BONFIRE,
+      x: 200,
+      y: 200,
+      visualList: [createMockBonfireSprite()],
+    });
+    buildings.push(bonfire);
+
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    const bonfireLightImg = createdImages[5];
+    expect(bonfireLightImg).toBeDefined();
+    expect(bonfireLightImg.visible).toBe(true);
+
+    // Building is deactivated between 250ms sync intervals while its visual is still active
+    bonfire.active = false;
+    updateCallback?.(1016);
+    expect(bonfireLightImg.visible).toBe(false);
+
+    system.destroy();
+  });
+
+  it('clears generatedTextureKeys and resets sync/tint cache state on destroy() (#870)', () => {
+    const system = new LightingEffectsSystem(mockScene);
+    updateCallback?.(1000);
+
+    system.destroy();
+    expect((system as unknown as { generatedTextureKeys: string[] }).generatedTextureKeys).toHaveLength(0);
+    expect((system as unknown as { lastBonfireSync: number }).lastBonfireSync).toBe(Number.NEGATIVE_INFINITY);
+    expect((system as unknown as { hasTintCacheKey: boolean }).hasTintCacheKey).toBe(false);
+
+    // Repeat destroy() is a safe no-op
     system.destroy();
   });
 });

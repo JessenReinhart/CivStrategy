@@ -7,6 +7,7 @@ import { EVENTS } from '../constants';
 import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
 import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
+import { isControlsSheetOpen } from '../utils/controlsHelpHotkey';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
 import { installHudKeyboardBridge } from '../utils/hudKeyboardBridge';
@@ -76,6 +77,10 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     // authoritative simulation speed for each physical key press.
     const handleSpeedKeyDown = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      // This capture listener is installed before the F4 controls sheet mounts,
+      // so it fires before the sheet's capture guard. Keep the match frozen
+      // behind the modal instead of letting +/− change speed under it.
+      if (isControlsSheetOpen()) return;
 
       const direction = event.key === '=' || event.key === '+'
         ? 1

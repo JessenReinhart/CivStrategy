@@ -282,7 +282,14 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
   const panicTotal = panicking + sheltered;
   const panicRatio = workforce?.civilianPanicRatio ?? 0;
   if (panicTotal > 0 && (panicRatio >= CIVILIAN_PANIC_WARNING_THRESHOLD || panicking > 0)) {
-    const label = `Citizens Fleeing (${panicTotal})`;
+    // Sheltered citizens are indoors, not fleeing; report each group by what
+    // it is actually doing so the ribbon never mislabels a safe shelter.
+    const label =
+      panicking > 0 && sheltered > 0
+        ? `Fleeing ${panicking} · Sheltering ${sheltered}`
+        : panicking > 0
+          ? `Citizens Fleeing (${panicking})`
+          : `Citizens Sheltering (${sheltered})`;
     return {
       id: 'civilian-panic',
       label,

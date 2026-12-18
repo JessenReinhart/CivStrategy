@@ -437,4 +437,150 @@ describe('AnimalSystem viewport culling, dirty visual sync, and teardown safety'
     randSpy.mockRestore();
     system.destroy();
   });
+
+  it('ignores inactive pooled/destroyed units in findNearestUnit for both prey and predators (#868)', () => {
+    const inactivePlayerUnit = {
+      x: 110,
+      y: 100,
+      active: false,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'hp' ? 100 : undefined),
+      takeDamage: vi.fn(),
+    };
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.entities.getUnitSpatialHash = () => ({ query: () => [inactivePlayerUnit] });
+
+    const system = new AnimalSystem(env.ctx);
+    const deer = system.spawnAnimal(100, 100, AnimalSpecies.DEER);
+    const boar = system.spawnAnimal(105, 100, AnimalSpecies.BOAR);
+
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    system.update(1000, 16);
+
+    expect(deer.state).toBe(UnitState.IDLE);
+    expect(boar.state).toBe(UnitState.IDLE);
+    expect(inactivePlayerUnit.takeDamage).not.toHaveBeenCalled();
+
+    // Activating the same unit restores normal threat/combat response
+    inactivePlayerUnit.active = true;
+    system.update(2000, 1050);
+    expect(deer.state).toBe(UnitState.CHASING);
+    expect(boar.state).toBe(UnitState.ATTACKING);
+    expect(inactivePlayerUnit.takeDamage).toHaveBeenCalledTimes(1);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('guards takeDamage() after destroy() and immediately clears wanderDest on death (#868)', () => {
+    const addResources = vi.fn();
+    const playDeath = vi.fn();
+    const delayedCall = vi.fn();
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.state.addResources = addResources;
+    env.ctx.systems.getProceduralSound = () => ({ playDeath });
+    env.scene.time.delayedCall = delayedCall;
+
+    const system = new AnimalSystem(env.ctx);
+    const deer1 = system.spawnAnimal(300, 300, AnimalSpecies.DEER);
+    const deer2 = system.spawnAnimal(500, 500, AnimalSpecies.DEER);
+
+    // Give deer1 a wanderDest, then kill it — wanderDest should clear immediately before fade timer fires
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.0001);
+    system.update(1000, 16);
+    expect(deer1.wanderDest).toBeDefined();
+
+    system.takeDamage(deer1, 999);
+    expect(deer1.wanderDest).toBeUndefined();
+    expect(addResources).toHaveBeenCalledTimes(1);
+    expect(playDeath).toHaveBeenCalledTimes(1);
+    expect(delayedCall).toHaveBeenCalledTimes(1);
+
+    // Destroy system, then attempt takeDamage on deer2 -> complete no-op
+    system.destroy();
+    system.takeDamage(deer2, 999);
+    expect(addResources).toHaveBeenCalledTimes(1);
+    expect(playDeath).toHaveBeenCalledTimes(1);
+    expect(delayedCall).toHaveBeenCalledTimes(1);
+
+    randSpy.mockRestore();
+  });
+
+  it('propagates herd flee alerts iteratively across a multi-hop chain without duplicates (#868)', () => {
+    const activePlayer = {
+      x: 100,
+      y: 100,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'hp' ? 100 : undefined),
+    };
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.entities.getUnitSpatialHash = () => ({
+      query: (x: number, y: number, r: number) => {
+        const dx = activePlayer.x - x;
+        const dy = activePlayer.y - y;
+        return dx * dx + dy * dy <= r * r ? [activePlayer] : [];
+      },
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    // 4 deer spaced 150px apart: all join the same herd (HERD_JOIN_RADIUS = 200) and form a 3-hop flee chain
+    const d0 = system.spawnAnimal(120, 100, AnimalSpecies.DEER);
+    const d1 = system.spawnAnimal(270, 100, AnimalSpecies.DEER);
+    const d2 = system.spawnAnimal(420, 100, AnimalSpecies.DEER);
+    const d3 = system.spawnAnimal(570, 100, AnimalSpecies.DEER);
+    expect(d0.herdId).toBe(d1.herdId);
+    expect(d1.herdId).toBe(d2.herdId);
+    expect(d2.herdId).toBe(d3.herdId);
+
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    system.update(1000, 16);
+
+    for (const d of [d0, d1, d2, d3]) {
+      expect(d.state).toBe(UnitState.CHASING);
+      expect(d.wanderDest).toBeDefined();
+      expect(d.wanderDest!.x).toBeGreaterThan(d.x);
+    }
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
+
+  it('keeps updateOffset in bounds after mid-batch synchronous removals and hoists feedback lookup on melee hit (#868)', () => {
+    const showDamageNumber = vi.fn();
+    const showHitSpark = vi.fn();
+    const getFeedbackSystem = vi.fn(() => ({
+      showDamageNumber,
+      showHitSpark,
+      showFloatingText: vi.fn(),
+      notifyAnimalDepleted: vi.fn(),
+    }));
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    env.ctx.systems.getFeedbackSystem = getFeedbackSystem;
+    // Execute death fade synchronously so the prey is spliced out mid-batch
+    env.scene.time.delayedCall = vi.fn((_ms: number, cb: () => void) => {
+      cb();
+      return { remove: vi.fn() };
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    const wolf = system.spawnAnimal(100, 100, AnimalSpecies.WOLF);
+    const rabbit = system.spawnAnimal(105, 100, AnimalSpecies.RABBIT);
+    rabbit.hp = 1; // dies in one bite synchronously during update()
+    getFeedbackSystem.mockClear();
+
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    system.update(1000, 16);
+
+    // Rabbit was removed mid-batch; wolf remains; updateOffset must stay in bounds
+    expect(system.getAnimals()).toEqual([wolf]);
+    expect((system as unknown as { updateOffset: number }).updateOffset).toBe(0);
+    expect(showDamageNumber).toHaveBeenCalledTimes(1);
+    expect(showHitSpark).toHaveBeenCalledTimes(1);
+    // 1 call for attackAnimalTarget melee hit + 1 call for killAnimal food floating text + 1 call for notifyAnimalDepleted
+    expect(getFeedbackSystem).toHaveBeenCalledTimes(3);
+
+    randSpy.mockRestore();
+    system.destroy();
+    expect((system as unknown as { updateOffset: number }).updateOffset).toBe(0);
+    expect((system as unknown as { respawnTimer: number }).respawnTimer).toBe(0);
+  });
 });
