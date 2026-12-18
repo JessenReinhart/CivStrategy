@@ -61,7 +61,8 @@ export class ClashSystem {
         const active: ClashAlert[] = [];
         for (let i = 0; i < len; i++) {
             const alert = this.activeAlerts[i];
-            if ((currentTimeMs - alert.timestamp) <= maxAgeMs) {
+            const age = currentTimeMs - alert.timestamp;
+            if (age >= 0 && age <= maxAgeMs) {
                 active.push(alert);
             }
         }
