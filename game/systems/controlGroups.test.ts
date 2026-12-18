@@ -85,6 +85,19 @@ describe('ControlGroupRegistry', () => {
     expect(reg.has(2)).toBe(false);
   });
 
+  it('ignores nullish entries in assign, add, and controlGroupFocusPoint without throwing', () => {
+    const reg = new ControlGroupRegistry<TestUnit>();
+    const u1 = makeUnit(1, { x: 100, y: 200 });
+    const u2 = makeUnit(2, { x: 300, y: 400 });
+
+    expect(reg.assign(1, [null as unknown as TestUnit, u1, undefined as unknown as TestUnit])).toBe(true);
+    expect(reg.add(1, [undefined as unknown as TestUnit, u2])).toBe(true);
+    expect(reg.summaries()).toEqual([{ slot: 1, count: 2, leadType: 'Pikesman' }]);
+    expect(
+      controlGroupFocusPoint([null as unknown as TestUnit, u1, undefined as unknown as TestUnit, u2]),
+    ).toEqual({ x: 200, y: 300 });
+  });
+
   it('handles double-tap recall accurately and guards against non-finite or backward timestamps', () => {
     const reg = new ControlGroupRegistry<TestUnit>();
     const u1 = makeUnit(1);
@@ -152,6 +165,28 @@ describe('publishControlGroupSummaries', () => {
 
     // Changed count notifies listeners
     publishControlGroupSummaries([{ slot: 1, count: 3, leadType: 'Pikesman' }]);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsub();
+  });
+
+  it('clones published snapshots so caller mutation cannot suppress subsequent updates', () => {
+    const listener = vi.fn();
+    const unsub = subscribeControlGroupSummaries(listener);
+    const shared = [{ slot: 1, count: 4, leadType: 'Pikesman' }];
+
+    publishControlGroupSummaries(shared);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Mutate the caller's array in-place and re-publish; listener must still receive the update
+    shared[0].count = 2;
+    expect(currentControlGroupSummaries()).toEqual([{ slot: 1, count: 4, leadType: 'Pikesman' }]);
+    publishControlGroupSummaries(shared);
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(currentControlGroupSummaries()).toEqual([{ slot: 1, count: 2, leadType: 'Pikesman' }]);
+
+    // Non-array payload is ignored safely
+    publishControlGroupSummaries(null as unknown as never);
     expect(listener).toHaveBeenCalledTimes(2);
 
     unsub();
