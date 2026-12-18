@@ -400,4 +400,30 @@ describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
     culling.update(2000, 300);
     expect(scene.treeSpatialHash.query).toHaveBeenCalledTimes(1);
   });
+
+  it('prefers treeSpatialHash.queryInto(), reuses the scratch array across passes, and clears retained refs (#797)', () => {
+    const tree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [tree]);
+    const capturedScratchRefs: unknown[][] = [];
+    const queryInto = vi.fn((_x: number, _y: number, _r: number, out: unknown[]) => {
+      capturedScratchRefs.push(out);
+      out.length = 0;
+      out.push(tree);
+      return out;
+    });
+    (scene.treeSpatialHash as { queryInto?: typeof queryInto }).queryInto = queryInto;
+
+    const culling = new CullingSystem(scene as never);
+    culling.update(1000, 250);
+
+    // Trigger a second culling pass via camera movement
+    scene.cameras.main.scrollX = 100;
+    culling.update(1200, 16);
+
+    expect(scene.treeSpatialHash.query).not.toHaveBeenCalled();
+    expect(queryInto).toHaveBeenCalledTimes(2);
+    expect(capturedScratchRefs[0]).toBe(capturedScratchRefs[1]);
+    expect(capturedScratchRefs[0].length).toBe(0);
+    expect(tree.visual).toBeDefined();
+  });
 });
