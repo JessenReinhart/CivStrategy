@@ -134,6 +134,10 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
         return scene && typeof scene.gameSpeed === 'number' ? scene.gameSpeed : null;
       },
       applyGameSpeed,
+      onCloseBuildDock: () => {
+        const scene = game.scene.getScene('MainScene') as PlayerMainScene | undefined;
+        scene?.buildingManager?.cancelBuildMode?.();
+      },
     });
 
     // Seed the explicit React stress config before MainScene.init() runs. The

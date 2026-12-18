@@ -155,4 +155,23 @@ describe('installHudKeyboardBridge', () => {
         expect(saveEvent.stopPropagation).toHaveBeenCalledOnce();
         expect(win.dispatchEvent).not.toHaveBeenCalled();
     });
+
+    it('cancels active build placement when Escape closes the build dock', () => {
+        const dockMilitary = makeButton('Military', { className: 'bg-amber-600/90' });
+        const onCloseBuildDock = vi.fn();
+        const { win, fire } = makeWin();
+        installHudKeyboardBridge({
+            getGameSpeed: () => 1,
+            applyGameSpeed: vi.fn(),
+            onCloseBuildDock,
+            window: win,
+            document: makeDoc({ buttons: [dockMilitary] }),
+        });
+        const event = makeEvent('Escape');
+        fire('keydown', event);
+        expect(dockMilitary.click).toHaveBeenCalledOnce();
+        expect(onCloseBuildDock).toHaveBeenCalledOnce();
+        expect(event.preventDefault).toHaveBeenCalledOnce();
+        expect(event.stopPropagation).toHaveBeenCalledOnce();
+    });
 });

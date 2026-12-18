@@ -38,6 +38,7 @@ export interface HudBridgeDocument {
 export interface HudKeyboardBridgeOptions {
     getGameSpeed: () => number | null;
     applyGameSpeed: (speed: number) => void;
+    onCloseBuildDock?: () => void;
     window?: HudBridgeWindow;
     document?: HudBridgeDocument;
 }
@@ -165,7 +166,10 @@ export function installHudKeyboardBridge(options: HudKeyboardBridgeOptions): () 
         if (overlays.menuOpen) closeMenu(doc);
         else if (overlays.researchOpen) closeResearch(doc);
         else if (overlays.taxOpen) closeTax(doc);
-        else if (overlays.buildDockOpen) closeBuildDock(doc);
+        else if (overlays.buildDockOpen) {
+            closeBuildDock(doc);
+            options.onCloseBuildDock?.();
+        }
     };
 
     const handleClick: EventListener = (rawEvent) => {
