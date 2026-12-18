@@ -82,9 +82,34 @@ export interface WorkerMotionPose {
  * falling back to its world center so workers, carts, and townsfolk converge
  * cleanly on the same building frontage.
  */
-export function resolveBuildingApproachPoint(
+interface VillagerVisualSprite {
+    setY?: (y: number) => unknown;
+    setRotation?: (r: number) => unknown;
+    setTexture?: (key: string) => unknown;
+    setTint?: (tint: number) => unknown;
+    clearTint?: () => unknown;
+}
+
+interface MutableShelterCandidate {
+    building: Phaser.GameObjects.GameObject;
+    type: BuildingType;
+    x: number;
+    y: number;
+}
+
+interface VillagerVisualCache {
+    sprite?: VillagerVisualSprite;
+    lastFacing?: VillagerFacing;
+    phaseOffset?: number;
+    lastOffsetY: number;
+    lastRotation: number;
+    hasPose: boolean;
+}
+
+function resolveBuildingApproachPointInto(
+    out: Point2D,
     building: Phaser.GameObjects.GameObject,
-): { x: number; y: number } {
+): Point2D {
     const b = building as Phaser.GameObjects.Image;
     const entrance = b.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
     if (
@@ -94,9 +119,19 @@ export function resolveBuildingApproachPoint(
         typeof entrance.y === 'number' &&
         Number.isFinite(entrance.y)
     ) {
-        return { x: entrance.x, y: entrance.y };
+        out.x = entrance.x;
+        out.y = entrance.y;
+        return out;
     }
-    return { x: b.x, y: b.y };
+    out.x = b.x;
+    out.y = b.y;
+    return out;
+}
+
+export function resolveBuildingApproachPoint(
+    building: Phaser.GameObjects.GameObject,
+): { x: number; y: number } {
+    return resolveBuildingApproachPointInto({ x: 0, y: 0 }, building);
 }
 
 /**
@@ -187,8 +222,17 @@ export class VillagerSystem {
     private readonly hostileUnitPool: Array<{ x: number; y: number; owner: number }> = [];
     /** Reusable scratch point for zero-allocation isometric projection in 60Hz visual sync */
     private readonly isoScratch: Point2D = { x: 0, y: 0 };
-    /** Per-sprite cached motion pose to skip redundant idle setY/setRotation writes at 60Hz */
-    private readonly spritePoseCache = new WeakMap<object, { lastOffsetY: number; lastRotation: number }>();
+    /** Reusable scratch point for zero-allocation building approach lookups */
+    private readonly approachScratch: Point2D = { x: 0, y: 0 };
+    /** Per-visual cached sprite/facing/motion state to avoid repeated 60Hz getData() lookups */
+    private readonly visualCache = new WeakMap<object, VillagerVisualCache>();
+    /** Cached dropsite per gold-carrying villager to avoid 60Hz full-building scans */
+    private readonly carryDropsiteByVillager: Map<string, Phaser.GameObjects.GameObject> = new Map();
+    /** Pooled shelter building candidates reused across Town Bell & raid threat scans */
+    private readonly shelterCandidatePool: MutableShelterCandidate[] = [];
+    private readonly shelterCandidatesByOwner: Map<number, MutableShelterCandidate[]> = new Map();
+    private readonly shelterOwnerListsPool: MutableShelterCandidate[][] = [];
+    private readonly shelterSingleOwnerScratch: MutableShelterCandidate[] = [];
     /** Transient raid-evasion & shelter state keyed by villager id */
     private readonly shelterStates: Map<string, VillagerShelterState> = new Map();
     /** Grace window (motionClockMs) where explicit player commands override auto-shelter */
@@ -199,6 +243,7 @@ export class VillagerSystem {
     /** Carry-bar rectangles keyed by villager id */
     private carryVisuals: Map<string, Phaser.GameObjects.Rectangle> = new Map();
 
+    private destroyed = false;
     private readonly onToggleTownBell: (payload?: { owner?: number; active?: boolean }) => void;
     private readonly onRequestTownBellSnapshot: () => void;
     private readonly onSceneShutdown: () => void;
@@ -223,10 +268,27 @@ export class VillagerSystem {
     }
 
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
         const shutdownEvent = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
         this.context.scene?.events?.off?.(shutdownEvent, this.onSceneShutdown);
         this.context.scene?.game?.events?.off?.(TOWN_BELL_EVENTS.TOGGLE, this.onToggleTownBell);
         this.context.scene?.game?.events?.off?.(TOWN_BELL_EVENTS.REQUEST_SNAPSHOT, this.onRequestTownBellSnapshot);
+        for (const rect of this.carryVisuals.values()) {
+            rect.destroy();
+        }
+        this.carryVisuals.clear();
+        this.shelterStates.clear();
+        this.manualCommandGraceUntil.clear();
+        this.townBellOwners.clear();
+        this.carryDropsiteByVillager.clear();
+        this.hostileUnits.length = 0;
+        this.hostileUnitPool.length = 0;
+        this.releaseShelterCandidatesByOwner();
+        this.shelterSingleOwnerScratch.length = 0;
+        this.shelterOwnerListsPool.length = 0;
+        this.shelterCandidatePool.length = 0;
+        this.villagers.length = 0;
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -253,6 +315,13 @@ export class VillagerSystem {
         ]);
         visual.setData('villagerSprite', sprite);
         visual.setData('villagerFacing', 'south');
+        this.visualCache.set(visual, {
+            sprite: sprite as VillagerVisualSprite,
+            lastFacing: 'south',
+            lastOffsetY: 0,
+            lastRotation: 0,
+            hasPose: false,
+        });
 
         if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
@@ -290,6 +359,7 @@ export class VillagerSystem {
     // ──────────────────────────────────────────────────────────────────────
 
     public update(_time: number, delta: number): void {
+        if (this.destroyed) return;
         const clampedDelta = Math.max(0, delta);
         this.motionClockMs += clampedDelta;
         this.roadStampAccumulatorMs += clampedDelta;
@@ -457,17 +527,37 @@ export class VillagerSystem {
         }
     }
 
+    private getVisualCache(visual: Phaser.GameObjects.Container): VillagerVisualCache {
+        let cache = this.visualCache.get(visual);
+        if (!cache) {
+            const getData = typeof visual.getData === 'function' ? visual.getData.bind(visual) : undefined;
+            cache = {
+                sprite: getData?.('villagerSprite') as VillagerVisualSprite | undefined,
+                lastFacing: getData?.('villagerFacing') as VillagerFacing | undefined,
+                lastOffsetY: 0,
+                lastRotation: 0,
+                hasPose: false,
+            };
+            this.visualCache.set(visual, cache);
+        } else if (!cache.sprite && typeof visual.getData === 'function') {
+            cache.sprite = visual.getData('villagerSprite') as VillagerVisualSprite | undefined;
+        }
+        return cache;
+    }
+
     private updateFacing(villager: VillagerData, dx: number, dy: number): void {
         const visual = villager.visual;
         if (!visual) return;
 
         const facing = facingFromMovement(dx, dy);
-        if (visual.getData('villagerFacing') === facing) return;
+        const cache = this.getVisualCache(visual);
+        if (cache.lastFacing === facing) return;
 
-        const sprite = visual.getData('villagerSprite') as Phaser.GameObjects.Image | undefined;
+        const sprite = cache.sprite;
         if (!sprite) return;
-        sprite.setTexture(VILLAGER_FACING_TEXTURES[facing]);
-        visual.setData('villagerFacing', facing);
+        sprite.setTexture?.(VILLAGER_FACING_TEXTURES[facing]);
+        cache.lastFacing = facing;
+        visual.setData?.('villagerFacing', facing);
     }
 
     // ──────────────────────────────────────────────────────────────────────
@@ -676,6 +766,7 @@ export class VillagerSystem {
         // A destroyed dropsite can never recover like a temporarily blocked route.
         // Preserve already-gathered resources, drop the stale assignment, and make
         // the worker reusable instead of retrying a dead destination forever.
+        this.carryDropsiteByVillager.delete(villager.id);
         villager.jobBuilding = undefined;
         villager.path = undefined;
         villager.pathStep = 0;
@@ -712,7 +803,17 @@ export class VillagerSystem {
         const bld = villager.jobBuilding;
         if (!bld) return null;
         if (this.isGoldMineObject(bld)) {
-            return this.findNearestTownCenter(villager.x, villager.y, villager.owner);
+            const cached = this.carryDropsiteByVillager.get(villager.id);
+            if (cached && cached.active) {
+                return cached;
+            }
+            const nearest = this.findNearestTownCenter(villager.x, villager.y, villager.owner);
+            if (nearest) {
+                this.carryDropsiteByVillager.set(villager.id, nearest);
+            } else {
+                this.carryDropsiteByVillager.delete(villager.id);
+            }
+            return nearest;
         }
         return bld;
     }
@@ -733,7 +834,7 @@ export class VillagerSystem {
         }
 
         const b = dropsite as Phaser.GameObjects.Image;
-        const target = resolveBuildingApproachPoint(dropsite);
+        const target = resolveBuildingApproachPointInto(this.approachScratch, dropsite);
         const ex = target.x - villager.x;
         const ey = target.y - villager.y;
         const cx = b.x - villager.x;
@@ -754,6 +855,7 @@ export class VillagerSystem {
 
     private depositCarry(villager: VillagerData): void {
         const dropsite = this.resolveDropsite(villager);
+        this.carryDropsiteByVillager.delete(villager.id);
         if (villager.carryAmount > 0 && villager.carryType) {
             this.context.systems.getEconomySystem().depositResource(
                 villager.owner,
@@ -880,9 +982,11 @@ export class VillagerSystem {
 
     private pathToBuilding(villager: VillagerData, building: Phaser.GameObjects.GameObject): PathResult {
         const b = building as Phaser.GameObjects.Image;
-        const target = resolveBuildingApproachPoint(building);
-        const result = this.pathTo(villager, target.x, target.y);
-        if (result === 'unreachable' && (target.x !== b.x || target.y !== b.y)) {
+        const target = resolveBuildingApproachPointInto(this.approachScratch, building);
+        const targetX = target.x;
+        const targetY = target.y;
+        const result = this.pathTo(villager, targetX, targetY);
+        if (result === 'unreachable' && (targetX !== b.x || targetY !== b.y)) {
             return this.pathTo(villager, b.x, b.y);
         }
         return result;
@@ -906,23 +1010,22 @@ export class VillagerSystem {
 
     private applyWorkerMotionVisual(villager: VillagerData, mode: 'walk' | 'gather' | 'idle'): void {
         const visual = villager.visual;
-        if (!visual || typeof visual.getData !== 'function') return;
-        const sprite = visual.getData('villagerSprite') as
-            | (Phaser.GameObjects.Image & { setY?: (y: number) => void; setRotation?: (r: number) => void })
-            | undefined;
+        if (!visual) return;
+        const cache = this.getVisualCache(visual);
+        const sprite = cache.sprite;
         if (!sprite) return;
 
         let offsetY = 0;
         let rotation = 0;
         if (mode !== 'idle') {
             // Stable per-villager phase offset avoids robotic synchronized bobbing across crowds.
-            let phaseOffset = visual.getData('motionPhaseOffset') as number | undefined;
+            let phaseOffset = cache.phaseOffset;
             if (typeof phaseOffset !== 'number') {
                 phaseOffset = 0;
                 for (let i = 0; i < villager.id.length; i++) {
                     phaseOffset = (phaseOffset * 31 + villager.id.charCodeAt(i)) % 4096;
                 }
-                visual.setData?.('motionPhaseOffset', phaseOffset);
+                cache.phaseOffset = phaseOffset;
             }
 
             if (mode === 'walk') {
@@ -937,19 +1040,20 @@ export class VillagerSystem {
             }
         }
 
-        const cached = this.spritePoseCache.get(sprite);
-        if (!cached) {
-            this.spritePoseCache.set(sprite, { lastOffsetY: offsetY, lastRotation: rotation });
+        if (!cache.hasPose) {
+            cache.hasPose = true;
+            cache.lastOffsetY = offsetY;
+            cache.lastRotation = rotation;
             sprite.setY?.(offsetY);
             sprite.setRotation?.(rotation);
             return;
         }
-        if (offsetY !== cached.lastOffsetY) {
-            cached.lastOffsetY = offsetY;
+        if (offsetY !== cache.lastOffsetY) {
+            cache.lastOffsetY = offsetY;
             sprite.setY?.(offsetY);
         }
-        if (rotation !== cached.lastRotation) {
-            cached.lastRotation = rotation;
+        if (rotation !== cache.lastRotation) {
+            cache.lastRotation = rotation;
             sprite.setRotation?.(rotation);
         }
     }
@@ -976,6 +1080,7 @@ export class VillagerSystem {
     // ──────────────────────────────────────────────────────────────────────
     // Clear any previous building assignment to avoid stale reservations
     private clearJobBuilding(villager: VillagerData): void {
+        this.carryDropsiteByVillager.delete(villager.id);
         if (villager.jobBuilding) {
             villager.jobBuilding.setData('assignedWorker', undefined);
             villager.jobBuilding = undefined;
@@ -1031,94 +1136,193 @@ export class VillagerSystem {
 
         if (this.hostileUnits.length === 0 && this.shelterStates.size === 0 && this.townBellOwners.size === 0) return;
 
-        for (let i = 0; i < this.villagers.length; i++) {
-            const villager = this.villagers[i];
-            const bellActive = this.townBellOwners.has(villager.owner);
-            const shelterState = this.shelterStates.get(villager.id);
+        let sheltersCollected = false;
+        let playerShelterChanged = false;
+        const getOwnerShelters = (owner: number): readonly ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] => {
+            if (!sheltersCollected) {
+                this.collectShelterCandidatesByOwner();
+                sheltersCollected = true;
+            }
+            return this.shelterCandidatesByOwner.get(owner) ?? [];
+        };
 
-            if (shelterState) {
-                if (shelterState.status === 'fleeing') {
-                    // If the target shelter was destroyed mid-flight, re-route to another shelter.
-                    if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
-                        const threat = findNearestHostileThreat(
-                            villager.x,
-                            villager.y,
-                            villager.owner,
-                            this.hostileUnits,
-                            VILLAGER_ALL_CLEAR_RADIUS,
-                        );
-                        if (threat) {
-                            this.evacuateVillagerToShelter(villager, threat.x, threat.y);
-                        } else if (bellActive) {
-                            this.evacuateVillagerForTownBell(villager);
-                        } else {
-                            this.resumeFromShelter(villager);
+        try {
+            for (let i = 0; i < this.villagers.length; i++) {
+                const villager = this.villagers[i];
+                const bellActive = this.townBellOwners.has(villager.owner);
+                const shelterState = this.shelterStates.get(villager.id);
+
+                if (shelterState) {
+                    if (shelterState.status === 'fleeing') {
+                        // If the target shelter was destroyed mid-flight, re-route to another shelter.
+                        if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                            const threat = findNearestHostileThreat(
+                                villager.x,
+                                villager.y,
+                                villager.owner,
+                                this.hostileUnits,
+                                VILLAGER_ALL_CLEAR_RADIUS,
+                            );
+                            if (threat) {
+                                if (this.evacuateVillagerToShelter(villager, threat.x, threat.y, getOwnerShelters(villager.owner), true) && villager.owner === 0) {
+                                    playerShelterChanged = true;
+                                }
+                            } else if (bellActive) {
+                                if (this.evacuateVillagerForTownBell(villager, getOwnerShelters(villager.owner)) && villager.owner === 0) {
+                                    playerShelterChanged = true;
+                                }
+                            } else {
+                                this.resumeFromShelter(villager, true);
+                                if (villager.owner === 0) playerShelterChanged = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Sheltered: wait until threats clear beyond hysteresis radius for calm window,
+                    // or hold safely inside while the player's Town Bell alarm remains active.
+                    const nearbyThreat = findNearestHostileThreat(
+                        villager.x,
+                        villager.y,
+                        villager.owner,
+                        this.hostileUnits,
+                        VILLAGER_ALL_CLEAR_RADIUS,
+                    );
+                    if (nearbyThreat) {
+                        shelterState.calmElapsedMs = 0;
+                        if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                            if (this.evacuateVillagerToShelter(villager, nearbyThreat.x, nearbyThreat.y, getOwnerShelters(villager.owner), true) && villager.owner === 0) {
+                                playerShelterChanged = true;
+                            }
+                        }
+                    } else {
+                        if (bellActive && shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
+                            if (this.evacuateVillagerForTownBell(villager, getOwnerShelters(villager.owner)) && villager.owner === 0) {
+                                playerShelterChanged = true;
+                            }
+                            continue;
+                        }
+                        shelterState.calmElapsedMs += elapsedMs;
+                        if (shouldAutoResumeFromShelter(bellActive, villager.x, villager.y, villager.owner, this.hostileUnits, shelterState.calmElapsedMs)) {
+                            this.resumeFromShelter(villager, true);
+                            if (villager.owner === 0) playerShelterChanged = true;
                         }
                     }
                     continue;
                 }
 
-                // Sheltered: wait until threats clear beyond hysteresis radius for calm window,
-                // or hold safely inside while the player's Town Bell alarm remains active.
-                const nearbyThreat = findNearestHostileThreat(
+                const graceUntil = this.manualCommandGraceUntil.get(villager.id) ?? 0;
+                if (this.motionClockMs < graceUntil) continue;
+
+                const threat = findNearestHostileThreat(
                     villager.x,
                     villager.y,
                     villager.owner,
                     this.hostileUnits,
-                    VILLAGER_ALL_CLEAR_RADIUS,
+                    VILLAGER_THREAT_RADIUS,
                 );
-                if (nearbyThreat) {
-                    shelterState.calmElapsedMs = 0;
-                    if (shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
-                        this.evacuateVillagerToShelter(villager, nearbyThreat.x, nearbyThreat.y);
+                if (threat) {
+                    if (this.evacuateVillagerToShelter(villager, threat.x, threat.y, getOwnerShelters(villager.owner), true) && villager.owner === 0) {
+                        playerShelterChanged = true;
                     }
-                } else {
-                    if (bellActive && shelterState.shelterBuilding && !shelterState.shelterBuilding.active) {
-                        this.evacuateVillagerForTownBell(villager);
-                        continue;
-                    }
-                    shelterState.calmElapsedMs += elapsedMs;
-                    if (shouldAutoResumeFromShelter(bellActive, villager.x, villager.y, villager.owner, this.hostileUnits, shelterState.calmElapsedMs)) {
-                        this.resumeFromShelter(villager);
+                } else if (bellActive) {
+                    if (this.evacuateVillagerForTownBell(villager, getOwnerShelters(villager.owner)) && villager.owner === 0) {
+                        playerShelterChanged = true;
                     }
                 }
-                continue;
             }
-
-            const graceUntil = this.manualCommandGraceUntil.get(villager.id) ?? 0;
-            if (this.motionClockMs < graceUntil) continue;
-
-            const threat = findNearestHostileThreat(
-                villager.x,
-                villager.y,
-                villager.owner,
-                this.hostileUnits,
-                VILLAGER_THREAT_RADIUS,
-            );
-            if (threat) {
-                this.evacuateVillagerToShelter(villager, threat.x, threat.y);
-            } else if (bellActive) {
-                this.evacuateVillagerForTownBell(villager);
+        } finally {
+            if (sheltersCollected) {
+                this.releaseShelterCandidatesByOwner();
             }
+        }
+
+        if (playerShelterChanged) {
+            this.emitTownBellSnapshot();
         }
     }
 
-    private evacuateVillagerToShelter(villager: VillagerData, threatX: number, threatY: number): void {
-        const existingState = this.shelterStates.get(villager.id);
-        const resumeJobBuilding = existingState?.resumeJobBuilding ?? villager.jobBuilding;
+    private acquireShelterCandidate(
+        index: number,
+        building: Phaser.GameObjects.GameObject,
+        type: BuildingType,
+        x: number,
+        y: number,
+    ): MutableShelterCandidate {
+        let entry = this.shelterCandidatePool[index];
+        if (!entry) {
+            entry = { building, type, x, y };
+            this.shelterCandidatePool.push(entry);
+        } else {
+            entry.building = building;
+            entry.type = type;
+            entry.x = x;
+            entry.y = y;
+        }
+        return entry;
+    }
 
+    private collectShelterCandidatesByOwner(): void {
+        this.releaseShelterCandidatesByOwner();
         const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
-        const candidates: ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] = [];
+        let poolIndex = 0;
         for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i] as Phaser.GameObjects.Image;
-            if (!b?.active || b.getData?.('owner') !== villager.owner) continue;
+            if (!b?.active) continue;
+            const owner = b.getData?.('owner') as number | undefined;
+            if (typeof owner !== 'number') continue;
             const def = b.getData?.('def') as { type?: BuildingType } | undefined;
             if (!isVillagerShelterBuilding(def?.type)) continue;
             if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
-            candidates.push({ building: b, type: def!.type!, x: b.x, y: b.y });
-        }
 
+            let list = this.shelterCandidatesByOwner.get(owner);
+            if (!list) {
+                list = this.shelterOwnerListsPool.pop() ?? [];
+                this.shelterCandidatesByOwner.set(owner, list);
+            }
+            list.push(this.acquireShelterCandidate(poolIndex++, b, def!.type!, b.x, b.y));
+        }
+    }
+
+    private releaseShelterCandidatesByOwner(): void {
+        for (const list of this.shelterCandidatesByOwner.values()) {
+            list.length = 0;
+            this.shelterOwnerListsPool.push(list);
+        }
+        this.shelterCandidatesByOwner.clear();
+    }
+
+    private collectShelterCandidatesForOwner(owner: number): readonly ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] {
+        const out = this.shelterSingleOwnerScratch;
+        out.length = 0;
+        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
+        let poolIndex = 0;
+        for (let i = 0; i < buildings.length; i++) {
+            const b = buildings[i] as Phaser.GameObjects.Image;
+            if (!b?.active || b.getData?.('owner') !== owner) continue;
+            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
+            if (!isVillagerShelterBuilding(def?.type)) continue;
+            if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+            out.push(this.acquireShelterCandidate(poolIndex++, b, def!.type!, b.x, b.y));
+        }
+        return out;
+    }
+
+    private evacuateVillagerToShelter(
+        villager: VillagerData,
+        threatX: number,
+        threatY: number,
+        precomputedCandidates?: readonly ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[],
+        deferSnapshot = false,
+    ): boolean {
+        const existingState = this.shelterStates.get(villager.id);
+        const resumeJobBuilding = existingState?.resumeJobBuilding ?? villager.jobBuilding;
+
+        const candidates = precomputedCandidates ?? this.collectShelterCandidatesForOwner(villager.owner);
         const chosen = selectBestVillagerShelter(villager.x, villager.y, threatX, threatY, candidates);
+        if (!precomputedCandidates) {
+            this.shelterSingleOwnerScratch.length = 0;
+        }
         const previousPath = villager.path;
         const previousPathStep = villager.pathStep;
         const previousState = villager.state;
@@ -1145,7 +1349,7 @@ export class VillagerSystem {
             villager.path = previousPath;
             villager.pathStep = previousPathStep;
             villager.state = previousState;
-            return;
+            return false;
         }
 
         const nextShelterState: VillagerShelterState = {
@@ -1162,9 +1366,10 @@ export class VillagerSystem {
         } else {
             villager.state = UnitState.MOVING_TO_RALLY;
         }
-        if (villager.owner === 0) {
+        if (!deferSnapshot && villager.owner === 0) {
             this.emitTownBellSnapshot();
         }
+        return true;
     }
 
     private onArrivedAtShelter(villager: VillagerData, shelterState: VillagerShelterState): void {
@@ -1191,12 +1396,12 @@ export class VillagerSystem {
         }
     }
 
-    private resumeFromShelter(villager: VillagerData): void {
+    private resumeFromShelter(villager: VillagerData, deferSnapshot = false): void {
         const shelterState = this.shelterStates.get(villager.id);
         this.shelterStates.delete(villager.id);
         this.setPanicVisual(villager, false);
 
-        if (villager.owner === 0) {
+        if (!deferSnapshot && villager.owner === 0) {
             this.emitTownBellSnapshot();
         }
 
@@ -1212,10 +1417,8 @@ export class VillagerSystem {
 
     private setPanicVisual(villager: VillagerData, panicked: boolean): void {
         const visual = villager.visual;
-        if (!visual || typeof visual.getData !== 'function') return;
-        const sprite = visual.getData('villagerSprite') as
-            | (Phaser.GameObjects.Image & { setTint?: (tint: number) => void; clearTint?: () => void })
-            | undefined;
+        if (!visual) return;
+        const sprite = this.getVisualCache(visual).sprite;
         if (!sprite) return;
         if (panicked) {
             sprite.setTint?.(VILLAGER_PANIC_TINT);
@@ -1245,6 +1448,7 @@ export class VillagerSystem {
     }
 
     public toggleTownBell(owner: number = 0): boolean {
+        if (this.destroyed) return false;
         return this.setTownBellActive(!this.townBellOwners.has(owner), owner);
     }
 
@@ -1253,19 +1457,25 @@ export class VillagerSystem {
         owner: number = 0,
         options?: { silent?: boolean },
     ): boolean {
+        if (this.destroyed) return false;
         const wasActive = this.townBellOwners.has(owner);
         const anchor = this.findCivicBellAnchor(owner);
 
         if (active) {
             this.townBellOwners.add(owner);
-            for (let i = 0; i < this.villagers.length; i++) {
-                const villager = this.villagers[i];
-                if (villager.owner !== owner) continue;
-                this.manualCommandGraceUntil.delete(villager.id);
-                const existing = this.shelterStates.get(villager.id);
-                if (!existing || (existing.shelterBuilding && !existing.shelterBuilding.active)) {
-                    this.evacuateVillagerForTownBell(villager);
+            const ownerShelters = this.collectShelterCandidatesForOwner(owner);
+            try {
+                for (let i = 0; i < this.villagers.length; i++) {
+                    const villager = this.villagers[i];
+                    if (villager.owner !== owner) continue;
+                    this.manualCommandGraceUntil.delete(villager.id);
+                    const existing = this.shelterStates.get(villager.id);
+                    if (!existing || (existing.shelterBuilding && !existing.shelterBuilding.active)) {
+                        this.evacuateVillagerForTownBell(villager, ownerShelters);
+                    }
                 }
+            } finally {
+                this.shelterSingleOwnerScratch.length = 0;
             }
             if (!wasActive && !options?.silent && owner === 0) {
                 const sound = (this.context.scene as MainScene & { soundSystem?: { playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void } })?.soundSystem;
@@ -1287,7 +1497,7 @@ export class VillagerSystem {
                 const villager = this.villagers[i];
                 if (villager.owner !== owner) continue;
                 if (this.shelterStates.has(villager.id)) {
-                    this.resumeFromShelter(villager);
+                    this.resumeFromShelter(villager, true);
                 }
             }
             if (wasActive && !options?.silent && owner === 0) {
@@ -1322,6 +1532,7 @@ export class VillagerSystem {
     }
 
     private emitTownBellSnapshot(): void {
+        if (this.destroyed) return;
         this.context.scene?.game?.events?.emit?.(TOWN_BELL_EVENTS.SNAPSHOT, this.getTownBellSnapshot(0));
     }
 
@@ -1343,21 +1554,14 @@ export class VillagerSystem {
         return fallback;
     }
 
-    private evacuateVillagerForTownBell(villager: VillagerData): void {
+    private evacuateVillagerForTownBell(
+        villager: VillagerData,
+        precomputedCandidates?: readonly ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[],
+    ): boolean {
         const existingState = this.shelterStates.get(villager.id);
         const resumeJobBuilding = existingState?.resumeJobBuilding ?? villager.jobBuilding;
 
-        const buildings = this.context.entities?.getBuildings?.()?.getChildren?.() ?? [];
-        const candidates: ShelterBuildingCandidate<Phaser.GameObjects.GameObject>[] = [];
-        for (let i = 0; i < buildings.length; i++) {
-            const b = buildings[i] as Phaser.GameObjects.Image;
-            if (!b?.active || b.getData?.('owner') !== villager.owner) continue;
-            const def = b.getData?.('def') as { type?: BuildingType } | undefined;
-            if (!isVillagerShelterBuilding(def?.type)) continue;
-            if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
-            candidates.push({ building: b, type: def!.type!, x: b.x, y: b.y });
-        }
-
+        const candidates = precomputedCandidates ?? this.collectShelterCandidatesForOwner(villager.owner);
         const nearbyThreat = findNearestHostileThreat(
             villager.x,
             villager.y,
@@ -1366,7 +1570,10 @@ export class VillagerSystem {
             VILLAGER_ALL_CLEAR_RADIUS,
         );
         const chosen = selectTownBellShelter(villager.x, villager.y, candidates, nearbyThreat);
-        if (!chosen) return;
+        if (!precomputedCandidates) {
+            this.shelterSingleOwnerScratch.length = 0;
+        }
+        if (!chosen) return false;
 
         const previousPath = villager.path;
         const previousPathStep = villager.pathStep;
@@ -1377,7 +1584,7 @@ export class VillagerSystem {
             villager.path = previousPath;
             villager.pathStep = previousPathStep;
             villager.state = previousState;
-            return;
+            return false;
         }
 
         const nextShelterState: VillagerShelterState = {
@@ -1394,6 +1601,7 @@ export class VillagerSystem {
         } else {
             villager.state = UnitState.MOVING_TO_RALLY;
         }
+        return true;
     }
 
     public assignJob(villager: VillagerData, building: Phaser.GameObjects.GameObject): void {
@@ -1406,9 +1614,12 @@ export class VillagerSystem {
         isManualCommand: boolean,
     ): void {
         if (isManualCommand) {
-            this.shelterStates.delete(villager.id);
+            const wasSheltered = this.shelterStates.delete(villager.id);
             this.setPanicVisual(villager, false);
             this.manualCommandGraceUntil.set(villager.id, this.motionClockMs + VILLAGER_MANUAL_COMMAND_GRACE_MS);
+            if (wasSheltered && villager.owner === 0) {
+                this.emitTownBellSnapshot();
+            }
         }
 
         this.clearJobBuilding(villager);
@@ -1478,22 +1689,26 @@ export class VillagerSystem {
     }
 
     public destroyVillager(villager: VillagerData): void {
-        this.shelterStates.delete(villager.id);
+        const wasSheltered = this.shelterStates.delete(villager.id);
         this.manualCommandGraceUntil.delete(villager.id);
+        this.carryDropsiteByVillager.delete(villager.id);
         this.clearJobBuilding(villager);
         this.removeCarryVisual(villager);
 
         const index = this.villagers.indexOf(villager);
         if (index !== -1) {
             this.villagers.splice(index, 1);
+            if (villager.owner === 0) {
+                this.context.state.setPopulation(Math.max(0, this.context.state.getSnapshot().population - 1));
+            }
         }
 
         if (villager.visual) {
             villager.visual.destroy();
         }
 
-        if (villager.owner === 0) {
-            this.context.state.setPopulation(this.context.state.getSnapshot().population - 1);
+        if (wasSheltered && villager.owner === 0) {
+            this.emitTownBellSnapshot();
         }
     }
 
@@ -1515,9 +1730,12 @@ export class VillagerSystem {
         }
 
         // Explicit player/AI movement command overrides auto-shelter with grace window.
-        this.shelterStates.delete(villager.id);
+        const wasSheltered = this.shelterStates.delete(villager.id);
         this.setPanicVisual(villager, false);
         this.manualCommandGraceUntil.set(villager.id, this.motionClockMs + VILLAGER_MANUAL_COMMAND_GRACE_MS);
+        if (wasSheltered && villager.owner === 0) {
+            this.emitTownBellSnapshot();
+        }
 
         // Only an accepted movement command supersedes productive work.
         this.clearJobBuilding(villager);
