@@ -18,6 +18,8 @@ import { MapGenerationSystem } from './MapGenerationSystem';
 // Safe 53-bit integer packing for chunk coordinates in [-1,048,576, +1,048,575]
 const CHUNK_KEY_OFFSET = 0x100000;
 const CHUNK_KEY_STRIDE = 0x200000;
+const TREE_SPAWN_EXCLUSION_RADIUS_SQ = 300 * 300;
+const ANIMAL_SPAWN_EXCLUSION_RADIUS_SQ = 400 * 400;
 
 function packChunkKey(cx: number, cy: number): number {
     return (cx + CHUNK_KEY_OFFSET) * CHUNK_KEY_STRIDE + (cy + CHUNK_KEY_OFFSET);
@@ -49,19 +51,21 @@ export class InfiniteMapSystem {
     }
 
     public hasGeneratedChunk(cx: number, cy: number): boolean {
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) return false;
         return this.generatedChunks.has(packChunkKey(cx, cy));
     }
 
     public update(): void {
         if (this.destroyed) return;
         const now = this.context.scene.time.now;
-        if (now - this.lastUpdate < 500) return; // Only check chunks twice a second
+        if (!Number.isFinite(now) || now - this.lastUpdate < 500) return; // Only check chunks twice a second
         this.lastUpdate = now;
 
         const cam = this.context.scene.cameras.main;
 
         // Convert Camera Center (Iso) to Logic (Cartesian) without per-tick allocation
         const center = toCartesianInto(this.cartesianScratch, cam.worldView.centerX, cam.worldView.centerY);
+        if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return;
 
         const chunkX = Math.floor(center.x / CHUNK_SIZE);
         const chunkY = Math.floor(center.y / CHUNK_SIZE);
@@ -114,7 +118,9 @@ export class InfiniteMapSystem {
             const tx = startX + rng.between(20, CHUNK_SIZE - 20);
             const ty = startY + rng.between(20, CHUNK_SIZE - 20);
             // Don't spawn on top of initial spawn area
-            if (Phaser.Math.Distance.Between(tx, ty, 400, 400) <= 300) continue;
+            const tdx = tx - 400;
+            const tdy = ty - 400;
+            if (tdx * tdx + tdy * tdy <= TREE_SPAWN_EXCLUSION_RADIUS_SQ) continue;
 
             // Gate tree spawning: skip water and invalid biomes (density 0)
             const height = terrain.getHeightAt(tx, ty);
@@ -130,8 +136,10 @@ export class InfiniteMapSystem {
         if (rng.frac() < 0.2) {
             const ax = startX + rng.between(50, CHUNK_SIZE - 50);
             const ay = startY + rng.between(50, CHUNK_SIZE - 50);
+            const adx = ax - 400;
+            const ady = ay - 400;
             if (
-                Phaser.Math.Distance.Between(ax, ay, 400, 400) > 400 &&
+                adx * adx + ady * ady > ANIMAL_SPAWN_EXCLUSION_RADIUS_SQ &&
                 isInfiniteWildlifeSpotValid(ax, ay, terrain)
             ) {
                 // Delegate to AnimalSystem for species-aware spawning

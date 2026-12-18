@@ -220,4 +220,31 @@ describe('ProactiveEnemyAISystem build rules', () => {
     // Every offset in bounds is sampled at most once (previously twice: isBuildableTerrain + findBuildSite)
     expect(scene.terrainSystem.getHeightAt).toHaveBeenCalledTimes(offsets1.length);
   });
+
+  it('hoists existing building footprint reads once per findBuildSite call and guards non-finite base coordinates', () => {
+    const { scene, buildings } = makeScene();
+    const existing = makeBuilding(BuildingType.HOUSE, 1000, 1000, 1);
+    const getDataSpy = vi.spyOn(existing, 'getData');
+    buildings.push(existing);
+
+    const ai = new ProactiveEnemyAISystem(scene);
+    const internals = getInternals(ai);
+    internals.selectedBlueprint = [{ type: BuildingType.HOUSE, x: 0, y: 0 }];
+    ai.buildings = [null];
+    ai.baseX = 1000;
+    ai.baseY = 1000;
+    ai.resources = { wood: 5000, food: 5000, gold: 5000 };
+
+    internals.tickTownBuild();
+
+    // Living building hp/def are read once in findBuildSite instead of once per search offset (85x)
+    expect(getDataSpy.mock.calls.length).toBeLessThanOrEqual(4);
+
+    // Non-finite base coordinates do not spawn buildings at NaN positions
+    ai.buildings = [null];
+    ai.baseX = Number.NaN;
+    const countBefore = buildings.length;
+    internals.tickTownBuild();
+    expect(buildings.length).toBe(countBefore);
+  });
 });

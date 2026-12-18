@@ -36,6 +36,7 @@ interface EnemyAIBuildInternals {
 export class ProactiveEnemyAISystem extends EnemyAISystem {
   private lastProactiveBuildTick = 0;
   private readonly mainScene: MainScene;
+  private readonly footprintScratch: number[] = [];
 
   constructor(scene: GameContext<MainScene> | MainScene) {
     super(scene);
@@ -44,11 +45,13 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
 
   override update(time: number, delta: number): void {
     const legacyInternals = this as unknown as EnemyAIBuildInternals;
-    legacyInternals.lastBuildTick = time;
+    if (Number.isFinite(time)) {
+      legacyInternals.lastBuildTick = time;
+    }
     super.update(time, delta);
 
     if (this.mainScene.aiDisabled || this.mainScene.gameResult !== GameResult.PLAYING) return;
-    if (time - this.lastProactiveBuildTick < PROACTIVE_BUILD_INTERVAL_MS) return;
+    if (!Number.isFinite(time) || time - this.lastProactiveBuildTick < PROACTIVE_BUILD_INTERVAL_MS) return;
 
     this.lastProactiveBuildTick = time;
     this.tickTownBuild();
@@ -120,6 +123,15 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
     }
     if (ownedCount >= targetCount) return;
 
+    const anchorBuilding = this.buildings[0] as (Phaser.GameObjects.Rectangle | null | undefined);
+    const anchorX = Number.isFinite(this.baseX)
+      ? this.baseX
+      : (anchorBuilding && Number.isFinite(anchorBuilding.x) ? anchorBuilding.x : Number.NaN);
+    const anchorY = Number.isFinite(this.baseY)
+      ? this.baseY
+      : (anchorBuilding && Number.isFinite(anchorBuilding.y) ? anchorBuilding.y : Number.NaN);
+    if (!Number.isFinite(anchorX) || !Number.isFinite(anchorY)) return;
+
     const basePool = EXPANSION_POOL_BY_PERSONALITY[personality] ?? EXPANSION_POOL_BY_PERSONALITY.balanced;
     const pool: BuildingType[] = [];
     for (let i = 0; i < basePool.length; i++) {
@@ -138,7 +150,7 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
       const ordinal = ownedCount + step;
       const angle = ordinal * 2.399963229728653;
       const ring = 190 + (ordinal % 5) * 72;
-      const site = this.findBuildSite(type, this.baseX + Math.cos(angle) * ring, this.baseY + Math.sin(angle) * ring);
+      const site = this.findBuildSite(type, anchorX + Math.cos(angle) * ring, anchorY + Math.sin(angle) * ring);
       if (!site) continue;
 
       const building = this.mainScene.entityFactory.spawnBuilding(type, site.x, site.y, 1);
@@ -160,6 +172,8 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
   }
 
   private findBuildSite(type: BuildingType, desiredX: number, desiredY: number): { x: number; y: number } | null {
+    if (!Number.isFinite(desiredX) || !Number.isFinite(desiredY)) return null;
+
     const def = BUILDINGS[type];
     const offsets = generateBuildSearchOffsets();
     const distances = getBuildSearchOffsetDistances();
@@ -172,6 +186,22 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
     const maxX = this.mainScene.mapWidth - minX;
     const maxY = this.mainScene.mapHeight - minY;
 
+    // Hoist living building footprints once per search instead of calling getData() per offset
+    const footprints = this.footprintScratch;
+    footprints.length = 0;
+    for (let i = 0; i < existingBuildings.length; i++) {
+      const building = existingBuildings[i];
+      if (!building.scene || building.getData('hp') <= 0) continue;
+      const otherDef = building.getData('def') as BuildingDef | undefined;
+      if (!otherDef) continue;
+      footprints.push(
+        building.x,
+        building.y,
+        minX + otherDef.width / 2,
+        minY + otherDef.height / 2,
+      );
+    }
+
     let bestX = 0;
     let bestY = 0;
     let bestScore = Infinity;
@@ -182,7 +212,7 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
       const y = desiredY + offset.y;
 
       if (isFixedMap && (x < minX || y < minY || x > maxX || y > maxY)) continue;
-      if (this.overlapsExistingBuilding(x, y, def, existingBuildings)) continue;
+      if (this.overlapsFootprints(x, y, footprints)) continue;
 
       const height = terrain.getHeightAt(x, y);
       if (height <= minBuildableHeight) continue;
@@ -198,23 +228,18 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
       }
     }
 
+    footprints.length = 0;
     return bestScore < Infinity ? { x: bestX, y: bestY } : null;
   }
 
-  private overlapsExistingBuilding(
-    x: number,
-    y: number,
-    def: BuildingDef,
-    existing: readonly Phaser.GameObjects.Rectangle[],
-  ): boolean {
-    for (let i = 0; i < existing.length; i++) {
-      const building = existing[i];
-      if (!building.scene || building.getData('hp') <= 0) continue;
-      const otherDef = building.getData('def') as BuildingDef | undefined;
-      if (!otherDef) continue;
-      const xLimit = (def.width + otherDef.width) / 2 + BUILD_CLEARANCE;
-      const yLimit = (def.height + otherDef.height) / 2 + BUILD_CLEARANCE;
-      if (Math.abs(building.x - x) < xLimit && Math.abs(building.y - y) < yLimit) return true;
+  private overlapsFootprints(x: number, y: number, footprints: readonly number[]): boolean {
+    for (let i = 0; i < footprints.length; i += 4) {
+      if (
+        Math.abs(footprints[i] - x) < footprints[i + 2]
+        && Math.abs(footprints[i + 1] - y) < footprints[i + 3]
+      ) {
+        return true;
+      }
     }
     return false;
   }

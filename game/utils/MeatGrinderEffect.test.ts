@@ -119,6 +119,8 @@ describe('MeatGrinderEffect (#789)', () => {
     expect(computeClashShakeIntensity(700)).toBe(0);
     expect(computeClashShakeIntensity(-10)).toBe(0);
     expect(computeClashShakeIntensity(Number.NaN)).toBe(0);
+    expect(computeClashShakeIntensity(100, Number.NaN)).toBe(0);
+    expect(computeClashShakeIntensity(100, Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   it('pools dust & spark emitters across clashes and throttles visuals while keeping clash audio', () => {
