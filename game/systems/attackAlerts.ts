@@ -64,7 +64,12 @@ interface Zone {
 
 const MAX_ZONES = 16;
 const MAX_HISTORY = 8;
-const NO_PINGS: AttackAlert[] = [];
+const NO_PINGS: readonly AttackAlert[] = Object.freeze([]);
+
+function sanitizeNonNegative(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback;
+  return value;
+}
 
 export class AttackAlertLog {
   private readonly options: AttackAlertOptions;
@@ -74,11 +79,20 @@ export class AttackAlertLog {
   private nextId = 1;
 
   constructor(options: Partial<AttackAlertOptions> = {}) {
-    this.options = { ...DEFAULT_ATTACK_ALERT_OPTIONS, ...options };
+    this.options = {
+      zoneCooldownMs: sanitizeNonNegative(options.zoneCooldownMs, DEFAULT_ATTACK_ALERT_OPTIONS.zoneCooldownMs),
+      zoneRadius: sanitizeNonNegative(options.zoneRadius, DEFAULT_ATTACK_ALERT_OPTIONS.zoneRadius),
+      globalGapMs: sanitizeNonNegative(options.globalGapMs, DEFAULT_ATTACK_ALERT_OPTIONS.globalGapMs),
+      pingDurationMs: sanitizeNonNegative(options.pingDurationMs, DEFAULT_ATTACK_ALERT_OPTIONS.pingDurationMs),
+    };
   }
 
   /** Returns the alert raised for this hit, or null when the policy suppresses it. */
   report(report: AttackReport, now: number): AttackAlert | null {
+    if (!Number.isFinite(now) || !Number.isFinite(report.x) || !Number.isFinite(report.y)) {
+      return null;
+    }
+
     const zone = this.findZone(report.x, report.y, report.kind);
     const zoneQuiet = zone !== null && now - zone.lastTouched < this.options.zoneCooldownMs;
 
@@ -110,7 +124,8 @@ export class AttackAlertLog {
   }
 
   /** Alerts still young enough to draw a minimap ping. */
-  activePings(now: number): AttackAlert[] {
+  activePings(now: number): readonly AttackAlert[] {
+    if (!Number.isFinite(now)) return NO_PINGS;
     // Polled every frame by the minimap; history is in raise order, so an
     // expired newest alert means nothing is active and we skip the allocation.
     const newest = this.latest();
@@ -124,13 +139,15 @@ export class AttackAlertLog {
    */
   activePingsInto(now: number, out: AttackAlert[]): AttackAlert[] {
     out.length = 0;
+    if (!Number.isFinite(now)) return out;
     const newest = this.latest();
     if (!newest || now - newest.raisedAt >= this.options.pingDurationMs) return out;
     const duration = this.options.pingDurationMs;
     const history = this.history;
     for (let i = 0; i < history.length; i++) {
       const alert = history[i];
-      if (now - alert.raisedAt < duration) {
+      const age = now - alert.raisedAt;
+      if (age >= 0 && age < duration) {
         out.push(alert);
       }
     }
@@ -185,13 +202,15 @@ export function attackAlertMessage(
   alert: Pick<AttackAlert, 'kind' | 'label'>,
   districtName?: string | null,
 ): string {
-  const location = districtName ? ` in ${districtName}` : '';
+  const trimmedDistrict = districtName?.trim();
+  const location = trimmedDistrict ? ` in ${trimmedDistrict}` : '';
+  const trimmedLabel = alert.label.trim();
   const subject = alert.kind === 'building'
-    ? `${alert.label} is under attack${location}!`
+    ? `${trimmedLabel || 'A building'} is under attack${location}!`
     : alert.kind === 'villager'
       ? `Villagers are under attack${location}!`
       : alert.kind === 'convoy'
-        ? `${alert.label ? `Supply convoy (${alert.label})` : 'Supply convoy'} is under attack${location}!`
+        ? `${trimmedLabel ? `Supply convoy (${trimmedLabel})` : 'Supply convoy'} is under attack${location}!`
         : `Your army is under attack${location}!`;
   return `⚔️ ${subject} Press Backspace to view.`;
 }
