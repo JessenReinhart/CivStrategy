@@ -38,20 +38,27 @@ export const CAMERA_FOCUS_PAN_DURATION_MS = 450;
 
 /** Fraction of an exponential decay remaining after `deltaMs` at the given rate. */
 export function dampFactor(ratePerSec: number, deltaMs: number): number {
-    return Math.exp(-ratePerSec * Math.max(0, deltaMs) / 1000);
+    if (!Number.isFinite(ratePerSec) || ratePerSec <= 0 || !Number.isFinite(deltaMs) || deltaMs <= 0) {
+        return 1;
+    }
+    return Math.exp(-ratePerSec * deltaMs / 1000);
 }
 
 /** Move `current` toward `target` with frame-rate independent exponential damping. */
 export function damp(current: number, target: number, ratePerSec: number, deltaMs: number): number {
+    if (!Number.isFinite(target)) return Number.isFinite(current) ? current : 0;
+    if (!Number.isFinite(current)) return target;
     return target + (current - target) * dampFactor(ratePerSec, deltaMs);
 }
 
 /** Damp zoom in log space so equal wheel steps feel equal at every zoom level. */
 export function dampZoom(currentZoom: number, targetZoom: number, deltaMs: number): number {
+    const safeTarget = Number.isFinite(targetZoom) ? Math.max(targetZoom, 0.01) : 1;
+    if (!Number.isFinite(currentZoom)) return safeTarget;
     // Guard only against log(0); scripted zooms below CAMERA_ZOOM_MIN (e.g.
     // the battle-royale overview) must still damp smoothly back, not snap.
     const logCurrent = Math.log(Math.max(currentZoom, 0.01));
-    const logTarget = Math.log(Math.max(targetZoom, 0.01));
+    const logTarget = Math.log(safeTarget);
     return Math.exp(damp(logCurrent, logTarget, CAMERA_ZOOM_DAMPING_PER_SEC, deltaMs));
 }
 
@@ -60,8 +67,12 @@ export function dampZoom(currentZoom: number, targetZoom: number, deltaMs: numbe
  * than additive) and clamped, so a trackpad burst cannot overshoot the limits.
  */
 export function nextZoomTarget(currentTarget: number, deltaY: number): number {
+    const safeBase = Number.isFinite(currentTarget) && currentTarget > 0 ? currentTarget : 1;
+    if (!Number.isFinite(deltaY)) {
+        return Math.min(CAMERA_ZOOM_MAX, Math.max(CAMERA_ZOOM_MIN, safeBase));
+    }
     const factor = Math.exp(-deltaY * CAMERA_WHEEL_ZOOM_RATE);
-    const next = currentTarget * factor;
+    const next = safeBase * factor;
     return Math.min(CAMERA_ZOOM_MAX, Math.max(CAMERA_ZOOM_MIN, next));
 }
 
@@ -86,11 +97,23 @@ export function scrollForZoomStep(
     fromZoom: number,
     toZoom: number,
 ): { x: number; y: number } {
+    const safeScrollX = Number.isFinite(currentScrollX) ? currentScrollX : 0;
+    const safeScrollY = Number.isFinite(currentScrollY) ? currentScrollY : 0;
+    if (
+        !Number.isFinite(screenX)
+        || !Number.isFinite(screenY)
+        || !Number.isFinite(viewWidth)
+        || !Number.isFinite(viewHeight)
+        || !Number.isFinite(fromZoom)
+        || !Number.isFinite(toZoom)
+    ) {
+        return { x: safeScrollX, y: safeScrollY };
+    }
     const from = Math.max(fromZoom, 0.01);
     const to = Math.max(toZoom, 0.01);
     const shift = 1 / from - 1 / to;
     return {
-        x: currentScrollX + (screenX - viewWidth / 2) * shift,
-        y: currentScrollY + (screenY - viewHeight / 2) * shift,
+        x: safeScrollX + (screenX - viewWidth / 2) * shift,
+        y: safeScrollY + (screenY - viewHeight / 2) * shift,
     };
 }

@@ -24,9 +24,10 @@ let currentCount = 0;
 const listeners = new Set<CountListener>();
 
 export function publishIdleVillagerCount(count: number): void {
-    if (count === currentCount) return;
-    currentCount = count;
-    listeners.forEach((listener) => listener(count));
+    const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    if (normalized === currentCount) return;
+    currentCount = normalized;
+    listeners.forEach((listener) => listener(normalized));
 }
 
 export function currentIdleVillagerCount(): number {

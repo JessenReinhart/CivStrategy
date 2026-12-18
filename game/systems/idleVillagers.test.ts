@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pickNextIdleVillager, publishIdleVillagerCount, subscribeIdleVillagerCount } from './idleVillagers';
+import {
+    currentIdleVillagerCount,
+    pickNextIdleVillager,
+    publishIdleVillagerCount,
+    subscribeIdleVillagerCount,
+} from './idleVillagers';
 
 describe('idle villager finder', () => {
     const idle = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
@@ -28,5 +33,28 @@ describe('idle villager finder', () => {
         publishIdleVillagerCount(0);
         unsubscribe();
         expect(listener.mock.calls).toEqual([[3], [0]]);
+    });
+
+    it('clamps non-finite, negative, and fractional counts without spamming subscribers', () => {
+        publishIdleVillagerCount(0);
+        const listener = vi.fn();
+        const unsubscribe = subscribeIdleVillagerCount(listener);
+
+        publishIdleVillagerCount(Number.NaN);
+        publishIdleVillagerCount(-4);
+        publishIdleVillagerCount(Number.NEGATIVE_INFINITY);
+        expect(listener).not.toHaveBeenCalled();
+        expect(currentIdleVillagerCount()).toBe(0);
+
+        publishIdleVillagerCount(2.9);
+        publishIdleVillagerCount(2.1);
+        expect(currentIdleVillagerCount()).toBe(2);
+        expect(listener.mock.calls).toEqual([[2]]);
+
+        publishIdleVillagerCount(Number.NaN);
+        expect(currentIdleVillagerCount()).toBe(0);
+        expect(listener.mock.calls).toEqual([[2], [0]]);
+
+        unsubscribe();
     });
 });
