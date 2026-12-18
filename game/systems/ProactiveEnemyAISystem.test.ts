@@ -19,6 +19,7 @@ import type { MainScene } from '../MainScene';
 import {
   canAffordBuilding,
   generateBuildSearchOffsets,
+  getBuildSearchOffsetDistances,
   isBuildingUnlockedForAI,
   prioritizeExpansionPool,
   scoreBuildSiteTerrain,
@@ -191,5 +192,32 @@ describe('ProactiveEnemyAISystem build rules', () => {
     expect(ordered[1]).toBe(BuildingType.LUMBER_CAMP);
     expect(ordered[2]).toBe(BuildingType.FARM);
     expect(ordered[3]).toBe(BuildingType.HOUSE);
+  });
+
+  it('caches search offsets/distances, skips serializeState(), hoists getWaterLevel(), and samples height once per offset (#793)', () => {
+    const offsets1 = generateBuildSearchOffsets();
+    const offsets2 = generateBuildSearchOffsets();
+    const distances = getBuildSearchOffsetDistances();
+    expect(offsets1).toBe(offsets2);
+    expect(distances).toHaveLength(offsets1.length);
+    expect(distances[0]).toBe(0);
+    expect(distances[1]).toBeCloseTo(Math.hypot(offsets1[1].x, offsets1[1].y), 6);
+
+    const { scene } = makeScene();
+    const ai = new ProactiveEnemyAISystem(scene);
+    const serializeSpy = vi.spyOn(ai, 'serializeState');
+    const internals = getInternals(ai);
+    internals.selectedBlueprint = [{ type: BuildingType.HOUSE, x: 0, y: 0 }];
+    ai.buildings = [null];
+    ai.baseX = 1000;
+    ai.baseY = 1000;
+    ai.resources = { wood: 5000, food: 5000, gold: 5000 };
+
+    internals.tickTownBuild();
+
+    expect(serializeSpy).not.toHaveBeenCalled();
+    expect(scene.terrainSystem.getWaterLevel).toHaveBeenCalledTimes(1);
+    // Every offset in bounds is sampled at most once (previously twice: isBuildableTerrain + findBuildSite)
+    expect(scene.terrainSystem.getHeightAt).toHaveBeenCalledTimes(offsets1.length);
   });
 });
