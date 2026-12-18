@@ -156,7 +156,59 @@ describe('LivingCityHudModel', () => {
 
     expect(pill?.id).toBe('civilian-panic');
     expect(pill?.tone).toBe('danger');
-    expect(pill?.label).toBe('Citizens Fleeing (6)');
+    expect(pill?.label).toBe('Fleeing 4 · Sheltering 2');
+  });
+
+  it('labels sheltered-only civilians as sheltering, not fleeing', () => {
+    const pill = resolveLivingCityRibbonPill(
+      makeStats({
+        workforce: {
+          households: 5,
+          workingAgePopulation: 12,
+          dependents: 4,
+          militaryPersonnel: 2,
+          availableWorkforce: 10,
+          employedWorkforce: 8,
+          unemployedWorkforce: 2,
+          laborShortfall: 0,
+          migrationPressure: 0.1,
+          occupationDistribution: baseOccupations,
+          panickingCivilians: 0,
+          shelteredCivilians: 5,
+          civilianPanicRatio: 0.2,
+        },
+      }),
+    );
+
+    expect(pill?.id).toBe('civilian-panic');
+    expect(pill?.tone).toBe('danger');
+    expect(pill?.label).toBe('Citizens Sheltering (5)');
+    expect(pill?.label).not.toContain('Fleeing');
+  });
+
+  it('labels fleeing-only civilians with the fleeing count', () => {
+    const pill = resolveLivingCityRibbonPill(
+      makeStats({
+        workforce: {
+          households: 5,
+          workingAgePopulation: 12,
+          dependents: 4,
+          militaryPersonnel: 2,
+          availableWorkforce: 10,
+          employedWorkforce: 8,
+          unemployedWorkforce: 2,
+          laborShortfall: 0,
+          migrationPressure: 0.1,
+          occupationDistribution: baseOccupations,
+          panickingCivilians: 3,
+          shelteredCivilians: 0,
+          civilianPanicRatio: 0.1,
+        },
+      }),
+    );
+
+    expect(pill?.id).toBe('civilian-panic');
+    expect(pill?.label).toBe('Citizens Fleeing (3)');
   });
 
   it('surfaces war strain or labor shortfall before storage and active chains', () => {
@@ -284,6 +336,7 @@ describe('LivingCityHudModel', () => {
     const states: GameStats[] = [
       makeStats({ logistics: { ...baseLogistics, disruptedRoutes: 1 } }),
       makeStats({ workforce: { ...baseWorkforce, panickingCivilians: 4, civilianPanicRatio: 0.3 } }),
+      makeStats({ workforce: { ...baseWorkforce, panickingCivilians: 4, shelteredCivilians: 2, civilianPanicRatio: 0.3 } }),
       makeStats({ workforce: { ...baseWorkforce, warExhaustion: 0.4 } }),
       makeStats({
         storage: {
