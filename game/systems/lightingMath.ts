@@ -1,6 +1,9 @@
 import { Season } from '../../types';
 
-const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
+const clamp01 = (value: number): number =>
+  (Number.isNaN(value) ? 0 : Math.min(1, Math.max(0, value)));
+const finiteOr = (value: number, fallback: number): number =>
+  (Number.isFinite(value) ? value : fallback);
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 export interface SeasonalLightingProfile {
@@ -161,15 +164,16 @@ export function tintSettlementLightColor(
 }
 
 function sunlightColorForHour(hour: number): number {
-  if (hour <= SUNLIGHT_COLORS[0].hour) return SUNLIGHT_COLORS[0].color;
+  const safeHour = finiteOr(hour, 12);
+  if (safeHour <= SUNLIGHT_COLORS[0].hour) return SUNLIGHT_COLORS[0].color;
 
   for (let index = 0; index < SUNLIGHT_COLORS.length - 1; index++) {
     const current = SUNLIGHT_COLORS[index];
     const next = SUNLIGHT_COLORS[index + 1];
-    if (hour < current.hour || hour > next.hour) continue;
+    if (safeHour < current.hour || safeHour > next.hour) continue;
 
     const span = next.hour - current.hour || 1;
-    return lerpColor(current.color, next.color, clamp01((hour - current.hour) / span));
+    return lerpColor(current.color, next.color, clamp01((safeHour - current.hour) / span));
   }
 
   return SUNLIGHT_COLORS[SUNLIGHT_COLORS.length - 1].color;
@@ -249,12 +253,14 @@ export interface TorchFlickerState {
  * color temperature shift so multiple bonfires breathe organically out of phase.
  */
 export function calculateTorchFlicker(timeMs: number, seed: number): TorchFlickerState {
-  const phase = timeMs * 0.012 + seed;
+  const safeTime = finiteOr(timeMs, 0);
+  const safeSeed = finiteOr(seed, 0);
+  const phase = safeTime * 0.012 + safeSeed;
   const scale = 1
     + Math.sin(phase) * 0.035
-    + Math.sin(timeMs * 0.029 + seed * 1.7) * 0.018;
-  const alpha = 0.92 + Math.sin(timeMs * 0.021 + seed) * 0.08;
-  const warmthT = clamp01(0.5 + 0.5 * Math.sin(timeMs * 0.017 + seed * 1.3));
+    + Math.sin(safeTime * 0.029 + safeSeed * 1.7) * 0.018;
+  const alpha = 0.92 + Math.sin(safeTime * 0.021 + safeSeed) * 0.08;
+  const warmthT = clamp01(0.5 + 0.5 * Math.sin(safeTime * 0.017 + safeSeed * 1.3));
   const tint = lerpColor(0xff8c3b, 0xffb866, warmthT);
   return { scale, alpha, tint };
 }
@@ -274,9 +280,11 @@ export function calculateLanternGlow(
   seed: number,
   flickerAmplitude = 0.35,
 ): LanternGlowState {
+  const safeTime = finiteOr(timeMs, 0);
+  const safeSeed = finiteOr(seed, 0);
   const amp = clamp01(flickerAmplitude);
-  const slowWave = Math.sin(timeMs * 0.0035 + seed);
-  const draftWave = Math.sin(timeMs * 0.0085 + seed * 1.61);
+  const slowWave = Math.sin(safeTime * 0.0035 + safeSeed);
+  const draftWave = Math.sin(safeTime * 0.0085 + safeSeed * 1.61);
   const scale = 1 + (slowWave * 0.022 + draftWave * 0.012) * amp;
   const alpha = 1 - 0.06 * amp + (slowWave * 0.04 + draftWave * 0.02) * amp;
   return { scale, alpha: clamp01(alpha) };
@@ -299,15 +307,16 @@ export function calculateWaterSpecularShimmer(
   sunElevation: number,
   timeMs = 0,
 ): WaterSpecularShimmer {
+  const safeTime = finiteOr(timeMs, 0);
   const intensity = clamp01(sunIntensity);
   const elevation = clamp01(sunElevation);
   const crestPulse = clamp01(
-    0.5 + 0.35 * Math.sin(timeMs * 0.0032) + 0.15 * Math.cos(timeMs * 0.0051 + 0.8),
+    0.5 + 0.35 * Math.sin(safeTime * 0.0032) + 0.15 * Math.cos(safeTime * 0.0051 + 0.8),
   );
 
   if (intensity <= 0.001) {
     return {
-      shimmerAlpha: Number((0.025 + crestPulse * 0.02).toFixed(4)),
+      shimmerAlpha: Math.round((0.025 + crestPulse * 0.02) * 10000) / 10000,
       shimmerColor: 0x7aa8d6,
       crestPulse,
     };
@@ -356,12 +365,14 @@ export function calculateRaidFireFlicker(
   seed: number,
   critical: boolean,
 ): TorchFlickerState {
+  const safeTime = finiteOr(timeMs, 0);
+  const safeSeed = finiteOr(seed, 0);
   const amp = critical ? 1.0 : 0.72;
-  const fastWave = Math.sin(timeMs * 0.019 + seed);
-  const gustWave = Math.sin(timeMs * 0.041 + seed * 1.9);
+  const fastWave = Math.sin(safeTime * 0.019 + safeSeed);
+  const gustWave = Math.sin(safeTime * 0.041 + safeSeed * 1.9);
   const scale = 1 + (fastWave * 0.055 + gustWave * 0.028) * amp;
   const alpha = clamp01(0.88 + (fastWave * 0.08 + gustWave * 0.04) * amp);
-  const heatT = clamp01(0.5 + 0.5 * Math.sin(timeMs * 0.027 + seed * 1.4));
+  const heatT = clamp01(0.5 + 0.5 * Math.sin(safeTime * 0.027 + safeSeed * 1.4));
   const tint = critical
     ? lerpColor(0xff471a, 0xff8b3d, heatT)
     : lerpColor(0xff6b26, 0xffa64d, heatT);
@@ -424,10 +435,13 @@ export function selectSpacedRoadBrazierCells<T extends RoadBrazierCandidate>(
   minSpacingPx = 136,
   maxCount = 24,
 ): T[] {
-  if (candidates.length === 0 || maxCount <= 0) return [];
+  if (candidates.length === 0 || !Number.isFinite(maxCount) || maxCount <= 0) return [];
 
-  const sorted = [...candidates].sort((a, b) => a.wx - b.wx || a.wy - b.wy);
-  const minDistSq = Math.max(0, minSpacingPx) ** 2;
+  const sorted = candidates
+    .filter((candidate) => Number.isFinite(candidate.wx) && Number.isFinite(candidate.wy))
+    .sort((a, b) => a.wx - b.wx || a.wy - b.wy);
+  const safeSpacing = Number.isFinite(minSpacingPx) ? Math.max(0, minSpacingPx) : 136;
+  const minDistSq = safeSpacing * safeSpacing;
   const selected: T[] = [];
 
   for (let i = 0; i < sorted.length && selected.length < maxCount; i++) {
