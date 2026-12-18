@@ -132,13 +132,23 @@ describe('TerrainSystem lifecycle, async abort, and preset water-level guards (#
     const { scene } = createMockScene();
     const terrain = new TerrainSystem(scene, 1024, 1024, 99, MapPreset.STANDARD);
 
-    let progressCalls = 0;
-    await terrain.generateHeightMapAsync(() => {
-      progressCalls++;
-      if (progressCalls === 1) {
-        terrain.destroy();
-      }
+    let fakeNow = 0;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+      fakeNow += 10;
+      return fakeNow;
     });
+
+    let progressCalls = 0;
+    try {
+      await terrain.generateHeightMapAsync(() => {
+        progressCalls++;
+        if (progressCalls === 1) {
+          terrain.destroy();
+        }
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
 
     // Stopped immediately on the next row check instead of finishing all rows.
     expect(progressCalls).toBeLessThanOrEqual(2);
