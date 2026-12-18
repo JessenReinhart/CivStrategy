@@ -156,6 +156,31 @@ describe('installHudKeyboardBridge', () => {
         expect(win.dispatchEvent).not.toHaveBeenCalled();
     });
 
+    it('ignores held-key repeats for speed and save keys and consumes them before the legacy HUD listener', () => {
+        const { win, fire } = makeWin();
+        const applyGameSpeed = vi.fn();
+        installHudKeyboardBridge({ getGameSpeed: () => 1, applyGameSpeed, window: win, document: makeDoc() });
+
+        const repeatSpeed = makeEvent('=', { repeat: true });
+        fire('keydown', repeatSpeed);
+        expect(applyGameSpeed).not.toHaveBeenCalled();
+        expect(repeatSpeed.preventDefault).toHaveBeenCalledOnce();
+        expect(repeatSpeed.stopPropagation).toHaveBeenCalledOnce();
+
+        const repeatSave = makeEvent('s', { ctrlKey: true, repeat: true });
+        fire('keydown', repeatSave);
+        expect(win.dispatchEvent).not.toHaveBeenCalled();
+        expect(repeatSave.preventDefault).toHaveBeenCalledOnce();
+        expect(repeatSave.stopPropagation).toHaveBeenCalledOnce();
+
+        // Modified keys still belong to the browser (Ctrl/Cmd + +/- zoom), even when held.
+        const repeatZoom = makeEvent('=', { ctrlKey: true, repeat: true });
+        fire('keydown', repeatZoom);
+        expect(repeatZoom.preventDefault).not.toHaveBeenCalled();
+        expect(repeatZoom.stopPropagation).not.toHaveBeenCalled();
+        expect(applyGameSpeed).not.toHaveBeenCalled();
+    });
+
     it('cancels active build placement when Escape closes the build dock', () => {
         const dockMilitary = makeButton('Military', { className: 'bg-amber-600/90' });
         const onCloseBuildDock = vi.fn();

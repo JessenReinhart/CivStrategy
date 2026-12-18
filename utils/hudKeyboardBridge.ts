@@ -1,5 +1,5 @@
 import { findBuildDockButtons, isOpenBuildDockButton, type BuildDockRoot } from './buildMenuHotkey';
-import { resolveGameUiKeyAction, stepGameSpeed, type GameUiOverlayState } from './gameUiHelpers';
+import { isEditableTarget, resolveGameUiKeyAction, stepGameSpeed, type GameUiOverlayState } from './gameUiHelpers';
 
 interface ClickableButton {
     textContent?: string | null;
@@ -22,6 +22,7 @@ interface ClickEventLike {
 
 interface KeyboardEventLike extends ClickEventLike {
     key: string;
+    repeat?: boolean;
 }
 
 export interface HudBridgeWindow {
@@ -137,6 +138,21 @@ export function installHudKeyboardBridge(options: HudKeyboardBridgeOptions): () 
         const action = resolveGameUiKeyAction(event, overlays);
 
         if (!action) {
+            // A held speed or save key must not step speed or save again. Consume the
+            // repeat here so the legacy HUD bubble listener cannot act on it either;
+            // editable fields and modified keys (browser zoom) stay untouched.
+            if (
+                event.repeat
+                && !isEditableTarget(event.target)
+                && (
+                    (!event.ctrlKey && !event.metaKey && !event.altKey && isSpeedKey(event.key))
+                    || isSaveCombo(event)
+                )
+            ) {
+                event.preventDefault?.();
+                event.stopPropagation?.();
+                return;
+            }
             // Keep the legacy HUD bubble listener from reacting to contentEditable typing.
             if (isContentEditableTarget(event.target) && (isSpeedKey(event.key) || isSaveCombo(event))) {
                 if (isSaveCombo(event)) event.preventDefault?.();
