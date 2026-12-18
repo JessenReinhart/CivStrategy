@@ -1,0 +1,1 @@
+- Fixed the end-of-match Match Summary showing a "Match time" about 1000 times too large. The simulation clock is in milliseconds, but the report stored it as seconds, so a 5-minute match read as dozens of hours. The report now converts the clock to whole seconds before formatting.

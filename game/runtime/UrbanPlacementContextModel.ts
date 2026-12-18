@@ -62,8 +62,9 @@ function resolveOutpostFoundingLabel(buildingType: BuildingType): string | null 
       return 'Founds Border Fort';
     case BuildingType.LUMBER_CAMP:
       return 'Founds Timber Outpost';
-    case BuildingType.TOWN_CENTER:
     case BuildingType.MARKET:
+      return 'Founds Mining Outpost';
+    case BuildingType.TOWN_CENTER:
       return 'Founds Satellite Village';
     default:
       return null;

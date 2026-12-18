@@ -330,4 +330,150 @@ describe('SpriteStackRenderer', () => {
     expect(ensureSpriteStackTextures(scene, emptySpec)).toBe(false);
     expect(createCanvas).not.toHaveBeenCalled();
   });
+
+  it('cleans up unused or failed atlas canvases on null context and per-slice fallback', () => {
+    const atlasKey = getStackAtlasTextureKey(CART_FOOD_STACK_SPEC.id, 0x112233);
+    const removedKeys: string[] = [];
+    const store = new Map<string, { has?: (frame: string) => boolean }>();
+
+    // Case 1: getContext() returns null on atlas bake -> removes atlasKey and returns false
+    const nullCtxScene: SpriteStackSceneLike = {
+      textures: {
+        exists: (key: string) => store.has(key),
+        get: (key: string) => store.get(key),
+        remove: vi.fn((key: string) => {
+          removedKeys.push(key);
+          store.delete(key);
+        }),
+        createCanvas: vi.fn((key: string) => {
+          const tex = {
+            getContext: () => null,
+            add: vi.fn(),
+            has: () => false,
+            refresh: vi.fn(),
+          };
+          store.set(key, tex);
+          return tex as unknown as Phaser.Textures.CanvasTexture;
+        }),
+      },
+    };
+    expect(ensureSpriteStackTextures(nullCtxScene, CART_FOOD_STACK_SPEC, 0x112233)).toBe(false);
+    expect(removedKeys).toContain(atlasKey);
+    expect(store.has(atlasKey)).toBe(false);
+
+    // Case 2: fallback path when CanvasTexture.add is absent removes unused atlasKey before baking per-slice
+    const fallbackRemoved: string[] = [];
+    const fallbackStore = new Map<string, { getContext: () => CanvasRenderingContext2D; has?: (frame: string) => boolean; refresh: ReturnType<typeof vi.fn> }>();
+    const fallbackScene: SpriteStackSceneLike = {
+      textures: {
+        exists: (key: string) => fallbackStore.has(key),
+        get: (key: string) => fallbackStore.get(key),
+        remove: vi.fn((key: string) => {
+          fallbackRemoved.push(key);
+          fallbackStore.delete(key);
+        }),
+        createCanvas: vi.fn((key: string) => {
+          const ctx = createMockCanvasContext();
+          const tex = {
+            getContext: () => ctx,
+            refresh: vi.fn(),
+          };
+          fallbackStore.set(key, tex);
+          return tex as unknown as Phaser.Textures.CanvasTexture;
+        }),
+      },
+    };
+    expect(ensureSpriteStackTextures(fallbackScene, CART_FOOD_STACK_SPEC, 0x112233)).toBe(true);
+    expect(fallbackRemoved).toContain(atlasKey);
+    expect(fallbackStore.has(atlasKey)).toBe(false);
+    expect(fallbackStore.size).toBe(CART_FOOD_STACK_SPEC.slices.length);
+  });
+
+  it('guards all mutators when parent container is externally deactivated (active === false)', () => {
+    const { scene, createdContainers, createdImages } = createMockScene();
+    const stack = createSpriteStack(scene, CART_FOOD_STACK_SPEC, {
+      x: 50,
+      y: 60,
+      factionAccentColor: 0x3b82f6,
+    })!;
+    const rootContainer = createdContainers[0] as typeof createdContainers[0] & { active?: boolean };
+    const imageCountBefore = createdImages.length;
+
+    // Simulate Phaser externally destroying/deactivating the container
+    rootContainer.active = false;
+    expect(stack.isDestroyed()).toBe(true);
+
+    rootContainer.setPosition.mockClear();
+    rootContainer.setDepth.mockClear();
+    rootContainer.setVisible.mockClear();
+    rootContainer.setAlpha.mockClear();
+    const headingBefore = stack.getHeading();
+
+    expect(stack.setSpec(CART_WOOD_STACK_SPEC)).toBe(false);
+    expect(stack.setWorldHeading(1, 0)).toBe(false);
+    expect(stack.smoothTurnToWorldHeading(1, 0, 0.5)).toBe(false);
+    stack.setHeading(1.2);
+    stack.smoothTurnToIsoAngle(1.2, 0.5);
+    stack.setPosition(200, 300);
+    stack.setDepth(999);
+    stack.setVisible(false);
+    stack.setAlpha(0.2);
+    stack.setTintOverride(0xff0000);
+
+    expect(stack.getSpecId()).toBe(CART_FOOD_STACK_SPEC.id);
+    expect(stack.getHeading()).toBe(headingBefore);
+    expect(createdImages).toHaveLength(imageCountBefore);
+    expect(rootContainer.setPosition).not.toHaveBeenCalled();
+    expect(rootContainer.setDepth).not.toHaveBeenCalled();
+    expect(rootContainer.setVisible).not.toHaveBeenCalled();
+    expect(rootContainer.setAlpha).not.toHaveBeenCalled();
+  });
+
+  it('validates scaleMultiplier, maxStepRad, tintOverride, and deduplicates normalized setSpec accent keys', () => {
+    const { scene, createdImages } = createMockScene();
+    const stack = createSpriteStack(scene, CART_FOOD_STACK_SPEC, {
+      x: 10,
+      y: 20,
+      factionAccentColor: 0x3b82f6,
+      scaleMultiplier: Number.POSITIVE_INFINITY,
+    })!;
+
+    // Non-finite scaleMultiplier falls back to 1 (no Infinity scale)
+    for (const img of createdImages) {
+      expect(Number.isFinite(img.scaleX)).toBe(true);
+      expect(Number.isFinite(img.scaleY)).toBe(true);
+    }
+
+    // Non-finite / non-positive maxStepRad short-circuits smooth turns
+    const initialHeading = stack.getHeading();
+    stack.smoothTurnToIsoAngle(initialHeading + 1.0, 0);
+    stack.smoothTurnToIsoAngle(initialHeading + 1.0, -0.5);
+    stack.smoothTurnToIsoAngle(initialHeading + 1.0, Number.NaN);
+    expect(stack.smoothTurnToWorldHeading(1, 0, 0)).toBe(false);
+    expect(stack.smoothTurnToWorldHeading(1, 0, Number.NaN)).toBe(false);
+    expect(stack.getHeading()).toBe(initialHeading);
+
+    // Non-finite tintOverride is ignored
+    const sliceImage = createdImages.find((img) => img.frame !== 'shadow')!;
+    sliceImage.setTint.mockClear();
+    stack.setTintOverride(Number.NaN);
+    stack.setTintOverride(Number.POSITIVE_INFINITY);
+    expect(sliceImage.setTint).not.toHaveBeenCalled();
+
+    // Normalized accent key equivalence skips redundant layer rebuild in setSpec()
+    const imagesBefore = createdImages.length;
+    expect(stack.setSpec(CART_FOOD_STACK_SPEC, 0x3b82f6 + 0.4)).toBe(true);
+    expect(createdImages).toHaveLength(imagesBefore);
+
+    // destroy() resets cached transform/tint fields
+    stack.setPosition(100, 120);
+    stack.setDepth(50);
+    stack.setAlpha(0.5);
+    stack.setTintOverride(0xff8800);
+    stack.destroy();
+    expect(Number.isNaN((stack as unknown as { lastX: number }).lastX)).toBe(true);
+    expect(Number.isNaN((stack as unknown as { lastDepth: number }).lastDepth)).toBe(true);
+    expect(Number.isNaN((stack as unknown as { lastAlpha: number }).lastAlpha)).toBe(true);
+    expect((stack as unknown as { tintOverride: number | null }).tintOverride).toBeNull();
+  });
 });

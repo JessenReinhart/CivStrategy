@@ -516,4 +516,135 @@ describe('DayNightSystem hot-path caching and zero-alloc shadow quads', () => {
         cosSpy.mockRestore();
         sinSpy.mockRestore();
     });
+
+    it('skips dead/inactive units and faded or hidden squad containers without falling through to unit.visual (#874)', () => {
+        const afternoonMs = gameTimeForHour(15);
+        const { scene } = createMockScene(Season.SUMMER, afternoonMs);
+
+        const deadVillager = {
+            active: true,
+            getData: (key: string) => (key === 'hp' ? 0 : undefined),
+            visual: { active: true, visible: true, alpha: 1, x: 300, y: 300, getData: () => ({ displayWidth: 28 }) },
+        };
+        const inactiveVillager = {
+            active: false,
+            getData: () => 50,
+            visual: { active: true, visible: true, alpha: 1, x: 320, y: 300, getData: () => ({ displayWidth: 28 }) },
+        };
+        const liveVillager = {
+            active: true,
+            getData: (key: string) => (key === 'hp' ? 40 : undefined),
+            visual: { active: true, visible: true, alpha: 1, x: 340, y: 300, getData: () => ({ displayWidth: 28 }) },
+        };
+
+        const deadUnit = {
+            active: true,
+            getData: (key: string) => (key === 'hp' ? 0 : undefined),
+            visual: { active: true, visible: true, alpha: 1, x: 400, y: 300 },
+        };
+        const fadedSquadUnit = {
+            active: true,
+            getData: (key: string) => {
+                if (key === 'hp') return 100;
+                if (key === 'squadContainer') return { active: true, visible: true, alpha: 0.005, x: 420, y: 300 };
+                if (key === 'soldierSprites') return [{ active: true, visible: true, alpha: 1, x: 0, y: 0, displayWidth: 30 }];
+                return undefined;
+            },
+            visual: { active: true, visible: true, alpha: 1, x: 420, y: 300 },
+        };
+        const hiddenSquadUnit = {
+            active: true,
+            getData: (key: string) => {
+                if (key === 'hp') return 100;
+                if (key === 'squadContainer') return { active: true, visible: false, alpha: 1, x: 440, y: 300 };
+                if (key === 'soldierSprites') return [{ active: true, visible: true, alpha: 1, x: 0, y: 0, displayWidth: 30 }];
+                return undefined;
+            },
+            // Must NOT fall through to unit.visual when squad container is hidden
+            visual: { active: true, visible: true, alpha: 1, x: 440, y: 300 },
+        };
+
+        scene.villagerSystem = {
+            getAllVillagers: () => [deadVillager, inactiveVillager, liveVillager],
+        };
+        scene.units = {
+            getLength: () => 3,
+            getChildren: () => [deadUnit, fadedSquadUnit, hiddenSquadUnit],
+        };
+
+        const system = new DayNightSystem(scene as never);
+        system.update(1000, afternoonMs);
+
+        const diag = system.getDiagnostics();
+        expect(diag.lastStampedUnitContacts).toBe(1);
+        expect(diag.lastStampedUnitProjections).toBe(1);
+    });
+
+    it('reuses bound ambient citizen callback, caches solar projections across identical-sun refreshes, and deduplicates crossfade alpha (#874)', () => {
+        const afternoonMs = gameTimeForHour(15);
+        const { scene, createdImages } = createMockScene(Season.AUTUMN, afternoonMs);
+
+        const seenCallbacks: Array<(x: number, y: number, alpha: number) => void> = [];
+        scene.ambientSystem = {
+            forEachVisibleCitizen: (cb) => {
+                seenCallbacks.push(cb);
+                cb(460, 310, 0.9);
+            },
+        };
+        scene.treeVisuals = {
+            getChildren: () => [
+                { active: true, visible: true, alpha: 1, x: 520, y: 300, displayWidth: 72, texture: { key: 'tree' } },
+            ],
+        };
+
+        const system = new DayNightSystem(scene as never);
+
+        // First refresh computes projections once
+        system.update(1000, afternoonMs);
+
+        const cosSpy = vi.spyOn(Math, 'cos');
+        const sinSpy = vi.spyOn(Math, 'sin');
+
+        // Second refresh at identical gameTimeMs/season reuses cached projections with 0 trig recomputations
+        system.update(1300, afternoonMs);
+        expect(cosSpy).not.toHaveBeenCalled();
+        expect(sinSpy).not.toHaveBeenCalled();
+        expect(seenCallbacks).toHaveLength(2);
+        expect(seenCallbacks[1]).toBe(seenCallbacks[0]);
+
+        cosSpy.mockRestore();
+        sinSpy.mockRestore();
+
+        // Crossfade deduplicates setAlpha when sceneTimeMs repeats (e.g. paused frame)
+        const img0 = createdImages[0];
+        const img1 = createdImages[1];
+        (img0.setAlpha as ReturnType<typeof vi.fn>).mockClear();
+        (img1.setAlpha as ReturnType<typeof vi.fn>).mockClear();
+
+        system.update(1350, afternoonMs);
+        expect(img0.setAlpha).toHaveBeenCalledTimes(1);
+        expect(img1.setAlpha).toHaveBeenCalledTimes(1);
+
+        // Repeating the exact same timestamp skips redundant setAlpha mutations
+        system.update(1350, afternoonMs);
+        expect(img0.setAlpha).toHaveBeenCalledTimes(1);
+        expect(img1.setAlpha).toHaveBeenCalledTimes(1);
+
+        // Teardown clears generatedTextureKeys and is safely idempotent
+        system.destroy();
+        system.destroy();
+        expect(() => system.update(1600, afternoonMs)).not.toThrow();
+        const internal = system as unknown as {
+            generatedTextureKeys: string[];
+            cachedTreeProjection: unknown;
+            cachedUnitProjection: unknown;
+            cachedAmbientProjection: unknown;
+            ambientShadowBuffer: unknown;
+        };
+        expect(internal.generatedTextureKeys).toHaveLength(0);
+        expect(internal.cachedTreeProjection).toBeNull();
+        expect(internal.cachedUnitProjection).toBeNull();
+        expect(internal.cachedAmbientProjection).toBeNull();
+        expect(internal.ambientShadowBuffer).toBeNull();
+    });
 });

@@ -1,0 +1,234 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scenes: { Events: { UPDATE: 'update', SHUTDOWN: 'shutdown' } },
+  },
+}));
+
+import { EVENTS } from '../../constants';
+import { UnitType } from '../../types';
+import { currentIdleVillagerCount } from './idleVillagers';
+import { installVillagerWorkforceInput } from './VillagerWorkforceInput';
+
+type Listener = (...args: unknown[]) => void;
+
+function createEmitter() {
+  const map = new Map<string, Set<Listener>>();
+  return {
+    on: vi.fn((event: string, fn: Listener) => {
+      let set = map.get(event);
+      if (!set) {
+        set = new Set();
+        map.set(event, set);
+      }
+      set.add(fn);
+    }),
+    once: vi.fn((event: string, fn: Listener) => {
+      let set = map.get(event);
+      if (!set) {
+        set = new Set();
+        map.set(event, set);
+      }
+      const wrapped: Listener = (...args) => {
+        set!.delete(wrapped);
+        fn(...args);
+      };
+      set.add(wrapped);
+    }),
+    off: vi.fn((event: string, fn: Listener) => {
+      map.get(event)?.delete(fn);
+    }),
+    emit: vi.fn((event: string, ...args: unknown[]) => {
+      for (const fn of [...(map.get(event) ?? [])]) {
+        fn(...args);
+      }
+    }),
+  };
+}
+
+function makeVillager(id: string, x: number, y: number) {
+  const data = new Map<string, unknown>();
+  const ring = { setStrokeStyle: vi.fn().mockReturnThis(), destroy: vi.fn() };
+  return {
+    id,
+    x,
+    y,
+    owner: 0,
+    carrying: 0,
+    visual: {
+      x,
+      y,
+      active: true,
+      visible: true,
+      getData: (k: string) => data.get(k),
+      setData: (k: string, v: unknown) => data.set(k, v),
+      addAt: vi.fn(),
+    },
+    _ring: ring,
+  };
+}
+
+function createSceneDouble() {
+  const inputEmitter = createEmitter();
+  const keyboardEmitter = createEmitter();
+  const sceneEvents = createEmitter();
+  const gameEvents = createEmitter();
+  const v1 = makeVillager('v1', 100, 100);
+  const v2 = makeVillager('v2', 200, 200);
+  const idleVillagers = [v1, v2];
+  const buildingData = new Map<string, unknown>([
+    ['owner', 0],
+    ['def', { workerNeeds: 1, width: 32, height: 32 }],
+  ]);
+  const workerBuilding = {
+    x: 300,
+    y: 300,
+    active: true,
+    visual: { x: 300, y: 300, active: true, visible: true },
+    getData: (k: string) => buildingData.get(k),
+    setData: (k: string, v: unknown) => buildingData.set(k, v),
+  };
+
+  let hasGroup2 = false;
+  const scene = {
+    cameras: {
+      main: {
+        getWorldPoint: vi.fn((x: number, y: number) => ({ x, y })),
+        centerOn: vi.fn(),
+      },
+    },
+    add: {
+      ellipse: vi.fn(() => ({ setStrokeStyle: vi.fn().mockReturnThis(), destroy: vi.fn() })),
+    },
+    input: {
+      ...inputEmitter,
+      hitTestPointer: vi.fn(() => [] as Array<{ getData?: (k: string) => unknown }>),
+      keyboard: keyboardEmitter,
+    },
+    events: sceneEvents,
+    game: { events: gameEvents },
+    inputManager: {
+      clearSelection: vi.fn(),
+      deselectBuilding: vi.fn(),
+      focusCameraOn: vi.fn(),
+      hasControlGroup: vi.fn((slot: number) => slot === 2 && hasGroup2),
+    },
+    buildingManager: { isDemolishMode: false, previewBuildingType: null },
+    buildings: { getChildren: () => [workerBuilding] },
+    trees: { getChildren: () => [] },
+    villagerSystem: {
+      getVillagersByOwner: vi.fn(() => idleVillagers),
+      getAllVillagers: vi.fn(() => idleVillagers),
+      getIdleVillagers: vi.fn(() => idleVillagers),
+      assignJob: vi.fn(),
+      sendToRallyPoint: vi.fn(),
+    },
+    proceduralSound: {
+      playUIClick: vi.fn(),
+      playCommandAck: vi.fn(),
+    },
+    feedbackSystem: {
+      showFloatingText: vi.fn(),
+    },
+    economySystem: {
+      updateStats: vi.fn(),
+    },
+  };
+
+  return {
+    scene,
+    v1,
+    v2,
+    workerBuilding,
+    setHasGroup2: (v: boolean) => { hasGroup2 = v; },
+  };
+}
+
+describe('VillagerWorkforceInput', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores keydown-TWO and keydown-ESC while typing in a text input, and ignores Alt+2', () => {
+    class FakeHTMLElement { isContentEditable = false; }
+    class FakeHTMLInputElement extends FakeHTMLElement {
+      constructor(public type = 'text') { super(); }
+    }
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('HTMLInputElement', FakeHTMLInputElement);
+
+    const { scene } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+
+    const textInput = new FakeHTMLInputElement('text');
+    // Typing '2' inside a district rename input must not select or pan camera
+    scene.input.keyboard.emit('keydown-TWO', { target: textInput });
+    expect(scene.inputManager.focusCameraOn).not.toHaveBeenCalled();
+
+    // Alt+2 must also be ignored
+    scene.input.keyboard.emit('keydown-TWO', { altKey: true });
+    expect(scene.inputManager.focusCameraOn).not.toHaveBeenCalled();
+
+    // Bare '2' selects first idle villager and focuses camera
+    scene.input.keyboard.emit('keydown-TWO', {});
+    expect(scene.inputManager.focusCameraOn).toHaveBeenCalledWith(100, 100);
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+
+    // Pressing Escape inside a text input must not clear workforce selection
+    scene.game.events.emit.mockClear();
+    scene.input.keyboard.emit('keydown-ESC', { target: textInput });
+    expect(scene.game.events.emit).not.toHaveBeenCalled();
+
+    // Pressing Escape outside text entry clears workforce selection
+    scene.input.keyboard.emit('keydown-ESC', {});
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 0,
+      counts: {},
+    });
+  });
+
+  it('selects villager on left-click, assigns to unoccupied building on right-click, and warns when occupied', () => {
+    const { scene, v1, v2, workerBuilding } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+
+    // Left-click near v1 (100, 100)
+    scene.input.emit('pointerdown', { button: 0, rightButtonDown: () => false, x: 102, y: 101 });
+    scene.input.emit('pointerup', { button: 0, rightButtonDown: () => false, x: 102, y: 101 });
+    expect(scene.cameras.main.getWorldPoint).toHaveBeenCalledTimes(1);
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+
+    // Right-click on workerBuilding (300, 300) assigns job
+    scene.input.emit('pointerdown', { button: 2, rightButtonDown: () => true, x: 300, y: 300 });
+    expect(scene.villagerSystem.assignJob).toHaveBeenCalledWith(v1, workerBuilding);
+    expect(scene.economySystem.updateStats).toHaveBeenCalledTimes(1);
+
+    // If building is already staffed by v2, right-click shows feedback instead of reassigning
+    workerBuilding.setData('assignedWorker', v2);
+    scene.villagerSystem.assignJob.mockClear();
+    scene.input.emit('pointerdown', { button: 2, rightButtonDown: () => true, x: 300, y: 300 });
+    expect(scene.villagerSystem.assignJob).not.toHaveBeenCalled();
+    expect(scene.feedbackSystem.showFloatingText).toHaveBeenCalledWith(300, 300, 'Already staffed', '#facc15');
+  });
+
+  it('publishes idle count on update interval and cleans up listeners on SHUTDOWN', () => {
+    const { scene } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+
+    scene.events.emit('update', 0, 250);
+    expect(currentIdleVillagerCount()).toBe(2);
+
+    scene.events.emit('shutdown');
+    expect(currentIdleVillagerCount()).toBe(0);
+    expect(scene.input.off).toHaveBeenCalledTimes(4);
+    expect(scene.input.keyboard.off).toHaveBeenCalledWith('keydown-ESC', expect.any(Function));
+    expect(scene.input.keyboard.off).toHaveBeenCalledWith('keydown-TWO', expect.any(Function));
+    expect(scene.events.off).toHaveBeenCalledWith('update', expect.any(Function));
+  });
+});

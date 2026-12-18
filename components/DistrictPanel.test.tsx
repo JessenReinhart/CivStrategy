@@ -1,11 +1,14 @@
 import React from 'react';
+import type Phaser from 'phaser';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('phaser', () => ({ default: {} }));
 
 import type { EmergentDistrict } from '../game/runtime/EmergentDistrictModel';
+import type { DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 import { DistrictListContent, DistrictPanel } from './DistrictPanel';
+import { handleRenameInputKeyDown, hasDistrictChipChanged } from '../utils/districtPanelHelpers';
 
 const sampleDistricts: EmergentDistrict[] = [
   {
@@ -455,5 +458,134 @@ describe('DistrictPanel list rendering (Living City Phase 6 #458)', () => {
 describe('DistrictPanel memoization', () => {
   it('exports a memoized component with a stable displayName', () => {
     expect(DistrictPanel.displayName).toBe('DistrictPanel');
+  });
+});
+
+describe('DistrictPanel closed-drawer re-render gating & rename Escape isolation (#853)', () => {
+  const baseSnapshot: DistrictSnapshot = {
+    districts: [
+      {
+        id: 'district_civic_2_2',
+        archetype: 'civic',
+        defaultName: 'Civic Quarter',
+        name: 'Civic Quarter',
+        isCustomNamed: false,
+        centroid: { x: 420, y: 410 },
+        radius: 150,
+        buildingCount: 4,
+        avgHpRatio: 1,
+        prosperity: 88,
+        status: 'thriving',
+      },
+    ],
+    labelsVisible: true,
+    realm: {
+      settlements: [],
+      regionalRoutes: [],
+      satelliteCount: 1,
+      connectedSatellites: 1,
+      raidedRoutes: 0,
+    },
+  };
+
+  it('skips closed-drawer re-renders when only prosperity, names, or label visibility change', () => {
+    expect(hasDistrictChipChanged(baseSnapshot, baseSnapshot)).toBe(false);
+
+    const routineTick: DistrictSnapshot = {
+      ...baseSnapshot,
+      labelsVisible: false,
+      districts: [
+        {
+          ...baseSnapshot.districts[0],
+          name: 'High Civic Quarter',
+          prosperity: 94,
+          buildingCount: 5,
+        },
+      ],
+    };
+    expect(hasDistrictChipChanged(baseSnapshot, routineTick)).toBe(false);
+  });
+
+  it('triggers chip updates when quarter count, satellite count, or alert badge changes', () => {
+    const addedQuarter: DistrictSnapshot = {
+      ...baseSnapshot,
+      districts: [...baseSnapshot.districts, sampleDistricts[1]],
+    };
+    expect(hasDistrictChipChanged(baseSnapshot, addedQuarter)).toBe(true);
+
+    const addedSatellite: DistrictSnapshot = {
+      ...baseSnapshot,
+      realm: {
+        ...baseSnapshot.realm!,
+        satelliteCount: 2,
+      },
+    };
+    expect(hasDistrictChipChanged(baseSnapshot, addedSatellite)).toBe(true);
+
+    const raidStarted: DistrictSnapshot = {
+      ...baseSnapshot,
+      districts: [
+        {
+          ...baseSnapshot.districts[0],
+          status: 'under_attack',
+        },
+      ],
+    };
+    expect(hasDistrictChipChanged(baseSnapshot, raidStarted)).toBe(true);
+
+    const ambushStarted: DistrictSnapshot = {
+      ...baseSnapshot,
+      convoySecurity: {
+        activeConvoys: 1,
+        escortedConvoys: 0,
+        escortedRouteIds: [],
+        activeAmbushes: [
+          { routeId: 'route-1', x: 500, y: 500, isRegional: true, remainingMs: 4000 },
+        ],
+      },
+    };
+    expect(hasDistrictChipChanged(baseSnapshot, ambushStarted)).toBe(true);
+  });
+
+  it('isolates Escape inside rename inputs via preventDefault and stopPropagation', () => {
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const onCancel = vi.fn();
+
+    expect(
+      handleRenameInputKeyDown({ key: 'Escape', preventDefault, stopPropagation }, onCancel),
+    ).toBe(true);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves non-Escape keys untouched inside rename inputs', () => {
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const onCancel = vi.fn();
+
+    expect(
+      handleRenameInputKeyDown({ key: 'Enter', preventDefault, stopPropagation }, onCancel),
+    ).toBe(false);
+    expect(
+      handleRenameInputKeyDown({ key: 'n', preventDefault, stopPropagation }, onCancel),
+    ).toBe(false);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(stopPropagation).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('exposes aria-expanded="false" on the collapsed Realm toggle button', () => {
+    const fakeGame = {
+      events: {
+        on: vi.fn(),
+        off: vi.fn(),
+        emit: vi.fn(),
+      },
+    } as unknown as Phaser.Game;
+
+    const markup = renderToStaticMarkup(<DistrictPanel gameInstance={fakeGame} />);
+    expect(markup).toContain('aria-expanded="false"');
   });
 });

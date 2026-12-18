@@ -115,7 +115,26 @@ export class AttackAlertLog {
     // expired newest alert means nothing is active and we skip the allocation.
     const newest = this.latest();
     if (!newest || now - newest.raisedAt >= this.options.pingDurationMs) return NO_PINGS;
-    return this.history.filter((alert) => now - alert.raisedAt < this.options.pingDurationMs);
+    return this.activePingsInto(now, []);
+  }
+
+  /**
+   * Zero-allocation variant of `activePings(now)` that writes active alerts
+   * into a caller-supplied scratch array.
+   */
+  activePingsInto(now: number, out: AttackAlert[]): AttackAlert[] {
+    out.length = 0;
+    const newest = this.latest();
+    if (!newest || now - newest.raisedAt >= this.options.pingDurationMs) return out;
+    const duration = this.options.pingDurationMs;
+    const history = this.history;
+    for (let i = 0; i < history.length; i++) {
+      const alert = history[i];
+      if (now - alert.raisedAt < duration) {
+        out.push(alert);
+      }
+    }
+    return out;
   }
 
   get pingDurationMs(): number {

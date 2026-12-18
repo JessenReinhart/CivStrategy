@@ -191,3 +191,101 @@ describe('Pathfinder LOS fast-path, LRU cache, iterative JPS, and budgeted queue
         expect(pathfinder.getCacheStats().queueSize).toBe(0);
     });
 });
+
+describe('Pathfinder zero-alloc flow queries, dirty-checked invalidation, and teardown (#859)', () => {
+    it('getFlowDirectionInto writes normalized directions in-place and matches getFlowDirection', () => {
+        const pathfinder = new Pathfinder(320, 320);
+        const flowField = pathfinder.generateFlowField(272, 272);
+        const out = { x: -99, y: -99 };
+
+        // Valid cell
+        const allocDir = pathfinder.getFlowDirection(flowField, 48, 48);
+        expect(allocDir).not.toBeNull();
+        expect(pathfinder.getFlowDirectionInto(flowField, 48, 48, out)).toBe(true);
+        expect(out.x).toBeCloseTo(allocDir!.x, 6);
+        expect(out.y).toBeCloseTo(allocDir!.y, 6);
+
+        // Destination cell returns (0, 0)
+        expect(pathfinder.getFlowDirectionInto(flowField, 272, 272, out)).toBe(true);
+        expect(out).toEqual({ x: 0, y: 0 });
+
+        // Out-of-bounds and blocked cells return false
+        expect(pathfinder.getFlowDirectionInto(flowField, -10, 48, out)).toBe(false);
+        pathfinder.markGrid(48, 48, 32, 32, true);
+        expect(pathfinder.getFlowDirectionInto(flowField, 48, 48, out)).toBe(false);
+
+        // Auto-refreshes stale flowField.version for a still-walkable cell
+        const expectedVersion = pathfinder.getCacheStats().gridVersion;
+        expect(pathfinder.getFlowDirectionInto(flowField, 96, 48, out)).toBe(true);
+        expect(flowField.version).toBe(expectedVersion);
+    });
+
+    it('skips redundant cache invalidation in updateTerrainCosts and applyWaterMask when nothing changed', () => {
+        const pathfinder = new Pathfinder(256, 256);
+        const terrain = {
+            getBiomeAt: () => 'grass',
+            getRoadSpeedMultiplierAt: () => 1.0,
+        };
+
+        // Initial grid is already flat grass (PATHFINDER_COST_SCALE = 20): no-op update preserves caches
+        pathfinder.generateFlowField(200, 200);
+        const v0 = pathfinder.getCacheStats().gridVersion;
+        pathfinder.updateTerrainCosts(terrain);
+        expect(pathfinder.getCacheStats().gridVersion).toBe(v0);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(1);
+
+        // Applying an all-land water mask changes nothing
+        pathfinder.applyWaterMask(() => 0.8, 0.3);
+        expect(pathfinder.getCacheStats().gridVersion).toBe(v0);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(1);
+
+        // Introducing actual water cells invalidates once; repeating the same mask is a no-op
+        pathfinder.applyWaterMask((wx) => (wx < 64 ? 0.1 : 0.8), 0.3);
+        const v1 = pathfinder.getCacheStats().gridVersion;
+        expect(v1).toBe(v0 + 1);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(0);
+
+        pathfinder.generateFlowField(200, 200);
+        pathfinder.applyWaterMask((wx) => (wx < 64 ? 0.1 : 0.8), 0.3);
+        expect(pathfinder.getCacheStats().gridVersion).toBe(v1);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(1);
+    });
+
+    it('restores base terrain costs when roads decay back to 1.0 in syncRoadCosts', () => {
+        const pathfinder = new Pathfinder(256, 128);
+        let roadActive = true;
+        const terrain = {
+            getBiomeAt: () => 'grass',
+            getRoadSpeedMultiplierAt: (_wx: number, wy: number) => (roadActive && wy < 32 ? 1.22 : 1.0),
+        };
+
+        pathfinder.updateTerrainCosts(terrain);
+        expect(pathfinder.getCellCost(16, 16)).toBeLessThan(PATHFINDER_COST_SCALE);
+
+        roadActive = false;
+        expect(pathfinder.syncRoadCosts(terrain)).toBe(true);
+        expect(pathfinder.getCellCost(16, 16)).toBe(PATHFINDER_COST_SCALE);
+        expect(pathfinder.syncRoadCosts(terrain)).toBe(false);
+    });
+
+    it('clears queued callbacks and caches cleanly on clearQueue() and destroy()', () => {
+        const pathfinder = new Pathfinder(320, 320);
+        pathfinder.markGrid(160, 160, 32, 32, true);
+        pathfinder.generateFlowField(272, 272);
+        pathfinder.findPath({ x: 48, y: 160 } as never, { x: 272, y: 160 } as never);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(1);
+        expect(pathfinder.getCacheStats().pathCaches).toBe(1);
+
+        const cb = vi.fn();
+        pathfinder.requestPath({ x: 32, y: 32 } as never, { x: 272, y: 32 } as never, cb);
+        expect(pathfinder.getCacheStats().queueSize).toBe(1);
+
+        pathfinder.destroy();
+        expect(pathfinder.getCacheStats().queueSize).toBe(0);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(0);
+        expect(pathfinder.getCacheStats().pathCaches).toBe(0);
+
+        pathfinder.processQueueBudgeted(10, 50);
+        expect(cb).not.toHaveBeenCalled();
+    });
+});

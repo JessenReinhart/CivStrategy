@@ -1,0 +1,1 @@
+- Made the Realm & Districts yield summary add district and supplied-Fort training bonuses together (for example `+10%` and `+10%` read `+20% Training`) so its Training chip matches the additive speed bonus that `EconomySystem` applies to Barracks queues instead of over-reporting the multiplied value.

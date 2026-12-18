@@ -52,6 +52,8 @@ function makeUnit(overrides: Partial<{
   unitType: UnitType;
   state: UnitState;
   isSelected: boolean;
+  active: boolean;
+  hp: number;
   vx: number;
   vy: number;
 }> = {}): GameUnit {
@@ -59,6 +61,7 @@ function makeUnit(overrides: Partial<{
   return {
     x: overrides.x ?? 100,
     y: overrides.y ?? 100,
+    active: overrides.active ?? true,
     unitType: overrides.unitType ?? UnitType.LEGION,
     state: overrides.state ?? UnitState.IDLE,
     isSelected: overrides.isSelected ?? false,
@@ -66,7 +69,11 @@ function makeUnit(overrides: Partial<{
     pathStep: 0,
     pathCreatedAt: 0,
     body: { velocity: { x: overrides.vx ?? 0, y: overrides.vy ?? 0 } },
-    getData: (key: string) => (key === 'owner' ? owner : undefined),
+    getData: (key: string) => {
+      if (key === 'owner') return owner;
+      if (key === 'hp') return overrides.hp;
+      return undefined;
+    },
   } as unknown as GameUnit;
 }
 
@@ -623,5 +630,125 @@ describe('UrbanWarfareOverlaySystem', () => {
     // Second destroy() is a safe idempotent no-op
     system.destroy();
     expect(events.off).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips inactive, malformed, and dead combat units in Pass 0 while rendering live combat units (#872)', () => {
+    const inactiveUnit = makeUnit({ x: 100, y: 100, owner: 0, active: false, isSelected: true });
+    const deadUnit = makeUnit({ x: 120, y: 100, owner: 0, active: true, hp: 0, isSelected: true });
+    const negativeHpUnit = makeUnit({ x: 140, y: 100, owner: 0, active: true, hp: -12 });
+    const malformedUnit = { x: 160, y: 100, active: true, unitType: UnitType.LEGION } as unknown as GameUnit;
+    const liveUnit = makeUnit({ x: 180, y: 100, owner: 0, active: true, hp: 45 });
+
+    const { system } = createHarness({
+      units: [inactiveUnit, deadUnit, negativeHpUnit, malformedUnit, liveUnit],
+      districtMods: () => ({
+        defenseBonus: 0.15,
+        districtId: 'd_civic',
+        districtName: 'Civic Quarter',
+        archetype: 'civic',
+        label: '+15% DEF',
+      }),
+    });
+
+    system.update(1000);
+    expect(system.getLastCueCount()).toBe(1);
+  });
+
+  it('pre-culls horizontally off-screen non-priority units in Pass 0 without querying terrain height (#872)', () => {
+    const getHeightAt = vi.fn(() => 0.4);
+    const offscreenNonPriority = makeUnit({ x: 6000, y: 0, owner: 0, isSelected: false });
+    const onscreenNonPriority = makeUnit({ x: 100, y: 100, owner: 0, isSelected: false });
+
+    const { system } = createHarness({
+      units: [offscreenNonPriority, onscreenNonPriority],
+      worldView: { left: -400, right: 400, top: -400, bottom: 400 },
+      getHeightAt,
+      districtMods: () => ({
+        defenseBonus: 0.15,
+        districtId: 'd_civic',
+        districtName: 'Civic Quarter',
+        archetype: 'civic',
+        label: '+15% DEF',
+      }),
+    });
+
+    system.update(1000);
+    expect(system.getLastCueCount()).toBe(1);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+    expect(getHeightAt).toHaveBeenCalledWith(100, 100);
+  });
+
+  it('registers overlay graphics with uiCamera.ignore, falls back to GameContext season, and clears scratch on destroy (#872)', () => {
+    const uiIgnore = vi.fn();
+    const movingUnit = makeUnit({
+      x: 100,
+      y: 100,
+      owner: 0,
+      state: UnitState.MOVING_TO_RALLY,
+      vx: 60,
+      vy: 0,
+    });
+    const repairingHouse = makeBuilding({
+      x: 120,
+      y: 100,
+      owner: 0,
+      type: BuildingType.HOUSE,
+      repairing: true,
+      hp: 80,
+      maxHp: 200,
+    });
+
+    const { scene, getGraphics } = createHarness({
+      units: [movingUnit],
+      buildings: [repairingHouse],
+      roadTierAt: () => PAVED_ROAD_CUE_TIER,
+      districtAt: () => ({ archetype: 'craftsmen', status: 'thriving', name: 'Artisan Row' }),
+    });
+    // Remove scene.currentSeason to verify GameContext state snapshot fallback, and attach uiCamera.
+    delete (scene as unknown as { currentSeason?: Season }).currentSeason;
+    (scene as unknown as { uiCamera: { ignore: typeof uiIgnore } }).uiCamera = { ignore: uiIgnore };
+
+    const winterContext = {
+      scene,
+      events: { once: vi.fn(), off: vi.fn() },
+      state: { getSnapshot: () => ({ currentSeason: Season.WINTER }) },
+      entities: {
+        getUnits: () => (scene as unknown as { units: unknown }).units,
+        getBuildings: () => (scene as unknown as { buildings: unknown }).buildings,
+      },
+      systems: {
+        getTerrainSystem: () => (scene as unknown as { terrainSystem: unknown }).terrainSystem,
+        getEmergentDistrictSystem: () => (scene as unknown as { emergentDistrictSystem: unknown }).emergentDistrictSystem,
+        getVillagerSystem: () => (scene as unknown as { villagerSystem: unknown }).villagerSystem,
+        getLogisticsCartSystem: () => (scene as unknown as { logisticsCartSystem: unknown }).logisticsCartSystem,
+      },
+    };
+
+    const system = new UrbanWarfareOverlaySystem(winterContext as unknown as MainScene);
+    system.update(1000);
+
+    const g = getGraphics()!;
+    expect(uiIgnore).toHaveBeenCalledTimes(1);
+    expect(uiIgnore).toHaveBeenCalledWith(g);
+    expect(system.getLastCueCount()).toBe(1);
+    expect(system.getLastCivicCueCount()).toBe(1);
+
+    system.destroy();
+    const scratch = (system as unknown as {
+      reconstructionContextScratch: {
+        districtArchetype?: string;
+        districtStatus?: string;
+        districtName?: string;
+        roadTier: number;
+        craftedGoodsActive: boolean;
+        isUnderAttack: boolean;
+      };
+    }).reconstructionContextScratch;
+    expect(scratch.districtArchetype).toBeUndefined();
+    expect(scratch.districtStatus).toBeUndefined();
+    expect(scratch.districtName).toBeUndefined();
+    expect(scratch.roadTier).toBe(0);
+    expect(scratch.craftedGoodsActive).toBe(false);
+    expect(scratch.isUnderAttack).toBe(false);
   });
 });
