@@ -11,6 +11,9 @@ vi.mock('phaser', () => {
   return {
     default: {
       Geom: { Circle },
+      Scenes: {
+        Events: { SHUTDOWN: 'shutdown' },
+      },
       Math: {
         Distance: {
           Between: (x1: number, y1: number, x2: number, y2: number) => Math.hypot(x2 - x1, y2 - y1),
@@ -37,12 +40,19 @@ function createHarness(options: {
   getHeightAt?: (x: number, y: number) => number;
   getBiomeAt?: (x: number, y: number) => string;
   getSlopeAt?: (x: number, y: number) => { isBuildable: boolean };
+  onTreeSpawn?: () => void;
 } = {}) {
   const fertileZones: Array<{ x: number; y: number; radius: number }> = [];
-  const graphicsCalls: Array<{ fillStyle: ReturnType<typeof vi.fn>; fillEllipse: ReturnType<typeof vi.fn> }> = [];
+  const graphicsCalls: Array<{
+    setDepth: ReturnType<typeof vi.fn>;
+    fillStyle: ReturnType<typeof vi.fn>;
+    fillEllipse: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
+  }> = [];
   const spawnedTrees: Array<{ x: number; y: number }> = [];
   const spawnedGoldMines: Array<{ x: number; y: number }> = [];
   const spawnedAnimals: Array<{ x: number; y: number; species: unknown }> = [];
+  const shutdownListeners = new Set<() => void>();
 
   const snapshot = {
     mapWidth: options.mapWidth ?? 2400,
@@ -50,9 +60,28 @@ function createHarness(options: {
     mapMode: options.mapMode ?? MapMode.FIXED,
     mapPreset: options.mapPreset ?? MapPreset.STANDARD,
   };
+  const getSnapshot = vi.fn(() => snapshot);
+
+  const events = {
+    once: vi.fn((event: string, fn: () => void) => {
+      if (event === 'shutdown') shutdownListeners.add(fn);
+    }),
+    off: vi.fn((event: string, fn: () => void) => {
+      if (event === 'shutdown') shutdownListeners.delete(fn);
+    }),
+    emitShutdown: () => {
+      for (const fn of [...shutdownListeners]) {
+        shutdownListeners.delete(fn);
+        fn();
+      }
+    },
+    listenerCount: () => shutdownListeners.size,
+  };
 
   const mockContext = {
+    events,
     scene: {
+      events,
       fertileZones,
       add: {
         graphics: vi.fn(() => {
@@ -66,6 +95,7 @@ function createHarness(options: {
             lineTo: vi.fn(),
             closePath: vi.fn(),
             strokePath: vi.fn(),
+            destroy: vi.fn(),
           };
           graphicsCalls.push(gfx);
           return gfx;
@@ -73,7 +103,7 @@ function createHarness(options: {
       },
     },
     state: {
-      getSnapshot: () => snapshot,
+      getSnapshot,
     },
     systems: {
       getTerrainSystem: () => ({
@@ -82,7 +112,10 @@ function createHarness(options: {
         getSlopeAt: options.getSlopeAt ?? (() => ({ isBuildable: true })),
       }),
       getEntityFactory: () => ({
-        spawnTree: vi.fn((x: number, y: number) => spawnedTrees.push({ x, y })),
+        spawnTree: vi.fn((x: number, y: number) => {
+          spawnedTrees.push({ x, y });
+          options.onTreeSpawn?.();
+        }),
         spawnGoldMine: vi.fn((x: number, y: number) => spawnedGoldMines.push({ x, y })),
       }),
       getAnimalSystem: () => ({
@@ -100,11 +133,13 @@ function createHarness(options: {
     spawnedTrees,
     spawnedGoldMines,
     spawnedAnimals,
+    events,
+    getSnapshot,
   };
 }
 
 describe('MapGenerationSystem', () => {
-  it('places fertile zones only on arable buildable terrain and draws two-layer meadow visuals', () => {
+  it('places fertile zones only on arable buildable terrain and batches two-layer meadow visuals into one Graphics object', () => {
     // Left half of map is deep water, right half is arable grass
     const harness = createHarness({
       mapWidth: 2000,
@@ -115,14 +150,76 @@ describe('MapGenerationSystem', () => {
 
     harness.system.generateFertileZones();
 
-    expect(harness.fertileZones.length).toBeGreaterThan(0);
+    expect(harness.fertileZones.length).toBeGreaterThan(1);
     for (const zone of harness.fertileZones) {
       expect(zone.x).toBeGreaterThanOrEqual(1000);
     }
-    // Every fertile zone graphics object draws 2 layered organic meadow ellipses
+    // All fertile zones share a single batched Graphics object (1 draw call) with 2 ellipses per zone
+    expect(harness.graphicsCalls).toHaveLength(1);
+    expect(harness.graphicsCalls[0].setDepth).toHaveBeenCalledWith(-9500);
+    expect(harness.graphicsCalls[0].fillEllipse).toHaveBeenCalledTimes(harness.fertileZones.length * 2);
+  });
+
+  it('destroys environment and fertile Graphics on scene shutdown and guards post-destroy calls', () => {
+    const harness = createHarness({ mapWidth: 2000, mapHeight: 2000 });
+
+    expect(harness.events.once).toHaveBeenCalledWith('shutdown', expect.any(Function));
+    expect(harness.events.listenerCount()).toBe(1);
+
+    harness.system.createEnvironment();
+    harness.system.generateFertileZones();
+    // 2 graphics from createEnvironment (border + grid) + 1 batched fertileGraphics
+    expect(harness.graphicsCalls).toHaveLength(3);
+
+    harness.events.emitShutdown();
+
     for (const gfx of harness.graphicsCalls) {
-      expect(gfx.fillEllipse).toHaveBeenCalledTimes(2);
+      expect(gfx.destroy).toHaveBeenCalledTimes(1);
     }
+    expect(harness.events.listenerCount()).toBe(0);
+
+    // Post-destroy calls must no-op and not allocate new Graphics or spawn entities
+    harness.system.createEnvironment();
+    harness.system.generateFertileZones();
+    harness.system.generateForestsAndAnimals();
+    harness.system.spawnStartingForest(1000, 1000, 10);
+    harness.system.spawnStartingGoldMines(1000, 1000, 4);
+    harness.system.destroy(); // idempotent
+
+    expect(harness.graphicsCalls).toHaveLength(3);
+    expect(harness.spawnedTrees).toHaveLength(0);
+    expect(harness.spawnedGoldMines).toHaveLength(0);
+    expect(harness.spawnedAnimals).toHaveLength(0);
+  });
+
+  it('aborts generateForestsAndAnimalsAsync cleanly when destroyed mid-generation', async () => {
+    let destroySystem: (() => void) | null = null;
+    const harness = createHarness({
+      mapWidth: 2800,
+      mapHeight: 2800,
+      seed: 777,
+      onTreeSpawn: () => {
+        destroySystem?.();
+      },
+    });
+    destroySystem = () => harness.system.destroy();
+
+    await harness.system.generateForestsAndAnimalsAsync();
+
+    // Stopped immediately after the first tree triggered destroy(): no more trees, wildlife, or frontier mines
+    expect(harness.spawnedTrees).toHaveLength(1);
+    expect(harness.spawnedAnimals).toHaveLength(0);
+    expect(harness.spawnedGoldMines).toHaveLength(0);
+  });
+
+  it('hoists snapshot reads during forest and wildlife generation without extra per-entity lookups', () => {
+    const harness = createHarness({ mapWidth: 2400, mapHeight: 2400, seed: 1234 });
+    harness.system.generateForestsAndAnimals();
+
+    // 1 snapshot read in generateForestsAndAnimalsWork + 1 in spawnFrontierMiningOutposts
+    expect(harness.getSnapshot).toHaveBeenCalledTimes(2);
+    expect(harness.spawnedTrees.length).toBeGreaterThan(0);
+    expect(harness.spawnedAnimals.length).toBeGreaterThan(0);
   });
 
   it('guarantees starting woodland timber on sparse grass starts without overlapping the TC plaza', () => {
@@ -150,6 +247,8 @@ describe('MapGenerationSystem', () => {
     harnessB.system.generateForestsAndAnimals();
 
     expect(harnessA.spawnedGoldMines).toEqual(harnessB.spawnedGoldMines);
+    expect(harnessA.spawnedTrees).toEqual(harnessB.spawnedTrees);
+    expect(harnessA.spawnedAnimals).toEqual(harnessB.spawnedAnimals);
     expect(harnessA.spawnedGoldMines.length).toBeGreaterThanOrEqual(4);
 
     for (const mine of harnessA.spawnedGoldMines) {

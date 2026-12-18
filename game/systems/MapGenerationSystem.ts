@@ -11,60 +11,86 @@ import {
 import { TILE_SIZE, GOLD_MINE_COUNT, MAP_PRESETS, TERRAIN_CONFIG } from '../../constants';
 import { MapMode, AnimalSpecies } from '../../types';
 import { LoadingWorkProgress, runBudgetedWork, yieldToBrowser } from '../../utils/gameLoading';
-import { toIso } from '../utils/iso';
 import { randomBetween } from '../utils/seededRandom';
 import { isTerrainValid } from '../utils/terrain';
+
+const SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
+const TREE_CENTER_CLEAR_DIST_SQ = 250 * 250;
+const ANIMAL_CENTER_CLEAR_DIST_SQ = 300 * 300;
+const SPECIES_WEIGHTS: readonly { readonly species: AnimalSpecies; readonly weight: number }[] = [
+    { species: AnimalSpecies.DEER, weight: 40 },
+    { species: AnimalSpecies.RABBIT, weight: 30 },
+    { species: AnimalSpecies.BOAR, weight: 20 },
+    { species: AnimalSpecies.WOLF, weight: 10 },
+];
 
 export class MapGenerationSystem {
     private readonly context: GameContext<MainScene>;
     private rng: () => number;
+    private destroyed = false;
+    private borderGraphics: Phaser.GameObjects.Graphics | null = null;
+    private gridGraphics: Phaser.GameObjects.Graphics | null = null;
+    private fertileGraphics: Phaser.GameObjects.Graphics | null = null;
+    private readonly onSceneShutdown = (): void => {
+        this.destroy();
+    };
 
     constructor(ctx: GameContext<MainScene> | MainScene, rng?: () => number) {
         this.context = normalizeGameContext(ctx);
         this.rng = rng ?? Math.random;
+        const events = this.context.events ?? this.context.scene?.events;
+        events?.once?.(SHUTDOWN_EVENT, this.onSceneShutdown);
     }
 
     createEnvironment() {
-        const p1 = toIso(0, 0);
-        const p2 = toIso(this.context.state.getSnapshot().mapWidth, 0);
-        const p3 = toIso(this.context.state.getSnapshot().mapWidth, this.context.state.getSnapshot().mapHeight);
-        const p4 = toIso(0, this.context.state.getSnapshot().mapHeight);
+        if (this.destroyed) return;
+        this.borderGraphics?.destroy?.();
+        this.gridGraphics?.destroy?.();
+        this.borderGraphics = null;
+        this.gridGraphics = null;
+
+        const { mapWidth, mapHeight } = this.context.state.getSnapshot();
 
         const border = this.context.scene.add.graphics();
         border.lineStyle(8, 0x000000, 0.25);
         border.beginPath();
-        border.moveTo(p1.x, p1.y);
-        border.lineTo(p2.x, p2.y);
-        border.lineTo(p3.x, p3.y);
-        border.lineTo(p4.x, p4.y);
+        border.moveTo(0, 0);
+        border.lineTo(mapWidth, mapWidth * 0.5);
+        border.lineTo(mapWidth - mapHeight, (mapWidth + mapHeight) * 0.5);
+        border.lineTo(-mapHeight, mapHeight * 0.5);
         border.closePath();
         border.strokePath();
         border.setDepth(-19000);
+        this.borderGraphics = border;
 
         const grid = this.context.scene.add.graphics();
         grid.lineStyle(1, 0x000000, 0.08);
         const gridSpacing = TILE_SIZE * 4;
-        for (let x = 0; x <= this.context.state.getSnapshot().mapWidth; x += gridSpacing) {
-            const gp1 = toIso(x, 0);
-            const gp2 = toIso(x, this.context.state.getSnapshot().mapHeight);
-            grid.moveTo(gp1.x, gp1.y);
-            grid.lineTo(gp2.x, gp2.y);
+        for (let x = 0; x <= mapWidth; x += gridSpacing) {
+            grid.moveTo(x, x * 0.5);
+            grid.lineTo(x - mapHeight, (x + mapHeight) * 0.5);
         }
-        for (let y = 0; y <= this.context.state.getSnapshot().mapHeight; y += gridSpacing) {
-            const gp1 = toIso(0, y);
-            const gp2 = toIso(this.context.state.getSnapshot().mapWidth, y);
-            grid.moveTo(gp1.x, gp1.y);
-            grid.lineTo(gp2.x, gp2.y);
+        for (let y = 0; y <= mapHeight; y += gridSpacing) {
+            grid.moveTo(-y, y * 0.5);
+            grid.lineTo(mapWidth - y, (mapWidth + y) * 0.5);
         }
         grid.strokePath();
         grid.setDepth(-9999);
+        this.gridGraphics = grid;
     }
 
     generateFertileZones() {
+        if (this.destroyed) return;
+        this.fertileGraphics?.destroy?.();
+        this.fertileGraphics = null;
+
         const snapshot = this.context.state.getSnapshot();
+        const { mapWidth, mapHeight } = snapshot;
         const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
-        const zoneCount = Math.floor(((snapshot.mapWidth * snapshot.mapHeight) / (500 * 500)) * mult);
+        const zoneCount = Math.floor(((mapWidth * mapHeight) / (500 * 500)) * mult);
         const terrain = this.context.systems.getTerrainSystem();
+        const fertileZones = this.context.scene.fertileZones;
+        let graphics: Phaser.GameObjects.Graphics | null = null;
 
         for (let i = 0; i < zoneCount; i++) {
             let x = 0;
@@ -72,8 +98,8 @@ export class MapGenerationSystem {
             let valid = false;
 
             for (let attempt = 0; attempt < 6; attempt++) {
-                x = randomBetween(this.rng, 150, snapshot.mapWidth - 150);
-                y = randomBetween(this.rng, 150, snapshot.mapHeight - 150);
+                x = randomBetween(this.rng, 150, mapWidth - 150);
+                y = randomBetween(this.rng, 150, mapHeight - 150);
                 if (!terrain || isFertileMeadowSiteValid(x, y, terrain)) {
                     valid = true;
                     break;
@@ -83,15 +109,20 @@ export class MapGenerationSystem {
             if (!valid) continue;
 
             const radius = randomBetween(this.rng, 100, 180);
-            this.context.scene.fertileZones.push(new Phaser.Geom.Circle(x, y, radius));
-            const iso = toIso(x, y);
-            const graphics = this.context.scene.add.graphics();
-            graphics.setDepth(-9500);
+            fertileZones.push(new Phaser.Geom.Circle(x, y, radius));
+            if (!graphics) {
+                graphics = this.context.scene.add.graphics();
+                graphics.setDepth(-9500);
+                this.fertileGraphics = graphics;
+            }
 
+            const isoX = x - y;
+            const isoY = (x + y) * 0.5;
             const layers = computeFertileMeadowVisualLayers(radius);
-            for (const layer of layers) {
+            for (let l = 0; l < layers.length; l++) {
+                const layer = layers[l];
                 graphics.fillStyle(layer.color, layer.alpha);
-                graphics.fillEllipse(iso.x, iso.y, layer.width, layer.height);
+                graphics.fillEllipse(isoX, isoY, layer.width, layer.height);
             }
         }
     }
@@ -112,26 +143,43 @@ export class MapGenerationSystem {
     }
 
     private *generateForestsAndAnimalsWork(): Generator<LoadingWorkProgress, void, void> {
-        const mult = MAP_PRESETS[this.context.state.getSnapshot().mapPreset]?.resourceMultiplier ?? 1.0;
-        const forestCount = Math.floor(((this.context.state.getSnapshot().mapWidth * this.context.state.getSnapshot().mapHeight) / (800 * 800)) * mult);
+        if (this.destroyed) return;
+        const snapshot = this.context.state.getSnapshot();
+        const { mapWidth, mapHeight } = snapshot;
+        const halfW = mapWidth * 0.5;
+        const halfH = mapHeight * 0.5;
+        const maxBoundX = mapWidth - 50;
+        const maxBoundY = mapHeight - 50;
+        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        const forestCount = Math.floor(((mapWidth * mapHeight) / (800 * 800)) * mult);
         if (forestCount <= 0) {
-            this.spawnFrontierMiningOutposts();
+            if (!this.destroyed) {
+                this.spawnFrontierMiningOutposts();
+            }
             return;
         }
 
+        const terrain = this.context.systems.getTerrainSystem();
+        const factory = this.context.systems.getEntityFactory();
+        const animalSystem = this.context.systems.getAnimalSystem();
+
         for (let i = 0; i < forestCount; i++) {
-            const fx = randomBetween(this.rng, 100, this.context.state.getSnapshot().mapWidth - 100);
-            const fy = randomBetween(this.rng, 100, this.context.state.getSnapshot().mapHeight - 100);
+            if (this.destroyed) return;
+            const fx = randomBetween(this.rng, 100, mapWidth - 100);
+            const fy = randomBetween(this.rng, 100, mapHeight - 100);
             const fRadius = randomBetween(this.rng, 200, 450);
             const treeCount = Math.floor(fRadius * 0.4);
             for (let j = 0; j < treeCount; j++) {
+                if (this.destroyed) return;
                 const angle = this.rng() * Math.PI * 2;
                 const dist = Math.sqrt(this.rng()) * fRadius;
                 const tx = fx + Math.cos(angle) * dist;
                 const ty = fy + Math.sin(angle) * dist;
-                if (Phaser.Math.Distance.Between(tx, ty, this.context.state.getSnapshot().mapWidth / 2, this.context.state.getSnapshot().mapHeight / 2) > 250) {
-                    if (tx > 50 && tx < this.context.state.getSnapshot().mapWidth - 50 && ty > 50 && ty < this.context.state.getSnapshot().mapHeight - 50) {
-                        this._trySpawnTreeAt(tx, ty);
+                const dx = tx - halfW;
+                const dy = ty - halfH;
+                if (dx * dx + dy * dy > TREE_CENTER_CLEAR_DIST_SQ) {
+                    if (tx > 50 && tx < maxBoundX && ty > 50 && ty < maxBoundY) {
+                        this._trySpawnTreeAt(tx, ty, terrain, factory);
                     }
                 }
 
@@ -143,22 +191,26 @@ export class MapGenerationSystem {
                         total: forestCount,
                         detail: 'Planting forests',
                     };
+                    if (this.destroyed) return;
                 }
             }
             const animalCount = Math.floor(randomBetween(this.rng, 2, 5) * mult);
             for (let k = 0; k < animalCount; k++) {
+                if (this.destroyed) return;
                 const angle = this.rng() * Math.PI * 2;
                 const ax = fx + Math.cos(angle) * (fRadius * 0.8);
                 const ay = fy + Math.sin(angle) * (fRadius * 0.8);
-                if (Phaser.Math.Distance.Between(ax, ay, this.context.state.getSnapshot().mapWidth / 2, this.context.state.getSnapshot().mapHeight / 2) > 300) {
-                    if (ax > 50 && ax < this.context.state.getSnapshot().mapWidth - 50 && ay > 50 && ay < this.context.state.getSnapshot().mapHeight - 50) {
+                const dx = ax - halfW;
+                const dy = ay - halfH;
+                if (dx * dx + dy * dy > ANIMAL_CENTER_CLEAR_DIST_SQ) {
+                    if (ax > 50 && ax < maxBoundX && ay > 50 && ay < maxBoundY) {
                         // S5: reject water and invalid terrain for animal spawning
-                        const h = this.context.systems.getTerrainSystem().getHeightAt(ax, ay);
-                        const biome = this.context.systems.getTerrainSystem().getBiomeAt(ax, ay);
+                        const h = terrain.getHeightAt(ax, ay);
+                        const biome = terrain.getBiomeAt(ax, ay);
                         if (isTerrainValid(h) && h >= TERRAIN_CONFIG.WATER_LEVEL && biome !== 'deep') {
                             // Pick species deterministically for seeded maps
                             const species = this.pickRandomSpecies();
-                            this.context.systems.getAnimalSystem().spawnAnimal(ax, ay, species);
+                            animalSystem.spawnAnimal(ax, ay, species);
                         }
                     }
                 }
@@ -167,6 +219,7 @@ export class MapGenerationSystem {
                     total: forestCount,
                     detail: 'Spawning wildlife',
                 };
+                if (this.destroyed) return;
             }
 
             yield {
@@ -174,9 +227,11 @@ export class MapGenerationSystem {
                 total: forestCount,
                 detail: 'Planting forests and spawning wildlife',
             };
+            if (this.destroyed) return;
         }
 
         // Seed outer-frontier satellite mining sites for Phase 7 realm expansion
+        if (this.destroyed) return;
         this.spawnFrontierMiningOutposts();
         yield {
             processed: forestCount,
@@ -188,14 +243,9 @@ export class MapGenerationSystem {
     /** Pick a random animal species using the seeded RNG, matching SPECIES_WEIGHTS. */
     private pickRandomSpecies(): AnimalSpecies {
         const roll = this.rng() * 100;
-        const SPECIES_WEIGHTS: { species: AnimalSpecies; weight: number }[] = [
-            { species: AnimalSpecies.DEER, weight: 40 },
-            { species: AnimalSpecies.RABBIT, weight: 30 },
-            { species: AnimalSpecies.BOAR, weight: 20 },
-            { species: AnimalSpecies.WOLF, weight: 10 },
-        ];
         let cumulative = 0;
-        for (const entry of SPECIES_WEIGHTS) {
+        for (let i = 0; i < SPECIES_WEIGHTS.length; i++) {
+            const entry = SPECIES_WEIGHTS[i];
             cumulative += entry.weight;
             if (roll < cumulative) return entry.species;
         }
@@ -216,11 +266,16 @@ export class MapGenerationSystem {
     };
 
     /** Check biome at (tx,ty) and spawn tree only if the RNG passes density threshold. */
-    private _trySpawnTreeAt(tx: number, ty: number): void {
-        const biome = this.context.systems.getTerrainSystem().getBiomeAt(tx, ty);
+    private _trySpawnTreeAt(
+        tx: number,
+        ty: number,
+        terrain = this.context.systems.getTerrainSystem(),
+        factory = this.context.systems.getEntityFactory(),
+    ): void {
+        const biome = terrain.getBiomeAt(tx, ty);
         const density = MapGenerationSystem.TREE_DENSITY[biome] ?? 0;
         if (density > 0 && this.rng() < density) {
-            this.context.systems.getEntityFactory().spawnTree(tx, ty);
+            factory.spawnTree(tx, ty);
         }
     }
 
@@ -231,6 +286,7 @@ export class MapGenerationSystem {
      * on the initial building plaza.
      */
     public spawnStartingForest(cx: number, cy: number, count: number = 20): void {
+        if (this.destroyed) return;
         const snapshot = this.context.state.getSnapshot();
         const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
         const adjustedCount = Math.max(5, Math.floor(count * mult));
@@ -249,8 +305,8 @@ export class MapGenerationSystem {
             treeDensityByBiome: MapGenerationSystem.TREE_DENSITY,
         });
 
-        for (const pt of points) {
-            factory.spawnTree(pt.x, pt.y);
+        for (let i = 0; i < points.length; i++) {
+            factory.spawnTree(points[i].x, points[i].y);
         }
     }
 
@@ -260,6 +316,7 @@ export class MapGenerationSystem {
      * regional mining-outpost targets across the map.
      */
     public spawnFrontierMiningOutposts(): number {
+        if (this.destroyed) return 0;
         const snapshot = this.context.state.getSnapshot();
         if (snapshot.mapMode === MapMode.INFINITE) return 0;
 
@@ -277,9 +334,10 @@ export class MapGenerationSystem {
         });
 
         let spawned = 0;
-        for (const site of sites) {
-            for (const vein of site.veins) {
-                factory.spawnGoldMine(vein.x, vein.y);
+        for (let i = 0; i < sites.length; i++) {
+            const veins = sites[i].veins;
+            for (let j = 0; j < veins.length; j++) {
+                factory.spawnGoldMine(veins[j].x, veins[j].y);
                 spawned++;
             }
         }
@@ -292,13 +350,17 @@ export class MapGenerationSystem {
      * but are reachable without a dedicated building.
      */
     public spawnStartingGoldMines(cx: number, cy: number, count: number = GOLD_MINE_COUNT): void {
-        const mult = MAP_PRESETS[this.context.state.getSnapshot().mapPreset]?.resourceMultiplier ?? 1.0;
+        if (this.destroyed) return;
+        const snapshot = this.context.state.getSnapshot();
+        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
         const adjustedCount = Math.max(2, Math.floor(count * mult));
         const innerRadius = 100;
         const outerRadius = 280;
-        const isInfinite = this.context.state.getSnapshot().mapMode === MapMode.INFINITE;
-        const mapW = this.context.state.getSnapshot().mapWidth;
-        const mapH = this.context.state.getSnapshot().mapHeight;
+        const isInfinite = snapshot.mapMode === MapMode.INFINITE;
+        const mapW = snapshot.mapWidth;
+        const mapH = snapshot.mapHeight;
+        const terrain = this.context.systems.getTerrainSystem();
+        const factory = this.context.systems.getEntityFactory();
 
         for (let i = 0; i < adjustedCount; i++) {
             // S5: retry a few jittered samples before skipping this node so gold
@@ -312,18 +374,35 @@ export class MapGenerationSystem {
 
                 if (!(isInfinite || (tx > 50 && tx < mapW - 50 && ty > 50 && ty < mapH - 50))) continue;
 
-                const height = this.context.systems.getTerrainSystem().getHeightAt(tx, ty);
+                const height = terrain.getHeightAt(tx, ty);
                 if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) continue;
 
-                const slopeInfo = this.context.systems.getTerrainSystem().getSlopeAt(tx, ty);
+                const slopeInfo = terrain.getSlopeAt(tx, ty);
                 if (!slopeInfo.isBuildable) continue;
 
-                const biome = this.context.systems.getTerrainSystem().getBiomeAt(tx, ty);
+                const biome = terrain.getBiomeAt(tx, ty);
                 if (biome === 'deep' || biome === 'stone') continue;
 
-                this.context.systems.getEntityFactory().spawnGoldMine(tx, ty);
+                factory.spawnGoldMine(tx, ty);
                 placed = true;
             }
         }
+    }
+
+    /**
+     * Tear down map-generation Graphics objects and abort any in-flight async work.
+     * Safe to call multiple times or from scene SHUTDOWN.
+     */
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        const events = this.context.events ?? this.context.scene?.events;
+        events?.off?.(SHUTDOWN_EVENT, this.onSceneShutdown);
+        this.borderGraphics?.destroy?.();
+        this.gridGraphics?.destroy?.();
+        this.fertileGraphics?.destroy?.();
+        this.borderGraphics = null;
+        this.gridGraphics = null;
+        this.fertileGraphics = null;
     }
 }
