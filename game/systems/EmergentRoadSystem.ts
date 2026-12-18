@@ -801,6 +801,8 @@ export class EmergentRoadSystem {
     this.wornCellCount = 0;
     this.dirtCellCount = 0;
     this.pavedCellCount = 0;
+    this.lastSampleTimeMs = -ROAD_SAMPLE_INTERVAL_MS;
+    this.lastDecayTimeMs = 0;
     this.dirtyVisuals = false;
     this.unlockedMilestones.clear();
     this.promotedPlazaDistrictIds.clear();
