@@ -494,4 +494,101 @@ describe('StrongholdWorkforceSystem seasonal & raid-safe allocation', () => {
     expect(scene.game.events.emit).not.toHaveBeenCalled();
     expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
   });
+
+  it('excludes destroyed and NaN-HP buildings/bonfires and guards non-finite workerNeeds', () => {
+    const deadBonfire = createBuilding(105, 105, BuildingType.BONFIRE, { workerNeeds: 0, hp: 0 });
+    const liveBonfire = createBuilding(260, 260, BuildingType.BONFIRE, { workerNeeds: 0, hp: 100 });
+    const nanHpFarm = createBuilding(120, 120, BuildingType.FARM, { workerNeeds: 2, hp: Number.NaN });
+    const nanNeedsMine = createBuilding(140, 140, BuildingType.MARKET, { workerNeeds: Number.NaN, hp: 200 });
+    const infNeedsQuarry = createBuilding(160, 160, BuildingType.HUNTERS_LODGE, {
+      workerNeeds: Number.POSITIVE_INFINITY,
+      hp: 200,
+    });
+    const liveLumber = createBuilding(100, 100, BuildingType.LUMBER_CAMP, { workerNeeds: 2, hp: 200 });
+    const v1 = createVillager('v1', 102, 102);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [deadBonfire, liveBonfire, nanHpFarm, nanNeedsMine, infNeedsQuarry, liveLumber],
+      villagers: [v1],
+      season: Season.SPRING,
+      food: 300,
+    });
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    const snap = getLastSnapshot()!;
+    expect(snap.buildings.map((b) => b.type)).toEqual([BuildingType.LUMBER_CAMP]);
+    expect(snap.totalSlots).toBe(2);
+    expect(snap.enabledSlots).toBe(2);
+    expect(snap.filledSlots).toBe(1);
+    expect(v1.jobBuilding).toBe(liveLumber);
+
+    // Releasing the worker must rally to the live bonfire, never the destroyed closer bonfire
+    const lumberId = snap.buildings[0].id;
+    scene.game.events.emit(WORKFORCE_EVENTS.SET_TARGET, { buildingId: lumberId, target: 0 });
+    expect(scene.villagerSystem.sendToRallyPoint).toHaveBeenCalledWith(v1, 260, 260);
+  });
+
+  it('guards focusBuilding against non-finite building coordinates and terrain height', () => {
+    const badCoordFarm = createBuilding(Number.NaN, 100, BuildingType.FARM, { workerNeeds: 2 });
+    const goodFarm = createBuilding(320, 240, BuildingType.FARM, { workerNeeds: 2 });
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [badCoordFarm, goodFarm],
+      villagers: [],
+      season: Season.SUMMER,
+      food: 250,
+    });
+    scene.terrainSystem.getHeightAt.mockReturnValue(Number.NaN);
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    const rows = getLastSnapshot()!.buildings;
+    const badId = rows[0].id;
+    const goodId = rows[1].id;
+
+    expect(system.focusBuilding(badId)).toBe(false);
+    expect(scene.cameras.main.centerOn).not.toHaveBeenCalled();
+
+    expect(system.focusBuilding(goodId)).toBe(true);
+    const expectedIso = toIsoElev(320, 240, 0);
+    expect(scene.cameras.main.centerOn).toHaveBeenCalledWith(expectedIso.x, expectedIso.y);
+  });
+
+  it('prefers finite-coordinate idle villagers and guards militia levy against non-finite stronghold/clock data', () => {
+    const nanStronghold = createBuilding(Number.NaN, 200, BuildingType.CASTLE, {
+      workerNeeds: 0,
+      hp: 500,
+    });
+    const nanHpStronghold = createBuilding(180, 180, BuildingType.TOWN_CENTER, {
+      workerNeeds: 0,
+      hp: Number.NaN,
+    });
+    const liveFarm = createBuilding(300, 300, BuildingType.FARM, { workerNeeds: 1, hp: 200 });
+    const badVillager = createVillager('v-bad', Number.NaN, Number.NaN);
+    const goodVillager = createVillager('v-good', 305, 305);
+
+    const { scene, getLastSnapshot } = createMockScene({
+      buildings: [nanStronghold, nanHpStronghold, liveFarm],
+      villagers: [badVillager, goodVillager],
+      season: Season.SUMMER,
+      food: 500,
+    });
+    (scene as unknown as { gameTime: number }).gameTime = Number.NaN;
+
+    const system = new StrongholdWorkforceSystem(scene as never);
+    system.reconcile();
+
+    // Finite-coordinate villager wins the single farm slot over the NaN-coordinate villager
+    expect(goodVillager.jobBuilding).toBe(liveFarm);
+    expect(badVillager.jobBuilding).toBeUndefined();
+
+    // Militia levy is unavailable because neither stronghold has valid alive HP + finite coords
+    expect(getLastSnapshot()?.militiaLevy?.available).toBe(false);
+    const levy = system.getMilitiaLevyStatus();
+    expect(levy.available).toBe(false);
+    expect(system.callMilitiaLevy()).toBe(false);
+  });
 });
