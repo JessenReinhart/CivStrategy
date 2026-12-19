@@ -76,10 +76,14 @@ export function findSettlementAt(
 
   for (let i = 0; i < settlements.length; i++) {
     const s = settlements[i];
+    if (!s || !s.centroid || !Number.isFinite(s.centroid.x) || !Number.isFinite(s.centroid.y)) {
+      continue;
+    }
     const dx = x - s.centroid.x;
     const dy = y - s.centroid.y;
     const distSq = dx * dx + dy * dy;
-    const maxRadius = Math.max(s.radius + SETTLEMENT_LOOKUP_PADDING, SETTLEMENT_MIN_LOOKUP_RADIUS);
+    const safeRadius = Number.isFinite(s.radius) ? Math.max(0, s.radius) : 0;
+    const maxRadius = Math.max(safeRadius + SETTLEMENT_LOOKUP_PADDING, SETTLEMENT_MIN_LOOKUP_RADIUS);
     if (distSq <= maxRadius * maxRadius && distSq < bestDistSq) {
       bestDistSq = distSq;
       best = s;
@@ -98,7 +102,7 @@ function clampRoadTier(raw: number | undefined): RoadTier {
 
 /**
  * Samples the highest emergent road tier at or immediately adjacent to a
- * building footprint (5 O(1) probes, zero allocations).
+ * building footprint (up to 5 O(1) probes, zero allocations, short-circuiting on tier 3).
  */
 export function sampleAdjacentRoadTier(
   x: number,
@@ -111,21 +115,22 @@ export function sampleAdjacentRoadTier(
   let best: RoadTier = clampRoadTier(getRoadTierAt(x, y));
   if (best === 3) return 3;
 
-  const d = Math.max(8, probeOffset);
-  const probes = [
-    getRoadTierAt(x + d, y),
-    getRoadTierAt(x - d, y),
-    getRoadTierAt(x, y + d),
-    getRoadTierAt(x, y - d),
-  ];
+  const d = Number.isFinite(probeOffset) ? Math.max(8, probeOffset) : DEFAULT_ROAD_PROBE_OFFSET;
 
-  for (let i = 0; i < probes.length; i++) {
-    const tier = clampRoadTier(probes[i]);
-    if (tier > best) {
-      best = tier;
-      if (best === 3) return 3;
-    }
-  }
+  const east = clampRoadTier(getRoadTierAt(x + d, y));
+  if (east === 3) return 3;
+  if (east > best) best = east;
+
+  const west = clampRoadTier(getRoadTierAt(x - d, y));
+  if (west === 3) return 3;
+  if (west > best) best = west;
+
+  const south = clampRoadTier(getRoadTierAt(x, y + d));
+  if (south === 3) return 3;
+  if (south > best) best = south;
+
+  const north = clampRoadTier(getRoadTierAt(x, y - d));
+  if (north > best) best = north;
 
   return best;
 }
@@ -137,9 +142,9 @@ export function sampleAdjacentRoadTier(
 export function formatStorageSummary(storage: StorageContribution | undefined): string | null {
   if (!storage) return null;
   const parts: string[] = [];
-  if (storage.wood > 0) parts.push(`+${storage.wood}W`);
-  if (storage.food > 0) parts.push(`+${storage.food}F`);
-  if (storage.gold > 0) parts.push(`+${storage.gold}G`);
+  if (Number.isFinite(storage.wood) && storage.wood > 0) parts.push(`+${storage.wood}W`);
+  if (Number.isFinite(storage.food) && storage.food > 0) parts.push(`+${storage.food}F`);
+  if (Number.isFinite(storage.gold) && storage.gold > 0) parts.push(`+${storage.gold}G`);
   return parts.length > 0 ? parts.join(' ') : null;
 }
 
@@ -178,11 +183,18 @@ export function resolveSelectedBuildingContext(
   const roadTier = clampedRoadTier > 0 ? clampedRoadTier : undefined;
 
   let supplyRoutes: SelectedBuildingInfo['supplyRoutes'];
-  if (input.supplyRoutes && input.supplyRoutes.connected > 0) {
+  if (
+    input.supplyRoutes
+    && Number.isFinite(input.supplyRoutes.connected)
+    && input.supplyRoutes.connected > 0
+  ) {
+    const safeRaided = Number.isFinite(input.supplyRoutes.raided) ? input.supplyRoutes.raided : 0;
+    const rawRegional = input.supplyRoutes.regional;
+    const safeRegional = typeof rawRegional === 'number' && Number.isFinite(rawRegional) ? rawRegional : 0;
     supplyRoutes = {
       connected: Math.floor(input.supplyRoutes.connected),
-      raided: Math.max(0, Math.floor(input.supplyRoutes.raided)),
-      regional: Math.max(0, Math.floor(input.supplyRoutes.regional ?? 0)),
+      raided: Math.max(0, Math.floor(safeRaided)),
+      regional: Math.max(0, Math.floor(safeRegional)),
     };
   }
 
