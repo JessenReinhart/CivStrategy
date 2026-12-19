@@ -583,4 +583,77 @@ describe('AnimalSystem viewport culling, dirty visual sync, and teardown safety'
     expect((system as unknown as { updateOffset: number }).updateOffset).toBe(0);
     expect((system as unknown as { respawnTimer: number }).respawnTimer).toBe(0);
   });
+
+  it('guards non-finite delta, damage, spawn/threat coords, and terrain heights, and skips terrain lookups for horizontally off-screen movers', () => {
+    const getHeightAt = vi.fn(() => Number.NaN);
+    const badThreat = {
+      x: Number.NaN,
+      y: 100,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'hp' ? 100 : undefined),
+    };
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12, nearbyUnits: [badThreat] });
+    env.ctx.systems.getTerrainSystem = () => ({ getHeightAt });
+    env.scene.cameras = {
+      main: {
+        worldView: { x: -400, y: -300, width: 800, height: 600, right: 400, bottom: 300 },
+      },
+    };
+    const origContainer = env.scene.add.container;
+    env.scene.add.container = vi.fn(() => {
+      const c = origContainer();
+      c.visible = true;
+      c.setVisible = vi.fn((v: boolean) => {
+        c.visible = v;
+        return c;
+      });
+      return c;
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+
+    // Non-finite spawn coordinates sanitize to 0 and NaN terrain height falls back to 0
+    const deer = system.spawnAnimal(Number.NaN, Number.POSITIVE_INFINITY, AnimalSpecies.DEER);
+    expect(deer.x).toBe(0);
+    expect(deer.y).toBe(0);
+    expect(Number.isFinite((deer.visual as any).x)).toBe(true);
+    expect(Number.isFinite((deer.visual as any).y)).toBe(true);
+
+    // Non-finite and non-positive damage must not corrupt hp or heal
+    const initialHp = deer.hp;
+    system.takeDamage(deer, Number.NaN);
+    system.takeDamage(deer, -50);
+    system.takeDamage(deer, 0);
+    expect(deer.hp).toBe(initialHp);
+
+    // Non-finite or non-positive delta must not corrupt respawnTimer or breedCooldown
+    const initialBreed = deer.breedCooldown;
+    system.update(1000, Number.NaN);
+    system.update(1016, -16);
+    system.update(1032, 0);
+    expect(deer.breedCooldown).toBe(initialBreed);
+    expect((system as unknown as { respawnTimer: number }).respawnTimer).toBe(0);
+
+    // Threat with NaN coordinates is ignored safely
+    system.update(1048, 16);
+    expect(deer.state).toBe(UnitState.IDLE);
+
+    // Horizontally off-screen moving animal skips terrainSystem.getHeightAt until re-entering view
+    const farDeer = system.spawnAnimal(2000, 0, AnimalSpecies.DEER);
+    getHeightAt.mockClear();
+    farDeer.x = 2040;
+    system.update(1064, 16);
+    expect((farDeer.visual as any).visible).toBe(false);
+    expect(getHeightAt).not.toHaveBeenCalled();
+
+    // Panning camera over the animal triggers height lookup and reveals it cleanly
+    env.scene.cameras.main.worldView = { x: 1600, y: 700, width: 800, height: 600, right: 2400, bottom: 1300 };
+    system.update(1080, 16);
+    expect(getHeightAt).toHaveBeenCalledTimes(1);
+    expect((farDeer.visual as any).visible).toBe(true);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
 });
