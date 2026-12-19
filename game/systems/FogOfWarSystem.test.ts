@@ -454,4 +454,85 @@ describe('FogOfWarSystem (Living City Phase 5/7 atmosphere & caravan vision)', (
     handler.call(ctx);
     expect(screenRT.destroy).toHaveBeenCalledTimes(1);
   });
+
+  it('guards non-positive/non-finite camera zoom and viewport dimensions without corrupting screenRT', () => {
+    const { system, scene, screenRT } = makeFogHarness();
+    screenRT.clear.mockClear();
+    screenRT.setScale.mockClear();
+    screenRT.setPosition.mockClear();
+
+    scene.cameras.main.zoom = 0;
+    system.update();
+    scene.cameras.main.zoom = Number.NaN;
+    system.update();
+    scene.cameras.main.zoom = 1;
+    scene.cameras.main.width = 0;
+    system.update();
+    scene.cameras.main.width = 1280;
+    scene.cameras.main.height = Number.NaN;
+    system.update();
+
+    expect(screenRT.clear).not.toHaveBeenCalled();
+    expect(screenRT.setScale).not.toHaveBeenCalled();
+    expect(screenRT.setPosition).not.toHaveBeenCalled();
+  });
+
+  it('clamps zero/non-finite resize dimensions to at least 1px and triggers immediate redraw on next POST_UPDATE', () => {
+    const { scene, system, screenRT } = makeFogHarness();
+    system.update();
+    screenRT.clear.mockClear();
+
+    const resizeCall = scene.scale.on.mock.calls.find(([ev]: [string]) => ev === 'resize');
+    const postUpdateCall = scene.events.on.mock.calls.find(([ev]: [string]) => ev === 'postupdate');
+    expect(resizeCall).toBeDefined();
+    expect(postUpdateCall).toBeDefined();
+
+    // Simulate zero/non-finite resize (e.g., minimized tab)
+    scene.scale.width = 0;
+    scene.scale.height = Number.NaN;
+    resizeCall[1].call(resizeCall[2]);
+
+    const lastRtArgs = scene.add.renderTexture.mock.calls[scene.add.renderTexture.mock.calls.length - 1];
+    expect(lastRtArgs[2]).toBe(1);
+    expect(lastRtArgs[3]).toBe(1);
+
+    // Next POST_UPDATE repaints immediately even though camera scroll/zoom did not change
+    postUpdateCall[1].call(postUpdateCall[2]);
+    expect(screenRT.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips deactivated units/buildings, rejects non-finite worldRadius, and guards restoreExplored() after destroy()', () => {
+    const inactiveUnit = {
+      x: 100,
+      y: 100,
+      active: false,
+      unitType: UnitType.HOPLITE,
+      getData: (k: string) => (k === 'owner' ? 0 : undefined),
+    };
+    const inactiveBuilding = {
+      x: 200,
+      y: 200,
+      active: false,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 300 } : undefined),
+    };
+
+    const { system, exploredCanvas } = makeFogHarness({
+      units: [inactiveUnit],
+      buildings: [inactiveBuilding],
+    });
+
+    system.update();
+    expect(system.getProfileSnapshot().eraseCalls).toBe(0);
+
+    // Direct guard check on revealVision for NaN / Infinity worldRadius
+    const revealVision = (system as any).revealVision.bind(system);
+    expect(revealVision(0, 0, Number.NaN, -500, 500, -500, 500)).toBe(false);
+    expect(revealVision(0, 0, Number.POSITIVE_INFINITY, -500, 500, -500, 500)).toBe(false);
+
+    const payload = system.serializeExplored();
+    system.destroy();
+    exploredCanvas.context.putImageData.mockClear();
+    expect(system.restoreExplored(payload)).toBe(false);
+    expect(exploredCanvas.context.putImageData).not.toHaveBeenCalled();
+  });
 });
