@@ -71,4 +71,14 @@ describe('AmbientCitizenVisualModel (Living City Phase 1 #585)', () => {
     // Moving pure diagonal (+X, +Y) is pure vertical in isometric screen space (isoDx = 0)
     expect(resolveCitizenIsoFacingFlip(0.707, 0.707)).toBeNull();
   });
+
+  it('guards non-finite LOD tiers and non-finite movement vectors', () => {
+    const peakPhase = Math.PI / 2;
+    expect(resolveCitizenStrideRotation(peakPhase, Number.NaN, true, true)).toBe(0);
+    expect(resolveCitizenStrideRotation(peakPhase, -1, false, true)).toBe(0);
+    expect(resolveCitizenStrideScaleY(peakPhase, Number.NaN, true, true)).toBe(1.0);
+    expect(resolveCitizenStrideScaleY(peakPhase, -1, false, true)).toBe(1.0);
+    expect(resolveCitizenIsoFacingFlip(Number.NaN, 0)).toBeNull();
+    expect(resolveCitizenIsoFacingFlip(Number.POSITIVE_INFINITY, 0)).toBeNull();
+  });
 });

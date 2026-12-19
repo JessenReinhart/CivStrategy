@@ -60,4 +60,23 @@ describe('WildlifeEcologyModel', () => {
     // Outside district returns null
     expect(computeUrbanAvoidanceVector(950, 950, districts, 72)).toBeNull();
   });
+
+  it('guards non-finite coordinates, NaN buffers, and malformed districts without emitting NaN vectors', () => {
+    const mixedDistricts = [
+      null as unknown as { centroid: { x: number; y: number }; radius: number },
+      { centroid: { x: Number.NaN, y: 500 }, radius: 200 },
+      { centroid: { x: 500, y: 500 }, radius: Number.NaN },
+    ];
+
+    expect(isInsideUrbanDistrict(Number.NaN, 500, mixedDistricts, 72)).toBe(false);
+    expect(computeUrbanAvoidanceVector(Number.NaN, 500, mixedDistricts, 72)).toBeNull();
+    expect(computeUrbanAvoidanceVector(500, Number.POSITIVE_INFINITY, mixedDistricts, 72)).toBeNull();
+
+    // NaN radius falls back to 0 + default buffer (72), skipping null/NaN-centroid entries
+    expect(isInsideUrbanDistrict(550, 500, mixedDistricts, Number.NaN)).toBe(true);
+    const safePush = computeUrbanAvoidanceVector(550, 500, mixedDistricts, Number.NaN);
+    expect(safePush).not.toBeNull();
+    expect(safePush!.dx).toBeCloseTo(1, 4);
+    expect(safePush!.dy).toBeCloseTo(0, 4);
+  });
 });
