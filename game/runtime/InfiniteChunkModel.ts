@@ -28,6 +28,7 @@ export function isInfiniteWildlifeSpotValid(
   y: number,
   terrain: InfiniteTerrainProbe,
 ): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   const height = terrain.getHeightAt(x, y);
   if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) return false;
   return terrain.getBiomeAt(x, y) !== 'deep';
@@ -42,6 +43,7 @@ export function isInfiniteFertileSpotValid(
   y: number,
   terrain: InfiniteTerrainProbe,
 ): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   const height = terrain.getHeightAt(x, y);
   if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) return false;
   const biome = terrain.getBiomeAt(x, y);
@@ -59,6 +61,7 @@ export function isInfiniteGoldMineSpotValid(
   y: number,
   terrain: InfiniteTerrainProbe,
 ): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
   const height = terrain.getHeightAt(x, y);
   if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) return false;
   const biome = terrain.getBiomeAt(x, y);
@@ -72,7 +75,7 @@ export function isInfiniteGoldMineSpotValid(
  * read naturally on terrain without flat dark circles.
  */
 export function computeInfiniteMeadowLayers(radius: number): readonly [InfiniteMeadowLayer, InfiniteMeadowLayer] {
-  const r = Math.max(24, radius);
+  const r = Number.isFinite(radius) ? Math.max(24, radius) : 24;
   return [
     {
       color: 0x6b7c3a,
