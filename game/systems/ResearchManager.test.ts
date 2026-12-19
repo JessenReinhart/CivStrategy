@@ -59,6 +59,27 @@ describe('ResearchManager', () => {
     });
   });
 
+  it('ignores non-finite dt in tick() instead of corrupting remainingMs to NaN', () => {
+    const scene = makeScene();
+    const rm = new ResearchManager(scene as never);
+
+    expect(rm.tryStart(0, VILLAGE_TECH.id, Age.VILLAGE, VILLAGE_TECH.hostBuildingTypes[0])).toEqual({ ok: true });
+    const initialRemaining = rm.getActive(0)!.remainingMs;
+
+    expect(rm.tick(Number.NaN)).toBe(true);
+    expect(rm.tick(Number.POSITIVE_INFINITY)).toBe(true);
+    expect(rm.tick(-50)).toBe(true);
+    expect(rm.getActive(0)?.remainingMs).toBe(initialRemaining);
+  });
+
+  it('does not deduct player scene resources when an AI starts research without an explicit pool', () => {
+    const scene = makeScene({ resources: { wood: 500, food: 500, gold: 500 } });
+    const rm = new ResearchManager(scene as never);
+
+    expect(rm.tryStart(1, VILLAGE_TECH.id, Age.VILLAGE, VILLAGE_TECH.hostBuildingTypes[0])).toEqual({ ok: true });
+    expect(scene.resources).toEqual({ wood: 500, food: 500, gold: 500 });
+  });
+
   it('validates affordability against an explicit resources pool for AI and player alike', () => {
     const scene = makeScene({ resources: { wood: 999, food: 999, gold: 999 } });
     const rm = new ResearchManager(scene as never);
@@ -111,7 +132,7 @@ describe('ResearchManager', () => {
     expect(stateResources).toEqual({ wood: 500, food: 500, gold: 500 });
   });
 
-  it('clamps non-finite or out-of-range remainingMs when restoring active research from saves', () => {
+  it('clamps non-finite or out-of-range remainingMs and filters invalid/completed save entries', () => {
     const rm = new ResearchManager(makeScene() as never);
 
     rm.setActiveResearch(0, VILLAGE_TECH.id, Number.NaN);
@@ -122,6 +143,13 @@ describe('ResearchManager', () => {
 
     rm.setActiveResearch(0, VILLAGE_TECH.id, VILLAGE_TECH.researchTimeMs * 10);
     expect(rm.getActive(0)?.remainingMs).toBe(VILLAGE_TECH.researchTimeMs);
+
+    // Filter unknown tech IDs and ignore active restoration for already-completed techs
+    rm.clearActiveResearch(0);
+    rm.setCompleted(0, [VILLAGE_TECH.id, 'bogus_tech_id' as TechId]);
+    expect(rm.getCompleted(0)).toEqual([VILLAGE_TECH.id]);
+    rm.setActiveResearch(0, VILLAGE_TECH.id, 1000);
+    expect(rm.getActive(0)).toBeNull();
   });
 });
 

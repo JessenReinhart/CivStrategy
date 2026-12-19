@@ -78,12 +78,14 @@ export class ResearchManager {
         resources.wood -= def.cost.wood;
         resources.food -= def.cost.food;
         resources.gold -= def.cost.gold;
-    } else if (this.scene.gameState) {
-        this.scene.gameState.spendResources({ wood: def.cost.wood, food: def.cost.food, gold: def.cost.gold });
-    } else {
-        this.scene.resources.wood -= def.cost.wood;
-        this.scene.resources.food -= def.cost.food;
-        this.scene.resources.gold -= def.cost.gold;
+    } else if (playerId === 0) {
+        if (this.scene.gameState) {
+            this.scene.gameState.spendResources({ wood: def.cost.wood, food: def.cost.food, gold: def.cost.gold });
+        } else {
+            this.scene.resources.wood -= def.cost.wood;
+            this.scene.resources.food -= def.cost.food;
+            this.scene.resources.gold -= def.cost.gold;
+        }
     }
 
     this.active.set(playerId, {
@@ -119,7 +121,7 @@ export class ResearchManager {
    *  Returns true if any player still has active research (for UI progress refresh).
    */
   public tick(dt: number): boolean {
-    if (dt <= 0 || this.active.size === 0) return this.active.size > 0;
+    if (!Number.isFinite(dt) || dt <= 0 || this.active.size === 0) return this.active.size > 0;
     const playerIds = this.activePlayerIdsScratch;
     playerIds.length = 0;
     for (const playerId of this.active.keys()) {
@@ -250,13 +252,17 @@ export class ResearchManager {
   public setCompleted(playerId: number, techs: TechId[]): void {
     const set = this.completed.get(playerId) ?? new Set();
     set.clear();
-    for (const t of techs) set.add(t);
+    if (Array.isArray(techs)) {
+      for (const t of techs) {
+        if (TECH_DEFS[t]) set.add(t);
+      }
+    }
     this.completed.set(playerId, set);
   }
 
   public setActiveResearch(playerId: number, techId: TechId, remainingMs: number): void {
     const def = TECH_DEFS[techId];
-    if (!def) return;
+    if (!def || this.isCompleted(playerId, techId)) return;
     const clampedRemainingMs = Number.isFinite(remainingMs)
       ? Math.max(1, Math.min(def.researchTimeMs, remainingMs))
       : def.researchTimeMs;
