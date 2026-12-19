@@ -11,26 +11,28 @@ export class FormationSystem {
         spacing: number,
         _facingAngleRad?: number,
     ): Phaser.Math.Vector2[] {
-        if (count <= 0) return [];
+        const safeCount = Number.isFinite(count) ? Math.floor(count) : 0;
+        if (safeCount <= 0) return [];
+        const safeSpacing = Number.isFinite(spacing) ? Math.max(0, spacing) : 0;
 
         let offsets: Phaser.Math.Vector2[];
 
         switch (type) {
             case FormationType.LINE:
-                offsets = this.getLineOffsets(count, spacing);
+                offsets = this.getLineOffsets(safeCount, safeSpacing);
                 break;
             case FormationType.CIRCLE:
-                offsets = this.getCircleOffsets(count, spacing);
+                offsets = this.getCircleOffsets(safeCount, safeSpacing);
                 break;
             case FormationType.SKIRMISH:
-                offsets = this.getSkirmishOffsets(count, spacing);
+                offsets = this.getSkirmishOffsets(safeCount, safeSpacing);
                 break;
             case FormationType.WEDGE:
-                offsets = this.getWedgeOffsets(count, spacing);
+                offsets = this.getWedgeOffsets(safeCount, safeSpacing);
                 break;
             case FormationType.BOX:
             default:
-                offsets = this.getBoxOffsets(count, spacing);
+                offsets = this.getBoxOffsets(safeCount, safeSpacing);
                 break;
         }
 
@@ -51,8 +53,17 @@ export class FormationSystem {
     ): Phaser.Math.Vector2[] {
         const len = offsets.length;
         if (len === 0) return [];
-        const cos = Math.cos(facingAngleRad);
-        const sin = Math.sin(facingAngleRad);
+        const angle = Number.isFinite(facingAngleRad) ? facingAngleRad : 0;
+        if (angle === 0) {
+            const copy = new Array<Phaser.Math.Vector2>(len);
+            for (let i = 0; i < len; i++) {
+                const o = offsets[i];
+                copy[i] = new Phaser.Math.Vector2(o.x, o.y);
+            }
+            return copy;
+        }
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
         const rotated = new Array<Phaser.Math.Vector2>(len);
         for (let i = 0; i < len; i++) {
             const o = offsets[i];
@@ -93,6 +104,7 @@ export class FormationSystem {
     }
 
     private static getCircleOffsets(count: number, spacing: number): Phaser.Math.Vector2[] {
+        if (count === 1) return [new Phaser.Math.Vector2(0, 0)];
         const offsets = new Array<Phaser.Math.Vector2>(count);
         // Radius depends on count to avoid cramping
         // Circumference ~= count * spacing => 2*pi*r = count*spacing => r = (count*spacing) / (2*pi)

@@ -66,6 +66,13 @@ describe('FormationSystem', () => {
             expect(sumY).toBeCloseTo(0, 5);
         });
 
+        it('centers a single-unit CIRCLE formation at the origin like every other formation', () => {
+            const offsets = FormationSystem.getFormationOffsets(FormationType.CIRCLE, 1, 24);
+            expect(offsets).toHaveLength(1);
+            expect(offsets[0].x).toBe(0);
+            expect(offsets[0].y).toBe(0);
+        });
+
         it('returns pure canonical local offsets centered at centroid for WEDGE formation with single-pass Vector2 allocation', () => {
             const count = 6;
             const spacing = 10;
@@ -91,7 +98,7 @@ describe('FormationSystem', () => {
             expect(offsets[0].y).toBe(0);
         });
 
-        it('returns empty arrays safely for non-positive counts across all formation types', () => {
+        it('returns empty arrays safely for non-positive or non-finite counts and clamps invalid spacing', () => {
             const allTypes = [
                 FormationType.BOX,
                 FormationType.LINE,
@@ -102,7 +109,21 @@ describe('FormationSystem', () => {
             for (const type of allTypes) {
                 expect(FormationSystem.getFormationOffsets(type, 0, 10)).toEqual([]);
                 expect(FormationSystem.getFormationOffsets(type, -3, 10)).toEqual([]);
+                expect(FormationSystem.getFormationOffsets(type, Number.NaN, 10)).toEqual([]);
+                expect(FormationSystem.getFormationOffsets(type, Number.POSITIVE_INFINITY, 10)).toEqual([]);
             }
+            // Fractional count floors cleanly without RangeError
+            const floored = FormationSystem.getFormationOffsets(FormationType.LINE, 3.8, 10);
+            expect(floored).toHaveLength(3);
+
+            // Non-finite or negative spacing clamps to 0 without NaN
+            const nanSpacing = FormationSystem.getFormationOffsets(FormationType.BOX, 4, Number.NaN);
+            expect(nanSpacing).toHaveLength(4);
+            nanSpacing.forEach(o => {
+                expect(o.x).toBeCloseTo(0, 10);
+                expect(o.y).toBeCloseTo(0, 10);
+            });
+
             expect(FormationSystem.rotateFormationOffsets([], Math.PI / 2)).toEqual([]);
         });
     });
@@ -122,12 +143,21 @@ describe('FormationSystem', () => {
             }
         });
 
-        it('allows explicit rotation via rotateFormationOffsets utility method', () => {
+        it('allows explicit rotation via rotateFormationOffsets and handles zero/non-finite angles safely', () => {
             const original = [new Phaser.Math.Vector2(10, 0)];
             const rotated = FormationSystem.rotateFormationOffsets(original, Math.PI / 2);
 
             expect(rotated[0].x).toBeCloseTo(0, 5);
             expect(rotated[0].y).toBeCloseTo(10, 5);
+
+            const identity = FormationSystem.rotateFormationOffsets(original, 0);
+            expect(identity[0]).not.toBe(original[0]);
+            expect(identity[0].x).toBe(10);
+            expect(identity[0].y).toBe(0);
+
+            const fromNaN = FormationSystem.rotateFormationOffsets(original, Number.NaN);
+            expect(fromNaN[0].x).toBe(10);
+            expect(fromNaN[0].y).toBe(0);
         });
     });
 });

@@ -25,7 +25,7 @@ export class SpatialHash {
     private entityNumKeys = new WeakMap<object, number>();
 
     constructor(cellSize: number) {
-        this.cellSize = cellSize;
+        this.cellSize = Number.isFinite(cellSize) && cellSize > 0 ? cellSize : 1;
         this.buckets = new Map();
     }
 
@@ -42,15 +42,6 @@ export class SpatialHash {
         return this.packCell(cx, cy);
     }
 
-    private getNumKey(x: number, y: number): number {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) {
-            return this.packCell(0, 0);
-        }
-        const cx = Math.floor(x / this.cellSize);
-        const cy = Math.floor(y / this.cellSize);
-        return this.packCell(cx, cy);
-    }
-
     private removeFromBucket(entity: any, numKey?: number) { // eslint-disable-line @typescript-eslint/no-explicit-any
         if (numKey !== undefined) {
             const bucket = this.buckets.get(numKey);
@@ -64,23 +55,7 @@ export class SpatialHash {
         this.entityNumKeys.delete(entity);
     }
 
-    public insert(entity: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const x = entity.x;
-        const y = entity.y;
-        const finite = Number.isFinite(x) && Number.isFinite(y);
-        const cx = finite ? Math.floor(x / this.cellSize) : 0;
-        const cy = finite ? Math.floor(y / this.cellSize) : 0;
-        const numKey = this.packCell(cx, cy);
-        let oldNumKey = this.entityNumKeys.get(entity);
-        if (oldNumKey === undefined) {
-            const oldStr = entity.getData('spatialKey');
-            if (typeof oldStr === 'string') {
-                oldNumKey = this.parseStringKey(oldStr);
-            }
-        }
-        if (oldNumKey !== undefined && oldNumKey !== numKey) {
-            this.removeFromBucket(entity, oldNumKey);
-        }
+    private placeInCell(entity: any, cx: number, cy: number, numKey: number) { // eslint-disable-line @typescript-eslint/no-explicit-any
         let bucket = this.buckets.get(numKey);
         if (!bucket) {
             bucket = new Set();
@@ -101,6 +76,26 @@ export class SpatialHash {
         }
     }
 
+    public insert(entity: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
+        const x = entity.x;
+        const y = entity.y;
+        const finite = Number.isFinite(x) && Number.isFinite(y);
+        const cx = finite ? Math.floor(x / this.cellSize) : 0;
+        const cy = finite ? Math.floor(y / this.cellSize) : 0;
+        const numKey = this.packCell(cx, cy);
+        let oldNumKey = this.entityNumKeys.get(entity);
+        if (oldNumKey === undefined) {
+            const oldStr = entity.getData('spatialKey');
+            if (typeof oldStr === 'string') {
+                oldNumKey = this.parseStringKey(oldStr);
+            }
+        }
+        if (oldNumKey !== undefined && oldNumKey !== numKey) {
+            this.removeFromBucket(entity, oldNumKey);
+        }
+        this.placeInCell(entity, cx, cy, numKey);
+    }
+
     public remove(entity: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
         let numKey = this.entityNumKeys.get(entity);
         if (numKey === undefined) {
@@ -114,16 +109,32 @@ export class SpatialHash {
     }
 
     public update(entity: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
+        const x = entity.x;
+        const y = entity.y;
+        const finite = Number.isFinite(x) && Number.isFinite(y);
+        const cx = finite ? Math.floor(x / this.cellSize) : 0;
+        const cy = finite ? Math.floor(y / this.cellSize) : 0;
+        const newNumKey = this.packCell(cx, cy);
         const oldNumKey = this.entityNumKeys.get(entity);
-        const newNumKey = this.getNumKey(entity.x, entity.y);
 
         // Fast path: entity is still tracked in the exact same cell (zero allocations).
         if (oldNumKey === newNumKey) {
             return;
         }
 
-        this.remove(entity);
-        this.insert(entity);
+        // Single-pass cell migration: avoid redundant remove() + insert() key recomputation.
+        if (oldNumKey !== undefined) {
+            this.removeFromBucket(entity, oldNumKey);
+        } else {
+            const oldStr = entity.getData('spatialKey');
+            if (typeof oldStr === 'string') {
+                const parsed = this.parseStringKey(oldStr);
+                if (parsed !== undefined && parsed !== newNumKey) {
+                    this.removeFromBucket(entity, parsed);
+                }
+            }
+        }
+        this.placeInCell(entity, cx, cy, newNumKey);
     }
 
     /**
