@@ -30,8 +30,10 @@ describe('findResumePathStep', () => {
     expect(step).toBe(3);
   });
 
-  it('returns 0 for single-point path', () => {
+  it('returns 0 for single-point path or non-finite unit coordinates', () => {
     expect(findResumePathStep([{ x: 10, y: 10 }], 10, 10)).toBe(0);
+    expect(findResumePathStep(path, Number.NaN, 0)).toBe(0);
+    expect(findResumePathStep(path, 0, Number.POSITIVE_INFINITY)).toBe(0);
   });
 });
 
@@ -223,6 +225,12 @@ describe('pathEndNearTarget', () => {
   it('false when end far from target', () => {
     expect(pathEndNearTarget([{ x: 0, y: 0 }, { x: 100, y: 100 }], 300, 300, 48)).toBe(false);
   });
+
+  it('clamps negative slack to 0 and rejects non-finite target coordinates', () => {
+    expect(pathEndNearTarget([{ x: 100, y: 100 }], 103, 100, -10)).toBe(false);
+    expect(pathEndNearTarget([{ x: 100, y: 100 }], 100, 100, -10)).toBe(true);
+    expect(pathEndNearTarget([{ x: 100, y: 100 }], Number.NaN, 100, 20)).toBe(false);
+  });
 });
 
 describe('predictChaseInterceptPoint', () => {
@@ -243,5 +251,12 @@ describe('predictChaseInterceptPoint', () => {
     const intercept = predictChaseInterceptPoint(0, 0, 100, 1000, 0, 30, 0, 2.0);
     expect(intercept.x).toBeCloseTo(1060, 5);
     expect(intercept.y).toBeCloseTo(0, 5);
+  });
+
+  it('guards non-finite speeds, velocities, coordinates, and negative maxLeadSec', () => {
+    expect(predictChaseInterceptPoint(0, 0, Number.NaN, 50, 60, 20, 10)).toEqual({ x: 50, y: 60 });
+    expect(predictChaseInterceptPoint(0, 0, 100, 50, 60, Number.NaN, 10)).toEqual({ x: 50, y: 60 });
+    expect(predictChaseInterceptPoint(Number.NaN, 0, 100, 50, 60, 20, 10)).toEqual({ x: 50, y: 60 });
+    expect(predictChaseInterceptPoint(0, 0, 100, 50, 60, 20, 10, -2)).toEqual({ x: 50, y: 60 });
   });
 });
