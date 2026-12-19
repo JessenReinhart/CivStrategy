@@ -54,12 +54,17 @@ describe('fog explored memory layout', () => {
         expect(draw.y + texel.y * draw.scale).toBeCloseTo((isoY - topLeftY) * globalScale);
     });
 
-    it('guards against a zero-sized map or budget', () => {
+    it('guards against a zero-sized map or non-finite budget', () => {
         const layout = computeExploredMaskLayout(0, 0, 0);
 
         expect(layout.width).toBeGreaterThan(0);
         expect(layout.height).toBeGreaterThan(0);
         expect(layout.scale).toBeGreaterThan(0);
+
+        const nanBudget = computeExploredMaskLayout(2048, 2048, Number.NaN);
+        expect(nanBudget.width).toBe(1024);
+        expect(nanBudget.height).toBe(512);
+        expect(nanBudget.scale).toBeCloseTo(0.25);
     });
 });
 
@@ -135,5 +140,13 @@ describe('fog explored memory save payload', () => {
         expect(decodeExploredMemory({ bits: '!!!', width: 2, height: 2 }, 8, 8)).toBeNull();
         expect(decodeExploredMemory({ bits: 'AQ==', width: 4, height: 4 }, 8, 8)).toBeNull();
         expect(decodeExploredMemory({ bits: 'AQ==', width: 4096, height: 4096 }, 8, 8)).toBeNull();
+    });
+
+    it('falls back to default save dimension when maxDimension is non-finite', () => {
+        const source = fillPatch(64, 64, 8, 16, 8, 16);
+        const payload = encodeExploredMemory(source, 64, 64, Number.NaN);
+        expect(payload).not.toBeNull();
+        expect(payload?.width).toBe(64);
+        expect(payload?.height).toBe(64);
     });
 });

@@ -288,4 +288,39 @@ describe('Pathfinder zero-alloc flow queries, dirty-checked invalidation, and te
         pathfinder.processQueueBudgeted(10, 50);
         expect(cb).not.toHaveBeenCalled();
     });
+
+    it('guards non-finite inputs in findPath, generateFlowField, markGrid, and processQueueBudgeted', () => {
+        const pathfinder = new Pathfinder(320, 320);
+        const v0 = pathfinder.getCacheStats().gridVersion;
+
+        // markGrid ignores non-finite or negative dimensions without invalidating caches
+        pathfinder.markGrid(Number.NaN, 160, 32, 32, true);
+        pathfinder.markGrid(160, 160, -10, 32, true);
+        pathfinder.markGrid(160, 160, 32, Number.POSITIVE_INFINITY, true);
+        expect(pathfinder.getCacheStats().gridVersion).toBe(v0);
+
+        // findPath returns [] cleanly without polluting pathCache with NaN keys
+        expect(pathfinder.findPath({ x: Number.NaN, y: 64 } as never, { x: 256, y: 64 } as never)).toEqual([]);
+        expect(pathfinder.findPath({ x: 64, y: 64 } as never, { x: 256, y: Number.POSITIVE_INFINITY } as never)).toEqual([]);
+        expect(pathfinder.getCacheStats().pathCaches).toBe(0);
+
+        // generateFlowField falls back to in-bounds cell instead of caching under NaN key
+        const ff = pathfinder.generateFlowField(Number.NaN, Number.POSITIVE_INFINITY);
+        expect(ff.targetX).toBe(0);
+        expect(ff.targetY).toBe(0);
+        expect(pathfinder.getCacheStats().flowFieldCaches).toBe(1);
+        const ffAgain = pathfinder.generateFlowField(0, 0);
+        expect(ffAgain).toBe(ff);
+
+        // processQueueBudgeted ignores NaN / non-positive budgets without draining requests
+        const cb = vi.fn();
+        pathfinder.requestPath({ x: 32, y: 32 } as never, { x: 272, y: 32 } as never, cb);
+        pathfinder.processQueueBudgeted(Number.NaN, 50);
+        pathfinder.processQueueBudgeted(0, 50);
+        expect(cb).not.toHaveBeenCalled();
+        expect(pathfinder.getCacheStats().queueSize).toBe(1);
+
+        pathfinder.processQueueBudgeted(1, 50);
+        expect(cb).toHaveBeenCalledTimes(1);
+    });
 });

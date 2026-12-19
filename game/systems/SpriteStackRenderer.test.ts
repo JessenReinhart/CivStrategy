@@ -10,6 +10,7 @@ import {
 } from '../runtime/SpriteStackModel';
 import {
   createSpriteStack,
+  drawPrimitiveToCanvas,
   ensureSpriteStackTextures,
   getSliceFrameName,
   getStackAtlasTextureKey,
@@ -475,5 +476,94 @@ describe('SpriteStackRenderer', () => {
     expect(Number.isNaN((stack as unknown as { lastDepth: number }).lastDepth)).toBe(true);
     expect(Number.isNaN((stack as unknown as { lastAlpha: number }).lastAlpha)).toBe(true);
     expect((stack as unknown as { tintOverride: number | null }).tintOverride).toBeNull();
+  });
+
+  it('skips non-finite or non-positive primitive dimensions without throwing Canvas2D errors', () => {
+    const ctx = createMockCanvasContext();
+
+    drawPrimitiveToCanvas(ctx, { kind: 'rect', x: 0, y: 0, w: -5, h: 10, fill: '#fff' });
+    drawPrimitiveToCanvas(ctx, { kind: 'ellipse', cx: 0, cy: 0, rx: -3, ry: 4, fill: '#fff' });
+    drawPrimitiveToCanvas(ctx, { kind: 'circle', cx: 0, cy: 0, r: Number.NaN, fill: '#fff' });
+    drawPrimitiveToCanvas(ctx, { kind: 'polygon', points: [[0, 0], [Number.NaN, 1], [2, 2]], fill: '#fff' });
+    drawPrimitiveToCanvas(ctx, { kind: 'line', x1: 0, y1: 0, x2: 5, y2: 5, stroke: '#fff', lineWidth: 0 });
+
+    expect(ctx.fillRect).not.toHaveBeenCalled();
+    expect(ctx.ellipse).not.toHaveBeenCalled();
+    expect(ctx.arc).not.toHaveBeenCalled();
+    expect(ctx.fill).not.toHaveBeenCalled();
+    expect(ctx.stroke).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-finite slice dimensions and rolls back partial per-slice textures on mid-loop failure', () => {
+    const { scene, createCanvas } = createMockScene();
+    const invalidSpec = { ...CART_FOOD_STACK_SPEC, id: 'invalid_dim_spec', sliceWidth: Number.NaN };
+    expect(ensureSpriteStackTextures(scene, invalidSpec)).toBe(false);
+    expect(createCanvas).not.toHaveBeenCalled();
+
+    // Per-slice fallback where slice 0 succeeds and slice 1 fails -> rolls back slice 0
+    const store = new Map<string, { getContext: () => CanvasRenderingContext2D | null; has?: (frame: string) => boolean; refresh: ReturnType<typeof vi.fn> }>();
+    let sliceAttempt = 0;
+    const partialFailScene: SpriteStackSceneLike = {
+      textures: {
+        exists: (key: string) => store.has(key),
+        get: (key: string) => store.get(key),
+        remove: vi.fn((key: string) => {
+          store.delete(key);
+        }),
+        createCanvas: vi.fn((key: string) => {
+          if (key.endsWith('_atlas')) {
+            // No .add() -> triggers per-slice fallback
+            const tex = { getContext: () => createMockCanvasContext(), refresh: vi.fn() };
+            store.set(key, tex);
+            return tex as unknown as Phaser.Textures.CanvasTexture;
+          }
+          sliceAttempt++;
+          if (sliceAttempt === 2) {
+            return null; // Fail on second slice
+          }
+          const tex = { getContext: () => createMockCanvasContext(), refresh: vi.fn() };
+          store.set(key, tex);
+          return tex as unknown as Phaser.Textures.CanvasTexture;
+        }),
+      },
+    };
+
+    expect(ensureSpriteStackTextures(partialFailScene, CART_FOOD_STACK_SPEC, 0x224466)).toBe(false);
+    // Partial slice 0 was rolled back so the cache is not poisoned
+    expect(store.size).toBe(0);
+    // Retrying does not falsely report cached success
+    expect(ensureSpriteStackTextures(partialFailScene, CART_FOOD_STACK_SPEC, 0x224466)).toBe(true);
+  });
+
+  it('sanitizes non-finite spawn coordinates, initialIsoAngle, isoForeshortenY, and clamps setAlpha to [0, 1]', () => {
+    const { scene, createdContainers } = createMockScene();
+    const badForeshortenSpec = {
+      ...CART_FOOD_STACK_SPEC,
+      id: 'bad_foreshorten_spec',
+      isoForeshortenY: Number.POSITIVE_INFINITY,
+    };
+
+    const stack = createSpriteStack(scene, badForeshortenSpec, {
+      x: Number.NaN,
+      y: Number.POSITIVE_INFINITY,
+      initialIsoAngle: Number.NaN,
+    })!;
+
+    const rootContainer = createdContainers[0];
+    const slicePlane = createdContainers[1];
+    expect(rootContainer.x).toBe(0);
+    expect(rootContainer.y).toBe(0);
+    expect(Number.isFinite(stack.getHeading())).toBe(true);
+    expect(Number.isFinite(slicePlane.scaleY)).toBe(true);
+    expect(slicePlane.scaleY).toBeLessThan(1);
+
+    // Clamping + deduplication on setAlpha
+    stack.setAlpha(1.5);
+    stack.setAlpha(1);
+    stack.setAlpha(-0.5);
+    stack.setAlpha(0);
+    expect(rootContainer.setAlpha).toHaveBeenCalledTimes(2);
+    expect(rootContainer.setAlpha).toHaveBeenNthCalledWith(1, 1);
+    expect(rootContainer.setAlpha).toHaveBeenNthCalledWith(2, 0);
   });
 });

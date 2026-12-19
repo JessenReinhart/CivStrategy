@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SquadSystem, SoldierState } from './SquadSystem';
+import { SquadSystem, SoldierState, computeSquadTargetCount } from './SquadSystem';
 import { UnitType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { UNIT_STATS } from '../../constants';
@@ -786,6 +786,52 @@ describe('SquadSystem', () => {
             expect(vehicleStacks[0].setVisible).toHaveBeenLastCalledWith(true);
             expect(vehicleStacks[1].setVisible).toHaveBeenLastCalledWith(true);
             expect(vehicleStacks[2].setVisible).toHaveBeenLastCalledWith(false);
+        });
+    });
+
+    describe('Task 6: Non-finite input and squad count guards', () => {
+        it('bounds computeSquadTargetCount on zero/negative/NaN maxHp and healing overshoot', () => {
+            expect(computeSquadTargetCount(50, 0, 8)).toBe(8);
+            expect(computeSquadTargetCount(50, -10, 8)).toBe(8);
+            expect(computeSquadTargetCount(Number.NaN, 100, 8)).toBe(8);
+            expect(computeSquadTargetCount(100, Number.NaN, 8)).toBe(8);
+            expect(computeSquadTargetCount(0, 100, 8)).toBe(1);
+            expect(computeSquadTargetCount(-25, 100, 8)).toBe(1);
+            expect(computeSquadTargetCount(250, 100, 8)).toBe(8);
+            expect(computeSquadTargetCount(50, 100, 8)).toBe(4);
+        });
+
+        it('handles negative/non-finite dt, non-finite camera zoom, and zero maxHp without NaN or infinite loops', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, vx: 40, vy: 0, hp: 50, maxHp: 0, squadSize: 4 });
+            mockScene.units.getChildren = () => [unit];
+            mockScene.cameras.main.zoom = Number.NaN;
+            mockScene.time.now = Number.NaN;
+
+            squadSystem.update(-50);
+            squadSystem.update(Number.POSITIVE_INFINITY);
+
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            expect(soldiers.length).toBeLessThanOrEqual(UNIT_STATS[UnitType.PIKESMAN].squadSize);
+            for (const s of soldiers) {
+                expect(Number.isFinite(s.x)).toBe(true);
+                expect(Number.isFinite(s.y)).toBe(true);
+                expect(Number.isFinite(s.z)).toBe(true);
+            }
+        });
+
+        it('resets soldier modes to FORMATION when target coordinates are non-finite', () => {
+            const squadSystem = new SquadSystem(mockScene);
+            const unit = createMockUnit({ x: 100, y: 100, squadSize: 4 });
+            (unit as any).target = { x: Number.NaN, y: 100 };
+
+            squadSystem.updateSoldierModes(unit);
+
+            const soldiers = unit.getData('soldierStates') as SoldierState[];
+            for (const s of soldiers) {
+                expect(s.mode).toBe(SoldierSteeringMode.FORMATION);
+                expect(s.crowdPush).toBe(0);
+            }
         });
     });
 });

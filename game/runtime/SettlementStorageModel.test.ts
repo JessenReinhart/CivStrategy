@@ -46,6 +46,16 @@ describe('SettlementStorageModel (Living City Phase 5 #456)', () => {
     expect(stats.storageBonusMult).toBe(MAX_STORAGE_BONUS_MULT);
   });
 
+  it('sanitizes non-finite stockpiles and skips nullish building entries without NaN propagation', () => {
+    const stats = calculateSettlementStorage(
+      [null as unknown as { type: BuildingType }, { type: BuildingType.MARKET, owner: 0, active: true }],
+      { wood: Number.NaN, food: Number.POSITIVE_INFINITY, gold: -50 },
+    );
+    expect(stats.used).toEqual({ wood: 0, food: 0, gold: 0 });
+    expect(stats.utilization).toEqual({ wood: 0, food: 0, gold: 0 });
+    expect(stats.hubCount).toBe(1);
+  });
+
   it('identifies Town Center, Market, and Castle as local dropsite hubs', () => {
     expect(isStorageDropsite(BuildingType.TOWN_CENTER)).toBe(true);
     expect(isStorageDropsite(BuildingType.MARKET)).toBe(true);

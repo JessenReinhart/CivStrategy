@@ -76,6 +76,15 @@ interface PersonalityRaidProfile {
   readonly districtWeight: number;
 }
 
+interface ScoredRaidCandidate {
+  readonly kind: RaidTargetKind;
+  readonly targetId: string;
+  readonly targetLabel: string;
+  readonly x: number;
+  readonly y: number;
+  readonly score: number;
+}
+
 const PERSONALITY_PROFILES: Record<RaidAIPersonality, PersonalityRaidProfile> = {
   aggressor: {
     cooldownMs: 45_000,
@@ -163,12 +172,13 @@ export function selectRaidSquad(
   totalMilitaryCount: number,
   personality: RaidAIPersonality,
 ): number[] {
+  if (!Number.isFinite(totalMilitaryCount) || totalMilitaryCount <= 0) return [];
   const profile = PERSONALITY_PROFILES[personality] ?? PERSONALITY_PROFILES.balanced;
-  const availableSurplus = totalMilitaryCount - profile.minHomeReserve;
+  const availableSurplus = Math.floor(totalMilitaryCount) - profile.minHomeReserve;
   if (availableSurplus < profile.minSquadSize) return [];
 
   const eligible = candidates
-    .filter((u) => u.isIdle && (RAID_UNIT_PRIORITY[u.unitType] ?? 0) > 0)
+    .filter((u) => Boolean(u) && u.isIdle && (RAID_UNIT_PRIORITY[u.unitType] ?? 0) > 0)
     .sort((a, b) => {
       const prioDiff = (RAID_UNIT_PRIORITY[b.unitType] ?? 0) - (RAID_UNIT_PRIORITY[a.unitType] ?? 0);
       if (prioDiff !== 0) return prioDiff;
@@ -187,8 +197,17 @@ export function selectRaidSquad(
  */
 export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | null {
   if (inputs.peacefulMode) return null;
-  if (inputs.gameTime < inputs.treatyLength) return null;
+  if (
+    !Number.isFinite(inputs.gameTime)
+    || !Number.isFinite(inputs.treatyLength)
+    || inputs.gameTime < inputs.treatyLength
+  ) {
+    return null;
+  }
   if (inputs.baseUnderThreat) return null;
+  if (!inputs.aiBase || !Number.isFinite(inputs.aiBase.x) || !Number.isFinite(inputs.aiBase.y)) {
+    return null;
+  }
 
   const profile = PERSONALITY_PROFILES[inputs.personality] ?? PERSONALITY_PROFILES.balanced;
   const squadIndices = selectRaidSquad(
@@ -198,27 +217,35 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
   );
   if (squadIndices.length === 0) return null;
 
-  const capital = inputs.playerCapital ?? null;
-  const candidates: Array<{
-    kind: RaidTargetKind;
-    targetId: string;
-    targetLabel: string;
-    x: number;
-    y: number;
-    score: number;
-  }> = [];
+  const rawCapital = inputs.playerCapital;
+  const capital =
+    rawCapital && Number.isFinite(rawCapital.x) && Number.isFinite(rawCapital.y)
+      ? rawCapital
+      : null;
+
+  let best: ScoredRaidCandidate | null = null;
+  const consider = (candidate: ScoredRaidCandidate): void => {
+    if (!Number.isFinite(candidate.score)) return;
+    if (
+      !best
+      || candidate.score > best.score
+      || (candidate.score === best.score && candidate.targetId.localeCompare(best.targetId) < 0)
+    ) {
+      best = candidate;
+    }
+  };
 
   // 1. Active player logistics convoys (owner === 0)
   for (let i = 0; i < inputs.activeConvoys.length; i++) {
     const cart = inputs.activeConvoys[i];
-    if (cart.owner !== 0) continue;
+    if (!cart || cart.owner !== 0 || !Number.isFinite(cart.x) || !Number.isFinite(cart.y)) continue;
     const distFromAI = hypot(inputs.aiBase.x, inputs.aiBase.y, cart.x, cart.y);
     const distPenalty = Math.min(35, distFromAI / 120);
     const capitalDist = capital ? hypot(capital.x, capital.y, cart.x, cart.y) : MIN_CAPITAL_EXPOSURE_DIST;
     const exposureBonus = capitalDist >= MIN_CAPITAL_EXPOSURE_DIST ? 14 : -10;
     const baseScore = (CARGO_VALUE_SCORE[cart.cargo] ?? 70) + exposureBonus - distPenalty;
     const score = Math.round(baseScore * profile.convoyWeight * 100) / 100;
-    candidates.push({
+    consider({
       kind: 'convoy',
       targetId: cart.routeId,
       targetLabel: 'supply convoy',
@@ -231,16 +258,29 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
   // 2. Player satellite settlements (any non-capital role)
   for (let i = 0; i < inputs.settlements.length; i++) {
     const settlement = inputs.settlements[i];
-    if (settlement.role === 'capital') continue;
-    if (settlement.buildingCount <= 0) continue;
+    if (
+      !settlement
+      || settlement.role === 'capital'
+      || !Number.isFinite(settlement.buildingCount)
+      || settlement.buildingCount <= 0
+      || !settlement.centroid
+      || !Number.isFinite(settlement.centroid.x)
+      || !Number.isFinite(settlement.centroid.y)
+    ) {
+      continue;
+    }
     const distFromAI = hypot(inputs.aiBase.x, inputs.aiBase.y, settlement.centroid.x, settlement.centroid.y);
     const distPenalty = Math.min(35, distFromAI / 130);
     const isolatedBonus = settlement.status === 'isolated' ? 12 : settlement.status === 'raided' ? 6 : 0;
-    const garrisonPenalty = Math.min(30, (settlement.militaryGarrison ?? 0) * 8);
+    const safeGarrison =
+      typeof settlement.militaryGarrison === 'number' && Number.isFinite(settlement.militaryGarrison)
+        ? Math.max(0, settlement.militaryGarrison)
+        : 0;
+    const garrisonPenalty = Math.min(30, safeGarrison * 8);
     const roleBonus = settlement.role === 'fort' ? -14 : 8;
     const baseScore = 82 + isolatedBonus + roleBonus - garrisonPenalty - distPenalty;
     const score = Math.round(baseScore * profile.satelliteWeight * 100) / 100;
-    candidates.push({
+    consider({
       kind: 'satellite',
       targetId: settlement.id,
       targetLabel: settlement.name,
@@ -253,8 +293,17 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
   // 3. Exposed economic districts outside the capital core
   for (let i = 0; i < inputs.districts.length; i++) {
     const district = inputs.districts[i];
-    if (!RAIDABLE_DISTRICT_ARCHETYPES.has(district.archetype)) continue;
-    if (district.buildingCount <= 0) continue;
+    if (
+      !district
+      || !RAIDABLE_DISTRICT_ARCHETYPES.has(district.archetype)
+      || !Number.isFinite(district.buildingCount)
+      || district.buildingCount <= 0
+      || !district.centroid
+      || !Number.isFinite(district.centroid.x)
+      || !Number.isFinite(district.centroid.y)
+    ) {
+      continue;
+    }
     if (capital) {
       const distFromCapital = hypot(capital.x, capital.y, district.centroid.x, district.centroid.y);
       if (distFromCapital < MIN_CAPITAL_EXPOSURE_DIST) continue;
@@ -265,7 +314,7 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
     const statusBonus = district.status === 'thriving' ? 8 : district.status === 'damaged' ? 6 : 0;
     const baseScore = 68 + archetypeBonus + statusBonus - distPenalty;
     const score = Math.round(baseScore * profile.districtWeight * 100) / 100;
-    candidates.push({
+    consider({
       kind: 'district',
       targetId: district.id,
       targetLabel: district.name,
@@ -275,22 +324,17 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
     });
   }
 
-  if (candidates.length === 0) return null;
+  if (!best) return null;
 
-  candidates.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return a.targetId.localeCompare(b.targetId);
-  });
-
-  const best = candidates[0];
+  const selected: ScoredRaidCandidate = best;
   return {
-    kind: best.kind,
-    targetId: best.targetId,
-    targetLabel: best.targetLabel,
-    x: best.x,
-    y: best.y,
+    kind: selected.kind,
+    targetId: selected.targetId,
+    targetLabel: selected.targetLabel,
+    x: selected.x,
+    y: selected.y,
     squadIndices,
-    score: best.score,
+    score: selected.score,
     cooldownMs: computeRaidCooldownMs(inputs.personality, inputs.season),
   };
 }

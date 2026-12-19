@@ -1,0 +1,1 @@
+- **Clouds stay night-tinted through the full dark window (#910):** `calculateCloudTint` left a one-hour gap after the dusk golden hour and before the dawn golden hour, so early-night and pre-dawn clouds rendered with bright daylight colors. Night dimming now starts at `sunset + 0.5` and ends at `sunrise - 0.5`, covering the full dark window in every season.

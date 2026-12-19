@@ -231,4 +231,52 @@ describe('VillagerWorkforceInput', () => {
     expect(scene.input.keyboard.off).toHaveBeenCalledWith('keydown-TWO', expect.any(Function));
     expect(scene.events.off).toHaveBeenCalledWith('update', expect.any(Function));
   });
+
+  it('ignores held-key auto-repeat for keydown-TWO and keydown-ESC, and guards non-finite update deltas', () => {
+    const { scene } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+
+    // Held-key repeat on '2' must not cycle or pan camera
+    scene.input.keyboard.emit('keydown-TWO', { repeat: true });
+    expect(scene.inputManager.focusCameraOn).not.toHaveBeenCalled();
+
+    // Select first idle villager with a fresh press
+    scene.input.keyboard.emit('keydown-TWO', { repeat: false });
+    expect(scene.inputManager.focusCameraOn).toHaveBeenCalledTimes(1);
+
+    // Held-key repeat on Escape must not clear selection
+    scene.game.events.emit.mockClear();
+    scene.input.keyboard.emit('keydown-ESC', { repeat: true });
+    expect(scene.game.events.emit).not.toHaveBeenCalled();
+
+    // Non-finite or negative delta does not corrupt idle count timer
+    scene.villagerSystem.getIdleVillagers.mockClear();
+    scene.events.emit('update', 0, Number.NaN);
+    scene.events.emit('update', 0, -500);
+    expect(scene.villagerSystem.getIdleVillagers).not.toHaveBeenCalled();
+  });
+
+  it('guards non-finite pointer world coordinates and clears selection if selected villager becomes inactive/dead', () => {
+    const { scene, v1 } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+
+    // Select v1 via left-click
+    scene.input.emit('pointerdown', { button: 0, rightButtonDown: () => false, x: 100, y: 100 });
+    scene.input.emit('pointerup', { button: 0, rightButtonDown: () => false, x: 100, y: 100 });
+
+    // Non-finite world point on right-click does not issue a NaN rally point
+    scene.cameras.main.getWorldPoint.mockReturnValueOnce({ x: Number.NaN, y: 100 });
+    scene.input.emit('pointerdown', { button: 2, rightButtonDown: () => true, x: 250, y: 250 });
+    expect(scene.villagerSystem.sendToRallyPoint).not.toHaveBeenCalled();
+
+    // Deactivated selected villager clears selection instead of receiving commands
+    v1.visual.active = false;
+    scene.game.events.emit.mockClear();
+    scene.input.emit('pointerdown', { button: 2, rightButtonDown: () => true, x: 250, y: 250 });
+    expect(scene.villagerSystem.sendToRallyPoint).not.toHaveBeenCalled();
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 0,
+      counts: {},
+    });
+  });
 });

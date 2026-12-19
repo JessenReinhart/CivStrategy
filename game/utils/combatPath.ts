@@ -31,6 +31,7 @@ export const CHASE_REPATH_FAR_MS = 2500;
 export const CHASE_TARGET_MOVE_THRESH = 28;
 /** Path end within this of target counts as "good enough". */
 const CHASE_PATH_END_SLACK = 10;
+const RESUME_NEAR_DIST_SQ = 36; // 6^2
 
 function hasPath(path: PathPoint[] | null | undefined): boolean {
   return !!(path && path.length > 1);
@@ -46,25 +47,23 @@ export function findResumePathStep(
   unitX: number,
   unitY: number,
 ): number {
-  if (path.length === 0) return 0;
-  if (path.length === 1) return 0;
+  if (path.length <= 1 || !Number.isFinite(unitX) || !Number.isFinite(unitY)) return 0;
 
   let best = 0;
-  let bestDist = Infinity;
+  let bestDistSq = Infinity;
   for (let i = 0; i < path.length; i++) {
     const p = path[i];
     const dx = unitX - p.x;
     const dy = unitY - p.y;
-    const d = dx * dx + dy * dy;
-    if (d < bestDist) {
-      bestDist = d;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
       best = i;
     }
   }
 
-  // If already essentially on best, advance to next so we don't sit/oscillate
-  const near = Math.sqrt(bestDist);
-  if (near < 6 && best < path.length - 1) {
+  // If already essentially on best (< 6px), advance to next so we don't sit/oscillate
+  if (bestDistSq < RESUME_NEAR_DIST_SQ && best < path.length - 1) {
     return best + 1;
   }
   return best;
@@ -128,12 +127,13 @@ export function pathEndNearTarget(
   targetY: number,
   slack: number = CHASE_PATH_END_SLACK,
 ): boolean {
-  if (path.length === 0) return false;
+  if (path.length === 0 || !Number.isFinite(targetX) || !Number.isFinite(targetY)) return false;
+  const safeSlack = Number.isFinite(slack) ? Math.max(0, slack) : CHASE_PATH_END_SLACK;
   const end = path[path.length - 1];
   const dx = end.x - targetX;
   const dy = end.y - targetY;
   // Use larger slack >= attack range so units can finish approach without immediate repath.
-  return dx * dx + dy * dy <= slack * slack;
+  return dx * dx + dy * dy <= safeSlack * safeSlack;
 }
 
 /**
@@ -151,17 +151,31 @@ export function predictChaseInterceptPoint(
   targetVy: number,
   maxLeadSec: number = 2.0,
 ): PathPoint {
-  if (chaserSpeed <= 0) return { x: targetX, y: targetY };
+  const safeTargetX = Number.isFinite(targetX) ? targetX : 0;
+  const safeTargetY = Number.isFinite(targetY) ? targetY : 0;
+  if (
+    !Number.isFinite(chaserX)
+    || !Number.isFinite(chaserY)
+    || !Number.isFinite(chaserSpeed)
+    || chaserSpeed <= 0
+    || !Number.isFinite(targetVx)
+    || !Number.isFinite(targetVy)
+  ) {
+    return { x: safeTargetX, y: safeTargetY };
+  }
   const targetSpeedSq = targetVx * targetVx + targetVy * targetVy;
-  if (targetSpeedSq < 1e-4) return { x: targetX, y: targetY };
+  if (targetSpeedSq < 1e-4) return { x: safeTargetX, y: safeTargetY };
 
-  const dx = targetX - chaserX;
-  const dy = targetY - chaserY;
+  const safeMaxLead = Number.isFinite(maxLeadSec) ? Math.max(0, maxLeadSec) : 2.0;
+  if (safeMaxLead === 0) return { x: safeTargetX, y: safeTargetY };
+
+  const dx = safeTargetX - chaserX;
+  const dy = safeTargetY - chaserY;
   const dist = Math.hypot(dx, dy);
 
-  const leadTimeSec = Math.min(maxLeadSec, Math.max(0, dist / chaserSpeed));
+  const leadTimeSec = Math.min(safeMaxLead, Math.max(0, dist / chaserSpeed));
   return {
-    x: targetX + targetVx * leadTimeSec,
-    y: targetY + targetVy * leadTimeSec,
+    x: safeTargetX + targetVx * leadTimeSec,
+    y: safeTargetY + targetVy * leadTimeSec,
   };
 }

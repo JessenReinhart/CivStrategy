@@ -35,6 +35,13 @@ const SCENE_SLEEP_EVENT = Phaser.Scenes?.Events?.SLEEP ?? 'sleep';
 const SCENE_RESUME_EVENT = Phaser.Scenes?.Events?.RESUME ?? 'resume';
 const SCENE_WAKE_EVENT = Phaser.Scenes?.Events?.WAKE ?? 'wake';
 
+function clampAudioVolume(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+
 type MusicTarget = Phaser.GameObjects.GameObject & {
   active: boolean;
 };
@@ -80,11 +87,13 @@ type LivingCityMusicScene = MainScene & {
  * not interrupt the normal soundtrack.
  */
 export function hasActiveBattle(units: readonly GameUnit[]): boolean {
+  if (!units || units.length === 0) return false;
   for (const unit of units) {
-    if (!unit.active || unit.state !== UnitState.ATTACKING) continue;
+    if (!unit || !unit.active || unit.state !== UnitState.ATTACKING) continue;
 
     const target = unit.target as MusicTarget | null;
     if (!target?.active) continue;
+    if (typeof unit.getData !== 'function' || typeof target.getData !== 'function') continue;
 
     const owner = unit.getData('owner');
     const targetOwner = target.getData('owner');
@@ -133,11 +142,15 @@ export class DynamicMusicSystem {
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     if (!activeTrack) return;
 
-    const result = activeTrack.play();
-    if (result) {
-      void result.then(() => {
-        if (!this.destroyed) this.removeUnlockListeners();
-      }).catch(() => undefined);
+    try {
+      const result = activeTrack.play();
+      if (result) {
+        void result.then(() => {
+          if (!this.destroyed) this.removeUnlockListeners();
+        }).catch(() => undefined);
+      }
+    } catch {
+      // Browser autoplay or playback errors are retried on the next gesture.
     }
   };
 
@@ -189,6 +202,7 @@ export class DynamicMusicSystem {
     threatLevel: CombatThreatLevel,
   ): void {
     const rate = resolveSeasonalPlaybackRate(mode, season, threatLevel);
+    if (!Number.isFinite(rate) || rate <= 0) return;
     if (typeof track.playbackRate === 'number' && Math.abs(track.playbackRate - rate) > 0.001) {
       track.playbackRate = rate;
     }
@@ -204,6 +218,7 @@ export class DynamicMusicSystem {
     if (districts) {
       for (let i = 0; i < districts.length; i++) {
         const d = districts[i];
+        if (!d) continue;
         // Player-scoped EmergentDistrict objects omit `owner`; only skip explicit non-player owners.
         if (d.owner !== undefined && d.owner !== 0) continue;
         if (d.status === 'under_attack') underAttackDistrictCount++;
@@ -221,6 +236,7 @@ export class DynamicMusicSystem {
     if (settlements) {
       for (let i = 0; i < settlements.length; i++) {
         const s = settlements[i];
+        if (!s) continue;
         if (s.owner !== undefined && s.owner !== 0) continue;
         playerSettlementCount++;
         if (s.status === 'under_attack') underAttackSettlementCount++;
@@ -240,7 +256,13 @@ export class DynamicMusicSystem {
         if (b.getData?.('repairing') !== true) continue;
         const hp = b.getData?.('hp');
         const maxHp = b.getData?.('maxHp');
-        if (typeof hp === 'number' && typeof maxHp === 'number' && (hp <= 0 || hp >= maxHp)) continue;
+        if (
+          typeof hp === 'number'
+          && typeof maxHp === 'number'
+          && (!Number.isFinite(hp) || !Number.isFinite(maxHp) || hp <= 0 || hp >= maxHp)
+        ) {
+          continue;
+        }
         repairingBuildingCount++;
       }
     }
@@ -262,10 +284,11 @@ export class DynamicMusicSystem {
   }
 
   private countEngagedUnits(units: readonly GameUnit[]): number {
+    if (!units || units.length === 0) return 0;
     let engagedCount = 0;
     for (let i = 0; i < units.length; i++) {
       const unit = units[i];
-      if (unit.active && unit.state === UnitState.ATTACKING) engagedCount++;
+      if (unit && unit.active && unit.state === UnitState.ATTACKING) engagedCount++;
     }
     return engagedCount;
   }
@@ -294,7 +317,7 @@ export class DynamicMusicSystem {
         const delta = targetIdle - this.idleBaseVolume;
         if (Math.abs(delta) > 0.0005) {
           this.idleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
-          this.idleTrack.volume = this.idleBaseVolume * this.masterVolume;
+          this.idleTrack.volume = clampAudioVolume(this.idleBaseVolume * this.masterVolume);
         }
         this.applyPlaybackRate(this.idleTrack, 'idle', urbanSignals.season, 'calm');
       } else if (this.currentMode === 'battle') {
@@ -305,7 +328,7 @@ export class DynamicMusicSystem {
         const delta = targetBattle - this.battleBaseVolume;
         if (Math.abs(delta) > 0.0005) {
           this.battleBaseVolume += Math.sign(delta) * Math.min(Math.abs(delta), LIVE_VOLUME_SLEW_STEP);
-          this.battleTrack.volume = this.battleBaseVolume * this.masterVolume;
+          this.battleTrack.volume = clampAudioVolume(this.battleBaseVolume * this.masterVolume);
         }
         this.applyPlaybackRate(this.battleTrack, 'battle', urbanSignals.season, threatLevel);
       }
@@ -333,7 +356,7 @@ export class DynamicMusicSystem {
       : resolveIdleTrackVolume(IDLE_VOLUME, resolvedSignals);
     if (mode === 'battle') this.battleBaseVolume = baseVolume;
     else this.idleBaseVolume = baseVolume;
-    const nextVolume = baseVolume * this.masterVolume;
+    const nextVolume = clampAudioVolume(baseVolume * this.masterVolume);
     this.applyPlaybackRate(next, mode, resolvedSignals.season, threatLevel);
 
     if (mode === 'battle') {
@@ -346,6 +369,7 @@ export class DynamicMusicSystem {
 
     this.tryPlay(next);
     this.fadeTween?.stop();
+    this.fadeTween = null;
     this.currentMode = mode;
 
     if (immediate) {
@@ -355,8 +379,8 @@ export class DynamicMusicSystem {
       return;
     }
 
-    const previousStart = previous.volume;
-    const nextStart = next.volume;
+    const previousStart = clampAudioVolume(previous.volume);
+    const nextStart = clampAudioVolume(next.volume);
     this.fadeTween = this.scene.tweens.addCounter({
       from: 0,
       to: 1,
@@ -365,8 +389,8 @@ export class DynamicMusicSystem {
       onUpdate: (tween) => {
         if (this.destroyed) return;
         const progress = tween.getValue() ?? 0;
-        previous.volume = Phaser.Math.Linear(previousStart, 0, progress);
-        next.volume = Phaser.Math.Linear(nextStart, nextVolume, progress);
+        previous.volume = clampAudioVolume(Phaser.Math.Linear(previousStart, 0, progress));
+        next.volume = clampAudioVolume(Phaser.Math.Linear(nextStart, nextVolume, progress));
       },
       onComplete: () => {
         if (this.destroyed) return;
@@ -387,9 +411,11 @@ export class DynamicMusicSystem {
     if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === null) return;
     this.fadeTween?.stop();
     this.fadeTween = null;
-    this.idleTrack.volume = this.currentMode === 'idle' ? this.idleBaseVolume * this.masterVolume : 0;
+    this.idleTrack.volume = this.currentMode === 'idle'
+      ? clampAudioVolume(this.idleBaseVolume * this.masterVolume)
+      : 0;
     this.battleTrack.volume = this.currentMode === 'battle'
-      ? this.battleBaseVolume * this.masterVolume
+      ? clampAudioVolume(this.battleBaseVolume * this.masterVolume)
       : 0;
   }
 
@@ -417,6 +443,7 @@ export class DynamicMusicSystem {
   }
 
   private pause(): void {
+    if (this.destroyed) return;
     this.idleTrack?.pause();
     this.battleTrack?.pause();
   }

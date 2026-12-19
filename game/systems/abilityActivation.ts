@@ -53,7 +53,8 @@ export function formatAbilityBlockedMessage(
   cooldownRemainingMs: number,
 ): string {
   if (reason === 'no-targets') return 'No enemies in range';
-  const seconds = Math.max(1, Math.ceil(cooldownRemainingMs / 1000));
+  const safeRemaining = Number.isFinite(cooldownRemainingMs) ? Math.max(0, cooldownRemainingMs) : 0;
+  const seconds = Math.max(1, Math.ceil(safeRemaining / 1000));
   return `Ability ready in ${seconds}s`;
 }
 

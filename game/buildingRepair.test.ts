@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRepairTick, REPAIR_DURATION_MS } from './buildingRepair';
+import { computeRepairTick, getRepairShortfall, REPAIR_DURATION_MS } from './buildingRepair';
 
 const COST = { wood: 100, food: 0, gold: 50 };
 
@@ -89,5 +89,61 @@ describe('computeRepairTick', () => {
             deltaMs: REPAIR_DURATION_MS / 4,
         });
         expect(halfway.progressRatio).toBeCloseTo(0.5, 5);
+    });
+
+    it('guards against non-finite deltaMs, durationMs, hp/maxHp, cost, and resources without producing NaN', () => {
+        const nanDelta = computeRepairTick({
+            hp: 50, maxHp: 200, cost: COST,
+            resources: { wood: 100, food: 100, gold: 100 },
+            deltaMs: Number.NaN,
+        });
+        expect(nanDelta.hpDelta).toBe(0);
+        expect(nanDelta.resourceDelta).toEqual({ wood: 0, food: 0, gold: 0 });
+        expect(nanDelta.progressRatio).toBeCloseTo(0.25, 5);
+        expect(nanDelta.complete).toBe(false);
+
+        const zeroMaxHp = computeRepairTick({
+            hp: -10, maxHp: 0, cost: COST,
+            resources: { wood: 100, food: 100, gold: 100 },
+            deltaMs: 1000,
+        });
+        expect(zeroMaxHp.hpDelta).toBe(0);
+        expect(zeroMaxHp.resourceDelta).toEqual({ wood: 0, food: 0, gold: 0 });
+        expect(zeroMaxHp.progressRatio).toBe(1);
+        expect(zeroMaxHp.complete).toBe(true);
+
+        const nanResource = computeRepairTick({
+            hp: 0, maxHp: 200,
+            cost: { wood: 100, food: Number.NaN, gold: -20 },
+            resources: { wood: Number.NaN, food: 100, gold: 100 },
+            deltaMs: REPAIR_DURATION_MS,
+        });
+        expect(nanResource.hpDelta).toBe(0);
+        expect(nanResource.resourceDelta).toEqual({ wood: 0, food: 0, gold: 0 });
+        expect(nanResource.resourceStarved).toBe(true);
+    });
+});
+
+describe('getRepairShortfall', () => {
+    it('returns null on non-finite hp/maxHp and sanitizes non-finite costs/resources', () => {
+        expect(getRepairShortfall({
+            hp: Number.NaN, maxHp: 200, cost: COST,
+            resources: { wood: 0, food: 0, gold: 0 },
+        })).toBeNull();
+
+        expect(getRepairShortfall({
+            hp: 50, maxHp: Number.NaN, cost: COST,
+            resources: { wood: 0, food: 0, gold: 0 },
+        })).toBeNull();
+
+        const shortfall = getRepairShortfall({
+            hp: 100, maxHp: 200,
+            cost: { wood: 100, food: Number.NaN, gold: 50 },
+            resources: { wood: Number.NaN, food: 0, gold: 25 },
+        });
+        expect(shortfall).not.toBeNull();
+        expect(shortfall?.wood).toBeCloseTo(50, 5);
+        expect(shortfall?.food).toBe(0);
+        expect(shortfall?.gold).toBe(0);
     });
 });

@@ -37,6 +37,13 @@ describe('resolveHudDrawerKeyAction', () => {
     ).toBeNull();
   });
 
+  it('ignores held-key auto-repeat events so a held hotkey does not flicker the drawer', () => {
+    expect(resolveHudDrawerKeyAction({ key: 'v', repeat: true }, 'v', false)).toBeNull();
+    expect(resolveHudDrawerKeyAction({ key: 'v', repeat: true }, 'v', true)).toBeNull();
+    expect(resolveHudDrawerKeyAction({ key: 'N', repeat: true }, 'n', false)).toBeNull();
+    expect(resolveHudDrawerKeyAction({ key: 'Escape', repeat: true }, 'n', true, false)).toBeNull();
+  });
+
   it('closes on Escape only when drawer is open and not inline-editing', () => {
     expect(resolveHudDrawerKeyAction({ key: 'Escape' }, 'v', false, false)).toBeNull();
     expect(resolveHudDrawerKeyAction({ key: 'Escape' }, 'n', true, true)).toBeNull();

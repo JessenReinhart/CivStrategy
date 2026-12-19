@@ -23,7 +23,8 @@ export function isMilitaryUnitType(type: UnitType | string | undefined): boolean
 
 /** True when every army member is already selected (so the next press should focus the camera). */
 export function isWholeArmySelected(selected: readonly unknown[], army: readonly unknown[]): boolean {
-    if (army.length === 0) return false;
+    if (army.length === 0 || selected.length < army.length) return false;
+    if (army.length === 1) return selected.includes(army[0]);
     const selectedSet = new Set(selected);
     return army.every((unit) => selectedSet.has(unit));
 }
@@ -33,9 +34,10 @@ let currentCount = 0;
 const listeners = new Set<CountListener>();
 
 export function publishArmyCount(count: number): void {
-    if (count === currentCount) return;
-    currentCount = count;
-    listeners.forEach((listener) => listener(count));
+    const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    if (normalized === currentCount) return;
+    currentCount = normalized;
+    listeners.forEach((listener) => listener(normalized));
 }
 
 export function currentArmyCount(): number {

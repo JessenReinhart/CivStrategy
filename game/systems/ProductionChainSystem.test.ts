@@ -6,6 +6,7 @@ import {
   AUTUMN_HARVEST_PROVISIONS_BONUS,
   CRAFTED_GOODS_GOLD_CAP,
   CRAFTED_GOODS_GOLD_PER_LINK,
+  EMPTY_PRODUCTION_CHAIN_SUMMARY,
   evaluateProductionChains,
   MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER,
   PAVED_ROAD_ARMAMENTS_TRAINING_BONUS,
@@ -197,5 +198,15 @@ describe('evaluateProductionChains', () => {
 
     const enemySummary = evaluateProductionChains(enemyOnly, 1);
     expect(enemySummary.chains.every((c) => c.status === 'active')).toBe(true);
+  });
+
+  it('returns the shared EMPTY_PRODUCTION_CHAIN_SUMMARY without allocating when no routes match owner or owner is non-finite', () => {
+    const enemyOnly: SupplyRouteStatus[] = [
+      { owner: 1, cargo: 'food', disrupted: false },
+      { owner: 1, cargo: 'goods', disrupted: false },
+    ];
+
+    expect(evaluateProductionChains(enemyOnly, 0)).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
+    expect(evaluateProductionChains(enemyOnly, Number.NaN)).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
   });
 });
