@@ -44,9 +44,24 @@ export const UNIT_TRAIN_TIME_MS: Record<UnitType, number> = {
   [UnitType.ANIMAL]: 0,
 };
 
+const INV_SQRT2 = Math.SQRT1_2;
+const SPAWN_SEARCH_RADII = [24, 48, 72, 96, 128] as const;
+const SPAWN_UNIT_DIRECTIONS: readonly (readonly [number, number])[] = [
+  [INV_SQRT2, INV_SQRT2],
+  [1, 0],
+  [0, 1],
+  [-INV_SQRT2, INV_SQRT2],
+  [INV_SQRT2, -INV_SQRT2],
+  [-1, 0],
+  [0, -1],
+  [-INV_SQRT2, -INV_SQRT2],
+];
+
 export function enqueueTrain(queue: TrainJob[], type: UnitType): boolean {
   if (queue.length >= TRAIN_QUEUE_LIMIT) return false;
-  queue.push({ type, remainingMs: UNIT_TRAIN_TIME_MS[type] });
+  const trainTimeMs = UNIT_TRAIN_TIME_MS[type];
+  if (typeof trainTimeMs !== 'number' || trainTimeMs <= 0) return false;
+  queue.push({ type, remainingMs: trainTimeMs });
   return true;
 }
 
@@ -84,11 +99,15 @@ export function advanceTrainQueue(
   dtMs: number,
   trySpawn: (type: UnitType) => boolean,
 ): number {
+  if (!Number.isFinite(dtMs)) return 0;
   let budget = Math.max(0, dtMs);
   let produced = 0;
   while (queue.length > 0) {
     const head = queue[0];
-    const spent = Math.min(budget, head.remainingMs);
+    if (!Number.isFinite(head.remainingMs)) {
+      head.remainingMs = UNIT_TRAIN_TIME_MS[head.type] ?? 0;
+    }
+    const spent = Math.min(budget, Math.max(0, head.remainingMs));
     head.remainingMs -= spent;
     budget -= spent;
     if (head.remainingMs > 0) break;
@@ -108,7 +127,9 @@ export function getTrainShortfall(
   type: UnitType,
   resources: { food: number; gold: number },
 ): { food: number; gold: number; message: string } | null {
-  const shortfall = getResourceShortfall(UNIT_TRAIN_COST[type], resources);
+  const cost = UNIT_TRAIN_COST[type];
+  if (!cost) return null;
+  const shortfall = getResourceShortfall(cost, resources);
   if (!shortfall) return null;
   return { food: shortfall.food, gold: shortfall.gold, message: shortfall.message };
 }
@@ -148,18 +169,15 @@ export function resolveWalkableSpawnPoint(
   y: number,
   isBlocked: (cx: number, cy: number) => boolean,
 ): { x: number; y: number } {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: 0, y: 0 };
   if (!isBlocked(x, y)) return { x, y };
 
-  const radii = [24, 48, 72, 96, 128];
-  const directions = [
-    [1, 1], [1, 0], [0, 1], [-1, 1],
-    [1, -1], [-1, 0], [0, -1], [-1, -1],
-  ] as const;
-  for (const r of radii) {
-    for (const [dx, dy] of directions) {
-      const len = Math.hypot(dx, dy);
-      const cx = Math.round(x + (dx / len) * r);
-      const cy = Math.round(y + (dy / len) * r);
+  for (let rIdx = 0; rIdx < SPAWN_SEARCH_RADII.length; rIdx++) {
+    const r = SPAWN_SEARCH_RADII[rIdx];
+    for (let dIdx = 0; dIdx < SPAWN_UNIT_DIRECTIONS.length; dIdx++) {
+      const dir = SPAWN_UNIT_DIRECTIONS[dIdx];
+      const cx = Math.round(x + dir[0] * r);
+      const cy = Math.round(y + dir[1] * r);
       if (!isBlocked(cx, cy)) return { x: cx, y: cy };
     }
   }
