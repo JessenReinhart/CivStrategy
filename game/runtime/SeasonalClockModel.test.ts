@@ -14,6 +14,9 @@ import {
 describe('SeasonalClockModel', () => {
   it('formats diurnal clock and classifies dayparts across 24 hours', () => {
     expect(formatGameClock(8.5)).toBe('08:30');
+    expect(formatGameClock(8.3)).toBe('08:18');
+    expect(formatGameClock(9.3)).toBe('09:18');
+    expect(formatGameClock(23.999)).toBe('23:59');
     expect(formatGameClock(-1)).toBe('23:00');
     expect(formatGameClock(24.25)).toBe('00:15');
 
