@@ -123,6 +123,13 @@ describe('calculateDayNightState', () => {
         expect(midnight.tint).toBe(0x94a3b8);
         expect(midnight.alphaScale).toBe(0.55);
     });
+
+    it('guards non-finite hour inputs in calculateCloudTint by falling back to DAY_START_HOUR', () => {
+        const baseline = calculateCloudTint(DAY_START_HOUR, 0.5, Season.WINTER);
+        expect(calculateCloudTint(Number.NaN, 0.5, Season.WINTER)).toEqual(baseline);
+        expect(calculateCloudTint(Number.POSITIVE_INFINITY, 0.5, Season.WINTER)).toEqual(baseline);
+        expect(calculateCloudTint(Number.NEGATIVE_INFINITY, 0.5, Season.WINTER)).toEqual(baseline);
+    });
 });
 
 describe('seasonal solar profiles and atmospheric grading', () => {
