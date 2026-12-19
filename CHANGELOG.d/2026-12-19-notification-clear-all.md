@@ -1,0 +1,1 @@
+- **Clear all notifications now clears the whole feed (#943):** `NotificationFeed` snapshots notification IDs before calling `onDismiss`, so dismissing entries that splice the shared `FeedbackSystem` backing array no longer skips every other event and leaves half the feed on screen.
