@@ -103,7 +103,9 @@ export function resolveCitizenStrideRotation(
   panicking: boolean,
   isMoving: boolean,
 ): number {
-  if (!isMoving || tier >= 2 || !Number.isFinite(walkPhase)) return 0;
+  if (!isMoving || !Number.isFinite(tier) || tier < 0 || tier >= 2 || !Number.isFinite(walkPhase)) {
+    return 0;
+  }
   const maxRad = tier === 0
     ? (panicking ? 0.15 : 0.07)
     : (panicking ? 0.08 : 0.035);
@@ -122,7 +124,9 @@ export function resolveCitizenStrideScaleY(
   panicking: boolean,
   isMoving: boolean,
 ): number {
-  if (!isMoving || tier >= 2 || !Number.isFinite(walkPhase)) return 1.0;
+  if (!isMoving || !Number.isFinite(tier) || tier < 0 || tier >= 2 || !Number.isFinite(walkPhase)) {
+    return 1.0;
+  }
   const lift = tier === 0
     ? (panicking ? 0.13 : 0.07)
     : (panicking ? 0.07 : 0.03);
@@ -132,9 +136,10 @@ export function resolveCitizenStrideScaleY(
 /**
  * Resolves isometric horizontal facing (`true` = flipped left, `false` = facing right)
  * from a world-space movement direction vector, returning `null` inside the vertical
- * deadzone so sprites do not flicker when walking straight north-south in screen space.
+ * deadzone or for non-finite direction components so sprites do not flicker.
  */
 export function resolveCitizenIsoFacingFlip(moveDirX: number, moveDirY: number): boolean | null {
+  if (!Number.isFinite(moveDirX) || !Number.isFinite(moveDirY)) return null;
   const isoDx = moveDirX - moveDirY;
   if (isoDx < -AMBIENT_FACING_DEADZONE) return true;
   if (isoDx > AMBIENT_FACING_DEADZONE) return false;

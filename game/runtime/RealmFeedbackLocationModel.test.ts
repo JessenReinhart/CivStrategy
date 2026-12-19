@@ -106,4 +106,30 @@ describe('RealmFeedbackLocationModel', () => {
     expect(formatSeasonTransitionMessage('Winter')).toContain('Winter has arrived');
     expect(formatSeasonTransitionMessage('Monsoon')).toBe('Season changed to Monsoon');
   });
+
+  it('guards malformed settlement entries, NaN radii, and empty/non-string season inputs', () => {
+    const malformed = [
+      null as unknown as RealmSettlement,
+      makeSettlement({ id: 'bad', centroid: { x: Number.NaN, y: 2000 }, radius: 500 }),
+      makeSettlement({
+        id: 'nan_radius_outpost',
+        role: 'farming_settlement',
+        name: 'East Outpost',
+        centroid: { x: 400, y: 2000 },
+        radius: Number.NaN,
+      }),
+    ];
+
+    expect(
+      resolveUrbanEventLocation({
+        x: 450,
+        y: 2000,
+        districtName: null,
+        settlements: malformed,
+      }),
+    ).toBe('East Outpost');
+
+    expect(formatSeasonTransitionMessage('   ')).toBe('Season changed');
+    expect(formatSeasonTransitionMessage(undefined as unknown as string)).toBe('Season changed');
+  });
 });

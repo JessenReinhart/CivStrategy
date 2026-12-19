@@ -153,10 +153,17 @@ export function isInsideUrbanDistrict(
   districts: readonly DistrictZoneFootprint[] | undefined,
   buffer = DEFAULT_URBAN_WILDLIFE_BUFFER,
 ): boolean {
-  if (!districts || districts.length === 0) return false;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !districts || districts.length === 0) {
+    return false;
+  }
+  const safeBuffer = Number.isFinite(buffer) ? Math.max(0, buffer) : DEFAULT_URBAN_WILDLIFE_BUFFER;
   for (let i = 0; i < districts.length; i++) {
     const d = districts[i];
-    const r = Math.max(0, d.radius) + buffer;
+    if (!d || !d.centroid || !Number.isFinite(d.centroid.x) || !Number.isFinite(d.centroid.y)) {
+      continue;
+    }
+    const safeRadius = Number.isFinite(d.radius) ? Math.max(0, d.radius) : 0;
+    const r = safeRadius + safeBuffer;
     const dx = x - d.centroid.x;
     const dy = y - d.centroid.y;
     if (dx * dx + dy * dy <= r * r) {
@@ -176,15 +183,22 @@ export function computeUrbanAvoidanceVector(
   districts: readonly DistrictZoneFootprint[] | undefined,
   buffer = DEFAULT_URBAN_WILDLIFE_BUFFER,
 ): { dx: number; dy: number } | null {
-  if (!districts || districts.length === 0) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !districts || districts.length === 0) {
+    return null;
+  }
 
+  const safeBuffer = Number.isFinite(buffer) ? Math.max(0, buffer) : DEFAULT_URBAN_WILDLIFE_BUFFER;
   let pushX = 0;
   let pushY = 0;
   let insideAny = false;
 
   for (let i = 0; i < districts.length; i++) {
     const d = districts[i];
-    const r = Math.max(0, d.radius) + buffer;
+    if (!d || !d.centroid || !Number.isFinite(d.centroid.x) || !Number.isFinite(d.centroid.y)) {
+      continue;
+    }
+    const safeRadius = Number.isFinite(d.radius) ? Math.max(0, d.radius) : 0;
+    const r = safeRadius + safeBuffer;
     const dx = x - d.centroid.x;
     const dy = y - d.centroid.y;
     const distSq = dx * dx + dy * dy;

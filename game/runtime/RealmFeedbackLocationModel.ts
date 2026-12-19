@@ -21,7 +21,7 @@ export function resolveUrbanEventLocation(input: UrbanEventLocationInput): strin
   const { x, y } = input;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 
-  const districtName = input.districtName?.trim() || null;
+  const districtName = typeof input.districtName === 'string' ? input.districtName.trim() || null : null;
   const settlements = input.settlements;
   const ownerFilter = input.playerOwner ?? 0;
 
@@ -29,11 +29,20 @@ export function resolveUrbanEventLocation(input: UrbanEventLocationInput): strin
   if (settlements && settlements.length > 0) {
     let bestDistSq = Number.POSITIVE_INFINITY;
     for (const settlement of settlements) {
-      if (settlement.owner !== ownerFilter) continue;
+      if (
+        !settlement
+        || settlement.owner !== ownerFilter
+        || !settlement.centroid
+        || !Number.isFinite(settlement.centroid.x)
+        || !Number.isFinite(settlement.centroid.y)
+      ) {
+        continue;
+      }
       const dx = x - settlement.centroid.x;
       const dy = y - settlement.centroid.y;
       const distSq = dx * dx + dy * dy;
-      const reach = Math.max(120, settlement.radius) + SETTLEMENT_LOCATION_MARGIN;
+      const safeRadius = Number.isFinite(settlement.radius) ? Math.max(0, settlement.radius) : 0;
+      const reach = Math.max(120, safeRadius) + SETTLEMENT_LOCATION_MARGIN;
       if (distSq <= reach * reach && distSq < bestDistSq) {
         bestDistSq = distSq;
         matchedSettlement = settlement;
@@ -41,20 +50,25 @@ export function resolveUrbanEventLocation(input: UrbanEventLocationInput): strin
     }
   }
 
+  const settlementName =
+    matchedSettlement && typeof matchedSettlement.name === 'string'
+      ? matchedSettlement.name.trim()
+      : '';
+
   if (districtName) {
     if (
       matchedSettlement &&
       matchedSettlement.role !== 'capital' &&
-      matchedSettlement.name.trim().length > 0 &&
-      matchedSettlement.name.trim().toLowerCase() !== districtName.toLowerCase()
+      settlementName.length > 0 &&
+      settlementName.toLowerCase() !== districtName.toLowerCase()
     ) {
-      return `${districtName} (${matchedSettlement.name.trim()})`;
+      return `${districtName} (${settlementName})`;
     }
     return districtName;
   }
 
-  if (matchedSettlement && matchedSettlement.name.trim().length > 0) {
-    return matchedSettlement.name.trim();
+  if (settlementName.length > 0) {
+    return settlementName;
   }
 
   return null;
@@ -64,7 +78,8 @@ export function resolveUrbanEventLocation(input: UrbanEventLocationInput): strin
  * Format a Living City seasonal transition notification with atmospheric and economic context.
  */
 export function formatSeasonTransitionMessage(season: string): string {
-  const normalized = season.trim().toLowerCase();
+  const raw = typeof season === 'string' ? season.trim() : '';
+  const normalized = raw.toLowerCase();
   switch (normalized) {
     case 'spring':
       return 'Spring has arrived — fields green and herds return.';
@@ -75,6 +90,6 @@ export function formatSeasonTransitionMessage(season: string): string {
     case 'winter':
       return 'Winter has arrived — farms lie fallow and hearths burn brighter.';
     default:
-      return `Season changed to ${season}`;
+      return raw.length > 0 ? `Season changed to ${raw}` : 'Season changed';
   }
 }
