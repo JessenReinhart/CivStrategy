@@ -227,7 +227,11 @@ export class HouseholdWorkforceModel {
           // Last bucket gets the remainder to guarantee exact sum
           occupationDistribution[occ] = Math.max(0, employedWorkforce - allocatedSoFar);
         } else {
-          const count = Math.round(employedWorkforce * weights[occ]);
+          // Independent rounding can overshoot the total (for example Villager
+          // employed=10 rounds to 6+3+1+1=11). Clamp each bucket to the workers
+          // still unallocated so the occupation sum never exceeds employment.
+          const remainingWorkforce = Math.max(0, employedWorkforce - allocatedSoFar);
+          const count = Math.min(remainingWorkforce, Math.round(employedWorkforce * weights[occ]));
           occupationDistribution[occ] = count;
           allocatedSoFar += count;
         }

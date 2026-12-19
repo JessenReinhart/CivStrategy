@@ -1,0 +1,1 @@
+- Fixed the normative occupation distribution in the household workforce model so independently rounded occupation counts can no longer exceed the employed workforce (for example 11 workers shown for 10 employed in a Village); each bucket is clamped to the workers still unallocated.
