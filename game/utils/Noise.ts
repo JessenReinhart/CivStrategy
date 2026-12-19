@@ -3,13 +3,17 @@
  * Perlin Noise generator with mulberry32 PRNG and positive floor wrapping (R23, R34).
  */
 export class Noise {
-    private p: number[] = new Array(512);
+    private readonly p: Uint8Array = new Uint8Array(512);
 
     constructor(seed: number = Math.random()) {
-        const permutation = new Array(256).fill(0).map((_, i) => i);
+        const permutation = new Uint8Array(256);
+        for (let i = 0; i < 256; i++) {
+            permutation[i] = i;
+        }
 
         // R34: mulberry32 32-bit PRNG replaces low-period LCG (mod 233280)
-        let s = (Math.floor(Math.abs(seed) * 1000000) ^ 0xa5a5a5a5) >>> 0;
+        const safeSeed = Number.isFinite(seed) ? seed : 1;
+        let s = (Math.floor(Math.abs(safeSeed) * 1000000) ^ 0xa5a5a5a5) >>> 0;
         if (s === 0) s = 1;
         const random = () => {
             s = (s + 0x6d2b79f5) >>> 0;
@@ -47,11 +51,13 @@ export class Noise {
     }
 
     public perlin2(x: number, y: number): number {
-        // R23: mathematically sound floor that correctly handles negative coordinates
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+
+        // R23: mathematically sound floor + bitmask wrapping handles negative coordinates
         const fx = Math.floor(x);
         const fy = Math.floor(y);
-        const X = ((fx % 256) + 256) & 255;
-        const Y = ((fy % 256) + 256) & 255;
+        const X = fx & 255;
+        const Y = fy & 255;
 
         x -= fx;
         y -= fy;
@@ -59,16 +65,17 @@ export class Noise {
         const u = this.fade(x);
         const v = this.fade(y);
 
-        const A = this.p[X] + Y;
-        const AA = this.p[A];
-        const AB = this.p[A + 1];
-        const B = this.p[X + 1] + Y;
-        const BA = this.p[B];
-        const BB = this.p[B + 1];
+        const p = this.p;
+        const A = p[X] + Y;
+        const AA = p[A];
+        const AB = p[A + 1];
+        const B = p[X + 1] + Y;
+        const BA = p[B];
+        const BB = p[B + 1];
 
         return this.lerp(v,
-            this.lerp(u, this.grad(this.p[AA], x, y, 0), this.grad(this.p[BA], x - 1, y, 0)),
-            this.lerp(u, this.grad(this.p[AB], x, y - 1, 0), this.grad(this.p[BB], x - 1, y - 1, 0))
+            this.lerp(u, this.grad(p[AA], x, y, 0), this.grad(p[BA], x - 1, y, 0)),
+            this.lerp(u, this.grad(p[AB], x, y - 1, 0), this.grad(p[BB], x - 1, y - 1, 0))
         );
     }
 }
