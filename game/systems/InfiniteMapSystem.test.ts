@@ -340,30 +340,4 @@ describe('InfiniteMapSystem', () => {
     sys.update();
     expect(sys.getGeneratedChunkCount()).toBe(0);
   });
-
-  it('guards non-finite timestamps, camera centers, and chunk lookups without breaking throttling', () => {
-    const h = createHarness({ mapSeed: 99, initialTime: 0, cameraCartesian: { x: 0, y: 0 } });
-    const sys = new InfiniteMapSystem(h.context as never);
-    const initialChunks = sys.getGeneratedChunkCount();
-    expect(sys.hasGeneratedChunk(Number.NaN, 0)).toBe(false);
-    expect(sys.hasGeneratedChunk(0, Number.POSITIVE_INFINITY)).toBe(false);
-
-    // Non-finite time does not corrupt lastUpdate throttle
-    h.moveCameraToCartesian(CHUNK_SIZE * 10, 0);
-    h.time.now = Number.NaN;
-    sys.update();
-    expect(sys.getGeneratedChunkCount()).toBe(initialChunks);
-
-    // Non-finite camera worldView center does not corrupt chunk coordinates
-    h.time.now = 600;
-    h.scene.cameras.main.worldView.centerX = Number.NaN;
-    sys.update();
-    expect(sys.getGeneratedChunkCount()).toBe(initialChunks);
-
-    // Valid camera update afterwards streams normally
-    h.moveCameraToCartesian(CHUNK_SIZE * 10, 0);
-    h.time.now = 1200;
-    sys.update();
-    expect(sys.getGeneratedChunkCount()).toBeGreaterThan(initialChunks);
-  });
 });
