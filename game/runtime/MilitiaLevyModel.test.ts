@@ -99,17 +99,54 @@ describe('MilitiaLevyModel', () => {
     expect(formatMilitiaLevyBlockReason(lowFood)).toContain('30 food & 20 wood');
   });
 
-  it('prefers Town Center over Castle for militia muster and ignores non-strongholds', () => {
+  it('blocks non-finite worker/resource inputs and formats non-finite cooldowns safely', () => {
+    const nanWorkers = evaluateMilitiaLevyStatus({
+      villagerCount: Number.NaN,
+      food: 200,
+      wood: 200,
+      hasStronghold: true,
+      gameTimeMs: 60_000,
+      lastLevyAtMs: Number.NEGATIVE_INFINITY,
+    });
+    expect(nanWorkers.available).toBe(false);
+    expect(nanWorkers.reason).toBe('insufficient_workers');
+
+    const nanResources = evaluateMilitiaLevyStatus({
+      villagerCount: 6,
+      food: Number.NaN,
+      wood: 200,
+      hasStronghold: true,
+      gameTimeMs: 60_000,
+      lastLevyAtMs: Number.NEGATIVE_INFINITY,
+    });
+    expect(nanResources.available).toBe(false);
+    expect(nanResources.reason).toBe('insufficient_resources');
+
+    expect(
+      formatMilitiaLevyBlockReason({
+        available: false,
+        cooldownRemainingMs: Number.NaN,
+        foodCost: MILITIA_LEVY_FOOD_COST,
+        woodCost: MILITIA_LEVY_WOOD_COST,
+        happinessPenalty: MILITIA_LEVY_HAPPINESS_PENALTY,
+        unitType: UnitType.PIKESMAN,
+        reason: 'cooldown',
+      }),
+    ).toBe('Muster ready in 1s');
+  });
+
+  it('prefers Town Center over Castle for militia muster and ignores non-strongholds or non-finite coords', () => {
+    const badTc = { building: 'bad-tc', type: BuildingType.TOWN_CENTER, x: Number.NaN, y: 200 };
     const castle = { building: 'castle', type: BuildingType.CASTLE, x: 100, y: 100 };
     const tc = { building: 'tc', type: BuildingType.TOWN_CENTER, x: 200, y: 200 };
     const farm = { building: 'farm', type: BuildingType.FARM, x: 50, y: 50 };
 
-    expect(selectMilitiaStronghold([farm, castle, tc])?.building).toBe('tc');
-    expect(selectMilitiaStronghold([farm, castle])?.building).toBe('castle');
+    expect(selectMilitiaStronghold([badTc, farm, castle, tc])?.building).toBe('tc');
+    expect(selectMilitiaStronghold([badTc, farm, castle])?.building).toBe('castle');
     expect(selectMilitiaStronghold([farm])).toBeNull();
   });
 
-  it('recruits idle villagers first and otherwise drafts from the lowest-priority workplace', () => {
+  it('recruits idle villagers first and otherwise drafts from the lowest-priority workplace (ignoring NaN priority)', () => {
     expect(
       selectMilitiaRecruit([
         { villager: 'farmWorker', isIdle: false, workplacePriorityScore: 90 },
@@ -120,6 +157,7 @@ describe('MilitiaLevyModel', () => {
 
     expect(
       selectMilitiaRecruit([
+        { villager: 'corruptWorker', isIdle: false, workplacePriorityScore: Number.NaN },
         { villager: 'farmWorker', isIdle: false, workplacePriorityScore: 90 },
         { villager: 'lumberWorker', isIdle: false, workplacePriorityScore: 40 },
         { villager: 'marketWorker', isIdle: false, workplacePriorityScore: 55 },

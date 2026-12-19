@@ -63,6 +63,7 @@ describe('VillagerShelterModel', () => {
     ];
     expect(isShelterSafeToResume(100, 100, 0, farRaider, VILLAGER_SHELTER_CALM_MS - 1)).toBe(false);
     expect(isShelterSafeToResume(100, 100, 0, farRaider, VILLAGER_SHELTER_CALM_MS)).toBe(true);
+    expect(isShelterSafeToResume(Number.NaN, 100, 0, [], VILLAGER_SHELTER_CALM_MS)).toBe(false);
   });
 
   it('prefers a nearby Town Center or Castle stronghold over a slightly closer House', () => {
@@ -87,15 +88,35 @@ describe('VillagerShelterModel', () => {
     expect(chosen?.building).toBe('safe-west');
   });
 
-  it('ignores non-shelter buildings and shelters beyond max search radius', () => {
+  it('ignores non-shelter buildings, non-finite candidates, and invalid search radii', () => {
     const candidates: ShelterBuildingCandidate<string>[] = [
       { building: 'farm', type: BuildingType.FARM, x: 120, y: 100 },
+      { building: 'bad-tc', type: BuildingType.TOWN_CENTER, x: Number.NaN, y: 100 },
       { building: 'far-tc', type: BuildingType.TOWN_CENTER, x: 2000, y: 100 },
     ];
     expect(selectBestVillagerShelter(100, 100, 60, 100, candidates)).toBeNull();
+    expect(
+      selectBestVillagerShelter(
+        100,
+        100,
+        60,
+        100,
+        [{ building: 'near-tc', type: BuildingType.TOWN_CENTER, x: 120, y: 100 }],
+        Number.NaN,
+      ),
+    ).toBeNull();
+    expect(
+      selectTownBellShelter(
+        100,
+        100,
+        [{ building: 'near-tc', type: BuildingType.TOWN_CENTER, x: 120, y: 100 }],
+        null,
+        -100,
+      ),
+    ).toBeNull();
   });
 
-  it('computes a clamped emergency flee point away from the raider', () => {
+  it('computes a clamped finite emergency flee point away from the raider even with non-finite inputs', () => {
     const point = computeEmergencyFleePoint(100, 100, 140, 100, 1000, 1000, 150);
     expect(point.x).toBe(32); // 100 - 150 = -50 -> clamped to 32
     expect(point.y).toBe(100);
@@ -103,6 +124,22 @@ describe('VillagerShelterModel', () => {
     const openPoint = computeEmergencyFleePoint(500, 500, 450, 500, 2000, 2000, 150);
     expect(openPoint.x).toBe(650);
     expect(openPoint.y).toBe(500);
+
+    const guardedPoint = computeEmergencyFleePoint(
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      Number.NaN,
+      1000,
+      1000,
+      Number.NaN,
+    );
+    expect(Number.isFinite(guardedPoint.x)).toBe(true);
+    expect(Number.isFinite(guardedPoint.y)).toBe(true);
+    expect(guardedPoint.x).toBeGreaterThanOrEqual(32);
+    expect(guardedPoint.x).toBeLessThanOrEqual(1000 - 32);
+    expect(guardedPoint.y).toBeGreaterThanOrEqual(32);
+    expect(guardedPoint.y).toBeLessThanOrEqual(1000 - 32);
   });
 
   it('selectTownBellShelter prefers strongholds when called calmly and respects threat direction during raids (#667)', () => {
