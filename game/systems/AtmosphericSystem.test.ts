@@ -1257,4 +1257,83 @@ describe('AtmosphericSystem - PostFX dedup, pre-cull, and lifecycle hardening', 
         expect(emberSprite).toBeDefined();
         expect(emberSprite.setBlendMode).toHaveBeenCalledWith(1);
     });
+
+    it('guards non-finite delta/time, camera worldView/zoom, building coordinates, and wind sway inputs', () => {
+        const nanVisualBuilding = createMockBuilding({
+            type: BuildingType.HOUSE,
+            isoX: Number.NaN,
+            isoY: 240,
+            hp: 100,
+            maxHp: 100,
+        });
+        const nanWorldBuilding = {
+            x: Number.NaN,
+            y: 200,
+            active: true,
+            getData: (key: string) => ({
+                def: { type: BuildingType.HOUSE, maxHp: 100 },
+                hp: 15,
+                maxHp: 100,
+                constructionComplete: true,
+            }[key]),
+        };
+        const validBuilding = createMockBuilding({
+            type: BuildingType.HOUSE,
+            isoX: 300,
+            isoY: 260,
+            hp: 100,
+            maxHp: 100,
+        });
+
+        const { scene, seasonalGraphics } = createHardeningScene({
+            buildings: [nanVisualBuilding, nanWorldBuilding, validBuilding],
+        });
+        const system = new AtmosphericSystem(scene);
+        system.setTiltShiftEnabled(true);
+        system.applySeasonalTint(Season.WINTER);
+
+        // Baseline valid update
+        system.update(100, 16);
+        const clouds = (system as any).clouds as Array<{ x: number; y: number }>;
+        const cloudXBefore = clouds.map((c) => c.x);
+        const tiltShift = (system as any).tiltShiftEffect as { blurX: number; blurY: number; radius: number };
+        const blurBefore = tiltShift.blurX;
+
+        // Non-finite time / delta / negative delta must not poison clouds or accumulators
+        system.update(Number.NaN, 16);
+        system.update(200, Number.NaN);
+        system.update(200, -16);
+        expect(clouds.map((c) => c.x)).toEqual(cloudXBefore);
+        expect(Number.isFinite((system as any).hearthEmitAccumulator)).toBe(true);
+
+        // Non-finite camera worldView must not thrash seasonalTint redraws
+        seasonalGraphics.fillRect.mockClear();
+        const savedView = scene.cameras.main.worldView;
+        scene.cameras.main.worldView = { x: Number.NaN, y: 0, width: 800, height: 600 };
+        system.update(300, 16);
+        system.update(316, 16);
+        expect(seasonalGraphics.fillRect).not.toHaveBeenCalled();
+        scene.cameras.main.worldView = undefined;
+        expect(() => system.update(332, 16)).not.toThrow();
+        scene.cameras.main.worldView = savedView;
+
+        // Non-finite or non-positive zoom must not poison tiltShift blur/radius
+        scene.cameras.main.zoom = Number.NaN;
+        system.update(400, 16);
+        expect(Number.isFinite(tiltShift.blurX)).toBe(true);
+        expect(tiltShift.blurX).toBe(blurBefore);
+        scene.cameras.main.zoom = 1.0;
+
+        // Building scan skips NaN buildings cleanly while emitting from the valid building
+        system.update(600, 200);
+        expect(system.getActiveHearthSmokeCount()).toBe(1);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+
+        // getWindSway returns 0 on non-finite inputs
+        expect(system.getWindSway(Number.NaN, 100, 1000)).toBe(0);
+        expect(system.getWindSway(100, Number.POSITIVE_INFINITY, 1000)).toBe(0);
+        expect(system.getWindSway(100, 100, Number.NaN)).toBe(0);
+
+        system.destroy();
+    });
 });
