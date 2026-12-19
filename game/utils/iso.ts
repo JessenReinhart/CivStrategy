@@ -28,6 +28,12 @@ export const toIso = (x: number, y: number): { x: number, y: number } => {
 
 import { TERRAIN_CONFIG } from '../../constants';
 
+const computeElevationLift = (terrainHeight: number, heightRef: number): number => {
+  const safeRef = Number.isFinite(heightRef) ? heightRef : TERRAIN_CONFIG.WATER_LEVEL;
+  if (!Number.isFinite(terrainHeight)) return 0;
+  return Math.max(0, terrainHeight - safeRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+};
+
 /**
  * toIso with terrain height lift — elevates tile/screen-Y by height × HEIGHT_LIFT.
  * Discrete band: round to half-band so adjacent cells on same band show flat plateau.
@@ -36,7 +42,7 @@ import { TERRAIN_CONFIG } from '../../constants';
 export const toIsoElev = (
   x: number, y: number, terrainHeight: number, heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
 ): { x: number; y: number } => {
-  const lift = Math.max(0, terrainHeight - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+  const lift = computeElevationLift(terrainHeight, heightRef);
   return { x: x - y, y: (x + y) * 0.5 - lift };
 };
 
@@ -48,7 +54,7 @@ export const toIsoElevInto = (
   terrainHeight: number,
   heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
 ): Point2D => {
-  const lift = Math.max(0, terrainHeight - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+  const lift = computeElevationLift(terrainHeight, heightRef);
   out.x = x - y;
   out.y = (x + y) * 0.5 - lift;
   return out;
@@ -61,7 +67,7 @@ export const isoElevDepth = (
   x: number, y: number, terrainHeight: number, heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
 ): number => {
   const base = (x + y) * 0.5;
-  const lift = Math.max(0, terrainHeight - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+  const lift = computeElevationLift(terrainHeight, heightRef);
   return base - lift;
 };
 
@@ -92,12 +98,13 @@ export const toCartesianElev = (
   getHeight?: TerrainHeightSampler,
   heightRef: number = TERRAIN_CONFIG.WATER_LEVEL,
 ): Point2D => {
-  if (!getHeight) {
+  if (!getHeight || !Number.isFinite(isoX) || !Number.isFinite(isoY)) {
     return toCartesian(isoX, isoY);
   }
 
+  const safeRef = Number.isFinite(heightRef) ? heightRef : TERRAIN_CONFIG.WATER_LEVEL;
   const halfIsoX = isoX * 0.5;
-  const maxLift = Math.max(0, 1 - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+  const maxLift = Math.max(0, 1 - safeRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
   if (maxLift <= 0) {
     return toCartesian(isoX, isoY);
   }
@@ -105,7 +112,7 @@ export const toCartesianElev = (
   const sampleResidual = (s: number): number => {
     const rawH = getHeight(s + halfIsoX, s - halfIsoX);
     const h = Number.isFinite(rawH) ? rawH : 0;
-    const lift = Math.max(0, h - heightRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
+    const lift = Math.max(0, h - safeRef) * TERRAIN_CONFIG.HEIGHT_LIFT;
     return (s - lift) - isoY;
   };
 

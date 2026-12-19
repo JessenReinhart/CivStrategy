@@ -282,7 +282,7 @@ export class EmergentDistrictSystem {
 
   public update(delta: number): void {
     if (this.destroyed) return;
-    const safeDelta = Math.max(0, delta);
+    const safeDelta = Number.isFinite(delta) ? Math.max(0, delta) : 0;
     this.updateAccumulator += safeDelta;
     if (this.updateAccumulator < DISTRICT_UPDATE_INTERVAL_MS) {
       this.updateLabelZoomFade();
@@ -410,6 +410,7 @@ export class EmergentDistrictSystem {
   }
 
   public renameDistrict(id: string, rawName: string): boolean {
+    if (this.destroyed) return false;
     const trimmed = rawName.trim().slice(0, 32);
     const exists = this.districts.some((d) => d.id === id);
     if (!exists) return false;
@@ -437,6 +438,7 @@ export class EmergentDistrictSystem {
   }
 
   public renameSettlement(id: string, rawName: string): boolean {
+    if (this.destroyed) return false;
     const trimmed = rawName.trim().slice(0, 32);
     const exists = this.realm.settlements.some((s) => s.id === id);
     if (!exists) return false;
@@ -482,6 +484,7 @@ export class EmergentDistrictSystem {
   }
 
   private focusWorldPoint(worldX: number, worldY: number): boolean {
+    if (this.destroyed || !Number.isFinite(worldX) || !Number.isFinite(worldY)) return false;
     const scene = this.context.scene;
     const inputManager = scene?.inputManager as { focusCameraOn?: (x: number, y: number) => void } | undefined;
     const cam = scene?.cameras?.main;
@@ -489,7 +492,8 @@ export class EmergentDistrictSystem {
     const hasCenter = typeof cam?.centerOn === 'function';
     if (!hasGlide && !hasCenter) return false;
 
-    const h = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(worldX, worldY) ?? 0;
+    const rawH = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(worldX, worldY);
+    const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
     const isoX = worldX - worldY;
     const isoY = isoElevDepth(worldX, worldY, h);
     if (hasGlide) {
@@ -525,6 +529,7 @@ export class EmergentDistrictSystem {
   }
 
   public setLabelsVisible(visible: boolean): void {
+    if (this.destroyed) return;
     this.labelsVisible = visible;
     this.syncWorldLabels();
     this.overlayDirty = true;
@@ -546,6 +551,7 @@ export class EmergentDistrictSystem {
   }
 
   public restoreCustomNames(names: Record<string, string> | undefined): void {
+    if (this.destroyed) return;
     this.customNames.clear();
     if (names && typeof names === 'object') {
       for (const [id, name] of Object.entries(names)) {
@@ -571,6 +577,7 @@ export class EmergentDistrictSystem {
   }
 
   public restoreCustomSettlementNames(names: Record<string, string> | undefined): void {
+    if (this.destroyed) return;
     this.hasVisualSignature = false;
     this.hasSnapshotSignature = false;
     this.customSettlementNames.clear();
@@ -675,7 +682,7 @@ export class EmergentDistrictSystem {
     const activeAmbushes: RealmConvoyAmbushAlert[] = [];
     for (let i = 0; i < ambushSites.length; i++) {
       const site = ambushSites[i];
-      if (!site || site.owner !== 0 || site.remainingMs <= 0) continue;
+      if (!site || site.owner !== 0 || !Number.isFinite(site.remainingMs) || site.remainingMs <= 0 || !Number.isFinite(site.x) || !Number.isFinite(site.y)) continue;
       activeAmbushes.push({
         routeId: site.routeId,
         x: site.x,
@@ -713,13 +720,18 @@ export class EmergentDistrictSystem {
     terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
     waterLevel: number,
   ): ((x: number, y: number) => boolean) | undefined {
-    if (terrain === this.cachedTerrainRef && waterLevel === this.cachedWaterLevel) {
+    const safeWaterLevel = Number.isFinite(waterLevel) ? waterLevel : 0;
+    if (terrain === this.cachedTerrainRef && safeWaterLevel === this.cachedWaterLevel) {
       return this.cachedIsWaterAt;
     }
     this.cachedTerrainRef = terrain;
-    this.cachedWaterLevel = waterLevel;
+    this.cachedWaterLevel = safeWaterLevel;
     this.cachedIsWaterAt = typeof terrain?.getHeightAt === 'function'
-      ? (x: number, y: number) => terrain.getHeightAt!(x, y) < waterLevel
+      ? (x: number, y: number) => {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+          const h = terrain.getHeightAt!(x, y);
+          return Number.isFinite(h) && h < safeWaterLevel;
+        }
       : undefined;
     return this.cachedIsWaterAt;
   }
@@ -901,13 +913,17 @@ export class EmergentDistrictSystem {
     for (let i = 0; i < children.length; i++) {
       const b = children[i] as Phaser.GameObjects.Image;
       if (!b || b.active === false) continue;
+      if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
       const owner = b.getData?.('owner') as number | undefined;
       if (owner !== 0) continue;
       const def = b.getData?.('def') as BuildingDef | undefined;
       if (!def?.type) continue;
 
-      const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
-      const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+      const rawMaxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+      const maxHp = Number.isFinite(rawMaxHp) && rawMaxHp > 0 ? rawMaxHp : 100;
+      const rawHp = b.getData?.('hp') as number | undefined;
+      if (typeof rawHp === 'number' && (!Number.isFinite(rawHp) || rawHp <= 0)) continue;
+      const hp = rawHp ?? maxHp;
       const hasWorker = Boolean(b.getData?.('assignedWorker'));
 
       let entry = pool[count];
@@ -948,10 +964,11 @@ export class EmergentDistrictSystem {
     for (let i = 0; i < children.length; i++) {
       const u = children[i] as Phaser.GameObjects.Image;
       if (!u || u.active === false) continue;
+      if (!Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
       const owner = u.getData?.('owner') as number | undefined;
-      if (owner === undefined || owner < 0) continue;
+      if (owner === undefined || !Number.isFinite(owner) || owner < 0) continue;
       const hp = (u.getData?.('hp') as number | undefined) ?? 1;
-      if (hp <= 0) continue;
+      if (!Number.isFinite(hp) || hp <= 0) continue;
 
       if (owner > 0) {
         let eEntry = enemyPool[enemyCount];
@@ -1070,7 +1087,8 @@ export class EmergentDistrictSystem {
 
   private computeZoomAlpha(): number {
     if (!this.labelsVisible) return 0;
-    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const rawZoom = this.context.scene?.cameras?.main?.zoom;
+    const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) ? rawZoom : 1;
     // Fade gently when zoomed very tight (<0.42 is strategic overview, >1.45 is close micro).
     if (zoom > 1.55) return 0.25;
     if (zoom > 1.2) return 0.55;
@@ -1079,7 +1097,8 @@ export class EmergentDistrictSystem {
 
   private computeSettlementZoomAlpha(): number {
     if (!this.labelsVisible) return 0;
-    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const rawZoom = this.context.scene?.cameras?.main?.zoom;
+    const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) ? rawZoom : 1;
     if (zoom > 1.55) return 0.25;
     if (zoom > 1.2) return 0.58;
     if (zoom <= 0.72) return 0.96;
@@ -1294,7 +1313,8 @@ export class EmergentDistrictSystem {
   }
 
   private tickTerritoryOverlay(delta: number): void {
-    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const rawZoom = this.context.scene?.cameras?.main?.zoom;
+    const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) ? rawZoom : 1;
     const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
 
     if (!this.labelsVisible || opacity <= 0) {
@@ -1331,7 +1351,8 @@ export class EmergentDistrictSystem {
     const add = this.context.scene?.add;
     if (!add?.graphics) return;
 
-    const zoom = this.context.scene?.cameras?.main?.zoom ?? 1;
+    const rawZoom = this.context.scene?.cameras?.main?.zoom;
+    const zoom = typeof rawZoom === 'number' && Number.isFinite(rawZoom) ? rawZoom : 1;
     const opacity = resolveOverlayZoomOpacity(zoom, this.labelsVisible);
     const hasOverlayContent =
       this.districts.length > 0

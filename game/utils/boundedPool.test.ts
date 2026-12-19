@@ -35,4 +35,32 @@ describe('releaseToBoundedPool', () => {
         expect(pool).toHaveLength(0);
         expect(item.destroy).toHaveBeenCalledTimes(1);
     });
+
+    it('ignores duplicate releases of an item already in the pool without destroying it', () => {
+        const item = { destroy: vi.fn() };
+        const pool: typeof item[] = [];
+
+        releaseToBoundedPool(pool, item, 4);
+        releaseToBoundedPool(pool, item, 4);
+
+        expect(pool).toHaveLength(1);
+        expect(pool[0]).toBe(item);
+        expect(item.destroy).not.toHaveBeenCalled();
+    });
+
+    it('destroys items instead of retaining unboundedly when maxSize is non-finite or negative', () => {
+        const a = { destroy: vi.fn() };
+        const b = { destroy: vi.fn() };
+        const c = { destroy: vi.fn() };
+        const pool: typeof a[] = [];
+
+        releaseToBoundedPool(pool, a, Number.NaN);
+        releaseToBoundedPool(pool, b, Number.POSITIVE_INFINITY);
+        releaseToBoundedPool(pool, c, -5);
+
+        expect(pool).toHaveLength(0);
+        expect(a.destroy).toHaveBeenCalledTimes(1);
+        expect(b.destroy).toHaveBeenCalledTimes(1);
+        expect(c.destroy).toHaveBeenCalledTimes(1);
+    });
 });

@@ -122,23 +122,39 @@ export class LowFrameRateWatch {
   private poorWindows = 0;
   private triggered = false;
 
+  /** Clears the active measurement window without clearing a prior downgrade trigger. */
   reset(): void {
     this.windowStart = null;
     this.windowFrames = 0;
     this.poorWindows = 0;
   }
 
+  /** Fully rearms the watch (e.g., when the player switches quality settings back to Auto). */
+  rearm(): void {
+    this.triggered = false;
+    this.startedAt = null;
+    this.reset();
+  }
+
   /** Call once per rendered frame. Returns true exactly once, when sustained low FPS is detected. */
   sample(now: number, hidden = false): boolean {
     if (this.triggered) return false;
+    if (!Number.isFinite(now)) return false;
     if (hidden) {
       this.reset();
       return false;
     }
-    if (this.startedAt === null) this.startedAt = now;
+    if (this.startedAt === null || now < this.startedAt) {
+      this.startedAt = now;
+      this.reset();
+      return false;
+    }
     if (now - this.startedAt < LowFrameRateWatch.GRACE_MS) return false;
 
-    if (this.windowStart === null) {
+    if (this.windowStart === null || now < this.windowStart) {
+      if (this.windowStart !== null && now < this.windowStart) {
+        this.poorWindows = 0;
+      }
       this.windowStart = now;
       this.windowFrames = 0;
       return false;
@@ -164,8 +180,19 @@ type StatusListener = (status: GraphicsQualityStatus) => void;
 const statusListeners = new Set<StatusListener>();
 let lastStatus: GraphicsQualityStatus | null = null;
 
+function sameGraphicsQualityStatus(
+  a: GraphicsQualityStatus | null,
+  b: GraphicsQualityStatus,
+): boolean {
+  return a !== null
+    && a.setting === b.setting
+    && a.level === b.level
+    && a.reason === b.reason;
+}
+
 /** Scene → HUD channel. A device setting, so it bypasses GameStats/save state. */
 export function publishGraphicsQualityStatus(status: GraphicsQualityStatus): void {
+  if (sameGraphicsQualityStatus(lastStatus, status)) return;
   lastStatus = status;
   statusListeners.forEach((listener) => listener(status));
 }

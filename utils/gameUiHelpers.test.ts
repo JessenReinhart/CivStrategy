@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     hasOpenHudOverlay,
     resolveGameUiKeyAction,
+    resolveSpeedHotkeyDirection,
     stepGameSpeed,
     type GameUiOverlayState,
 } from './gameUiHelpers';
@@ -93,5 +94,29 @@ describe('resolveGameUiKeyAction', () => {
         expect(resolveGameUiKeyAction({ key: 'Escape' }, behindSheet)).toBeNull();
         expect(resolveGameUiKeyAction({ key: '=' }, behindSheet)).toBeNull();
         expect(resolveGameUiKeyAction({ key: 's', ctrlKey: true }, behindSheet)).toBeNull();
+    });
+
+    it('ignores held-key auto-repeat events so one physical press is one action', () => {
+        expect(resolveGameUiKeyAction({ key: '=', repeat: true }, closedOverlays)).toBeNull();
+        expect(resolveGameUiKeyAction({ key: '+', repeat: true }, closedOverlays)).toBeNull();
+        expect(resolveGameUiKeyAction({ key: '-', repeat: true }, closedOverlays)).toBeNull();
+        expect(resolveGameUiKeyAction({ key: '_', repeat: true }, closedOverlays)).toBeNull();
+        expect(resolveGameUiKeyAction({ key: 's', ctrlKey: true, repeat: true }, closedOverlays)).toBeNull();
+        expect(
+            resolveGameUiKeyAction({ key: 'Escape', repeat: true }, { ...closedOverlays, menuOpen: true }),
+        ).toBeNull();
+    });
+});
+
+describe('resolveSpeedHotkeyDirection', () => {
+    it('maps speed keys to a ladder direction and ignores held-key repeats', () => {
+        expect(resolveSpeedHotkeyDirection({ key: '=' })).toBe(1);
+        expect(resolveSpeedHotkeyDirection({ key: '+' })).toBe(1);
+        expect(resolveSpeedHotkeyDirection({ key: '-' })).toBe(-1);
+        expect(resolveSpeedHotkeyDirection({ key: '_' })).toBe(-1);
+        expect(resolveSpeedHotkeyDirection({ key: 'b' })).toBe(0);
+        expect(resolveSpeedHotkeyDirection({ key: '=', repeat: true })).toBe(0);
+        expect(resolveSpeedHotkeyDirection({ key: '+', repeat: true })).toBe(0);
+        expect(resolveSpeedHotkeyDirection({ key: '-', repeat: true })).toBe(0);
     });
 });

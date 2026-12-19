@@ -31,7 +31,10 @@ export function syncHealthBar(entity: DataEntity): void {
     const fill = hpBar.getByName('barFill') as HealthBarFill | null;
     const hp = Number(entity.getData('hp'));
     const maxHp = Number(entity.getData('maxHp'));
-    const ratio = maxHp > 0 && Number.isFinite(hp) ? Math.max(0, Math.min(1, hp / maxHp)) : 1;
+    const ratio =
+        Number.isFinite(maxHp) && maxHp > 0 && Number.isFinite(hp)
+            ? Math.max(0, Math.min(1, hp / maxHp))
+            : 1;
     if (fill) {
         fill.scaleX = ratio;
         fill.fillColor = ratio < HEALTH_BAR_CRITICAL_RATIO ? HEALTH_BAR_RED : HEALTH_BAR_GREEN;

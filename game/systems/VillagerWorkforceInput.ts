@@ -68,7 +68,7 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       return;
     }
 
-    if (existing) return;
+    if (existing && (existing as { active?: boolean }).active !== false) return;
     const ring = scene.add.ellipse(0, 4, 22, 11, 0x4ade80, 0.18)
       .setStrokeStyle(2, 0x4ade80, 0.95);
     visual.addAt(ring, 0);
@@ -262,6 +262,7 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
       }
     }
     const world = getPointerWorld(pointer);
+    if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return;
     const { villager: candidate, distSq } = findVillagerAtWorld(world.x, world.y);
     const directVillagerHit = Boolean(candidate?.visual && distSq <= VILLAGER_DIRECT_PICK_RADIUS_SQ);
 
@@ -292,12 +293,16 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   const handleRightPointerDown = (pointer: Phaser.Input.Pointer) => {
     if (!pointer.rightButtonDown() || !selectedVillager) return;
-    if (!scene.villagerSystem.getAllVillagers().includes(selectedVillager)) {
+    if (
+      !scene.villagerSystem.getAllVillagers().includes(selectedVillager)
+      || selectedVillager.visual?.active === false
+    ) {
       clearWorkforceAndEmit();
       return;
     }
 
     const world = getPointerWorld(pointer);
+    if (!Number.isFinite(world.x) || !Number.isFinite(world.y)) return;
     const building = findWorkerBuildingAtPointer(pointer, world.x, world.y);
 
     if (building) {
@@ -374,7 +379,7 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     lastIdleSelectedId = idleVillager?.id ?? null;
     selectWorkforceVillager(idleVillager);
     const visual = idleVillager?.visual;
-    if (visual?.active) {
+    if (visual?.active && Number.isFinite(visual.x) && Number.isFinite(visual.y)) {
       // Glide instead of snap; fall back to centerOn for lightweight scene doubles.
       if (typeof scene.inputManager?.focusCameraOn === 'function') {
         scene.inputManager.focusCameraOn(visual.x, visual.y);
@@ -386,19 +391,20 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
   // Slot 2 is a control group once the player binds one; the idle finder only owns the bare key.
   const handleIdleVillagerHotkey = (event?: KeyboardEvent) => {
-    if (isTypingInTextEntry(event)) return;
+    if (event?.repeat || isTypingInTextEntry(event)) return;
     if (event?.ctrlKey || event?.metaKey || event?.shiftKey || event?.altKey) return;
     if (scene.inputManager.hasControlGroup?.(2)) return;
     selectNextIdleVillager();
   };
 
   const handleEscapeHotkey = (event?: KeyboardEvent) => {
-    if (isTypingInTextEntry(event)) return;
+    if (event?.repeat || isTypingInTextEntry(event)) return;
     clearWorkforceAndEmit();
   };
 
   let idleCountElapsed = IDLE_COUNT_PUBLISH_INTERVAL_MS;
   const publishIdleCount = (_time?: number, delta = 0) => {
+    if (!Number.isFinite(delta) || delta < 0) return;
     idleCountElapsed += delta;
     if (idleCountElapsed < IDLE_COUNT_PUBLISH_INTERVAL_MS) return;
     idleCountElapsed = 0;

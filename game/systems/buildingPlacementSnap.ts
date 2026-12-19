@@ -8,6 +8,9 @@ export interface CursorAlignedPlacement {
     centerY: number;
 }
 
+const safeRoadTier = (tier: number): number =>
+    (Number.isFinite(tier) && tier > 0 ? tier : 0);
+
 /** Resolve the footprint-aligned building center nearest the player's pointer.
  * BuildingManager consumes a point inside a footprint-origin grid cell and then
  * adds half the footprint. This adapter preserves that grid contract while
@@ -22,12 +25,15 @@ export function resolveCursorAlignedPlacement(
     gridSize: number,
     getHeight?: TerrainHeightSampler,
 ): CursorAlignedPlacement {
+    const safeGrid = Number.isFinite(gridSize) && gridSize > 0 ? gridSize : 1;
+    const safeWidth = Number.isFinite(width) ? width : 0;
+    const safeHeight = Number.isFinite(height) ? height : 0;
     const cart = toCartesianElev(worldX, worldY, getHeight);
-    const centerX = Math.round((cart.x - width / 2) / gridSize) * gridSize + width / 2;
-    const centerY = Math.round((cart.y - height / 2) / gridSize) * gridSize + height / 2;
+    const centerX = Math.round((cart.x - safeWidth / 2) / safeGrid) * safeGrid + safeWidth / 2;
+    const centerY = Math.round((cart.y - safeHeight / 2) / safeGrid) * safeGrid + safeHeight / 2;
 
-    const inputCartX = centerX - width / 2 + gridSize / 2;
-    const inputCartY = centerY - height / 2 + gridSize / 2;
+    const inputCartX = centerX - safeWidth / 2 + safeGrid / 2;
+    const inputCartY = centerY - safeHeight / 2 + safeGrid / 2;
     const input = toIso(inputCartX, inputCartY);
 
     return {
@@ -58,7 +64,7 @@ export interface BuildingPlacementFeedback extends UrbanPlacementCueInput {
  */
 export function formatUrbanPlacementCue(input: UrbanPlacementCueInput): string | undefined {
     let roadTag: string | undefined;
-    if (typeof input.adjacentRoadTier === 'number' && input.adjacentRoadTier > 0) {
+    if (typeof input.adjacentRoadTier === 'number' && Number.isFinite(input.adjacentRoadTier) && input.adjacentRoadTier > 0) {
         if (input.adjacentRoadTier >= 3) {
             roadTag = 'Paved road frontage';
         } else if (input.adjacentRoadTier >= 2) {
@@ -89,7 +95,7 @@ export function formatBuildingPlacementFeedback(feedback: BuildingPlacementFeedb
     if (!feedback.valid) return feedback.reason ?? 'Unable to build';
 
     const parts: string[] = [];
-    if (feedback.farmYield !== undefined) {
+    if (typeof feedback.farmYield === 'number' && Number.isFinite(feedback.farmYield)) {
         parts.push(`Fertility ×${feedback.farmYield.toFixed(1)}`);
     } else if (feedback.resourceBonus) {
         parts.push(feedback.resourceBonus);
@@ -146,7 +152,15 @@ export function snapWallToAdjacentSegment(
     existingWalls: readonly WallSegment[],
     snapRadius: number = 24,
 ): { x: number; y: number; snapped: boolean } {
-    if (snapRadius <= 0 || existingWalls.length === 0) {
+    if (
+        !Number.isFinite(snapRadius)
+        || snapRadius <= 0
+        || !Number.isFinite(centerX)
+        || !Number.isFinite(centerY)
+        || !Number.isFinite(width)
+        || !Number.isFinite(height)
+        || existingWalls.length === 0
+    ) {
         return { x: centerX, y: centerY, snapped: false };
     }
 
@@ -176,6 +190,9 @@ export function snapWallToAdjacentSegment(
 
     for (let i = 0; i < existingWalls.length; i++) {
         const wall = existingWalls[i];
+        if (!Number.isFinite(wall.x) || !Number.isFinite(wall.y) || !Number.isFinite(wall.width) || !Number.isFinite(wall.height)) {
+            continue;
+        }
         const stepX = (wall.width + width) * 0.5;
         const stepY = (wall.height + height) * 0.5;
         if (
@@ -260,12 +277,19 @@ export function snapBuildingToAdjacentNeighbor(
     gridSize: number,
     snapRadius: number = 22,
 ): DensePlacementResult {
-    let bestDistSq = snapRadius > 0 ? snapRadius * snapRadius : 0;
+    const canSnap = Number.isFinite(snapRadius)
+        && snapRadius > 0
+        && Number.isFinite(centerX)
+        && Number.isFinite(centerY)
+        && Number.isFinite(width)
+        && Number.isFinite(height)
+        && existingBuildings.length > 0;
+    let bestDistSq = canSnap ? snapRadius * snapRadius : 0;
     let bestX = centerX;
     let bestY = centerY;
     let snapped = false;
 
-    if (snapRadius > 0 && existingBuildings.length > 0) {
+    if (canSnap) {
         const considerCandidate = (candX: number, candY: number): void => {
             const dx = candX - centerX;
             const dy = candY - centerY;
@@ -288,6 +312,9 @@ export function snapBuildingToAdjacentNeighbor(
         for (let i = 0; i < existingBuildings.length; i++) {
             const neighbor = existingBuildings[i];
             if (!canSnapFlushWithNeighbor(buildingType, neighbor.type)) continue;
+            if (!Number.isFinite(neighbor.x) || !Number.isFinite(neighbor.y) || !Number.isFinite(neighbor.width) || !Number.isFinite(neighbor.height)) {
+                continue;
+            }
 
             const stepX = (neighbor.width + width) * 0.5;
             const stepY = (neighbor.height + height) * 0.5;
@@ -305,8 +332,9 @@ export function snapBuildingToAdjacentNeighbor(
         }
     }
 
-    const inputCartX = bestX - width * 0.5 + gridSize * 0.5;
-    const inputCartY = bestY - height * 0.5 + gridSize * 0.5;
+    const safeGrid = Number.isFinite(gridSize) && gridSize > 0 ? gridSize : 1;
+    const inputCartX = bestX - width * 0.5 + safeGrid * 0.5;
+    const inputCartY = bestY - height * 0.5 + safeGrid * 0.5;
     const input = toIso(inputCartX, inputCartY);
 
     return {
@@ -358,8 +386,8 @@ export function resolveBuildingRoadOrientation(
 
     // South (default tie-breaker)
     {
-        const nearTier = Math.max(0, probeRoadTier(x, y + hh + ROAD_PROBE_NEAR_OFFSET));
-        const farTier = Math.max(0, probeRoadTier(x, y + hh + ROAD_PROBE_FAR_OFFSET));
+        const nearTier = safeRoadTier(probeRoadTier(x, y + hh + ROAD_PROBE_NEAR_OFFSET));
+        const farTier = safeRoadTier(probeRoadTier(x, y + hh + ROAD_PROBE_FAR_OFFSET));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
@@ -369,8 +397,8 @@ export function resolveBuildingRoadOrientation(
 
     // East
     {
-        const nearTier = Math.max(0, probeRoadTier(x + hw + ROAD_PROBE_NEAR_OFFSET, y));
-        const farTier = Math.max(0, probeRoadTier(x + hw + ROAD_PROBE_FAR_OFFSET, y));
+        const nearTier = safeRoadTier(probeRoadTier(x + hw + ROAD_PROBE_NEAR_OFFSET, y));
+        const farTier = safeRoadTier(probeRoadTier(x + hw + ROAD_PROBE_FAR_OFFSET, y));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
@@ -384,8 +412,8 @@ export function resolveBuildingRoadOrientation(
 
     // West
     {
-        const nearTier = Math.max(0, probeRoadTier(x - hw - ROAD_PROBE_NEAR_OFFSET, y));
-        const farTier = Math.max(0, probeRoadTier(x - hw - ROAD_PROBE_FAR_OFFSET, y));
+        const nearTier = safeRoadTier(probeRoadTier(x - hw - ROAD_PROBE_NEAR_OFFSET, y));
+        const farTier = safeRoadTier(probeRoadTier(x - hw - ROAD_PROBE_FAR_OFFSET, y));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
@@ -399,8 +427,8 @@ export function resolveBuildingRoadOrientation(
 
     // North
     {
-        const nearTier = Math.max(0, probeRoadTier(x, y - hh - ROAD_PROBE_NEAR_OFFSET));
-        const farTier = Math.max(0, probeRoadTier(x, y - hh - ROAD_PROBE_FAR_OFFSET));
+        const nearTier = safeRoadTier(probeRoadTier(x, y - hh - ROAD_PROBE_NEAR_OFFSET));
+        const farTier = safeRoadTier(probeRoadTier(x, y - hh - ROAD_PROBE_FAR_OFFSET));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestSide = 'north';
