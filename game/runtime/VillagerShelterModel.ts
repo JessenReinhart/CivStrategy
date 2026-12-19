@@ -89,7 +89,8 @@ export function findNearestHostileThreat(
 
   for (let i = 0; i < hostiles.length; i++) {
     const h = hostiles[i];
-    if (h.owner === owner) continue;
+    if (!h || h.owner === owner) continue;
+    if (!Number.isFinite(h.x) || !Number.isFinite(h.y)) continue;
     const dx = h.x - vx;
     const dy = h.y - vy;
     const dSq = dx * dx + dy * dy;
@@ -115,6 +116,9 @@ export function isShelterSafeToResume(
   hostiles: readonly HostileMilitaryPoint[],
   calmElapsedMs: number,
 ): boolean {
+  if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+    return false;
+  }
   if (!Number.isFinite(calmElapsedMs) || calmElapsedMs < VILLAGER_SHELTER_CALM_MS) {
     return false;
   }
@@ -138,14 +142,21 @@ export function selectBestVillagerShelter<T>(
   candidates: readonly ShelterBuildingCandidate<T>[],
   maxSearchRadius: number = VILLAGER_MAX_SHELTER_SEARCH_RADIUS,
 ): ShelterBuildingCandidate<T> | null {
-  if (candidates.length === 0 || !Number.isFinite(vx) || !Number.isFinite(vy)) {
+  if (
+    candidates.length === 0
+    || !Number.isFinite(vx)
+    || !Number.isFinite(vy)
+    || !Number.isFinite(maxSearchRadius)
+    || maxSearchRadius <= 0
+  ) {
     return null;
   }
 
   const maxRadiusSq = maxSearchRadius * maxSearchRadius;
-  const toThreatX = threatX - vx;
-  const toThreatY = threatY - vy;
-  const threatLen = Math.hypot(toThreatX, toThreatY);
+  const hasFiniteThreat = Number.isFinite(threatX) && Number.isFinite(threatY);
+  const toThreatX = hasFiniteThreat ? threatX - vx : 0;
+  const toThreatY = hasFiniteThreat ? threatY - vy : 0;
+  const threatLen = hasFiniteThreat ? Math.hypot(toThreatX, toThreatY) : 0;
   const threatDirX = threatLen > 0.001 ? toThreatX / threatLen : 0;
   const threatDirY = threatLen > 0.001 ? toThreatY / threatLen : 0;
 
@@ -154,7 +165,8 @@ export function selectBestVillagerShelter<T>(
 
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
-    if (!isVillagerShelterBuilding(candidate.type)) continue;
+    if (!candidate || !isVillagerShelterBuilding(candidate.type)) continue;
+    if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
 
     const dx = candidate.x - vx;
     const dy = candidate.y - vy;
@@ -198,19 +210,26 @@ export function computeEmergencyFleePoint(
   mapHeight: number,
   fleeDistance: number = VILLAGER_FLEE_FALLBACK_DISTANCE,
 ): { x: number; y: number } {
-  const dx = vx - threatX;
-  const dy = vy - threatY;
+  const safeWidth = Number.isFinite(mapWidth) && mapWidth > 64 ? mapWidth : 2048;
+  const safeHeight = Number.isFinite(mapHeight) && mapHeight > 64 ? mapHeight : 2048;
+  const margin = 32;
+
+  const safeVx = Number.isFinite(vx) ? vx : safeWidth * 0.5;
+  const safeVy = Number.isFinite(vy) ? vy : safeHeight * 0.5;
+  const safeDistance = Number.isFinite(fleeDistance)
+    ? Math.max(0, fleeDistance)
+    : VILLAGER_FLEE_FALLBACK_DISTANCE;
+
+  const hasFiniteThreat = Number.isFinite(threatX) && Number.isFinite(threatY);
+  const dx = hasFiniteThreat ? safeVx - threatX : 1;
+  const dy = hasFiniteThreat ? safeVy - threatY : 0;
   const len = Math.hypot(dx, dy);
 
   const dirX = len > 0.001 ? dx / len : 1;
   const dirY = len > 0.001 ? dy / len : 0;
 
-  const safeWidth = Number.isFinite(mapWidth) && mapWidth > 64 ? mapWidth : 2048;
-  const safeHeight = Number.isFinite(mapHeight) && mapHeight > 64 ? mapHeight : 2048;
-  const margin = 32;
-
-  const rawX = vx + dirX * fleeDistance;
-  const rawY = vy + dirY * fleeDistance;
+  const rawX = safeVx + dirX * safeDistance;
+  const rawY = safeVy + dirY * safeDistance;
 
   return {
     x: Math.min(safeWidth - margin, Math.max(margin, rawX)),
@@ -235,7 +254,13 @@ export function selectTownBellShelter<T>(
   if (threat) {
     return selectBestVillagerShelter(vx, vy, threat.x, threat.y, candidates, maxSearchRadius);
   }
-  if (candidates.length === 0 || !Number.isFinite(vx) || !Number.isFinite(vy)) {
+  if (
+    candidates.length === 0
+    || !Number.isFinite(vx)
+    || !Number.isFinite(vy)
+    || !Number.isFinite(maxSearchRadius)
+    || maxSearchRadius <= 0
+  ) {
     return null;
   }
 
@@ -245,7 +270,8 @@ export function selectTownBellShelter<T>(
 
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
-    if (!isVillagerShelterBuilding(candidate.type)) continue;
+    if (!candidate || !isVillagerShelterBuilding(candidate.type)) continue;
+    if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
 
     const dx = candidate.x - vx;
     const dy = candidate.y - vy;

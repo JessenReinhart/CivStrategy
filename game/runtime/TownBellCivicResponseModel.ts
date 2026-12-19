@@ -77,6 +77,10 @@ export function selectBellShelterAnchorIndex(
   citizenOwner: number,
   anchors: readonly BellShelterAnchor[],
 ): number {
+  if (!Number.isFinite(citizenX) || !Number.isFinite(citizenY)) {
+    return -1;
+  }
+
   let bestPrimaryIndex = -1;
   let bestPrimaryDistSq = Number.POSITIVE_INFINITY;
   let bestFallbackIndex = -1;
@@ -84,7 +88,8 @@ export function selectBellShelterAnchorIndex(
 
   for (let i = 0; i < anchors.length; i++) {
     const anchor = anchors[i];
-    if (anchor.owner !== citizenOwner) continue;
+    if (!anchor || anchor.owner !== citizenOwner) continue;
+    if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) continue;
     const dx = anchor.x - citizenX;
     const dy = anchor.y - citizenY;
     const distSq = dx * dx + dy * dy;

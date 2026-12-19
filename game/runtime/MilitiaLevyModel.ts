@@ -73,14 +73,18 @@ export function evaluateMilitiaLevyStatus(
     ? Math.max(0, Math.ceil(MILITIA_LEVY_COOLDOWN_MS - Math.max(0, elapsedSinceLast)))
     : 0;
 
+  const safeVillagerCount = Number.isFinite(input.villagerCount) ? input.villagerCount : 0;
+  const safeFood = Number.isFinite(input.food) ? input.food : 0;
+  const safeWood = Number.isFinite(input.wood) ? input.wood : 0;
+
   let reason: MilitiaLevyBlockReason | undefined;
   if (cooldownRemainingMs > 0) {
     reason = 'cooldown';
   } else if (!input.hasStronghold) {
     reason = 'no_stronghold';
-  } else if (input.villagerCount <= MILITIA_LEVY_MIN_CIVILIAN_RESERVE) {
+  } else if (safeVillagerCount <= MILITIA_LEVY_MIN_CIVILIAN_RESERVE) {
     reason = 'insufficient_workers';
-  } else if (input.food < MILITIA_LEVY_FOOD_COST || input.wood < MILITIA_LEVY_WOOD_COST) {
+  } else if (safeFood < MILITIA_LEVY_FOOD_COST || safeWood < MILITIA_LEVY_WOOD_COST) {
     reason = 'insufficient_resources';
   }
 
@@ -105,6 +109,7 @@ export function selectMilitiaStronghold<T>(
   let castleFallback: MilitiaStrongholdCandidate<T> | null = null;
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
+    if (!candidate || !Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
     if (candidate.type === BuildingType.TOWN_CENTER) {
       return candidate;
     }
@@ -127,13 +132,19 @@ export function selectMilitiaRecruit<T>(
   if (candidates.length === 0) return null;
 
   let best: MilitiaRecruitCandidate<T> | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
+    if (!candidate) continue;
     if (candidate.isIdle) {
       return candidate.villager;
     }
-    if (!best || candidate.workplacePriorityScore < best.workplacePriorityScore) {
+    const score = Number.isFinite(candidate.workplacePriorityScore)
+      ? candidate.workplacePriorityScore
+      : Number.POSITIVE_INFINITY;
+    if (!best || score < bestScore) {
       best = candidate;
+      bestScore = score;
     }
   }
   return best ? best.villager : null;
@@ -145,7 +156,10 @@ export function selectMilitiaRecruit<T>(
 export function formatMilitiaLevyBlockReason(status: MilitiaLevyStatus): string {
   switch (status.reason) {
     case 'cooldown': {
-      const secs = Math.max(1, Math.ceil(status.cooldownRemainingMs / 1000));
+      const remainingMs = Number.isFinite(status.cooldownRemainingMs)
+        ? Math.max(0, status.cooldownRemainingMs)
+        : 0;
+      const secs = Math.max(1, Math.ceil(remainingMs / 1000));
       return `Muster ready in ${secs}s`;
     }
     case 'no_stronghold':

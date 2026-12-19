@@ -93,11 +93,15 @@ describe('TownBellCivicResponseModel', () => {
       expect(selectBellShelterAnchorIndex(100, 100, 0, anchors)).toBe(2);
     });
 
-    it('returns -1 when no friendly anchors exist', () => {
+    it('returns -1 when no friendly anchors exist or coordinates are non-finite', () => {
       const anchors: BellShelterAnchor[] = [
         { x: 100, y: 100, owner: 1, type: BuildingType.TOWN_CENTER },
+        { x: Number.NaN, y: 100, owner: 0, type: BuildingType.TOWN_CENTER },
       ];
       expect(selectBellShelterAnchorIndex(100, 100, 0, anchors)).toBe(-1);
+      expect(selectBellShelterAnchorIndex(Number.NaN, 100, 0, [
+        { x: 100, y: 100, owner: 0, type: BuildingType.TOWN_CENTER },
+      ])).toBe(-1);
     });
 
     it('breaks exact distance ties deterministically by earliest anchor index', () => {
