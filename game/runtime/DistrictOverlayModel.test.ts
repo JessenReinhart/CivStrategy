@@ -36,29 +36,42 @@ describe('DistrictOverlayModel', () => {
   });
 
   it('distinguishes thriving, stable, damaged, and under_attack district ring styles', () => {
+    const thrivingLow = resolveDistrictRingStyle(
+      { archetype: 'market', status: 'thriving', radius: 180, prosperity: 76 },
+      0,
+    );
     const thriving = resolveDistrictRingStyle(
-      { archetype: 'market', status: 'thriving', radius: 180, prosperity: 0.9 },
+      { archetype: 'market', status: 'thriving', radius: 180, prosperity: 90 },
+      0,
+    );
+    const thrivingPeak = resolveDistrictRingStyle(
+      { archetype: 'market', status: 'thriving', radius: 180, prosperity: 100 },
       0,
     );
     const stable = resolveDistrictRingStyle(
-      { archetype: 'farmlands', status: 'stable', radius: 180, prosperity: 0.6 },
+      { archetype: 'farmlands', status: 'stable', radius: 180, prosperity: 60 },
       0,
     );
     const damaged = resolveDistrictRingStyle(
-      { archetype: 'residential', status: 'damaged', radius: 180, prosperity: 0.3 },
+      { archetype: 'residential', status: 'damaged', radius: 180, prosperity: 30 },
       Math.PI / 2,
     );
     const attackLow = resolveDistrictRingStyle(
-      { archetype: 'civic', status: 'under_attack', radius: 180, prosperity: 0.4 },
+      { archetype: 'civic', status: 'under_attack', radius: 180, prosperity: 40 },
       -Math.PI / 2,
     );
     const attackHigh = resolveDistrictRingStyle(
-      { archetype: 'civic', status: 'under_attack', radius: 180, prosperity: 0.4 },
+      { archetype: 'civic', status: 'under_attack', radius: 180, prosperity: 40 },
       Math.PI / 2,
     );
 
     expect(thriving.accentInnerRing).toBe(true);
     expect(thriving.strokeAlpha).toBeGreaterThan(stable.strokeAlpha);
+    expect(thrivingPeak.strokeAlpha).toBeGreaterThan(thrivingLow.strokeAlpha);
+    expect(thrivingLow.strokeAlpha).toBeGreaterThan(0.44);
+    expect(thrivingPeak.strokeAlpha).toBeCloseTo(0.5, 5);
+    expect(thriving.strokeAlpha).toBeGreaterThan(thrivingLow.strokeAlpha);
+    expect(thriving.strokeAlpha).toBeLessThan(thrivingPeak.strokeAlpha);
     expect(stable.accentInnerRing).toBe(false);
     expect(damaged.strokeColor).toBe(0xf97316);
     expect(attackHigh.strokeColor).toBe(0xef4444);
