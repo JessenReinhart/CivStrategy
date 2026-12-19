@@ -206,7 +206,7 @@ export class LiquidCombatSystem {
      * Cost: single O(units) sweep + O(occupied cells) pressure + O(formations) local contact detection.
      */
     public precompute(): void {
-        if (!this.enabled) return;
+        if (this.destroyed || !this.enabled) return;
 
         // Peaceful / stress-peaceful: no combat forces needed.
         const peacefulStress = !!this.scene.stressTestConfig && !this.scene.stressTestConfig.enableEnemies;
@@ -275,6 +275,7 @@ export class LiquidCombatSystem {
         for (let i = 0; i < units.length; i++) {
             const unit = units[i];
             if (this.isCivilian(unit)) continue;
+            if (!Number.isFinite(unit.x) || !Number.isFinite(unit.y)) continue;
 
             const strKey = unit.getData('spatialKey') as string | undefined;
             if (!strKey || !parseCellCoords(strKey, coords)) continue;
@@ -333,7 +334,7 @@ export class LiquidCombatSystem {
             f.sx += unit.x;
             f.sy += unit.y;
             const body = unit.body as { velocity?: { x: number; y: number } } | null;
-            if (body?.velocity) {
+            if (body?.velocity && Number.isFinite(body.velocity.x) && Number.isFinite(body.velocity.y)) {
                 f.svx += body.velocity.x;
                 f.svy += body.velocity.y;
             }
@@ -611,6 +612,9 @@ export class LiquidCombatSystem {
         y: number,
         owner: number
     ): { bx: number; by: number; lx: number; ly: number } {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            return { bx: 0, by: 0, lx: 0, ly: 0 };
+        }
         const ownerBuckets = this.contactBucketsByOwner.get(owner);
         if (!ownerBuckets || ownerBuckets.size === 0) {
             return { bx: 0, by: 0, lx: 0, ly: 0 };
@@ -682,6 +686,7 @@ export class LiquidCombatSystem {
     public getAlignmentVelocity(
         unit: GameUnit
     ): { vx: number; vy: number; count: number } | null {
+        if (!Number.isFinite(unit.x) || !Number.isFinite(unit.y)) return null;
         const spatialHash = this.scene.unitSpatialHash;
         if (!spatialHash) return null;
 
@@ -704,7 +709,7 @@ export class LiquidCombatSystem {
             if (this.isCivilian(other)) continue;
 
             const body = other.body as Phaser.Physics.Arcade.Body;
-            if (!body) continue;
+            if (!body || !Number.isFinite(body.velocity.x) || !Number.isFinite(body.velocity.y)) continue;
 
             avgVx += body.velocity.x;
             avgVy += body.velocity.y;
@@ -728,7 +733,15 @@ export class LiquidCombatSystem {
      */
     public applyAlignment(unit: GameUnit): void {
         const body = unit.body as Phaser.Physics.Arcade.Body;
-        if (!body) return;
+        if (
+            !body ||
+            !Number.isFinite(unit.x) ||
+            !Number.isFinite(unit.y) ||
+            !Number.isFinite(body.velocity.x) ||
+            !Number.isFinite(body.velocity.y)
+        ) {
+            return;
+        }
 
         const spatialHash = this.scene.unitSpatialHash;
         if (!spatialHash) return;
@@ -752,7 +765,7 @@ export class LiquidCombatSystem {
             if (this.isCivilian(other)) continue;
 
             const otherBody = other.body as Phaser.Physics.Arcade.Body;
-            if (!otherBody) continue;
+            if (!otherBody || !Number.isFinite(otherBody.velocity.x) || !Number.isFinite(otherBody.velocity.y)) continue;
 
             avgVx += otherBody.velocity.x;
             avgVy += otherBody.velocity.y;
@@ -777,8 +790,8 @@ export class LiquidCombatSystem {
      * outnumbering fronts hold their line with reduced backward recoil.
      */
     public getOverwhelmFactor(friendlyCount: number, enemyCount: number): number {
-        const safeFriendly = Math.max(1, friendlyCount);
-        const safeEnemy = Math.max(1, enemyCount);
+        const safeFriendly = Number.isFinite(friendlyCount) ? Math.max(1, friendlyCount) : 1;
+        const safeEnemy = Number.isFinite(enemyCount) ? Math.max(1, enemyCount) : 1;
         return Math.max(0.5, Math.min(1.5, safeEnemy / safeFriendly));
     }
 
@@ -793,8 +806,12 @@ export class LiquidCombatSystem {
         let maxSpread = 0;
         const twoPi = Math.PI * 2;
         for (let i = 0; i < contactAnglesRad.length; i++) {
+            const angleA = contactAnglesRad[i];
+            if (!Number.isFinite(angleA)) continue;
             for (let j = i + 1; j < contactAnglesRad.length; j++) {
-                const rawDiff = Math.abs(contactAnglesRad[i] - contactAnglesRad[j]) % twoPi;
+                const angleB = contactAnglesRad[j];
+                if (!Number.isFinite(angleB)) continue;
+                const rawDiff = Math.abs(angleA - angleB) % twoPi;
                 const spread = rawDiff > Math.PI ? twoPi - rawDiff : rawDiff;
                 if (spread > maxSpread) maxSpread = spread;
             }

@@ -28,14 +28,18 @@ const MAX_SIDEWAYS_TO_DOWN_RATIO = Math.tan(MAX_SHADOW_ANGLE_FROM_DOWN_RAD);
  * to simulate a full 360-degree physical shadow with 2D isometric art.
  */
 export function calculateShadowProjection(input: ShadowProjectionInput): ShadowProjection {
-  const rawProjectedX = Math.cos(input.shadowAngleRad);
-  const projectedY = Math.abs(Math.sin(input.shadowAngleRad)) * 0.55 + 0.12;
+  const safeAngle = Number.isFinite(input.shadowAngleRad) ? input.shadowAngleRad : Math.PI / 2;
+  const safeShadowLength = Number.isFinite(input.shadowLength) ? input.shadowLength : 0;
+  const safeHeightScale = Number.isFinite(input.shadowHeightScale) ? input.shadowHeightScale : 0;
+
+  const rawProjectedX = Math.cos(safeAngle);
+  const projectedY = Math.abs(Math.sin(safeAngle)) * 0.55 + 0.12;
   const maxProjectedX = projectedY * MAX_SIDEWAYS_TO_DOWN_RATIO;
   const projectedX = Math.max(-maxProjectedX, Math.min(maxProjectedX, rawProjectedX));
   const magnitude = Math.hypot(projectedX, projectedY) || 1;
   const directionX = projectedX / magnitude;
   const directionY = projectedY / magnitude;
-  const length = Math.max(0, input.shadowLength * input.shadowHeightScale);
+  const length = Math.max(0, safeShadowLength * safeHeightScale);
 
   // Solar penumbra attenuation: longer dawn/dusk shadows soften slightly at outer edge
   const penumbraAlphaScale = Math.max(0.68, Math.min(1.0, 1.0 - (length / 250) * 0.32));

@@ -69,15 +69,17 @@ describe('ClashSystem listener ownership and alerts', () => {
     expect(unrelatedListener).toHaveBeenLastCalledWith(afterTeardown);
   });
 
-  it('records and filters active clash alerts and ignores invalid inputs', () => {
+  it('records and filters active clash alerts and ignores invalid or future-stamped inputs', () => {
     ClashSystem.clearClashAlerts();
     ClashSystem.recordClashAlert(100, 200, 1000);
     ClashSystem.recordClashAlert(150, 250, 2500);
+    ClashSystem.recordClashAlert(175, 275, 5000); // future timestamp relative to t=3500
     ClashSystem.recordClashAlert(Number.NaN, 250, 2600);
     ClashSystem.recordClashAlert(150, Number.POSITIVE_INFINITY, 2600);
     ClashSystem.recordClashAlert(150, 250, Number.NaN);
 
-    // At t=3500, alert from 1000 is 2500ms old (<=3000ms), alert from 2500 is 1000ms old
+    // At t=3500, alert from 1000 is 2500ms old (<=3000ms), alert from 2500 is 1000ms old,
+    // and future alert at 5000 is excluded.
     const alertsNow = ClashSystem.getActiveClashAlerts(3500, 3000);
     expect(alertsNow).toHaveLength(2);
 

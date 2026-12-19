@@ -65,16 +65,21 @@ describe('MarketExchangeModel', () => {
       expect(quote.sellPrice).toBeLessThan(quote.buyPrice);
     });
 
-    it('enforces strict non-arbitrage even on tiny trade amounts', () => {
+    it('enforces strict non-arbitrage even on tiny trade amounts (both neutral and modified)', () => {
       for (const amount of [1, 2, 3, 5, 10, 25, 100, 500]) {
-        const quote = evaluateMarketExchangeQuote('wood', amount, {
+        const neutral = evaluateMarketExchangeQuote('wood', amount);
+        expect(neutral.sellPrice).toBeLessThan(neutral.buyPrice);
+        expect(neutral.sellPrice).toBeGreaterThanOrEqual(1);
+
+        const favorable = evaluateMarketExchangeQuote('wood', amount, {
           districtArchetype: 'market',
           districtStatus: 'thriving',
           roadTier: 3,
           connectedSatellites: 3,
         });
-        expect(quote.sellPrice).toBeLessThan(quote.buyPrice);
-        expect(quote.sellPrice).toBeGreaterThanOrEqual(1);
+        expect(favorable.sellPrice).toBeLessThan(favorable.buyPrice);
+        expect(favorable.sellPrice).toBeGreaterThanOrEqual(1);
+        expect(favorable.buyPrice).toBeLessThanOrEqual(neutral.buyPrice);
       }
     });
 
@@ -105,7 +110,7 @@ describe('MarketExchangeModel', () => {
       expect(routeRaided.isDisrupted).toBe(true);
     });
 
-    it('handles non-finite inputs safely', () => {
+    it('handles non-finite inputs and unexpected resource keys safely', () => {
       const quote = evaluateMarketExchangeQuote('wood', Number.NaN, {
         roadTier: Number.NaN,
         connectedSatellites: -3,
@@ -115,6 +120,11 @@ describe('MarketExchangeModel', () => {
       expect(quote.amount).toBe(MARKET_TRADE_AMOUNT);
       expect(quote.buyPrice).toBe(MARKET_BUY_PRICES.wood);
       expect(quote.sellPrice).toBe(MARKET_SELL_PRICES.wood);
+
+      const fallback = evaluateMarketExchangeQuote('stone' as unknown as 'wood', 100);
+      expect(Number.isFinite(fallback.buyPrice)).toBe(true);
+      expect(Number.isFinite(fallback.sellPrice)).toBe(true);
+      expect(fallback.sellPrice).toBeLessThan(fallback.buyPrice);
     });
   });
 

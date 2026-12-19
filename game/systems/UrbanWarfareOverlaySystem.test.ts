@@ -751,4 +751,84 @@ describe('UrbanWarfareOverlaySystem', () => {
     expect(scratch.craftedGoodsActive).toBe(false);
     expect(scratch.isUnderAttack).toBe(false);
   });
+
+  it('guards non-finite unit positions, velocities, terrain heights, camera zoom, and frame time without NaN draws', () => {
+    const validUnit = makeUnit({
+      x: 100,
+      y: 100,
+      owner: 0,
+      unitType: UnitType.LEGION,
+      state: UnitState.MOVING_TO_RALLY,
+      vx: Number.NaN,
+      vy: Number.POSITIVE_INFINITY,
+    });
+    const nanPosUnit = makeUnit({
+      x: Number.NaN,
+      y: 100,
+      owner: 0,
+      unitType: UnitType.LEGION,
+      isSelected: true,
+    });
+    const nonPriorityNanUnit = makeUnit({
+      x: 100,
+      y: Number.POSITIVE_INFINITY,
+      owner: 0,
+      unitType: UnitType.PIKESMAN,
+    });
+    const tc = makeBuilding({
+      x: 120,
+      y: 120,
+      owner: 0,
+      type: BuildingType.TOWN_CENTER,
+    });
+
+    const { system, getGraphics } = createHarness({
+      units: [validUnit, nanPosUnit, nonPriorityNanUnit],
+      buildings: [tc],
+      townBellActive: true,
+      getHeightAt: () => Number.NaN,
+      roadTierAt: () => PAVED_ROAD_CUE_TIER,
+      districtMods: () => ({
+        defenseBonus: 0.15,
+        districtId: 'd_civic',
+        districtName: 'Civic Quarter',
+        archetype: 'civic',
+        label: '+15% DEF',
+      }),
+    });
+
+    system.update(Number.NaN);
+    expect(system.getLastCueCount()).toBe(1);
+    expect(system.getLastCivicCueCount()).toBe(1);
+
+    const g = getGraphics()!;
+    for (const call of g.strokeEllipse.mock.calls) {
+      for (const arg of call) {
+        expect(Number.isFinite(arg)).toBe(true);
+      }
+    }
+    for (const call of g.lineStyle.mock.calls) {
+      for (const arg of call) {
+        expect(Number.isFinite(arg)).toBe(true);
+      }
+    }
+
+    // Non-finite camera zoom skips rendering cleanly
+    const nanZoom = createHarness({
+      units: [validUnit],
+      buildings: [tc],
+      townBellActive: true,
+      zoom: Number.NaN,
+      districtMods: () => ({
+        defenseBonus: 0.15,
+        districtId: 'd_civic',
+        districtName: 'Civic Quarter',
+        archetype: 'civic',
+        label: '+15% DEF',
+      }),
+    });
+    nanZoom.system.update(1000);
+    expect(nanZoom.system.getLastCueCount()).toBe(0);
+    expect(nanZoom.system.getLastCivicCueCount()).toBe(0);
+  });
 });

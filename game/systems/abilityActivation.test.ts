@@ -4,6 +4,7 @@ import { UnitAbility } from '../../types';
 import {
   abilityNeedsTargets,
   evaluateAbilityReadiness,
+  formatAbilityBlockedMessage,
   getAbilityCooldownRemainingMs,
 } from './abilityActivation';
 
@@ -51,5 +52,11 @@ describe('ability activation readiness', () => {
     expect(readiness.reason).toBe('cooldown');
     const remaining = ABILITY_CONFIG[UnitAbility.SHIELD_WALL].cooldown - 1_000;
     expect(readiness.message).toBe(`Ability ready in ${Math.ceil(remaining / 1000)}s`);
+  });
+
+  it('guards non-finite cooldown values when formatting blocked messages', () => {
+    expect(formatAbilityBlockedMessage('cooldown', Number.NaN)).toBe('Ability ready in 1s');
+    expect(formatAbilityBlockedMessage('cooldown', Number.POSITIVE_INFINITY)).toBe('Ability ready in 1s');
+    expect(formatAbilityBlockedMessage('cooldown', -5000)).toBe('Ability ready in 1s');
   });
 });

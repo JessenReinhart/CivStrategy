@@ -6,7 +6,11 @@ import marketRomanTown01 from '../../assets/textures/generated/variants/market_r
 import marketRomanTown02 from '../../assets/textures/generated/variants/market_roman_town_02';
 
 import { Age } from '../../types';
-import { applyNearestTextureFilter } from '../utils/crispSpriteTexture';
+import {
+  ensureVariantTexture,
+  hashVariantPlacement,
+  preloadVariantTextures,
+} from './variantTextureLoader';
 
 export const VILLAGE_MARKET_VARIANTS = [
   'market_roman_village_01',
@@ -37,34 +41,19 @@ export interface MarketVariantInput {
   readonly age: Age;
 }
 
-function hashVariantSeed(seed: number, text: string): number {
-  let h = (2166136261 ^ seed) >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
  * Deterministically picks a modular Roman Market variant key from
  * `assets/textures/generated/market-manifest.json` based on map seed,
  * snapped world coordinates, owner, and age tier (Village stalls -> Town bazaars).
  */
 export function resolveMarketVariantKey(input: MarketVariantInput): MarketVariantKey {
-  const key = `${Math.round(input.x)}:${Math.round(input.y)}:${input.owner}`;
-  const hash = hashVariantSeed(input.mapSeed, key);
+  const hash = hashVariantPlacement(input.mapSeed, input.x, input.y, input.owner);
 
   if (input.age === Age.VILLAGE) {
     return VILLAGE_MARKET_VARIANTS[hash % VILLAGE_MARKET_VARIANTS.length];
   }
   return TOWN_MARKET_VARIANTS[hash % TOWN_MARKET_VARIANTS.length];
 }
-
-const pendingLoadsByManager = new WeakMap<
-  Phaser.Textures.TextureManager,
-  Map<MarketVariantKey, Array<() => void>>
->();
 
 /**
  * Ensures the given modular market variant texture is registered with Phaser's
@@ -75,50 +64,10 @@ export function ensureMarketVariantTexture(
   key: MarketVariantKey,
   onLoaded?: () => void,
 ): boolean {
-  if (!textures) return false;
-  if (textures.exists(key)) return true;
-
-  const assetUrl = MARKET_VARIANT_ASSETS[key];
-  if (typeof Image === 'undefined' || typeof assetUrl !== 'string' || !assetUrl) {
-    return false;
-  }
-
-  let pendingForManager = pendingLoadsByManager.get(textures);
-  if (!pendingForManager) {
-    pendingForManager = new Map();
-    pendingLoadsByManager.set(textures, pendingForManager);
-  }
-
-  const existingCallbacks = pendingForManager.get(key);
-  if (existingCallbacks) {
-    if (onLoaded) existingCallbacks.push(onLoaded);
-    return false;
-  }
-
-  const callbacks: Array<() => void> = onLoaded ? [onLoaded] : [];
-  pendingForManager.set(key, callbacks);
-
-  const img = new Image();
-  img.onload = () => {
-    const queued = pendingForManager?.get(key) ?? [];
-    pendingForManager?.delete(key);
-    if (!textures.exists(key) && typeof textures.addImage === 'function') {
-      textures.addImage(key, img);
-    }
-    if (textures.exists(key)) {
-      if (typeof textures.get === 'function') {
-        applyNearestTextureFilter(textures.get(key));
-      }
-      for (let i = 0; i < queued.length; i++) {
-        queued[i]();
-      }
-    }
-  };
-  img.onerror = () => {
-    pendingForManager?.delete(key);
-  };
-  img.src = assetUrl;
-  return false;
+  return ensureVariantTexture(textures, key, MARKET_VARIANT_ASSETS[key], {
+    nearestFilter: true,
+    onLoaded,
+  });
 }
 
 /**
@@ -128,9 +77,5 @@ export function ensureMarketVariantTexture(
 export function preloadMarketVariantTextures(
   textures: Phaser.Textures.TextureManager | undefined,
 ): void {
-  if (!textures) return;
-  const keys = Object.keys(MARKET_VARIANT_ASSETS) as MarketVariantKey[];
-  for (let i = 0; i < keys.length; i++) {
-    ensureMarketVariantTexture(textures, keys[i]);
-  }
+  preloadVariantTextures(textures, MARKET_VARIANT_ASSETS, true);
 }

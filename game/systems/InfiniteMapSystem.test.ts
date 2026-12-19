@@ -340,4 +340,33 @@ describe('InfiniteMapSystem', () => {
     sys.update();
     expect(sys.getGeneratedChunkCount()).toBe(0);
   });
+
+  it('handles clock rewinds, guards non-finite timestamps/camera coordinates, and validates chunk keys', () => {
+    const h = createHarness({ initialTime: 2000 });
+    const sys = new InfiniteMapSystem(h.context);
+    expect(sys.getGeneratedChunkCount()).toBe(25);
+
+    // Non-integer chunk coordinates return false cleanly
+    expect(sys.hasGeneratedChunk(Number.NaN, 0)).toBe(false);
+    expect(sys.hasGeneratedChunk(0.5, 1)).toBe(false);
+
+    // Non-finite timestamp does not poison lastUpdate or bypass throttle
+    h.moveCameraToCartesian(CHUNK_SIZE * 6, 0);
+    h.time.now = Number.NaN;
+    sys.update();
+    expect(sys.getGeneratedChunkCount()).toBe(25);
+
+    // Non-finite camera worldView does not hang or corrupt chunk state
+    h.time.now = 3000;
+    h.scene.cameras.main.worldView.centerX = Number.POSITIVE_INFINITY;
+    sys.update();
+    expect(sys.getGeneratedChunkCount()).toBe(25);
+
+    // Clock rewind (e.g., after scene reset / save-load) resumes chunk streaming instead of freezing
+    h.moveCameraToCartesian(CHUNK_SIZE * 6, 0);
+    h.time.now = 100;
+    sys.update();
+    expect(sys.getGeneratedChunkCount()).toBe(50);
+    expect(sys.hasGeneratedChunk(6, 0)).toBe(true);
+  });
 });

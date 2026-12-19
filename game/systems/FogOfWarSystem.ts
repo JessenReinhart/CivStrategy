@@ -160,8 +160,10 @@ export class FogOfWarSystem {
     private createRenderTexture() {
         if (this.screenRT) this.screenRT.destroy?.();
 
-        const width = Math.ceil(this.context.scene.scale.width * this.RES_SCALE);
-        const height = Math.ceil(this.context.scene.scale.height * this.RES_SCALE);
+        const rawWidth = Number.isFinite(this.context.scene.scale.width) ? this.context.scene.scale.width : 0;
+        const rawHeight = Number.isFinite(this.context.scene.scale.height) ? this.context.scene.scale.height : 0;
+        const width = Math.max(1, Math.ceil(rawWidth * this.RES_SCALE));
+        const height = Math.max(1, Math.ceil(rawHeight * this.RES_SCALE));
 
         this.screenRT = this.context.scene.add.renderTexture(0, 0, width, height);
         this.fogCloudLayer.setSize(width, height);
@@ -176,6 +178,8 @@ export class FogOfWarSystem {
         this._lastRtScale = initialScale;
         this._lastRtOffsetX = 0;
         this._lastRtOffsetY = 0;
+        // Force the next POST_UPDATE sync to repaint the freshly allocated RT
+        this._lastCameraZoom = Number.NaN;
     }
 
     private handleResize() {
@@ -276,6 +280,19 @@ export class FogOfWarSystem {
     public update() {
         if (this.destroyed || !this.screenRT || !this.isVisible) return;
 
+        const cam = this.context.scene.cameras?.main;
+        if (
+            !cam
+            || !Number.isFinite(cam.zoom)
+            || cam.zoom <= 0
+            || !Number.isFinite(cam.width)
+            || !Number.isFinite(cam.height)
+            || cam.width <= 0
+            || cam.height <= 0
+        ) {
+            return;
+        }
+
         const perfStart = performance.now();
         this._exploredStampsThisUpdate = 0;
         this.visionCellMaxRadius.clear();
@@ -308,7 +325,6 @@ export class FogOfWarSystem {
         }
         const clearFillMs = performance.now() - clearStart;
 
-        const cam = this.context.scene.cameras.main;
         const zoom = cam.zoom;
         const width = cam.width;
         const height = cam.height;
@@ -382,6 +398,7 @@ export class FogOfWarSystem {
         const units = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < units.length; i++) {
             const u = units[i] as Phaser.GameObjects.Sprite;
+            if (u.active === false) continue;
             const uType = (u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType;
             if (uType === UnitType.ANIMAL) continue; // handled below via AnimalSystem
             if (u.getData('owner') !== 0) continue;
@@ -462,6 +479,7 @@ export class FogOfWarSystem {
         const buildings = this.context.entities.getBuildings().getChildren();
         for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i] as Phaser.GameObjects.Image;
+            if (b.active === false) continue;
 
             // Fix: Enemy buildings do not reveal fog
             if (b.getData('owner') !== 0) continue;
@@ -518,7 +536,8 @@ export class FogOfWarSystem {
 
     private syncCameraOnPostUpdate(): void {
         if (this.destroyed || !this.screenRT || !this.isVisible || this.context.scene.stressTestConfig) return;
-        const cam = this.context.scene.cameras.main;
+        const cam = this.context.scene.cameras?.main;
+        if (!cam) return;
         if (this.hasCameraTransformChanged(cam)) {
             this.update();
         }
@@ -552,11 +571,11 @@ export class FogOfWarSystem {
                 const fine = (this.fogNoise.perlin2(x * 0.19 + 31, y * 0.19 - 11) + 1) * 0.5;
                 // Keep the material light enough that the tint (0x5a5c54) reads
                 // as the shroud colour while the mottling remains visible.
-                const v = 0.52 + (coarse * 0.7 + fine * 0.3) * 0.48;
+                const shade = Math.round((0.52 + (coarse * 0.7 + fine * 0.3) * 0.48) * 255);
                 const idx = (y * size + x) * 4;
-                data[idx] = Math.round(v * 255);
-                data[idx + 1] = Math.round(v * 255);
-                data[idx + 2] = Math.round(v * 255);
+                data[idx] = shade;
+                data[idx + 1] = shade;
+                data[idx + 2] = shade;
                 data[idx + 3] = 255;
             }
         }
@@ -633,7 +652,7 @@ export class FogOfWarSystem {
         viewTop: number,
         viewBottom: number,
     ): boolean {
-        if (!Number.isFinite(isoX) || !Number.isFinite(isoY) || worldRadius <= 0) {
+        if (!Number.isFinite(isoX) || !Number.isFinite(isoY) || !Number.isFinite(worldRadius) || worldRadius <= 0) {
             return false;
         }
         const cellX = Math.floor(isoX / VISION_DEDUP_CELL_SIZE);
@@ -678,7 +697,8 @@ export class FogOfWarSystem {
         const localRotation = (worldX * 0.0017 + worldY * 0.0011 + this.fogMotionPhase) % TWO_PI;
 
         // Apply isometric distortion (2:1 ratio) + extra size for fade.
-        this.visionBrush.setScale(brushScale * 2.5 * localScale, brushScale * 1.25 * localScale);
+        const scaleY = brushScale * 1.25 * localScale;
+        this.visionBrush.setScale(scaleY * 2, scaleY);
         this.visionBrush.setRotation(localRotation);
         this.visionBrush.setPosition(drawX, drawY);
 
@@ -699,6 +719,8 @@ export class FogOfWarSystem {
         if (this.fogCloudLayer) this.fogCloudLayer.destroy?.();
         if (this.exploredImage) this.exploredImage.destroy?.();
         this.visionCellMaxRadius.clear();
+        this.exploredDirty = false;
+        this._exploredBatchActive = false;
         this.context.scene.scale.off?.('resize', this.handleResize, this);
         this.context.events.off?.(Phaser.Scenes.Events.POST_UPDATE, this.syncCameraOnPostUpdate, this);
         this.context.events.off?.(Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown', this.destroy, this);
@@ -718,7 +740,7 @@ export class FogOfWarSystem {
 
     /** Repaint the explored mask from a save. Returns false for a missing or unusable payload. */
     public restoreExplored(raw: unknown): boolean {
-        if (!this.exploredTexture || !this.exploredLayout) return false;
+        if (this.destroyed || !this.exploredTexture || !this.exploredLayout) return false;
         const { width, height } = this.exploredLayout;
         const explored = decodeExploredMemory(raw, width, height);
         if (!explored) return false;

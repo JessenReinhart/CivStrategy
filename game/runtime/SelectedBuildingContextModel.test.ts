@@ -219,4 +219,37 @@ describe('SelectedBuildingContextModel', () => {
     });
     expect(neutralDamagedCtx.reconstruction).toBeUndefined();
   });
+
+  it('guards malformed settlements, non-finite probe offsets, storage values, and supply route counts', () => {
+    const malformed = [
+      null as unknown as RealmSettlement,
+      makeSettlement({ id: 'bad', centroid: { x: Number.NaN, y: 0 }, radius: 500 }),
+      makeSettlement({ id: 'good', name: 'Safe Hamlet', centroid: { x: 500, y: 500 }, radius: Number.NaN }),
+    ];
+    expect(findSettlementAt(malformed, 520, 500)?.name).toBe('Safe Hamlet');
+
+    let probeCalls = 0;
+    const tier = sampleAdjacentRoadTier(
+      100,
+      100,
+      (x, y) => {
+        probeCalls += 1;
+        return x === 140 && y === 100 ? 3 : 0;
+      },
+      Number.NaN,
+    );
+    expect(tier).toBe(3);
+    // Center + East hit tier 3 and short-circuits before probing West/South/North
+    expect(probeCalls).toBe(2);
+
+    expect(
+      formatStorageSummary({ wood: Number.POSITIVE_INFINITY, food: 100, gold: Number.NaN, isDropsite: true }),
+    ).toBe('+100F');
+
+    const ctx = resolveSelectedBuildingContext({
+      buildingType: BuildingType.MARKET,
+      supplyRoutes: { connected: 2, raided: Number.NaN, regional: Number.POSITIVE_INFINITY },
+    });
+    expect(ctx.supplyRoutes).toEqual({ connected: 2, raided: 0, regional: 0 });
+  });
 });

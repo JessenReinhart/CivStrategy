@@ -80,7 +80,7 @@ function normalizeCount(raw: number | undefined): number {
  * - Exact baseline prices (`MARKET_BUY_PRICES` / `MARKET_SELL_PRICES`) when no
  *   Living City modifiers apply.
  * - Strict non-arbitrage invariant (`sellPrice < buyPrice`) for every valid
- *   combination of modifiers and trade amounts.
+ *   combination of modifiers and trade amounts, including tiny trades.
  */
 export function evaluateMarketExchangeQuote(
   resource: MarketExchangeResource,
@@ -93,8 +93,14 @@ export function evaluateMarketExchangeQuote(
       : MARKET_TRADE_AMOUNT;
   const unitRatio = safeAmount / MARKET_TRADE_AMOUNT;
 
-  const baseBuyPrice = Math.max(1, Math.round(MARKET_BUY_PRICES[resource] * unitRatio));
-  const baseSellPrice = Math.max(1, Math.round(MARKET_SELL_PRICES[resource] * unitRatio));
+  const rawBuy = MARKET_BUY_PRICES[resource];
+  const rawSell = MARKET_SELL_PRICES[resource];
+  const safeBuyBase = typeof rawBuy === 'number' && Number.isFinite(rawBuy) ? rawBuy : MARKET_BUY_PRICES.wood;
+  const safeSellBase = typeof rawSell === 'number' && Number.isFinite(rawSell) ? rawSell : MARKET_SELL_PRICES.wood;
+
+  // Preserve strict non-arbitrage (sellPrice < buyPrice) even on tiny trades with 0% modifiers.
+  const baseBuyPrice = Math.max(2, Math.round(safeBuyBase * unitRatio));
+  const baseSellPrice = Math.min(Math.max(1, Math.round(safeSellBase * unitRatio)), baseBuyPrice - 1);
 
   const roadTier = normalizeRoadTier(ctx.roadTier);
   const connectedSatellites = normalizeCount(ctx.connectedSatellites);
@@ -152,9 +158,9 @@ export function evaluateMarketExchangeQuote(
 
   if (rateAdvantage !== 0) {
     buyPrice = Math.max(2, Math.round(baseBuyPrice * (1 - rateAdvantage)));
-    const rawSell = Math.max(1, Math.round(baseSellPrice * (1 + rateAdvantage)));
+    const adjustedSell = Math.max(1, Math.round(baseSellPrice * (1 + rateAdvantage)));
     // Hard non-arbitrage invariant: selling can never yield >= buying cost.
-    sellPrice = Math.min(rawSell, Math.max(1, buyPrice - 1));
+    sellPrice = Math.min(adjustedSell, Math.max(1, buyPrice - 1));
   }
 
   return {

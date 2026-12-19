@@ -102,10 +102,25 @@ const OVERHEAD_ICON_SCREEN_OFFSET = 72;
 const FRONT_RANK_RADIUS_SQ = FRONT_RANK_RADIUS * FRONT_RANK_RADIUS;
 const MOVING_SPEED_SQ_THRESHOLD = 100; // 10^2
 
+const MAX_UPDATE_DT_MS = 250;
+
 function squaredZoomThreshold(threshold: number, zoom: number): number {
     if (threshold < 0) return -1;
     const scaled = threshold * zoom;
     return scaled * scaled;
+}
+
+/**
+ * Compute visible soldier count for a squad from HP/maxHP, safely bounded to [1, squadSize].
+ * Prevents OOM loops when maxHp <= 0 or non-finite, and clamps healing overshoot.
+ */
+export function computeSquadTargetCount(hp: number, maxHp: number, squadSize: number): number {
+    if (!Number.isFinite(squadSize) || squadSize <= 1) return 1;
+    const maxCount = Math.floor(squadSize);
+    if (!Number.isFinite(hp) || !Number.isFinite(maxHp) || maxHp <= 0) return maxCount;
+    if (hp <= 0) return 1;
+    const ratio = Math.min(1, hp / maxHp);
+    return Math.max(1, Math.min(maxCount, Math.ceil(ratio * maxCount)));
 }
 
 export interface SoldierState {
@@ -434,9 +449,13 @@ export class SquadSystem {
     public update(dt?: number): void {
         if (this.destroyed) return;
         // Frame-rate independent time step: falls back to 60 Hz (16.6ms) when dt
-        // is absent. All lerp factors and turn steps below derive from dtSec so
-        // soldiers move identically at 30, 60, or 144 Hz.
-        const dtSec = (dt || 16.6) / 1000;
+        // is absent/non-finite/non-positive and clamps tab-switch spikes to MAX_UPDATE_DT_MS.
+        // All lerp factors and turn steps below derive from dtSec so soldiers move identically
+        // at 30, 60, or 144 Hz.
+        const safeDtMs = typeof dt === 'number' && Number.isFinite(dt) && dt > 0
+            ? Math.min(dt, MAX_UPDATE_DT_MS)
+            : 16.6;
+        const dtSec = safeDtMs / 1000;
         const allUnits = this.context.entities.getUnits().getChildren();
         const unitCount = allUnits.length;
         if (unitCount === 0) return;
@@ -457,7 +476,7 @@ export class SquadSystem {
 
         const cam = this.context.scene.cameras.main;
         const camCenter = cam.getWorldPoint(cam.width / 2, cam.height / 2, this.camCenterScratch) ?? this.camCenterScratch;
-        const zoom = cam.zoom;
+        const zoom = Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
         const inverseZoom = 1 / Math.max(0.1, zoom);
         const roleIconScale = (OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE) * inverseZoom;
         const roleIconY = -OVERHEAD_ICON_SCREEN_OFFSET * inverseZoom;
@@ -620,7 +639,7 @@ export class SquadSystem {
                     const maxHp = unit.getData('maxHp') as number;
                     const soldiers = unit.getData('soldierStates') as SoldierState[];
                     if (soldiers) {
-                        const targetCount = Math.max(1, Math.ceil((hp / maxHp) * stats.squadSize));
+                        const targetCount = computeSquadTargetCount(hp, maxHp, stats.squadSize);
                         if (soldiers.length > targetCount) soldiers.length = targetCount;
                         else while (soldiers.length < targetCount) soldiers.push({ x: unit.x, y: unit.y, z: 0, offset: { x: (Math.random() - 0.5) * 10, y: (Math.random() - 0.5) * 10 } });
                     }
@@ -655,7 +674,7 @@ export class SquadSystem {
                 const maxHp = unit.getData('maxHp') as number;
                 const soldiers = unit.getData('soldierStates') as SoldierState[];
                 if (!soldiers) continue;
-                const targetCount = Math.max(1, Math.ceil((hp / maxHp) * stats.squadSize));
+                const targetCount = computeSquadTargetCount(hp, maxHp, stats.squadSize);
                 if (soldiers.length > targetCount) soldiers.length = targetCount;
                 else while (soldiers.length < targetCount) soldiers.push({ x: unit.x, y: unit.y, z: 0, offset: { x: (Math.random() - 0.5) * 10, y: (Math.random() - 0.5) * 10 } });
                 const cos = Math.cos(angle);
@@ -712,7 +731,7 @@ export class SquadSystem {
             }
             const hp = unit.getData('hp') as number;
             const maxHp = unit.getData('maxHp') as number;
-            const targetCount = Math.max(1, Math.ceil((hp / maxHp) * stats.squadSize));
+            const targetCount = computeSquadTargetCount(hp, maxHp, stats.squadSize);
             const soldiers = unit.getData('soldierStates') as SoldierState[];
             if (soldiers && soldiers.length !== targetCount) {
                 if (soldiers.length > targetCount) soldiers.length = targetCount;
@@ -878,7 +897,8 @@ export class SquadSystem {
         const sin = Math.sin(angle);
         const mo = unit.modifiedOffset;
         const fLen = mo ? Math.sqrt(mo.x * mo.x + mo.y * mo.y) : 0;
-        const now = this.context.scene.time.now;
+        const rawNow = this.context.scene.time.now;
+        const now = Number.isFinite(rawNow) ? rawNow : 0;
         // Frame-rate independent exponential decay: t = 1.0 - Math.exp(-lambda * dtSec)
         // Ensures smooth soldier motion at 30, 60, or 144 Hz without frame-rate dependency.
         const lambda = lod === LOD_MEDIUM ? SOLDIER_LERP_RATE_MEDIUM : (isMoving ? SOLDIER_LERP_RATE : SOLDIER_LERP_RATE_IDLE);
@@ -1216,6 +1236,13 @@ export class SquadSystem {
         const dirX = target.x - unit.x;
         const dirY = target.y - unit.y;
         const lenSq = dirX * dirX + dirY * dirY;
+        if (!Number.isFinite(lenSq)) {
+            for (let i = 0; i < soldiers.length; i++) {
+                soldiers[i].mode = SoldierSteeringMode.FORMATION;
+                soldiers[i].crowdPush = 0;
+            }
+            return;
+        }
         const invLen = lenSq > 0 ? 1 / Math.sqrt(lenSq) : 0;
         const normX = dirX * invLen;
         const normY = dirY * invLen;

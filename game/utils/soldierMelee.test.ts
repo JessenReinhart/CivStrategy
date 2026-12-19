@@ -190,6 +190,39 @@ describe('soldierMelee - pure soldier-level melee utilities', () => {
       expect(staggered.deformX - baseline.deformX).toBeCloseTo(-STAGGER_KNOCKBACK_PX, 5);
       expect(staggered.staggerTimer).toBe(STAGGER_DURATION_MS / 2 - CHARGE_TIMER_DECAY_MS);
     });
+
+    it('guards non-finite numeric inputs without producing NaN deformation or timers', () => {
+      const badCombat: SoldierCombatState = {
+        mode: 'combat',
+        chargeTimer: Number.NaN,
+        crowdPush: Number.NaN,
+        phase: Number.NaN,
+        strikeProgress: Number.NaN,
+        staggerTimer: Number.POSITIVE_INFINITY,
+      };
+      const combatRes = computeSoldierCombatDeformation(
+        badCombat,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NaN,
+        Number.NaN,
+      );
+      expect(Number.isFinite(combatRes.deformX)).toBe(true);
+      expect(Number.isFinite(combatRes.deformY)).toBe(true);
+      expect(combatRes.chargeTimer).toBe(0);
+      expect(combatRes.staggerTimer).toBe(0);
+
+      const badFormation: SoldierCombatState = {
+        mode: 'formation',
+        chargeTimer: -50,
+        crowdPush: Number.NaN,
+        phase: Number.NaN,
+      };
+      const formRes = computeSoldierCombatDeformation(badFormation, 0, 0, Number.NaN, Number.NaN);
+      expect(formRes.deformX).toBe(0);
+      expect(formRes.deformY).toBe(0);
+      expect(formRes.chargeTimer).toBe(0);
+    });
   });
 
   // ─── computeChargeImpactStagger ────────────────────────────────────────
@@ -204,6 +237,12 @@ describe('soldierMelee - pure soldier-level melee utilities', () => {
       const heavyTarget = computeChargeImpactStagger(100, 1.5);
       expect(lightTarget).toBeGreaterThan(heavyTarget);
       expect(lightTarget).toBeLessThanOrEqual(STAGGER_DURATION_MS);
+    });
+
+    it('guards non-finite chargeSpeed and armorWeight', () => {
+      expect(computeChargeImpactStagger(Number.NaN)).toBe(0);
+      expect(computeChargeImpactStagger(Number.POSITIVE_INFINITY)).toBe(0);
+      expect(computeChargeImpactStagger(100, Number.NaN)).toBe(computeChargeImpactStagger(100, 1.0));
     });
   });
 
@@ -254,6 +293,20 @@ describe('soldierMelee - pure soldier-level melee utilities', () => {
       );
       expect(result).toEqual([]);
     });
+
+    it('handles non-finite candidate or target coordinates without NaN sort corruption', () => {
+      const mixed = [
+        { x: Number.NaN, y: 0, state: 'chasing' },
+        { x: 110, y: 100, state: 'attacking' },
+        { x: 100, y: 100, state: 'chasing' },
+      ];
+      const result = selectTargetWithAttackerCap(mixed, 100, 100, 0, 'chasing');
+      expect(result[0]).toEqual({ x: 100, y: 100, state: 'chasing' });
+      expect(result[1]).toEqual({ x: 110, y: 100, state: 'attacking' });
+
+      const nonFiniteTarget = selectTargetWithAttackerCap(mockCandidates, Number.NaN, 100, 0, 'chasing');
+      expect(nonFiniteTarget).toHaveLength(MAX_ATTACKERS);
+    });
   });
 
   // ─── computeFrontRankFlags ─────────────────────────────────────────────
@@ -290,6 +343,12 @@ describe('soldierMelee - pure soldier-level melee utilities', () => {
       // Soldier at (10, 0) rotated 90° -> (0, 10): dot = 0*0 + 10*1 = 10 > 0
       expect(flags[0]).toBe(true);
     });
+
+    it('returns false for zero target vector or non-finite inputs', () => {
+      expect(computeFrontRankFlags(soldiers, 0, 0, 0)).toEqual([false, false, false, false]);
+      expect(computeFrontRankFlags(soldiers, Number.NaN, 1, 0)).toEqual([false, false, false, false]);
+      expect(computeFrontRankFlags([{ x: Number.NaN, y: 0 }, { x: 10, y: 0 }], 0, 1, 0)).toEqual([false, true]);
+    });
   });
 
   // ─── computeCrowdPush ──────────────────────────────────────────────────
@@ -310,9 +369,11 @@ describe('soldierMelee - pure soldier-level melee utilities', () => {
       expect(maxPush).toBe(FRONT_RANK_RADIUS * CROWD_PUSH_SCALE);
     });
 
-    it('never returns negative', () => {
+    it('never returns negative and guards non-finite or negative distances', () => {
       expect(computeCrowdPush(1000)).toBe(0);
-      expect(computeCrowdPush(-10)).toBeGreaterThanOrEqual(0);
+      expect(computeCrowdPush(-10)).toBe(FRONT_RANK_RADIUS * CROWD_PUSH_SCALE);
+      expect(computeCrowdPush(Number.NaN)).toBe(0);
+      expect(computeCrowdPush(Number.NEGATIVE_INFINITY)).toBe(0);
     });
   });
 

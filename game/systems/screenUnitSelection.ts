@@ -48,15 +48,35 @@ export function collectUnitsOfTypeInView<T extends ScreenSelectionUnit>(
   view: ScreenSelectionView | null,
   project: IsoProjector,
 ): T[] {
+  let minX = Number.NEGATIVE_INFINITY;
+  let maxX = Number.POSITIVE_INFINITY;
+  let minY = Number.NEGATIVE_INFINITY;
+  let maxY = Number.POSITIVE_INFINITY;
+
+  if (view) {
+    if (
+      !Number.isFinite(view.left)
+      || !Number.isFinite(view.right)
+      || !Number.isFinite(view.top)
+      || !Number.isFinite(view.bottom)
+    ) {
+      return [];
+    }
+    minX = Math.min(view.left, view.right);
+    maxX = Math.max(view.left, view.right);
+    minY = Math.min(view.top, view.bottom);
+    maxY = Math.max(view.top, view.bottom);
+  }
+
   const selected: T[] = [];
   for (const unit of units) {
     if (unit.active === false) continue;
     if (unit.getData('owner') !== owner) continue;
     if (unitTypeKey(unit) !== type) continue;
     if (view) {
+      if (!Number.isFinite(unit.x) || !Number.isFinite(unit.y)) continue;
       const point = project(unit.x, unit.y);
-      if (point.x < view.left || point.x > view.right) continue;
-      if (point.y < view.top || point.y > view.bottom) continue;
+      if (!(point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY)) continue;
     }
     selected.push(unit);
   }
