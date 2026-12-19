@@ -57,20 +57,26 @@ describe('LivingCityRaidPlanner', () => {
     expect(selectRaidSquad(candidates, 4, 'balanced')).toEqual([]);
     expect(selectRaidSquad(candidates, 5, 'defender')).toEqual([]);
     expect(selectRaidSquad(candidates, 6, 'aggressor')).toEqual([3, 4, 2, 1]);
+    expect(selectRaidSquad(candidates, Number.NaN, 'balanced')).toEqual([]);
+    expect(selectRaidSquad(candidates, Number.POSITIVE_INFINITY, 'balanced')).toEqual([]);
   });
 
-  it('aborts raids during peaceful mode, active treaty, or when AI base is under threat', () => {
+  it('aborts raids during peaceful mode, active treaty, non-finite clock/base, or when AI base is under threat', () => {
     const convoy = [{ routeId: 'r1', owner: 0, cargo: 'goods' as const, x: 1500, y: 1500 }];
 
     expect(planLivingCityRaid(makeBaseInputs({ peacefulMode: true, activeConvoys: convoy }))).toBeNull();
     expect(planLivingCityRaid(makeBaseInputs({ gameTime: 30_000, treatyLength: 60_000, activeConvoys: convoy }))).toBeNull();
+    expect(planLivingCityRaid(makeBaseInputs({ gameTime: Number.NaN, treatyLength: 60_000, activeConvoys: convoy }))).toBeNull();
+    expect(planLivingCityRaid(makeBaseInputs({ gameTime: 180_000, treatyLength: Number.NaN, activeConvoys: convoy }))).toBeNull();
+    expect(planLivingCityRaid(makeBaseInputs({ aiBase: { x: Number.NaN, y: 2400 }, activeConvoys: convoy }))).toBeNull();
     expect(planLivingCityRaid(makeBaseInputs({ baseUnderThreat: true, activeConvoys: convoy }))).toBeNull();
   });
 
-  it('targets exposed player logistics convoys and ignores AI-owned convoys', () => {
+  it('targets exposed player logistics convoys and ignores AI-owned or non-finite convoys', () => {
     const plan = planLivingCityRaid(
       makeBaseInputs({
         activeConvoys: [
+          { routeId: 'bad-convoy', owner: 0, cargo: 'goods', x: Number.NaN, y: 1500 },
           { routeId: 'ai-convoy', owner: 1, cargo: 'goods', x: 2300, y: 2300 },
           { routeId: 'player-wood', owner: 0, cargo: 'wood', x: 1500, y: 1500 },
           { routeId: 'player-goods', owner: 0, cargo: 'goods', x: 1550, y: 1550 },
@@ -111,7 +117,7 @@ describe('LivingCityRaidPlanner', () => {
             name: 'River Outpost',
             role: 'farming_settlement',
             status: 'isolated',
-            militaryGarrison: 0,
+            militaryGarrison: Number.NaN,
             buildingCount: 3,
             centroid: { x: 1650, y: 1650 },
           },
@@ -123,6 +129,7 @@ describe('LivingCityRaidPlanner', () => {
     expect(plan?.kind).toBe('satellite');
     expect(plan?.targetId).toBe('sat-1');
     expect(plan?.targetLabel).toBe('River Outpost');
+    expect(Number.isFinite(plan?.score)).toBe(true);
   });
 
   it('targets exposed economic districts outside the capital core and skips civic/capital-core districts', () => {
@@ -161,6 +168,18 @@ describe('LivingCityRaidPlanner', () => {
     expect(plan?.kind).toBe('district');
     expect(plan?.targetId).toBe('d-outer-market');
     expect(plan?.targetLabel).toBe('East Bazaar');
+  });
+
+  it('breaks tied raid target scores deterministically by targetId', () => {
+    const plan = planLivingCityRaid(
+      makeBaseInputs({
+        activeConvoys: [
+          { routeId: 'convoy-b', owner: 0, cargo: 'goods', x: 1500, y: 1500 },
+          { routeId: 'convoy-a', owner: 0, cargo: 'goods', x: 1500, y: 1500 },
+        ],
+      }),
+    );
+    expect(plan?.targetId).toBe('convoy-a');
   });
 
   it('scales raid cooldown by personality and season', () => {
