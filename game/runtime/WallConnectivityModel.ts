@@ -63,10 +63,25 @@ const ISO_ANGLE_WEST = worldVectorToIsoAngle(-1, 0) ?? 0;
  * nodes. Only same-owner walls within flush cardinal adjacency connect;
  * diagonal neighbors do not trigger false connections.
  */
+function isValidWallNode(node: WallPlacementNode | null | undefined): node is WallPlacementNode {
+  return (
+    node != null &&
+    Number.isFinite(node.x) &&
+    Number.isFinite(node.y) &&
+    Number.isFinite(node.width) &&
+    Number.isFinite(node.height) &&
+    node.width > 0 &&
+    node.height > 0 &&
+    Number.isFinite(node.owner)
+  );
+}
+
 export function computeWallNeighborMask(
   target: WallPlacementNode,
   neighbors: readonly WallPlacementNode[],
 ): number {
+  if (!isValidWallNode(target)) return 0;
+
   let mask = 0;
   const maxStepX = target.width * 1.45;
   const maxStepY = target.height * 1.45;
@@ -76,7 +91,8 @@ export function computeWallNeighborMask(
 
   for (let i = 0; i < neighbors.length; i++) {
     const other = neighbors[i];
-    if (other.owner !== target.owner) continue;
+    if (!other || other.owner !== target.owner) continue;
+    if (!Number.isFinite(other.x) || !Number.isFinite(other.y)) continue;
 
     const dx = other.x - target.x;
     const dy = other.y - target.y;
@@ -112,6 +128,7 @@ export function isCardinalWallNeighbor(
   a: WallPlacementNode,
   b: WallPlacementNode,
 ): boolean {
+  if (!isValidWallNode(a) || !b || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return false;
   if (a.owner !== b.owner) return false;
   const dx = Math.abs(a.x - b.x);
   const dy = Math.abs(a.y - b.y);
@@ -134,7 +151,7 @@ export function isCardinalWallNeighbor(
  * - `pillar`:   symmetric bastion pier
  */
 export function resolveWallTopology(rawMask: number): WallTopology {
-  const mask = rawMask & 0x0f;
+  const mask = Number.isFinite(rawMask) ? Math.trunc(rawMask) & 0x0f : 0;
   switch (mask) {
     case 0:
       return { mask, shape: 'pillar', isoAngle: ISO_ANGLE_EAST };
