@@ -18,6 +18,8 @@ import { MapGenerationSystem } from './MapGenerationSystem';
 // Safe 53-bit integer packing for chunk coordinates in [-1,048,576, +1,048,575]
 const CHUNK_KEY_OFFSET = 0x100000;
 const CHUNK_KEY_STRIDE = 0x200000;
+const SPAWN_TREE_EXCLUSION_SQ = 300 * 300;
+const SPAWN_WILDLIFE_EXCLUSION_SQ = 400 * 400;
 
 function packChunkKey(cx: number, cy: number): number {
     return (cx + CHUNK_KEY_OFFSET) * CHUNK_KEY_STRIDE + (cy + CHUNK_KEY_OFFSET);
@@ -49,22 +51,29 @@ export class InfiniteMapSystem {
     }
 
     public hasGeneratedChunk(cx: number, cy: number): boolean {
+        if (!Number.isInteger(cx) || !Number.isInteger(cy)) return false;
         return this.generatedChunks.has(packChunkKey(cx, cy));
     }
 
     public update(): void {
         if (this.destroyed) return;
-        const now = this.context.scene.time.now;
-        if (now - this.lastUpdate < 500) return; // Only check chunks twice a second
+        const now = this.context.scene.time?.now;
+        if (typeof now !== 'number' || !Number.isFinite(now)) return;
+        if (now >= this.lastUpdate && now - this.lastUpdate < 500) return; // Only check chunks twice a second
+
+        const cam = this.context.scene.cameras?.main;
+        const worldView = cam?.worldView;
+        if (!worldView || !Number.isFinite(worldView.centerX) || !Number.isFinite(worldView.centerY)) {
+            return;
+        }
         this.lastUpdate = now;
 
-        const cam = this.context.scene.cameras.main;
-
         // Convert Camera Center (Iso) to Logic (Cartesian) without per-tick allocation
-        const center = toCartesianInto(this.cartesianScratch, cam.worldView.centerX, cam.worldView.centerY);
+        const center = toCartesianInto(this.cartesianScratch, worldView.centerX, worldView.centerY);
 
         const chunkX = Math.floor(center.x / CHUNK_SIZE);
         const chunkY = Math.floor(center.y / CHUNK_SIZE);
+        if (!Number.isFinite(chunkX) || !Number.isFinite(chunkY)) return;
 
         // Stationary-chunk fast path: skip 5x5 scan when camera stayed in the same chunk
         if (chunkX === this.lastChunkX && chunkY === this.lastChunkY) return;
@@ -92,6 +101,7 @@ export class InfiniteMapSystem {
         }
         this.fertileGraphics.length = 0;
         this.generatedChunks.clear();
+        this.lastUpdate = -500;
         this.lastChunkX = Number.NaN;
         this.lastChunkY = Number.NaN;
     }
@@ -114,7 +124,9 @@ export class InfiniteMapSystem {
             const tx = startX + rng.between(20, CHUNK_SIZE - 20);
             const ty = startY + rng.between(20, CHUNK_SIZE - 20);
             // Don't spawn on top of initial spawn area
-            if (Phaser.Math.Distance.Between(tx, ty, 400, 400) <= 300) continue;
+            const tdx = tx - 400;
+            const tdy = ty - 400;
+            if (tdx * tdx + tdy * tdy <= SPAWN_TREE_EXCLUSION_SQ) continue;
 
             // Gate tree spawning: skip water and invalid biomes (density 0)
             const height = terrain.getHeightAt(tx, ty);
@@ -130,8 +142,10 @@ export class InfiniteMapSystem {
         if (rng.frac() < 0.2) {
             const ax = startX + rng.between(50, CHUNK_SIZE - 50);
             const ay = startY + rng.between(50, CHUNK_SIZE - 50);
+            const adx = ax - 400;
+            const ady = ay - 400;
             if (
-                Phaser.Math.Distance.Between(ax, ay, 400, 400) > 400 &&
+                adx * adx + ady * ady > SPAWN_WILDLIFE_EXCLUSION_SQ &&
                 isInfiniteWildlifeSpotValid(ax, ay, terrain)
             ) {
                 // Delegate to AnimalSystem for species-aware spawning
