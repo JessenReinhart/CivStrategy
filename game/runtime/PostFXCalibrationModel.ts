@@ -99,12 +99,15 @@ export function resolveBloomParametersInto(
     return out;
   }
 
-  const resolvedPreset = preset ?? 'high';
-  const effectiveIntensity = safeMultiplier * PRESET_BLOOM_SCALE[resolvedPreset];
+  const presetScale = (preset && PRESET_BLOOM_SCALE[preset]) || PRESET_BLOOM_SCALE.high;
+  const effectiveIntensity = safeMultiplier * presetScale;
   const safeZoom = Number.isFinite(zoom) ? zoom : 1.0;
   const zoomProgress = clamp((safeZoom - 0.5) / 1.5, 0, 1);
   const zoomBoost = lerp(0.06, 0.0, zoomProgress);
-  const pulse = timeMs !== undefined ? Math.sin(timeMs * 0.002) * 0.015 : 0;
+  const pulse =
+    typeof timeMs === 'number' && Number.isFinite(timeMs)
+      ? Math.sin(timeMs * 0.002) * 0.015
+      : 0;
 
   const strength = clamp(0.88 + effectiveIntensity * 0.28 + zoomBoost + pulse, 0.85, 1.85);
   const offset = clamp(0.5 + effectiveIntensity * 0.75, 0.5, 2.75);

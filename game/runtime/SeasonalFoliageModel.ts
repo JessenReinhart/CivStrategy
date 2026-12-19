@@ -101,7 +101,7 @@ export function computeTreeSwayPhaseIndex(
   windMult: number,
   tableSize: number,
 ): number {
-  const safeSize = Math.max(1, Math.floor(tableSize));
+  const safeSize = Number.isFinite(tableSize) ? Math.max(1, Math.floor(tableSize)) : 1;
   const safeTime = Number.isFinite(timeMs) ? timeMs : 0;
   const safeWind = Number.isFinite(windMult) ? Math.max(0.2, windMult) : 1;
   const spatialPhase = hashTreeCoords(x, y) % safeSize;

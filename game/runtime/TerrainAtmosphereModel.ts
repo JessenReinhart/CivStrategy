@@ -45,7 +45,11 @@ export const SEASON_TERRAIN_TINTS: Readonly<Record<Season, TerrainRgb>> = {
   [Season.WINTER]: { r: 218, g: 231, b: 245 },
 };
 
-const clamp01 = (value: number): number => (value <= 0 ? 0 : value >= 1 ? 1 : value);
+const clamp01 = (value: number): number => {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+};
 
 const smoothstep01 = (t: number): number => {
   const c = clamp01(t);
@@ -53,6 +57,7 @@ const smoothstep01 = (t: number): number => {
 };
 
 const clampByte = (value: number): number => {
+  if (!Number.isFinite(value)) return 0;
   const rounded = Math.round(value);
   return rounded <= 0 ? 0 : rounded >= 255 ? 255 : rounded;
 };
@@ -143,14 +148,15 @@ export function computeSeasonalRiverCrossingMultiplier(
 
 /**
  * Returns the seasonal surface multiplier for land movement.
- * Off-road winter terrain (`roadTier <= 0`) applies gentle snow drag (0.92),
+ * Off-road winter terrain (`roadTier <= 0` or non-finite) applies gentle snow drag (0.92),
  * while any emergent road (`roadTier > 0`) bypasses it completely.
  */
 export function computeSeasonalOffRoadMultiplier(
   season: Season,
   roadTier: number,
 ): number {
-  if (season === Season.WINTER && roadTier <= 0) {
+  const safeTier = Number.isFinite(roadTier) ? roadTier : 0;
+  if (season === Season.WINTER && safeTier <= 0) {
     return WINTER_OFF_ROAD_SPEED_MULT;
   }
   return 1.0;
