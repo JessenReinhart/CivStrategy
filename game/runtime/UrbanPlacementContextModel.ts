@@ -47,6 +47,13 @@ const BUILDING_ARCHETYPE: Partial<Record<BuildingType, DistrictArchetype>> = {
   [BuildingType.WALL]: 'military',
 };
 
+const NEUTRAL_PLACEMENT_CONTEXT: UrbanPlacementContextResult = {
+  ringTone: 'none',
+  hasSynergy: false,
+  underAttack: false,
+  foundsOutpost: false,
+};
+
 /**
  * Returns the emergent district archetype associated with a building type,
  * matching `EmergentDistrictModel`.
@@ -78,9 +85,16 @@ function resolveOutpostFoundingLabel(buildingType: BuildingType): string | null 
 export function evaluateUrbanPlacementContext(
   input: UrbanPlacementContextInput,
 ): UrbanPlacementContextResult {
+  if (!Number.isFinite(input.x) || !Number.isFinite(input.y)) {
+    return NEUTRAL_PLACEMENT_CONTEXT;
+  }
+
   const districts = input.districts ?? [];
   const settlements = input.settlements ?? [];
-  const clusterRadius = input.clusterRadius ?? SETTLEMENT_CLUSTER_RADIUS;
+  const clusterRadius =
+    typeof input.clusterRadius === 'number' && Number.isFinite(input.clusterRadius) && input.clusterRadius > 0
+      ? input.clusterRadius
+      : SETTLEMENT_CLUSTER_RADIUS;
   const buildingArchetype = resolveBuildingArchetype(input.buildingType);
 
   // 1. Check emergent districts first (nearest matching district within radius + margin).
@@ -88,8 +102,12 @@ export function evaluateUrbanPlacementContext(
   let bestDistrictDist = Infinity;
   for (let i = 0; i < districts.length; i++) {
     const d = districts[i];
+    if (!d || !d.centroid || !Number.isFinite(d.centroid.x) || !Number.isFinite(d.centroid.y)) {
+      continue;
+    }
+    const radius = Number.isFinite(d.radius) ? Math.max(0, d.radius) : 0;
     const dist = Math.hypot(input.x - d.centroid.x, input.y - d.centroid.y);
-    if (dist <= d.radius + DISTRICT_PREVIEW_MARGIN_PX && dist < bestDistrictDist) {
+    if (dist <= radius + DISTRICT_PREVIEW_MARGIN_PX && dist < bestDistrictDist) {
       bestDistrictDist = dist;
       bestDistrict = d;
     }
@@ -125,6 +143,9 @@ export function evaluateUrbanPlacementContext(
     let nearestDist = Infinity;
     for (let i = 0; i < settlements.length; i++) {
       const s = settlements[i];
+      if (!s || !s.centroid || !Number.isFinite(s.centroid.x) || !Number.isFinite(s.centroid.y)) {
+        continue;
+      }
       const dist = Math.hypot(input.x - s.centroid.x, input.y - s.centroid.y);
       if (dist < nearestDist) {
         nearestDist = dist;
@@ -133,8 +154,11 @@ export function evaluateUrbanPlacementContext(
     }
 
     if (nearestSettlement) {
+      const settlementRadius = Number.isFinite(nearestSettlement.radius)
+        ? Math.max(0, nearestSettlement.radius)
+        : 0;
       const coverageRadius = Math.max(
-        nearestSettlement.radius + SETTLEMENT_PREVIEW_MARGIN_PX,
+        settlementRadius + SETTLEMENT_PREVIEW_MARGIN_PX,
         clusterRadius,
       );
       if (nearestDist <= coverageRadius) {
@@ -177,10 +201,5 @@ export function evaluateUrbanPlacementContext(
     }
   }
 
-  return {
-    ringTone: 'none',
-    hasSynergy: false,
-    underAttack: false,
-    foundsOutpost: false,
-  };
+  return NEUTRAL_PLACEMENT_CONTEXT;
 }

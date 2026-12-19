@@ -176,4 +176,29 @@ describe('UrbanPlacementContextModel', () => {
     expect(result.underAttack).toBe(false);
     expect(result.foundsOutpost).toBe(false);
   });
+
+  it('guards non-finite placement coordinates, clusterRadius, and malformed entries', () => {
+    const nanInput = evaluateUrbanPlacementContext({
+      x: Number.NaN,
+      y: 500,
+      buildingType: BuildingType.MARKET,
+      districts: [makeDistrict()],
+      settlements: [makeSettlement()],
+    });
+    expect(nanInput.ringTone).toBe('none');
+    expect(nanInput.label).toBeUndefined();
+
+    const valid = evaluateUrbanPlacementContext({
+      x: 420,
+      y: 410,
+      buildingType: BuildingType.MARKET,
+      clusterRadius: Number.NaN,
+      districts: [
+        makeDistrict({ id: 'bad', centroid: { x: Number.NaN, y: 400 }, radius: 500 }),
+        makeDistrict({ id: 'good', name: 'Safe Bazaar', centroid: { x: 400, y: 400 }, radius: 120 }),
+      ],
+    });
+    expect(valid.districtName).toBe('Safe Bazaar');
+    expect(valid.hasSynergy).toBe(true);
+  });
 });

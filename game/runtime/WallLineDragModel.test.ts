@@ -125,4 +125,20 @@ describe('WallLineDragModel', () => {
     expect(emptyPlan.buildableCount).toBe(0);
     expect(formatWallDragFeedback(emptyPlan)).toContain('wood');
   });
+
+  it('guards non-finite drag coordinates and non-finite resource/cost values', () => {
+    expect(computeWallLinePoints(Number.NaN, 100, 200, 100, 16)).toEqual([]);
+    expect(computeWallLinePoints(100, 100, Number.POSITIVE_INFINITY, 100, 16)).toEqual([]);
+
+    const plan = evaluateWallLinePlan(
+      [{ x: 100, y: 100 }, { x: Number.NaN, y: 100 }],
+      { wood: 20, food: Number.NaN, gold: 0 },
+      { wood: Number.NaN, food: 0, gold: 0 },
+      () => ({ valid: true }),
+    );
+    expect(plan.totalSegments).toBe(1);
+    expect(plan.buildableCount).toBe(0);
+    expect(plan.unaffordableCount).toBe(1);
+    expect(plan.totalCost).toEqual({ wood: 0, food: 0, gold: 0 });
+  });
 });
