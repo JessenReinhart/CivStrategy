@@ -91,4 +91,9 @@ describe('rolling wind sway math', () => {
     expect(computeTreeSwayRotation(-2.0, -2.0, 3.0)).toBe(-0.14);
     expect(Math.abs(computeTreeSwayRotation(0.03, 0.02, 1.0))).toBeLessThan(0.1);
   });
+
+  it('guards non-finite tableSize against returning NaN sway index', () => {
+    expect(computeTreeSwayPhaseIndex(100, 200, 1000, 1.0, Number.NaN)).toBe(0);
+    expect(computeTreeSwayPhaseIndex(100, 200, 1000, 1.0, Number.POSITIVE_INFINITY)).toBe(0);
+  });
 });

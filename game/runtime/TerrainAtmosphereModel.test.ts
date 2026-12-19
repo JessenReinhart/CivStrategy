@@ -125,4 +125,15 @@ describe('TerrainAtmosphereModel', () => {
     expect(computeSeasonalOffRoadMultiplier(Season.SPRING, 0)).toBe(1.0);
     expect(computeSeasonalOffRoadMultiplier(Season.AUTUMN, 0)).toBe(1.0);
   });
+
+  it('guards NaN seasonBlend against pitch-black tint collapse and handles non-finite roadTier', () => {
+    const tint = unpackRgb(computeTerrainTintColor({
+      fromSeason: Season.AUTUMN,
+      toSeason: Season.WINTER,
+      seasonBlend: Number.NaN,
+      normalizedDay: 0.5,
+    }));
+    expect(tint).toEqual(SEASON_TERRAIN_TINTS[Season.AUTUMN]);
+    expect(computeSeasonalOffRoadMultiplier(Season.WINTER, Number.NaN)).toBe(WINTER_OFF_ROAD_SPEED_MULT);
+  });
 });

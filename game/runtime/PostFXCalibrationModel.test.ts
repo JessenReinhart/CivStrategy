@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCalibratedColorGrade,
   BLOOM_BLUR_STRENGTH,
+  type PostFXQualityPreset,
   resolveBloomParameters,
   TILT_SHIFT_NEUTRAL_CONTRAST,
 } from './PostFXCalibrationModel';
@@ -115,5 +116,18 @@ describe('PostFXCalibrationModel', () => {
     expect(mid[0]).toBeGreaterThan(0.45);
     expect(mid[0]).toBeLessThan(0.56);
     expect(mid[2]).toBeGreaterThan(0.44);
+  });
+
+  it('guards non-finite timeMs and unknown presets against NaN bloom uniforms', () => {
+    const safe = resolveBloomParameters({
+      userMultiplier: 1.0,
+      zoom: 1.0,
+      timeMs: Number.NaN,
+      preset: 'ultra' as unknown as PostFXQualityPreset,
+    });
+    expect(safe.active).toBe(true);
+    expect(Number.isFinite(safe.strength)).toBe(true);
+    expect(Number.isFinite(safe.offsetX)).toBe(true);
+    expect(safe.strength).toBeGreaterThanOrEqual(0.85);
   });
 });
