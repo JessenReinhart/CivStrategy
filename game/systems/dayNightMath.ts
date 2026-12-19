@@ -259,8 +259,8 @@ export function calculateCloudTint(
     const dawnEnd = profile.sunriseHour + 1.5;
     const duskStart = profile.sunsetHour - 1.5;
     const duskEnd = profile.sunsetHour + 0.5;
-    const nightStart = profile.sunsetHour + 1.5;
-    const nightEnd = profile.sunriseHour - 1.5;
+    const nightStart = duskEnd;
+    const nightEnd = dawnStart;
 
     // Dawn golden hour: warm peach / gold
     if (h >= dawnStart && h <= dawnEnd) {
