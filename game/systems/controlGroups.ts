@@ -103,7 +103,7 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
             const len = members.length;
             for (let i = 0; i < len; i++) {
                 const member = members[i];
-                if (member.active) {
+                if (member && member.active) {
                     if (write !== i) members[write] = member;
                     write++;
                 }
@@ -121,6 +121,7 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
     }
 
     summaries(): ControlGroupSummary[] {
+        if (this.groups.size === 0) return [];
         const result: ControlGroupSummary[] = [];
         for (const slot of CONTROL_GROUP_SLOTS) {
             if (this.pruneSlot(slot) === 0) continue;
@@ -133,6 +134,7 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
 
     /** Living groups in slot order for save serialization. */
     entries(): Array<{ slot: number; members: T[] }> {
+        if (this.groups.size === 0) return [];
         const result: Array<{ slot: number; members: T[] }> = [];
         for (const slot of CONTROL_GROUP_SLOTS) {
             if (this.pruneSlot(slot) === 0) continue;
@@ -156,7 +158,7 @@ export class ControlGroupRegistry<T extends ControlGroupMember> {
         const len = members.length;
         for (let i = 0; i < len; i++) {
             const member = members[i];
-            if (member.active) {
+            if (member && member.active) {
                 if (write !== i) members[write] = member;
                 write++;
             }
@@ -205,11 +207,12 @@ export function sanitizeControlGroups(raw: unknown, unitCount: number): Serializ
 
 /** Camera focus point for a group: centroid of living members' finite rendered (iso) positions. */
 export function controlGroupFocusPoint(units: readonly ControlGroupMember[]): { x: number; y: number } | null {
+    if (!units || units.length === 0) return null;
     let x = 0;
     let y = 0;
     let n = 0;
     for (const unit of units) {
-        if (unit.active === false || !unit.visual) continue;
+        if (!unit || unit.active === false || !unit.visual) continue;
         if (!Number.isFinite(unit.visual.x) || !Number.isFinite(unit.visual.y)) continue;
         x += unit.visual.x;
         y += unit.visual.y;
@@ -219,11 +222,12 @@ export function controlGroupFocusPoint(units: readonly ControlGroupMember[]): { 
 }
 
 function dedupeLiving<T extends ControlGroupMember>(units: readonly T[]): T[] {
+    if (!units || units.length === 0) return [];
     const seen = new Set<T>();
     const living: T[] = [];
     for (let i = 0; i < units.length; i++) {
         const u = units[i];
-        if (!u.active || seen.has(u)) continue;
+        if (!u || !u.active || seen.has(u)) continue;
         seen.add(u);
         living.push(u);
     }
@@ -236,16 +240,18 @@ function mergeLiving<T extends ControlGroupMember>(existing: readonly T[] | unde
     if (existing) {
         for (let i = 0; i < existing.length; i++) {
             const u = existing[i];
-            if (!u.active || seen.has(u)) continue;
+            if (!u || !u.active || seen.has(u)) continue;
             seen.add(u);
             merged.push(u);
         }
     }
-    for (let i = 0; i < incoming.length; i++) {
-        const u = incoming[i];
-        if (!u.active || seen.has(u)) continue;
-        seen.add(u);
-        merged.push(u);
+    if (incoming) {
+        for (let i = 0; i < incoming.length; i++) {
+            const u = incoming[i];
+            if (!u || !u.active || seen.has(u)) continue;
+            seen.add(u);
+            merged.push(u);
+        }
     }
     return merged;
 }
@@ -273,7 +279,7 @@ function leadTypeOf(units: readonly ControlGroupMember[]): string | null {
     let lead: string | null = null;
     let leadCount = 0;
     for (const unit of units) {
-        if (!unit.unitType) continue;
+        if (!unit || !unit.unitType) continue;
         const type = String(unit.unitType);
         const count = (counts.get(type) ?? 0) + 1;
         counts.set(type, count);
@@ -294,9 +300,11 @@ let currentSummaries: ControlGroupSummary[] = [];
 const summaryListeners = new Set<SummaryListener>();
 
 export function publishControlGroupSummaries(summaries: ControlGroupSummary[]): void {
+    if (!Array.isArray(summaries)) return;
     if (sameSummaries(currentSummaries, summaries)) return;
-    currentSummaries = summaries;
-    summaryListeners.forEach((listener) => listener(summaries));
+    const snapshot = summaries.map((s) => ({ slot: s.slot, count: s.count, leadType: s.leadType }));
+    currentSummaries = snapshot;
+    summaryListeners.forEach((listener) => listener(snapshot));
 }
 
 export function currentControlGroupSummaries(): ControlGroupSummary[] {

@@ -170,10 +170,22 @@ export function detectEmergentDistricts(
   enemies: readonly DistrictEnemyInput[] = [],
   options: DistrictDetectionOptions = {},
 ): EmergentDistrict[] {
-  const clusterRadius = options.clusterRadius ?? DISTRICT_CLUSTER_RADIUS;
-  const minBuildings = options.minBuildings ?? DISTRICT_MIN_BUILDINGS;
-  const threatRadius = options.threatRadius ?? DISTRICT_THREAT_RADIUS;
-  const compassThreshold = options.compassThreshold ?? DISTRICT_COMPASS_THRESHOLD;
+  const clusterRadius =
+    typeof options.clusterRadius === 'number' && Number.isFinite(options.clusterRadius) && options.clusterRadius > 0
+      ? options.clusterRadius
+      : DISTRICT_CLUSTER_RADIUS;
+  const minBuildings =
+    typeof options.minBuildings === 'number' && Number.isFinite(options.minBuildings) && options.minBuildings >= 1
+      ? Math.floor(options.minBuildings)
+      : DISTRICT_MIN_BUILDINGS;
+  const threatRadius =
+    typeof options.threatRadius === 'number' && Number.isFinite(options.threatRadius) && options.threatRadius >= 0
+      ? options.threatRadius
+      : DISTRICT_THREAT_RADIUS;
+  const compassThreshold =
+    typeof options.compassThreshold === 'number' && Number.isFinite(options.compassThreshold) && options.compassThreshold >= 0
+      ? options.compassThreshold
+      : DISTRICT_COMPASS_THRESHOLD;
   const previousDistricts = options.previousDistricts ?? [];
   const customNames = options.customNames;
 
@@ -181,6 +193,7 @@ export function detectEmergentDistricts(
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
     if (b.active === false || b.owner !== 0) continue;
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
     activePlayerBuildings.push(b);
   }
 
@@ -242,7 +255,8 @@ export function detectEmergentDistricts(
   for (let i = 0; i < enemies.length; i++) {
     const e = enemies[i];
     if (e.active === false || e.owner === 0 || e.owner < 0) continue;
-    if (e.hp !== undefined && e.hp <= 0) continue;
+    if (!Number.isFinite(e.x) || !Number.isFinite(e.y)) continue;
+    if (e.hp !== undefined && (!Number.isFinite(e.hp) || e.hp <= 0)) continue;
     activeEnemies.push(e);
   }
 
@@ -259,7 +273,10 @@ export function detectEmergentDistricts(
       const b = cluster[i];
       sumX += b.x;
       sumY += b.y;
-      const ratio = b.maxHp > 0 ? Math.max(0, Math.min(1, b.hp / b.maxHp)) : 1;
+      const ratio =
+        Number.isFinite(b.maxHp) && b.maxHp > 0 && Number.isFinite(b.hp)
+          ? Math.max(0, Math.min(1, b.hp / b.maxHp))
+          : 1;
       hpRatioSum += ratio;
       if (b.hasWorker) staffedCount++;
       if (
@@ -339,13 +356,16 @@ export function detectEmergentDistricts(
   return analyzed.map((item) => {
     // Match closest unclaimed previous district within 260px so custom names & IDs stick.
     let matchedId: string | null = null;
-    let bestPrevDist = 260;
+    let bestPrevDistSq = 260 * 260;
     for (let i = 0; i < previousDistricts.length; i++) {
       const prev = previousDistricts[i];
       if (usedPreviousIds.has(prev.id)) continue;
-      const d = Math.hypot(prev.centroid.x - item.cx, prev.centroid.y - item.cy);
-      if (d < bestPrevDist) {
-        bestPrevDist = d;
+      if (!Number.isFinite(prev.centroid.x) || !Number.isFinite(prev.centroid.y)) continue;
+      const dx = prev.centroid.x - item.cx;
+      const dy = prev.centroid.y - item.cy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestPrevDistSq) {
+        bestPrevDistSq = dSq;
         matchedId = prev.id;
       }
     }
@@ -391,14 +411,27 @@ export function findDistrictAt(
   y: number,
   margin = 140,
 ): EmergentDistrict | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const safeMargin = Number.isFinite(margin) && margin >= 0 ? margin : 140;
   let best: EmergentDistrict | null = null;
-  let bestDist = Infinity;
+  let bestDistSq = Infinity;
 
   for (let i = 0; i < districts.length; i++) {
     const d = districts[i];
-    const dist = Math.hypot(x - d.centroid.x, y - d.centroid.y);
-    if (dist <= d.radius + margin && dist < bestDist) {
-      bestDist = dist;
+    if (
+      !Number.isFinite(d.centroid.x)
+      || !Number.isFinite(d.centroid.y)
+      || !Number.isFinite(d.radius)
+      || d.radius < 0
+    ) {
+      continue;
+    }
+    const maxR = d.radius + safeMargin;
+    const dx = x - d.centroid.x;
+    const dy = y - d.centroid.y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq <= maxR * maxR && distSq < bestDistSq) {
+      bestDistSq = distSq;
       best = d;
     }
   }

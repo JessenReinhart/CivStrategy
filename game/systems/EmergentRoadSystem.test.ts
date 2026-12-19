@@ -764,4 +764,69 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     roads.forEachActiveRoadCell(() => { activeAfter++; });
     expect(activeAfter).toBe(0);
   });
+
+  it('rejects non-finite traffic/timestamps/actor coordinates, malformed districts, and recovers from clock rewind', () => {
+    const villager = { x: 100, y: 100, hp: 50 };
+    const nanVillager = { x: Number.NaN, y: 120, hp: 50 };
+    const nanHpVillager = { x: 140, y: 140, hp: Number.NaN };
+    const nanUnit = { x: Number.POSITIVE_INFINITY, y: 160, active: true };
+    const badDistricts = [
+      null,
+      { id: 'missing-centroid', archetype: 'market', status: 'thriving' },
+      { id: 'nan-centroid', archetype: 'market', status: 'thriving', centroid: { x: Number.NaN, y: 200 } },
+    ];
+    const ctx = makeMockContext({
+      age: Age.TOWN,
+      villagers: [villager, nanVillager, nanHpVillager],
+      units: [nanUnit],
+      districts: badDistricts,
+      buildings: [
+        null,
+        { active: true, x: Number.NaN, y: 200, getData: () => 0 },
+        { active: true, x: 200, y: 200, getData: () => 0 },
+      ],
+    });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 1024, 1024);
+
+    // NaN / Infinity traffic amounts must not poison heatGrid
+    expect(roads.recordTrafficAt(120, 120, Number.NaN, Age.TOWN)).toBe(false);
+    expect(roads.recordTrafficAt(120, 120, Number.POSITIVE_INFINITY, Age.TOWN)).toBe(false);
+    expect(roads.getRoadHeatAt(120, 120)).toBe(0);
+
+    // Malformed entries in seedSettlementPaths are filtered cleanly
+    expect(
+      roads.seedSettlementPaths([
+        null as any,
+        { x: Number.NaN, y: 200, owner: 0 },
+        { x: 200, y: 200, owner: 0 },
+      ]),
+    ).toBe(0);
+
+    // Non-finite gameTimeMs is ignored without poisoning internal timers
+    roads.update(Number.NaN);
+    roads.update(Number.POSITIVE_INFINITY);
+
+    // Normal sampling at t = 10000
+    roads.update(10000);
+    villager.x = 120;
+    roads.update(10000 + ROAD_SAMPLE_INTERVAL_MS);
+    expect(roads.getRoadHeatAt(120, 100)).toBeGreaterThan(0);
+
+    // Clock rewind back to t = 0 resets sample/decay timers so subsequent ticks continue sampling
+    const heatBeforeRewind = roads.getRoadHeatAt(120, 100);
+    roads.update(0);
+    villager.x = 132;
+    roads.update(ROAD_SAMPLE_INTERVAL_MS);
+    expect(roads.getRoadHeatAt(132, 100)).toBeGreaterThan(heatBeforeRewind);
+
+    // Decay + plaza promotion ignores malformed districts safely
+    expect(() => roads.runDecayAndAgeRefresh(Age.TOWN)).not.toThrow();
+
+    // Non-finite atlas dimensions are rejected safely
+    expect(roads.applyPaintedRoadAtlas({ width: Number.NaN, height: 120 } as any)).toBe(false);
+
+    // Destroyed system rejects further recordTrafficAt mutations
+    roads.destroy();
+    expect(roads.recordTrafficAt(200, 200, 10, Age.TOWN)).toBe(false);
+  });
 });

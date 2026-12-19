@@ -135,13 +135,14 @@ export class FeedbackSystem {
     ): number {
         if (this.destroyed) return -1;
         const id = this.nextId++;
+        const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 4000;
         const normalizedLocation = normalizeNotificationLocation(location?.x, location?.y);
         this.notifications.push({
             id,
             text,
             severity,
             timestamp: Date.now(),
-            duration,
+            duration: safeDuration,
             personality,
             senderName,
             ...(normalizedLocation ? { x: normalizedLocation.x, y: normalizedLocation.y } : {}),
@@ -229,9 +230,10 @@ export class FeedbackSystem {
         }
     }
     notifyBuildingDamaged(buildingName: string, hpPercent: number, x?: number, y?: number): void {
+        const safePct = Number.isFinite(hpPercent) ? Math.max(0, Math.min(1, hpPercent)) : 0;
         const loc = this.resolveDistrictSuffix(x, y);
         this.addNotification(
-            `⚠️ ${buildingName}${loc} badly damaged (${Math.round(hpPercent * 100)}% HP)`,
+            `⚠️ ${buildingName}${loc} badly damaged (${Math.round(safePct * 100)}% HP)`,
             'warning',
             5000,
             undefined,
@@ -248,7 +250,7 @@ export class FeedbackSystem {
      * the player is already looking at.
      */
     reportPlayerUnderAttack(kind: AttackAlertKind, x: number, y: number, label: string): AttackAlert | null {
-        if (this.destroyed) return null;
+        if (this.destroyed || !Number.isFinite(x) || !Number.isFinite(y)) return null;
         const scene = this.context.scene;
         const now = scene.time?.now ?? Date.now();
         const alert = this.attackAlerts.report({ kind, x, y, label, visibleToPlayer: this.isOnScreen(x, y) }, now);
@@ -280,6 +282,10 @@ export class FeedbackSystem {
     /** Alerts young enough to pulse on the minimap, with their 0..1 age. */
     getActiveAttackPings(now: number): Array<AttackAlert & { age: number }> {
         const duration = this.attackAlerts.pingDurationMs;
+        if (this.destroyed || !Number.isFinite(now) || duration <= 0) {
+            this.activePingScratch.length = 0;
+            return FeedbackSystem.NO_ATTACK_PINGS;
+        }
         const active = this.attackAlerts.activePingsInto(now, this.activeAlertScratch);
         const len = active.length;
         if (len === 0) {
@@ -291,6 +297,7 @@ export class FeedbackSystem {
         pings.length = len;
         for (let i = 0; i < len; i++) {
             const alert = active[i];
+            const age = Math.max(0, Math.min(1, (now - alert.raisedAt) / duration));
             let slot = pool[i];
             if (!slot) {
                 slot = {
@@ -300,7 +307,7 @@ export class FeedbackSystem {
                     y: alert.y,
                     label: alert.label,
                     raisedAt: alert.raisedAt,
-                    age: (now - alert.raisedAt) / duration,
+                    age,
                 };
                 pool[i] = slot;
             } else {
@@ -310,7 +317,7 @@ export class FeedbackSystem {
                 slot.y = alert.y;
                 slot.label = alert.label;
                 slot.raisedAt = alert.raisedAt;
-                slot.age = (now - alert.raisedAt) / duration;
+                slot.age = age;
             }
             pings[i] = slot;
         }
@@ -319,6 +326,7 @@ export class FeedbackSystem {
 
     /** Center the main camera on cartesian (x, y), accounting for terrain elevation. */
     focusLocation(x: number, y: number): boolean {
+        if (this.destroyed) return false;
         const loc = normalizeNotificationLocation(x, y);
         const cam = this.context.scene.cameras?.main;
         if (!loc || !cam) return false;
@@ -330,6 +338,7 @@ export class FeedbackSystem {
 
     /** Center the main camera on a located notification by ID. Returns false if missing or unlocated. */
     focusNotification(id: number): boolean {
+        if (this.destroyed) return false;
         const notification = this.notifications.find((item) => item.id === id);
         if (!notification || notification.x === undefined || notification.y === undefined) {
             return false;
@@ -343,6 +352,7 @@ export class FeedbackSystem {
      * window cycles newest-first through active alerts and wraps around.
      */
     jumpToLatestAttackAlert(): boolean {
+        if (this.destroyed) return false;
         const cam = this.context.scene.cameras?.main;
         if (!cam) return false;
         const now = this.context.scene.time?.now ?? Date.now();
@@ -373,6 +383,7 @@ export class FeedbackSystem {
     }
 
     private isOnScreen(x: number, y: number): boolean {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
         const view = this.context.scene.cameras?.main?.worldView;
         if (!view || view.width <= 0 || view.height <= 0) return false;
         const isoX = x - y;
@@ -390,6 +401,7 @@ export class FeedbackSystem {
      * no camera worldView is mounted (e.g., headless tests) so callers remain deterministic.
      */
     private isWorldPointNearView(x: number, y: number): boolean {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
         const view = this.context.scene.cameras?.main?.worldView;
         if (!view || view.width <= 0 || view.height <= 0) return true;
         const isoX = x - y;
@@ -414,7 +426,7 @@ export class FeedbackSystem {
         return text;
     }
     private releaseText(text: Phaser.GameObjects.Text): void {
-        if (this.destroyed) return;
+        if (this.destroyed) { text.destroy?.(); return; }
         text.setActive(false).setVisible(false).setAlpha(0);
         this.activeText = Math.max(0, this.activeText - 1);
         if (this.textPool.length < FeedbackSystem.MAX_POOL_TEXT) this.textPool.push(text);
@@ -427,7 +439,7 @@ export class FeedbackSystem {
         return spark;
     }
     private releaseSpark(spark: Phaser.GameObjects.Arc): void {
-        if (this.destroyed) return;
+        if (this.destroyed) { spark.destroy?.(); return; }
         spark.setActive(false).setVisible(false).setAlpha(0);
         this.activeSpark = Math.max(0, this.activeSpark - 1);
         if (this.sparkPool.length < FeedbackSystem.MAX_POOL_SPARK) this.sparkPool.push(spark);
@@ -440,7 +452,7 @@ export class FeedbackSystem {
         return text;
     }
     private releaseFloatingText(text: Phaser.GameObjects.Text): void {
-        if (this.destroyed) return;
+        if (this.destroyed) { text.destroy?.(); return; }
         text.setActive(false).setVisible(false).setAlpha(0);
         this.activeFloatingText = Math.max(0, this.activeFloatingText - 1);
         if (this.floatingTextPool.length < FeedbackSystem.MAX_POOL_FLOATING_TEXT) this.floatingTextPool.push(text);
@@ -453,7 +465,7 @@ export class FeedbackSystem {
         return ring;
     }
     private releaseDeathRing(ring: Phaser.GameObjects.Arc): void {
-        if (this.destroyed) return;
+        if (this.destroyed) { ring.destroy?.(); return; }
         ring.setActive(false).setVisible(false).setAlpha(0);
         this.activeDeathRing = Math.max(0, this.activeDeathRing - 1);
         if (this.deathRingPool.length < FeedbackSystem.MAX_POOL_DEATH_RING) this.deathRingPool.push(ring);
@@ -466,7 +478,7 @@ export class FeedbackSystem {
         return flash;
     }
     private releaseDeathFlash(flash: Phaser.GameObjects.Arc): void {
-        if (this.destroyed) return;
+        if (this.destroyed) { flash.destroy?.(); return; }
         flash.setActive(false).setVisible(false).setAlpha(0);
         this.activeDeathFlash = Math.max(0, this.activeDeathFlash - 1);
         if (this.deathFlashPool.length < FeedbackSystem.MAX_POOL_DEATH_FLASH) this.deathFlashPool.push(flash);
@@ -475,7 +487,7 @@ export class FeedbackSystem {
     // ── Damage feedback ──────────────────────────────────────────────────
 
     showDamageNumber(x: number, y: number, damage: number, damageType?: string): void {
-        if (this.destroyed || this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT || !this.isWorldPointNearView(x, y)) return;
+        if (this.destroyed || !Number.isFinite(damage) || this.activeText >= FeedbackSystem.MAX_ACTIVE_TEXT || !this.isWorldPointNearView(x, y)) return;
         const text = this.acquireText();
         if (!text) return;
         const h = this.context.systems.getTerrainSystem()?.getHeightInterpolated(x, y) ?? 0;
@@ -526,6 +538,7 @@ export class FeedbackSystem {
         this.context.scene.tweens.add({ targets: text, y: iso.y - 100, alpha: 0, duration: 1500, onComplete: () => this.releaseFloatingText(text) });
     }
     showFloatingResource(x: number, y: number, amount: number, type: string): void {
+        if (!Number.isFinite(amount)) return;
         this.showFloatingText(x, y, `+${amount} ${type}`, FeedbackSystem.RESOURCE_COLOR_MAP[type] || '#ffffff');
     }
 

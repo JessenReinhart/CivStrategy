@@ -6,13 +6,16 @@ export interface HudDrawerKeyEventLike {
   metaKey?: boolean;
   altKey?: boolean;
   defaultPrevented?: boolean;
+  /** True on keydown auto-repeat events while the key is held down. */
+  repeat?: boolean;
   target?: EventTarget | null;
 }
 
 /**
  * Resolves keyboard shortcuts for HUD drawers (e.g. Workforce `[V]`, Realm `[N]`):
- * - Ignores already-handled events (`defaultPrevented`), modifier combos (`Ctrl`/`Meta`/`Alt`),
- *   and keystrokes inside editable inputs (`INPUT`, `TEXTAREA`, `contentEditable`).
+ * - Ignores already-handled events (`defaultPrevented`), held-key auto-repeat events
+ *   (`repeat`), modifier combos (`Ctrl`/`Meta`/`Alt`), and keystrokes inside editable
+ *   inputs (`INPUT`, `TEXTAREA`, `contentEditable`).
  * - Toggles on an unmodified match of `toggleKey` (case-insensitive).
  * - Closes on `Escape` when the drawer is open and not actively editing inline text.
  */
@@ -22,7 +25,7 @@ export function resolveHudDrawerKeyAction(
   isOpen: boolean,
   isEditing = false,
 ): HudDrawerKeyAction {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
     return null;
   }
   const target = event.target as { tagName?: string; isContentEditable?: boolean } | null | undefined;

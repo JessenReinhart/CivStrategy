@@ -149,13 +149,17 @@ export class UrbanWarfareOverlaySystem {
     districtSystem: ReturnType<NonNullable<GameContext<MainScene>['systems']['getEmergentDistrictSystem']>> | undefined,
     g: Phaser.GameObjects.Graphics,
   ): boolean {
+    if (!Number.isFinite(u.x) || !Number.isFinite(u.y)) {
+      return false;
+    }
     // isoX is elevation-invariant; reject horizontally off-screen units before probing terrain height.
     const isoX = u.x - u.y;
     if (isoX < minX || isoX > maxX) {
       return false;
     }
 
-    const elev = terrain?.getHeightAt?.(u.x, u.y) ?? 0;
+    const rawElev = terrain?.getHeightAt?.(u.x, u.y);
+    const elev = typeof rawElev === 'number' && Number.isFinite(rawElev) ? rawElev : 0;
     const lift = Math.max(0, elev - TERRAIN_CONFIG.WATER_LEVEL) * TERRAIN_CONFIG.HEIGHT_LIFT;
     const isoY = (u.x + u.y) * 0.5 - lift;
     if (isoY < minY || isoY > maxY) {
@@ -176,8 +180,10 @@ export class UrbanWarfareOverlaySystem {
     // 1b. Paved Roman road march pace chevron
     const state = u.state as UnitState;
     const body = u.body as Phaser.Physics.Arcade.Body | undefined;
-    const vx = body?.velocity?.x ?? 0;
-    const vy = body?.velocity?.y ?? 0;
+    const rawVx = body?.velocity?.x;
+    const rawVy = body?.velocity?.y;
+    const vx = typeof rawVx === 'number' && Number.isFinite(rawVx) ? rawVx : 0;
+    const vy = typeof rawVy === 'number' && Number.isFinite(rawVy) ? rawVy : 0;
     const speedSq = vx * vx + vy * vy;
     const hasActivePath = Boolean(u.path && u.pathStep < u.path.length);
     const isMoving =
@@ -249,7 +255,7 @@ export class UrbanWarfareOverlaySystem {
       let dirWy = vy;
       if (dirWx * dirWx + dirWy * dirWy <= 1) {
         const nextPt = hasActivePath ? u.path![u.pathStep] : u.flowTarget;
-        if (nextPt) {
+        if (nextPt && Number.isFinite(nextPt.x) && Number.isFinite(nextPt.y)) {
           dirWx = nextPt.x - u.x;
           dirWy = nextPt.y - u.y;
         }
@@ -288,6 +294,7 @@ export class UrbanWarfareOverlaySystem {
 
   public update(time: number): void {
     if (this.destroyed) return;
+    const safeTime = Number.isFinite(time) ? time : 0;
 
     const unitsGroup = this.context.entities.getUnits?.();
     const buildingsGroup =
@@ -327,7 +334,7 @@ export class UrbanWarfareOverlaySystem {
     this.clearGraphicsIfDirty();
 
     const cam = this.context.scene.cameras?.main;
-    if (cam && typeof cam.zoom === 'number' && cam.zoom < URBAN_TACTICAL_MIN_ZOOM) {
+    if (cam && typeof cam.zoom === 'number' && (!Number.isFinite(cam.zoom) || cam.zoom < URBAN_TACTICAL_MIN_ZOOM)) {
       this.lastCueCount = 0;
       this.lastCivicCueCount = 0;
       return;
@@ -364,6 +371,8 @@ export class UrbanWarfareOverlaySystem {
         if (
           !u ||
           u.active === false ||
+          !Number.isFinite(u.x) ||
+          !Number.isFinite(u.y) ||
           typeof u.getData !== 'function' ||
           u.getData('owner') !== 0 ||
           !COMBAT_UNIT_TYPES.has(u.unitType)
@@ -397,7 +406,7 @@ export class UrbanWarfareOverlaySystem {
             u,
             i,
             inCombat,
-            time,
+            safeTime,
             season,
             minX,
             maxX,
@@ -419,7 +428,7 @@ export class UrbanWarfareOverlaySystem {
             this.nonPriorityUnits[j],
             this.nonPriorityIndices[j],
             false,
-            time,
+            safeTime,
             season,
             minX,
             maxX,
@@ -483,7 +492,8 @@ export class UrbanWarfareOverlaySystem {
 
         let cachedIso = this.buildingIsoCache.get(b);
         if (!cachedIso) {
-          const elev = terrain?.getHeightAt?.(bx, by) ?? 0;
+          const rawElev = terrain?.getHeightAt?.(bx, by);
+          const elev = typeof rawElev === 'number' && Number.isFinite(rawElev) ? rawElev : 0;
           const lift = Math.max(0, elev - TERRAIN_CONFIG.WATER_LEVEL) * TERRAIN_CONFIG.HEIGHT_LIFT;
           cachedIso = { x: rawIsoX, y: (bx + by) * 0.5 - lift };
           this.buildingIsoCache.set(b, cachedIso);
@@ -498,11 +508,11 @@ export class UrbanWarfareOverlaySystem {
 
         // 2a. Town Bell civic alarm beacon on Town Centers & Castles
         if (bellStyle) {
-            const wave = computeTownBellWaveProgress(time, i);
+            const wave = computeTownBellWaveProgress(safeTime, i);
             const waveAlpha = bellStyle.waveMaxAlpha * (1 - wave);
             const waveRx = bellStyle.radiusX + wave * bellStyle.waveExpansion;
             const waveRy = bellStyle.radiusY + wave * bellStyle.waveExpansion * 0.58;
-            const anchorAlpha = computeUrbanCuePulseAlpha(bellStyle.baseStrokeAlpha, 0.14, time, i);
+            const anchorAlpha = computeUrbanCuePulseAlpha(bellStyle.baseStrokeAlpha, 0.14, safeTime, i);
 
             if (typeof g.fillStyle === 'function' && typeof g.fillEllipse === 'function') {
               g.fillStyle(bellStyle.fillColor, bellStyle.fillAlpha);
@@ -568,7 +578,7 @@ export class UrbanWarfareOverlaySystem {
               const pulseAlpha = computeUrbanCuePulseAlpha(
                 reconStyle.strokeAlpha,
                 reconStyle.pulseAmplitude,
-                time,
+                safeTime,
                 i + 13,
               );
 

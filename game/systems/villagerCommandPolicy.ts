@@ -15,7 +15,9 @@ export function getVillagerCarryCommandPolicy(
   villager: CarryingVillager,
   destinationBuilding: object | null,
 ): VillagerCarryCommandPolicy {
-  if (!(villager.carryAmount > 0) || !villager.carryType) return 'allow';
+  if (!Number.isFinite(villager.carryAmount) || villager.carryAmount <= 0 || !villager.carryType?.trim()) {
+    return 'allow';
+  }
   if (destinationBuilding && destinationBuilding === villager.jobBuilding) return 'keep-current';
   return 'defer';
 }
@@ -64,12 +66,18 @@ export function findOptimalDropsite(
   carryType: string,
   candidates: readonly DropsiteCandidate[],
 ): DropsiteCandidate | null {
+  if (!Number.isFinite(villagerX) || !Number.isFinite(villagerY)) return null;
+  const normalizedResource = carryType.trim().toLowerCase();
+  if (!normalizedResource) return null;
+
   let best: DropsiteCandidate | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
 
   for (const candidate of candidates) {
-    if (candidate.hp !== undefined && candidate.hp <= 0) continue;
-    if (!canBuildingAcceptResource(candidate.type, carryType)) continue;
+    if (candidate.hp !== undefined && (!Number.isFinite(candidate.hp) || candidate.hp <= 0)) continue;
+    if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
+    const accepted = DROPSITE_RESOURCE_MAP[candidate.type];
+    if (!accepted || !accepted.includes(normalizedResource)) continue;
     const dx = candidate.x - villagerX;
     const dy = candidate.y - villagerY;
     const distSq = dx * dx + dy * dy;
@@ -89,6 +97,8 @@ export function formatVillagerCarryBadge(
   carryType: string | null | undefined,
   carryAmount: number,
 ): string | null {
-  if (!carryType || !(carryAmount > 0)) return null;
-  return `+${Math.round(carryAmount)} ${carryType.trim().toUpperCase()}`;
+  if (!Number.isFinite(carryAmount) || carryAmount <= 0) return null;
+  const trimmedType = carryType?.trim();
+  if (!trimmedType) return null;
+  return `+${Math.round(carryAmount)} ${trimmedType.toUpperCase()}`;
 }

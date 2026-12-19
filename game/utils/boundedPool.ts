@@ -13,7 +13,11 @@ export function releaseToBoundedPool<T extends DisposablePoolItem>(
     item: T,
     maxSize: number,
 ): void {
-    if (pool.length < maxSize) {
+    if (pool.includes(item)) {
+        return;
+    }
+
+    if (Number.isFinite(maxSize) && maxSize > 0 && pool.length < maxSize) {
         pool.push(item);
         return;
     }

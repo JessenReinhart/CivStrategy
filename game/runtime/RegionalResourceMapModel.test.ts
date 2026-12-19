@@ -132,4 +132,46 @@ describe('RegionalResourceMapModel', () => {
     });
     expect(sites).toHaveLength(0);
   });
+
+  it('guards non-finite coordinates, meadow radii, map dimensions, and multipliers', () => {
+    const terrain = makeFlatTerrain('grass');
+    expect(isFertileMeadowSiteValid(Number.NaN, 500, terrain)).toBe(false);
+
+    const [outer, inner] = computeFertileMeadowVisualLayers(Number.NaN);
+    expect(Number.isFinite(outer.width)).toBe(true);
+    expect(outer.width).toBeGreaterThan(inner.width);
+
+    expect(
+      planStartingWoodlandCluster({
+        cx: Number.NaN,
+        cy: 1200,
+        targetCount: 12,
+        mapWidth: 2400,
+        mapHeight: 2400,
+        isInfinite: false,
+        rng: makeSeededRng(7),
+        terrain,
+        treeDensityByBiome: { grass: 0.5 },
+      }),
+    ).toHaveLength(0);
+
+    expect(
+      planFrontierMiningSites({
+        mapWidth: Number.NaN,
+        mapHeight: 3200,
+        resourceMultiplier: 1.0,
+        rng: makeSeededRng(7),
+        terrain,
+      }),
+    ).toHaveLength(0);
+
+    const fallbackMultSites = planFrontierMiningSites({
+      mapWidth: 3200,
+      mapHeight: 3200,
+      resourceMultiplier: Number.NaN,
+      rng: makeSeededRng(2026),
+      terrain,
+    });
+    expect(fallbackMultSites.length).toBeGreaterThanOrEqual(2);
+  });
 });

@@ -10,6 +10,11 @@ import houseRomanTownCorner01 from '../../assets/textures/generated/variants/hou
 import houseRomanTownCorner02 from '../../assets/textures/generated/variants/house_roman_town_corner_02';
 
 import { Age } from '../../types';
+import {
+  ensureVariantTexture,
+  hashVariantPlacement,
+  preloadVariantTextures,
+} from './variantTextureLoader';
 
 export const VILLAGE_HOUSE_VARIANTS = [
   'house_roman_village_01',
@@ -62,15 +67,6 @@ const CORNER_MIN_AXIS_DIST = 24;
 const CORNER_MAX_AXIS_DIST = 116;
 const CORNER_MAX_ORTHO_OFFSET = 48;
 
-function hashVariantSeed(seed: number, text: string): number {
-  let h = (2166136261 ^ seed) >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
  * Returns true when neighboring structures form an orthogonal street corner
  * around `(x, y)` (at least one close neighbor along the X axis and at least
@@ -81,6 +77,8 @@ export function isCornerHousePlacement(
   y: number,
   neighbors: readonly NeighborPoint[],
 ): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+
   let hasXAxisNeighbor = false;
   let hasYAxisNeighbor = false;
 
@@ -110,8 +108,7 @@ export function isCornerHousePlacement(
  * world coordinates, owner, age tier, and corner adjacency.
  */
 export function resolveHouseVariantKey(input: HouseVariantInput): HouseVariantKey {
-  const key = `${Math.round(input.x)}:${Math.round(input.y)}:${input.owner}`;
-  const hash = hashVariantSeed(input.mapSeed, key);
+  const hash = hashVariantPlacement(input.mapSeed, input.x, input.y, input.owner);
 
   if (input.age === Age.VILLAGE) {
     return VILLAGE_HOUSE_VARIANTS[hash % VILLAGE_HOUSE_VARIANTS.length];
@@ -121,11 +118,6 @@ export function resolveHouseVariantKey(input: HouseVariantInput): HouseVariantKe
   }
   return TOWN_STRAIGHT_HOUSE_VARIANTS[hash % TOWN_STRAIGHT_HOUSE_VARIANTS.length];
 }
-
-const pendingLoadsByManager = new WeakMap<
-  Phaser.Textures.TextureManager,
-  Map<HouseVariantKey, Array<() => void>>
->();
 
 /**
  * Ensures the given painted house variant texture is registered with Phaser's
@@ -137,47 +129,7 @@ export function ensureHouseVariantTexture(
   key: HouseVariantKey,
   onLoaded?: () => void,
 ): boolean {
-  if (!textures) return false;
-  if (textures.exists(key)) return true;
-
-  const assetUrl = HOUSE_VARIANT_ASSETS[key];
-  if (typeof Image === 'undefined' || typeof assetUrl !== 'string' || !assetUrl) {
-    return false;
-  }
-
-  let pendingForManager = pendingLoadsByManager.get(textures);
-  if (!pendingForManager) {
-    pendingForManager = new Map();
-    pendingLoadsByManager.set(textures, pendingForManager);
-  }
-
-  const existingCallbacks = pendingForManager.get(key);
-  if (existingCallbacks) {
-    if (onLoaded) existingCallbacks.push(onLoaded);
-    return false;
-  }
-
-  const callbacks: Array<() => void> = onLoaded ? [onLoaded] : [];
-  pendingForManager.set(key, callbacks);
-
-  const img = new Image();
-  img.onload = () => {
-    const queued = pendingForManager?.get(key) ?? [];
-    pendingForManager?.delete(key);
-    if (!textures.exists(key) && typeof textures.addImage === 'function') {
-      textures.addImage(key, img);
-    }
-    if (textures.exists(key)) {
-      for (let i = 0; i < queued.length; i++) {
-        queued[i]();
-      }
-    }
-  };
-  img.onerror = () => {
-    pendingForManager?.delete(key);
-  };
-  img.src = assetUrl;
-  return false;
+  return ensureVariantTexture(textures, key, HOUSE_VARIANT_ASSETS[key], { onLoaded });
 }
 
 /**
@@ -188,23 +140,23 @@ export function ensureHouseVariantTexture(
 export function preloadHouseVariantTextures(
   textures: Phaser.Textures.TextureManager | undefined,
 ): void {
-  if (!textures) return;
-  const keys = Object.keys(HOUSE_VARIANT_ASSETS) as HouseVariantKey[];
-  for (let i = 0; i < keys.length; i++) {
-    ensureHouseVariantTexture(textures, keys[i]);
-  }
+  preloadVariantTextures(textures, HOUSE_VARIANT_ASSETS, false);
 }
 
 /**
  * Applies a building sprite texture while preserving its canonical target world
- * width so variant swaps never cause scale drift.
+ * width so variant swaps never cause scale drift. Guards against destroyed
+ * sprites and non-finite/non-positive dimensions.
  */
 export function applyBuildingSpriteTexture(
   sprite: Phaser.GameObjects.Image,
   key: string,
   targetWidth: number,
 ): void {
+  if (!sprite || (sprite as { active?: boolean }).active === false) return;
+  if (!Number.isFinite(targetWidth) || targetWidth <= 0) return;
   sprite.setTexture(key);
-  const width = Math.max(1, sprite.width);
+  const rawWidth = Number.isFinite(sprite.width) ? sprite.width : 1;
+  const width = Math.max(1, rawWidth);
   sprite.setScale(targetWidth / width);
 }

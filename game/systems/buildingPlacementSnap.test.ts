@@ -51,6 +51,17 @@ describe('cursor-aligned building placement', () => {
         expect(second.centerX - first.centerX).toBe(extent);
         expect(second.centerY).toBe(first.centerY);
     });
+
+    it('guards non-positive or non-finite gridSize without returning NaN', () => {
+        const cursor = toIso(200, 200);
+        const zeroGrid = resolveCursorAlignedPlacement(cursor.x, cursor.y, 32, 32, 0);
+        const nanGrid = resolveCursorAlignedPlacement(cursor.x, cursor.y, 32, 32, Number.NaN);
+
+        expect(Number.isFinite(zeroGrid.centerX)).toBe(true);
+        expect(Number.isFinite(zeroGrid.centerY)).toBe(true);
+        expect(Number.isFinite(nanGrid.inputWorldX)).toBe(true);
+        expect(Number.isFinite(nanGrid.inputWorldY)).toBe(true);
+    });
 });
 
 describe('formatBuildingPlacementFeedback', () => {
@@ -87,6 +98,14 @@ describe('formatBuildingPlacementFeedback', () => {
             buildingType: BuildingType.FARM,
         })).toBe('Fertility ×1.4 · Contiguous field · Click to place');
     });
+
+    it('omits non-finite farmYield and adjacentRoadTier instead of rendering NaN', () => {
+        expect(formatBuildingPlacementFeedback({
+            valid: true,
+            farmYield: Number.NaN,
+            adjacentRoadTier: Number.POSITIVE_INFINITY,
+        })).toBe('Click to place');
+    });
 });
 
 describe('snapWallToAdjacentSegment', () => {
@@ -99,7 +118,7 @@ describe('snapWallToAdjacentSegment', () => {
         expect(result.y).toBe(100);
     });
 
-    it('does not snap when outside snap radius or when snapRadius is non-positive', () => {
+    it('does not snap when outside snap radius or when snapRadius is non-positive or non-finite', () => {
         const existing = [{ x: 100, y: 100, width: 32, height: 32 }];
         const farResult = snapWallToAdjacentSegment(250, 250, 32, 32, existing, 24);
         expect(farResult.snapped).toBe(false);
@@ -110,6 +129,9 @@ describe('snapWallToAdjacentSegment', () => {
         expect(zeroRadius.snapped).toBe(false);
         expect(zeroRadius.x).toBe(134);
         expect(zeroRadius.y).toBe(102);
+
+        const nanRadius = snapWallToAdjacentSegment(134, 102, 32, 32, existing, Number.NaN);
+        expect(nanRadius.snapped).toBe(false);
     });
 
     it('rejects wall snap candidates that would overlap an already-occupied wall slot', () => {
@@ -185,6 +207,9 @@ describe('snapBuildingToAdjacentNeighbor (Living City Phase 3 #450)', () => {
         expect(disabled.snapped).toBe(false);
         expect(disabled.centerX).toBe(324);
         expect(disabled.centerY).toBe(355);
+
+        const nanRadius = snapBuildingToAdjacentNeighbor(324, 355, 32, 32, BuildingType.HOUSE, denseCity, GRID, Number.POSITIVE_INFINITY);
+        expect(nanRadius.snapped).toBe(false);
     });
 });
 
@@ -226,5 +251,13 @@ describe('resolveBuildingRoadOrientation (Living City Phase 3 #450)', () => {
         expect(tiedAll.entranceSide).toBe('south');
         expect(tiedAll.flipX).toBe(false);
         expect(tiedAll.adjacentRoadTier).toBe(2);
+    });
+
+    it('ignores non-finite road probe tiers cleanly', () => {
+        const orientation = resolveBuildingRoadOrientation(200, 200, 32, 32, (wx) =>
+            (wx > 220 ? Number.POSITIVE_INFINITY : Number.NaN),
+        );
+        expect(orientation.entranceSide).toBe('south');
+        expect(orientation.adjacentRoadTier).toBe(0);
     });
 });

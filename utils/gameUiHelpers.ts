@@ -29,10 +29,11 @@ export interface GameUiKeyEventLike {
     altKey?: boolean;
     shiftKey?: boolean;
     defaultPrevented?: boolean;
+    repeat?: boolean;
     target?: unknown;
 }
 
-function isEditableTarget(target: unknown): boolean {
+export function isEditableTarget(target: unknown): boolean {
     if (!target || typeof target !== 'object') return false;
     const element = target as { tagName?: string; isContentEditable?: boolean };
     return element.tagName === 'INPUT'
@@ -45,17 +46,32 @@ export function hasOpenHudOverlay(overlays: GameUiOverlayState): boolean {
 }
 
 /**
+ * Ladder direction of a speed hotkey (`=`/`+` up, `-`/`_` down), or `0` when the
+ * key is not a speed key. Held-key auto-repeat returns `0` so holding the key
+ * steps the ladder once instead of racing to either end.
+ */
+export function resolveSpeedHotkeyDirection(
+    event: Pick<GameUiKeyEventLike, 'key' | 'repeat'>,
+): GameSpeedDirection | 0 {
+    if (event.repeat) return 0;
+    if (event.key === '=' || event.key === '+') return 1;
+    if (event.key === '-' || event.key === '_') return -1;
+    return 0;
+}
+
+/**
  * Resolves one HUD keydown event:
  * - speed keys step the shared ladder only when unmodified and not inside an editable field;
  * - Ctrl/Cmd+S saves (case-insensitive, so Caps Lock works) and never hijacks Ctrl+Shift+S;
  * - Escape closes the first open HUD overlay, or returns null so downstream handlers keep working;
+ * - held-key auto-repeat events (`repeat`) are ignored, so one physical press is one action;
  * - events already handled (`defaultPrevented`) or typed behind the F4 controls sheet are ignored.
  */
 export function resolveGameUiKeyAction(
     event: GameUiKeyEventLike,
     overlays: GameUiOverlayState,
 ): GameUiKeyAction {
-    if (event.defaultPrevented || overlays.controlsSheetOpen) return null;
+    if (event.defaultPrevented || overlays.controlsSheetOpen || event.repeat) return null;
 
     const modified = Boolean(event.ctrlKey || event.metaKey || event.altKey);
 

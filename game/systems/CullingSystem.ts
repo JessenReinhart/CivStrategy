@@ -153,18 +153,28 @@ export class CullingSystem {
 
     // R12: cull on camera movement (scroll/zoom) instead of only the 200ms timer.
     const cam = this.scene.cameras.main;
+    const camScrollValid =
+      Number.isFinite(cam.scrollX) &&
+      Number.isFinite(cam.scrollY) &&
+      Number.isFinite(cam.zoom);
     const cameraMoved =
-      Math.abs(cam.scrollX - this.lastScrollX) > 1 ||
-      Math.abs(cam.scrollY - this.lastScrollY) > 1 ||
-      Math.abs(cam.zoom - this.lastZoom) > 0.001;
+      camScrollValid && (
+        Math.abs(cam.scrollX - this.lastScrollX) > 1 ||
+        Math.abs(cam.scrollY - this.lastScrollY) > 1 ||
+        Math.abs(cam.zoom - this.lastZoom) > 0.001
+      );
 
-    this.cullTimer += delta;
+    if (Number.isFinite(delta) && delta > 0) {
+      this.cullTimer += delta;
+    }
     if (cameraMoved || this.cullTimer > 200) {
       this.cullObjects();
       this.cullTimer = 0;
-      this.lastScrollX = cam.scrollX;
-      this.lastScrollY = cam.scrollY;
-      this.lastZoom = cam.zoom;
+      if (camScrollValid) {
+        this.lastScrollX = cam.scrollX;
+        this.lastScrollY = cam.scrollY;
+        this.lastZoom = cam.zoom;
+      }
     }
 
     this.animateTrees(time);
@@ -279,6 +289,17 @@ export class CullingSystem {
   private cullObjects() {
     const cam = this.scene.cameras.main;
     const view = cam.worldView;
+    if (
+      !view ||
+      !Number.isFinite(view.x) ||
+      !Number.isFinite(view.y) ||
+      !Number.isFinite(view.width) ||
+      !Number.isFinite(view.height) ||
+      !Number.isFinite(view.right) ||
+      !Number.isFinite(view.bottom)
+    ) {
+      return;
+    }
     const padding = 100;
 
     const isoTopLeftX = view.x - padding;
@@ -448,9 +469,11 @@ export class CullingSystem {
   }
 
   private animateTrees(time: number) {
-    if (this.swayingTrees.size === 0) return;
+    if (this.swayingTrees.size === 0 || !Number.isFinite(time)) return;
 
-    const windMult = this.scene.atmosphericSystem?.getSeasonalWindMultiplier?.() ?? 1;
+    const rawWind = this.scene.atmosphericSystem?.getSeasonalWindMultiplier?.();
+    const windMult =
+      typeof rawWind === 'number' && Number.isFinite(rawWind) && rawWind >= 0 ? rawWind : 1;
     const base = Math.sin(time * 0.0005);
     const gust = Math.sin(time * 0.002 * windMult) * (0.3 * windMult);
     const frameSway = (base + gust) * 0.05 * (0.7 + 0.3 * windMult);

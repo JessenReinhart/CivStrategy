@@ -123,6 +123,8 @@ export class AnimalSystem {
   // ─── Public API ──────────────────────────────────────────────────────
 
   public spawnAnimal(x: number, y: number, species?: AnimalSpecies): AnimalData {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeY = Number.isFinite(y) ? y : 0;
     if (!species) {
       const roll = this.rng.frac() * 100;
       let cumulative = 0;
@@ -135,10 +137,10 @@ export class AnimalSystem {
 
     const stats = ANIMAL_SPECIES_STATS[species];
     const id = `animal_${this.nextId++}`;
-    const herdId = this.assignHerdId(x, y, species);
+    const herdId = this.assignHerdId(safeX, safeY, species);
 
     const animal: AnimalData = {
-      id, x, y,
+      id, x: safeX, y: safeY,
       state: UnitState.IDLE,
       species,
       hp: stats.maxHp,
@@ -160,10 +162,10 @@ export class AnimalSystem {
 
   public update(_time: number, delta: number): void {
     // Stress test: animals are pure decoration over thousands of units — strip AI/breeding entirely.
-    if (this.destroyed || this.context.scene.stressTestConfig) return;
+    if (this.destroyed || this.context.scene.stressTestConfig || !Number.isFinite(delta) || delta <= 0) return;
     const len = this.animals.length;
     const season = this.context.state.getSnapshot().currentSeason;
-    const breedRate = SEASON_CONFIG[season].breedRate;
+    const breedRate = SEASON_CONFIG[season]?.breedRate ?? 1;
 
     if (len > 0) {
       const hour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
@@ -225,7 +227,7 @@ export class AnimalSystem {
   }
 
   public takeDamage(animal: AnimalData, amount: number): void {
-    if (this.destroyed || animal.state === DEAD || animal.hp <= 0) return;
+    if (this.destroyed || animal.state === DEAD || animal.hp <= 0 || !Number.isFinite(amount) || amount <= 0) return;
     animal.hp -= amount;
     if (animal.hp <= 0) this.killAnimal(animal);
   }
@@ -346,6 +348,7 @@ export class AnimalSystem {
   }
 
   private startFleeing(animal: AnimalData, threatX: number, threatY: number): void {
+    if (!Number.isFinite(threatX) || !Number.isFinite(threatY)) return;
     const queue = this.fleeQueueScratch;
     queue.length = 0;
     queue.push(animal);
@@ -452,6 +455,7 @@ export class AnimalSystem {
    * into combat timing.
    */
   private tickAttackCooldown(animal: AnimalData, delta: number): boolean {
+    if (!Number.isFinite(delta) || delta <= 0) return false;
     const remaining = (this.attackCooldowns.get(animal) ?? 0) - delta;
     if (remaining > 0) {
       this.attackCooldowns.set(animal, remaining);
@@ -559,6 +563,16 @@ export class AnimalSystem {
   // ─── Movement ────────────────────────────────────────────────────────
 
   private moveToward(animal: AnimalData, dest: { x: number; y: number }, delta: number, speedMult: number): void {
+    if (
+      !Number.isFinite(dest.x)
+      || !Number.isFinite(dest.y)
+      || !Number.isFinite(delta)
+      || delta <= 0
+      || !Number.isFinite(speedMult)
+      || speedMult <= 0
+    ) {
+      return;
+    }
     const dx = dest.x - animal.x;
     const dy = dest.y - animal.y;
     const dist = Math.sqrt(dx * dx + dy * dy);
@@ -582,7 +596,7 @@ export class AnimalSystem {
     filter: UnitFilter,
     hash = this.context.entities.getUnitSpatialHash(),
   ): Phaser.GameObjects.GameObject | null {
-    if (!hash) return null;
+    if (!hash || !Number.isFinite(range) || range <= 0) return null;
 
     const nearby = hash.query(animal.x, animal.y, range);
     let bestDistSq = range * range;
@@ -590,6 +604,7 @@ export class AnimalSystem {
 
     for (const unit of nearby) {
       if (unit.active === false) continue;
+      if (!Number.isFinite(unit.x) || !Number.isFinite(unit.y)) continue;
       const owner = unit.getData?.('owner') as number | undefined;
       if (filter === 'player' && owner !== 0) continue;
       if (filter === 'nonNeutral' && (owner === undefined || owner === -1)) continue;
@@ -771,7 +786,8 @@ export class AnimalSystem {
     visual.setScale(0.8);
     if (!this.context.scene.worldLayer) this.context.scene.add.existing(visual);
 
-    const h = this.context.systems.getTerrainSystem().getHeightAt(animal.x, animal.y);
+    const rawH = this.context.systems.getTerrainSystem()?.getHeightAt?.(animal.x, animal.y);
+    const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
     const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
     visual.setPosition(iso.x, iso.y).setDepth(iso.y);
 
@@ -802,9 +818,43 @@ export class AnimalSystem {
   ): void {
     if (!animal.visual) return;
 
+    const hasValidView = Boolean(
+      view
+      && Number.isFinite(view.x)
+      && Number.isFinite(view.y)
+      && Number.isFinite(view.right)
+      && Number.isFinite(view.bottom)
+      && view.width > 0
+      && view.height > 0,
+    );
+
+    // Elevation-invariant horizontal cull skips terrain height lookups for off-screen moving wildlife.
     let state = this.visualSyncState.get(animal);
+    if (hasValidView && view) {
+      const rawIsoX = animal.x - animal.y;
+      if (rawIsoX < view.x - VISUAL_CULL_MARGIN || rawIsoX > view.right + VISUAL_CULL_MARGIN) {
+        if (!state) {
+          animal.visual.setVisible?.(false);
+          this.visualSyncState.set(animal, {
+            x: Number.NaN,
+            y: Number.NaN,
+            isoX: rawIsoX,
+            isoY: 0,
+            alpha: 1,
+            visible: false,
+            positionDirty: true,
+          });
+        } else if (state.visible) {
+          animal.visual.setVisible?.(false);
+          state.visible = false;
+        }
+        return;
+      }
+    }
+
     if (!state) {
-      const h = terrainSystem.getHeightAt(animal.x, animal.y);
+      const rawH = terrainSystem?.getHeightAt?.(animal.x, animal.y);
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
       const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
       state = {
         x: animal.x,
@@ -817,7 +867,8 @@ export class AnimalSystem {
       };
       this.visualSyncState.set(animal, state);
     } else if (animal.x !== state.x || animal.y !== state.y) {
-      const h = terrainSystem.getHeightAt(animal.x, animal.y);
+      const rawH = terrainSystem?.getHeightAt?.(animal.x, animal.y);
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
       const iso = toIsoElevInto(this.isoScratch, animal.x, animal.y, h);
       state.x = animal.x;
       state.y = animal.y;
@@ -826,7 +877,7 @@ export class AnimalSystem {
       state.positionDirty = true;
     }
 
-    const visible = !view || view.width <= 0 || view.height <= 0
+    const visible = !hasValidView || !view
       || (state.isoX >= view.x - VISUAL_CULL_MARGIN
         && state.isoX <= view.right + VISUAL_CULL_MARGIN
         && state.isoY >= view.y - VISUAL_CULL_MARGIN
