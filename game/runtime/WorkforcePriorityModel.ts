@@ -102,7 +102,8 @@ export function matchWorkplaceDistrict(
     const dx = x - district.centroid.x;
     const dy = y - district.centroid.y;
     const distSq = dx * dx + dy * dy;
-    const safeRadius = Number.isFinite(district.radius) ? Math.max(0, district.radius) : 0;
+    const rawRadius = district.radius;
+    const safeRadius = Number.isFinite(rawRadius) ? Math.max(0, rawRadius) : 0;
     const maxRadius = safeRadius + DISTRICT_MATCH_MARGIN;
     if (distSq <= maxRadius * maxRadius && distSq < bestDistSq) {
       bestDistSq = distSq;
