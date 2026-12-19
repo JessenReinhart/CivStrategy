@@ -8,7 +8,11 @@ import lumberCampRomanTown02 from '../../assets/textures/generated/variants/lumb
 import lumberCampRomanTown03 from '../../assets/textures/generated/variants/lumber_camp_roman_town_03';
 
 import { Age } from '../../types';
-import { applyNearestTextureFilter } from '../utils/crispSpriteTexture';
+import {
+  ensureVariantTexture,
+  hashVariantPlacement,
+  preloadVariantTextures,
+} from './variantTextureLoader';
 
 export const VILLAGE_LUMBER_CAMP_VARIANTS = [
   'lumber_camp_roman_village_01',
@@ -43,15 +47,6 @@ export interface LumberCampVariantInput {
   readonly age: Age;
 }
 
-function hashVariantSeed(seed: number, text: string): number {
-  let h = (2166136261 ^ seed) >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
  * Deterministically picks a modular Roman Lumber Camp variant key from
  * `assets/textures/generated/lumber-camp-manifest.json` based on map seed,
@@ -59,19 +54,13 @@ function hashVariantSeed(seed: number, text: string): number {
  * sheds -> Town+ Roman stone-plinth sawmills & timber yards).
  */
 export function resolveLumberCampVariantKey(input: LumberCampVariantInput): LumberCampVariantKey {
-  const key = `${Math.round(input.x)}:${Math.round(input.y)}:${input.owner}`;
-  const hash = hashVariantSeed(input.mapSeed, key);
+  const hash = hashVariantPlacement(input.mapSeed, input.x, input.y, input.owner);
 
   if (input.age === Age.VILLAGE) {
     return VILLAGE_LUMBER_CAMP_VARIANTS[hash % VILLAGE_LUMBER_CAMP_VARIANTS.length];
   }
   return TOWN_LUMBER_CAMP_VARIANTS[hash % TOWN_LUMBER_CAMP_VARIANTS.length];
 }
-
-const pendingLoadsByManager = new WeakMap<
-  Phaser.Textures.TextureManager,
-  Map<LumberCampVariantKey, Array<() => void>>
->();
 
 /**
  * Ensures the given modular lumber camp variant texture is registered with
@@ -83,50 +72,10 @@ export function ensureLumberCampVariantTexture(
   key: LumberCampVariantKey,
   onLoaded?: () => void,
 ): boolean {
-  if (!textures) return false;
-  if (textures.exists(key)) return true;
-
-  const assetUrl = LUMBER_CAMP_VARIANT_ASSETS[key];
-  if (typeof Image === 'undefined' || typeof assetUrl !== 'string' || !assetUrl) {
-    return false;
-  }
-
-  let pendingForManager = pendingLoadsByManager.get(textures);
-  if (!pendingForManager) {
-    pendingForManager = new Map();
-    pendingLoadsByManager.set(textures, pendingForManager);
-  }
-
-  const existingCallbacks = pendingForManager.get(key);
-  if (existingCallbacks) {
-    if (onLoaded) existingCallbacks.push(onLoaded);
-    return false;
-  }
-
-  const callbacks: Array<() => void> = onLoaded ? [onLoaded] : [];
-  pendingForManager.set(key, callbacks);
-
-  const img = new Image();
-  img.onload = () => {
-    const queued = pendingForManager?.get(key) ?? [];
-    pendingForManager?.delete(key);
-    if (!textures.exists(key) && typeof textures.addImage === 'function') {
-      textures.addImage(key, img);
-    }
-    if (textures.exists(key)) {
-      if (typeof textures.get === 'function') {
-        applyNearestTextureFilter(textures.get(key));
-      }
-      for (let i = 0; i < queued.length; i++) {
-        queued[i]();
-      }
-    }
-  };
-  img.onerror = () => {
-    pendingForManager?.delete(key);
-  };
-  img.src = assetUrl;
-  return false;
+  return ensureVariantTexture(textures, key, LUMBER_CAMP_VARIANT_ASSETS[key], {
+    nearestFilter: true,
+    onLoaded,
+  });
 }
 
 /**
@@ -137,9 +86,5 @@ export function ensureLumberCampVariantTexture(
 export function preloadLumberCampVariantTextures(
   textures: Phaser.Textures.TextureManager | undefined,
 ): void {
-  if (!textures) return;
-  const keys = Object.keys(LUMBER_CAMP_VARIANT_ASSETS) as LumberCampVariantKey[];
-  for (let i = 0; i < keys.length; i++) {
-    ensureLumberCampVariantTexture(textures, keys[i]);
-  }
+  preloadVariantTextures(textures, LUMBER_CAMP_VARIANT_ASSETS, true);
 }

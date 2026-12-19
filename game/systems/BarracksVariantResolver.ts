@@ -6,7 +6,11 @@ import barracksRomanTown01 from '../../assets/textures/generated/variants/barrac
 import barracksRomanTown02 from '../../assets/textures/generated/variants/barracks_roman_town_02';
 
 import { Age } from '../../types';
-import { applyNearestTextureFilter } from '../utils/crispSpriteTexture';
+import {
+  ensureVariantTexture,
+  hashVariantPlacement,
+  preloadVariantTextures,
+} from './variantTextureLoader';
 
 export const VILLAGE_BARRACKS_VARIANTS = [
   'barracks_roman_village_01',
@@ -37,15 +41,6 @@ export interface BarracksVariantInput {
   readonly age: Age;
 }
 
-function hashVariantSeed(seed: number, text: string): number {
-  let h = (2166136261 ^ seed) >>> 0;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
-
 /**
  * Deterministically picks a modular Roman Barracks variant key from
  * `assets/textures/generated/barracks-manifest.json` based on map seed,
@@ -53,19 +48,13 @@ function hashVariantSeed(seed: number, text: string): number {
  * Town+ stone castrum garrisons).
  */
 export function resolveBarracksVariantKey(input: BarracksVariantInput): BarracksVariantKey {
-  const key = `${Math.round(input.x)}:${Math.round(input.y)}:${input.owner}`;
-  const hash = hashVariantSeed(input.mapSeed, key);
+  const hash = hashVariantPlacement(input.mapSeed, input.x, input.y, input.owner);
 
   if (input.age === Age.VILLAGE) {
     return VILLAGE_BARRACKS_VARIANTS[hash % VILLAGE_BARRACKS_VARIANTS.length];
   }
   return TOWN_BARRACKS_VARIANTS[hash % TOWN_BARRACKS_VARIANTS.length];
 }
-
-const pendingLoadsByManager = new WeakMap<
-  Phaser.Textures.TextureManager,
-  Map<BarracksVariantKey, Array<() => void>>
->();
 
 /**
  * Ensures the given modular barracks variant texture is registered with Phaser's
@@ -76,50 +65,10 @@ export function ensureBarracksVariantTexture(
   key: BarracksVariantKey,
   onLoaded?: () => void,
 ): boolean {
-  if (!textures) return false;
-  if (textures.exists(key)) return true;
-
-  const assetUrl = BARRACKS_VARIANT_ASSETS[key];
-  if (typeof Image === 'undefined' || typeof assetUrl !== 'string' || !assetUrl) {
-    return false;
-  }
-
-  let pendingForManager = pendingLoadsByManager.get(textures);
-  if (!pendingForManager) {
-    pendingForManager = new Map();
-    pendingLoadsByManager.set(textures, pendingForManager);
-  }
-
-  const existingCallbacks = pendingForManager.get(key);
-  if (existingCallbacks) {
-    if (onLoaded) existingCallbacks.push(onLoaded);
-    return false;
-  }
-
-  const callbacks: Array<() => void> = onLoaded ? [onLoaded] : [];
-  pendingForManager.set(key, callbacks);
-
-  const img = new Image();
-  img.onload = () => {
-    const queued = pendingForManager?.get(key) ?? [];
-    pendingForManager?.delete(key);
-    if (!textures.exists(key) && typeof textures.addImage === 'function') {
-      textures.addImage(key, img);
-    }
-    if (textures.exists(key)) {
-      if (typeof textures.get === 'function') {
-        applyNearestTextureFilter(textures.get(key));
-      }
-      for (let i = 0; i < queued.length; i++) {
-        queued[i]();
-      }
-    }
-  };
-  img.onerror = () => {
-    pendingForManager?.delete(key);
-  };
-  img.src = assetUrl;
-  return false;
+  return ensureVariantTexture(textures, key, BARRACKS_VARIANT_ASSETS[key], {
+    nearestFilter: true,
+    onLoaded,
+  });
 }
 
 /**
@@ -129,9 +78,5 @@ export function ensureBarracksVariantTexture(
 export function preloadBarracksVariantTextures(
   textures: Phaser.Textures.TextureManager | undefined,
 ): void {
-  if (!textures) return;
-  const keys = Object.keys(BARRACKS_VARIANT_ASSETS) as BarracksVariantKey[];
-  for (let i = 0; i < keys.length; i++) {
-    ensureBarracksVariantTexture(textures, keys[i]);
-  }
+  preloadVariantTextures(textures, BARRACKS_VARIANT_ASSETS, true);
 }
