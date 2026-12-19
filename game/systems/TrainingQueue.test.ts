@@ -36,6 +36,35 @@ describe('Barracks training queue', () => {
     expect(queue[0].remainingMs).toBe(UNIT_TRAIN_TIME_MS[UnitType.PIKESMAN]);
   });
 
+  it('rejects non-trainable unit types in enqueueTrain', () => {
+    const queue: TrainJob[] = [];
+    expect(enqueueTrain(queue, UnitType.VILLAGER)).toBe(false);
+    expect(enqueueTrain(queue, UnitType.ANIMAL)).toBe(false);
+    expect(enqueueTrain(queue, 'UNKNOWN' as UnitType)).toBe(false);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('ignores NaN/Infinity dtMs and recovers from corrupted remainingMs without instant-spawning', () => {
+    const queue: TrainJob[] = [];
+    enqueueTrain(queue, UnitType.PIKESMAN);
+    enqueueTrain(queue, UnitType.ARCHER);
+    const spawned: UnitType[] = [];
+    const spawn = (t: UnitType) => { spawned.push(t); return true; };
+
+    expect(advanceTrainQueue(queue, Number.NaN, spawn)).toBe(0);
+    expect(advanceTrainQueue(queue, Number.POSITIVE_INFINITY, spawn)).toBe(0);
+    expect(advanceTrainQueue(queue, -5_000, spawn)).toBe(0);
+    expect(spawned).toEqual([]);
+    expect(queue).toHaveLength(2);
+    expect(queue[0].remainingMs).toBe(UNIT_TRAIN_TIME_MS[UnitType.PIKESMAN]);
+
+    // Corrupted NaN remainingMs resets to full unit train time instead of instant-spawning
+    queue[0].remainingMs = Number.NaN;
+    expect(advanceTrainQueue(queue, 100, spawn)).toBe(0);
+    expect(spawned).toEqual([]);
+    expect(queue[0].remainingMs).toBe(UNIT_TRAIN_TIME_MS[UnitType.PIKESMAN] - 100);
+  });
+
   it('caps the queue and cancel removes the newest job', () => {
     const queue: TrainJob[] = [];
     for (let i = 0; i < TRAIN_QUEUE_LIMIT; i++) expect(enqueueTrain(queue, UnitType.ARCHER)).toBe(true);
@@ -95,6 +124,7 @@ describe('Resource shortfall affordability feedback', () => {
     expect(getResourceShortfall({ wood: 100, gold: 50 }, { wood: 70, gold: 40 })?.message).toBe('Need 30 wood and 10 gold more');
     expect(getResourceShortfall({ wood: 100, food: 80, gold: 40 }, { wood: 50, food: 20, gold: 10 })?.message)
       .toBe('Need 50 wood, 60 food, and 30 gold more');
+    expect(getResourceShortfall({ wood: 100 }, { wood: Number.NaN })?.message).toBe('Need 100 wood more');
   });
 
   it('reports exact training shortfalls and nothing when affordable', () => {
@@ -103,6 +133,7 @@ describe('Resource shortfall affordability feedback', () => {
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 60, gold: 50 })?.message).toBe('Need 40 food more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 100, gold: 10 })?.message).toBe('Need 40 gold more');
     expect(getTrainShortfall(UnitType.PIKESMAN, { food: 0, gold: 0 })?.message).toBe('Need 100 food and 50 gold more');
+    expect(getTrainShortfall('UNKNOWN' as UnitType, { food: 0, gold: 0 })).toBeNull();
   });
 
   it('names missing resources when ResearchManager refuses an unaffordable tech', () => {
@@ -128,5 +159,9 @@ describe('Walkable unit spawn point resolution', () => {
   it('nudges to the nearest unblocked perimeter tile when the requested point is blocked', () => {
     const point = resolveWalkableSpawnPoint(260, 360, (cx, cy) => cx >= 260 && cy >= 360);
     expect(point.x < 260 || point.y < 360).toBe(true);
+  });
+
+  it('falls back to origin safely when given non-finite coordinates', () => {
+    expect(resolveWalkableSpawnPoint(Number.NaN, 360, () => true)).toEqual({ x: 0, y: 0 });
   });
 });

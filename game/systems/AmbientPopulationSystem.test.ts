@@ -952,6 +952,72 @@ describe('AmbientPopulationSystem', () => {
       }
       ambient.destroy();
     });
+
+    it('guards non-finite delta, sunIntensity, population, coordinates, and camera worldView without poisoning citizen state', () => {
+      const nanRoadDir = computeRoadAwareStepDirection(
+        Number.NaN,
+        100,
+        1,
+        0,
+        () => Number.NaN,
+      );
+      expect(nanRoadDir).toEqual({ x: 1, y: 0 });
+      const nanTierDir = computeRoadAwareStepDirection(
+        100,
+        100,
+        1,
+        0,
+        () => Number.NaN,
+      );
+      expect(Number.isFinite(nanTierDir.x)).toBe(true);
+      expect(Number.isFinite(nanTierDir.y)).toBe(true);
+
+      const validTc = makeBuilding(BuildingType.TOWN_CENTER, 200, 200, 0, 1000);
+      const nanBuilding = makeBuilding(BuildingType.HOUSE, Number.NaN, 220, 0, 100);
+      const nanHpBuilding = makeBuilding(BuildingType.MARKET, 240, 220, 0, Number.NaN);
+      const scene = makeMockScene({
+        population: 20,
+        maxPopulation: 50,
+        buildings: [validTc, nanBuilding, nanHpBuilding],
+      });
+      (scene as any).dayNightSystem = { getState: () => ({ sunIntensity: Number.NaN }) };
+      (scene as any).units = {
+        getChildren: () => [
+          {
+            x: Number.NaN,
+            y: 200,
+            active: true,
+            getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 50 : k === 'unitType' ? 'Infantry' : undefined),
+          },
+        ],
+      };
+
+      const ambient = new AmbientPopulationSystem(scene);
+      const nanTempo = ambient.getDaylightActivityTempo(Number.NaN, AmbientRole.FARMER);
+      expect(Number.isFinite(nanTempo.speedMultiplier)).toBe(true);
+      expect(Number.isFinite(nanTempo.pauseBonus)).toBe(true);
+
+      // Initial tick with NaN sunIntensity and corrupted buildings/units stays finite
+      tickUpdate(scene, ambient, 16);
+      expect(ambient.getCitizenCount()).toBeGreaterThan(0);
+
+      // Non-finite delta / gameSpeed / population do not crash or produce NaN citizen positions
+      (scene as any).population = Number.NaN;
+      (scene as any).gameSpeed = Number.NaN;
+      tickUpdate(scene, ambient, Number.NaN);
+
+      const sprites = (scene as any).__sprites as Array<{ x: number; y: number }>;
+      for (const s of sprites) {
+        expect(Number.isFinite(s.x)).toBe(true);
+        expect(Number.isFinite(s.y)).toBe(true);
+      }
+
+      // Corrupted camera worldView returns safely without throwing
+      scene.cameras.main.worldView.centerX = Number.NaN;
+      expect(() => tickUpdate(scene, ambient, 16)).not.toThrow();
+
+      ambient.destroy();
+    });
   });
 });
 

@@ -20,6 +20,7 @@ const DISTANCE_TIE_EPSILON = 0.0001;
 type InfluenceBuilding = {
   x: number;
   y: number;
+  active?: boolean;
   getData(key: string): unknown;
 };
 
@@ -29,6 +30,26 @@ type BuildingDefinition = {
 };
 
 export type DominanceTarget = MainScene | GameContext;
+
+// Reusable module-scoped scratch buffers to avoid per-tick TypedArray/array allocations
+// on large Realm maps while keeping checkSpatialDominance deterministic.
+let scratchCapacity = 0;
+let scratchLand = new Uint8Array(0);
+let scratchOwnerBySample = new Int8Array(0);
+let scratchNearestDistSq = new Float64Array(0);
+let scratchMilOwnerBySample = new Int8Array(0);
+let scratchMilNearestDistSq = new Float64Array(0);
+const scratchActiveBuildings: InfluenceBuilding[] = [];
+
+function ensureDominanceScratchCapacity(sampleCount: number): void {
+  if (sampleCount <= scratchCapacity) return;
+  scratchCapacity = sampleCount;
+  scratchLand = new Uint8Array(sampleCount);
+  scratchOwnerBySample = new Int8Array(sampleCount);
+  scratchNearestDistSq = new Float64Array(sampleCount);
+  scratchMilOwnerBySample = new Int8Array(sampleCount);
+  scratchMilNearestDistSq = new Float64Array(sampleCount);
+}
 
 function resetDominance(target: DominanceTarget): void {
   const asContext = target as Partial<GameContext>;
@@ -54,7 +75,11 @@ function resetDominance(target: DominanceTarget): void {
 
 function getBuildingInfluenceRadius(building: InfluenceBuilding): number {
   const def = building.getData('def') as BuildingDefinition | undefined;
-  return Math.max(def?.territoryRadius ?? 0, DEFAULT_BUILDING_INFLUENCE_RADIUS);
+  const rawRadius = def?.territoryRadius;
+  const safeRadius = typeof rawRadius === 'number' && Number.isFinite(rawRadius) && rawRadius > 0
+    ? rawRadius
+    : 0;
+  return Math.max(safeRadius, DEFAULT_BUILDING_INFLUENCE_RADIUS);
 }
 
 /**
@@ -96,26 +121,37 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     return;
   }
 
-  const buildings = (buildingGroup.getChildren() as unknown as InfluenceBuilding[]).filter((building) => {
+  const rawBuildings = buildingGroup.getChildren() as unknown as InfluenceBuilding[];
+  scratchActiveBuildings.length = 0;
+  let playerExpansionBuildingCount = 0;
+
+  for (let i = 0; i < rawBuildings.length; i++) {
+    const building = rawBuildings[i];
+    if (!building || building.active === false) continue;
+    if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) continue;
     const owner = building.getData('owner');
     const hp = building.getData('hp');
-    return (owner === 0 || owner === 1) && typeof hp === 'number' && hp > 0;
-  });
+    if ((owner !== 0 && owner !== 1) || typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
+      continue;
+    }
+    scratchActiveBuildings.push(building);
+    if (owner === 0) {
+      const def = building.getData('def') as BuildingDefinition | undefined;
+      if (def?.type !== BuildingType.TOWN_CENTER) {
+        playerExpansionBuildingCount++;
+      }
+    }
+  }
 
-  if (buildings.length === 0) {
+  if (scratchActiveBuildings.length === 0) {
     resetDominance(target);
     return;
   }
 
   // Player dominance is earned through player expansion. Enemy structures can
   // contest spatial control, but must never satisfy the player's anti-rush gate.
-  const playerExpansionBuildingCount = buildings.filter((building) => {
-    const owner = building.getData('owner');
-    const def = building.getData('def') as BuildingDefinition | undefined;
-    return owner === 0 && def?.type !== BuildingType.TOWN_CENTER;
-  }).length;
-
   if (playerExpansionBuildingCount < DOMINANCE_MIN_BUILDINGS) {
+    scratchActiveBuildings.length = 0;
     resetDominance(target);
     return;
   }
@@ -131,11 +167,25 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     (sceneAccessor?.mapHeight as number | undefined) ??
     0;
 
+  if (
+    !Number.isFinite(mapWidth) ||
+    !Number.isFinite(mapHeight) ||
+    mapWidth <= 0 ||
+    mapHeight <= 0
+  ) {
+    scratchActiveBuildings.length = 0;
+    resetDominance(target);
+    return;
+  }
+
   const cols = Math.max(1, Math.ceil(mapWidth / DOMINANCE_SAMPLE_SIZE));
   const rows = Math.max(1, Math.ceil(mapHeight / DOMINANCE_SAMPLE_SIZE));
   const sampleCount = cols * rows;
 
-  const land = new Uint8Array(sampleCount);
+  ensureDominanceScratchCapacity(sampleCount);
+  const land = scratchLand;
+  const ownerBySample = scratchOwnerBySample;
+  const nearestDistanceSq = scratchNearestDistSq;
   let landSamples = 0;
 
   const mapPreset =
@@ -152,27 +202,29 @@ export function checkSpatialDominance(target: DominanceTarget): void {
 
   for (let gy = 0; gy < rows; gy++) {
     const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+    const rowOffset = gy * cols;
     for (let gx = 0; gx < cols; gx++) {
+      const index = rowOffset + gx;
       const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
-      if (terrainSystem && terrainSystem.getHeightAt(x, y) < waterLevel) continue;
-      const index = gy * cols + gx;
+      if (terrainSystem && terrainSystem.getHeightAt(x, y) < waterLevel) {
+        land[index] = 0;
+        continue;
+      }
       land[index] = 1;
+      ownerBySample[index] = -1;
+      nearestDistanceSq[index] = Number.POSITIVE_INFINITY;
       landSamples++;
     }
   }
 
   if (landSamples === 0) {
+    scratchActiveBuildings.length = 0;
     resetDominance(target);
     return;
   }
 
-  const ownerBySample = new Int8Array(sampleCount);
-  ownerBySample.fill(-1);
-  const nearestDistanceSq = new Float64Array(sampleCount);
-  nearestDistanceSq.fill(Number.POSITIVE_INFINITY);
-
-  for (let bIndex = 0; bIndex < buildings.length; bIndex++) {
-    const building = buildings[bIndex];
+  for (let bIndex = 0; bIndex < scratchActiveBuildings.length; bIndex++) {
+    const building = scratchActiveBuildings[bIndex];
     const owner = building.getData('owner') as 0 | 1;
     const radius = getBuildingInfluenceRadius(building);
     const radiusSq = radius * radius;
@@ -184,8 +236,9 @@ export function checkSpatialDominance(target: DominanceTarget): void {
 
     for (let gy = minRow; gy <= maxRow; gy++) {
       const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+      const rowOffset = gy * cols;
       for (let gx = minCol; gx <= maxCol; gx++) {
-        const index = gy * cols + gx;
+        const index = rowOffset + gx;
         if (!land[index]) continue;
 
         const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
@@ -207,6 +260,7 @@ export function checkSpatialDominance(target: DominanceTarget): void {
       }
     }
   }
+  scratchActiveBuildings.length = 0;
 
   // EPIC #116 Phase 7: Supplied, garrisoned Border Forts project expanded
   // frontier territory; cutting their supply route or vacating their garrison
@@ -221,7 +275,15 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     const fortProjections = getSuppliedFortTerritoryProjections(realmOverview);
     for (let fIndex = 0; fIndex < fortProjections.length; fIndex++) {
       const fort = fortProjections[fIndex];
-      if (fort.owner !== 0 && fort.owner !== 1) continue;
+      if (
+        (fort.owner !== 0 && fort.owner !== 1) ||
+        !Number.isFinite(fort.x) ||
+        !Number.isFinite(fort.y) ||
+        !Number.isFinite(fort.radius) ||
+        fort.radius <= 0
+      ) {
+        continue;
+      }
       const radius = fort.radius;
       const radiusSq = radius * radius;
       const minCol = Math.max(0, Math.floor((fort.x - radius) / DOMINANCE_SAMPLE_SIZE));
@@ -231,8 +293,9 @@ export function checkSpatialDominance(target: DominanceTarget): void {
 
       for (let gy = minRow; gy <= maxRow; gy++) {
         const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+        const rowOffset = gy * cols;
         for (let gx = minCol; gx <= maxCol; gx++) {
-          const index = gy * cols + gx;
+          const index = rowOffset + gx;
           if (!land[index]) continue;
 
           const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
@@ -264,61 +327,68 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     (sceneAccessor?.units as Phaser.GameObjects.Group | null | undefined);
 
   if (unitGroup) {
-    const militaryUnits = (unitGroup.getChildren() as unknown as InfluenceBuilding[]).filter((unit) => {
-      const active = (unit as { active?: boolean }).active;
-      if (active === false) return false;
+    const rawUnits = unitGroup.getChildren() as unknown as InfluenceBuilding[];
+    const milOwnerBySample = scratchMilOwnerBySample;
+    const milNearestDistSq = scratchMilNearestDistSq;
+    let milInitialized = false;
+    const milRadiusSq = MILITARY_CONTROL_RADIUS * MILITARY_CONTROL_RADIUS;
+
+    for (let uIndex = 0; uIndex < rawUnits.length; uIndex++) {
+      const unit = rawUnits[uIndex];
+      if (!unit || unit.active === false) continue;
+      if (!Number.isFinite(unit.x) || !Number.isFinite(unit.y)) continue;
       const owner = unit.getData('owner');
       const hp = unit.getData('hp');
       const unitType = unit.getData('unitType') as string | undefined;
-      return (
-        (owner === 0 || owner === 1)
-        && typeof hp === 'number'
-        && hp > 0
-        && unitType !== 'Villager'
-        && unitType !== 'Animal'
-      );
-    });
+      if (
+        (owner !== 0 && owner !== 1)
+        || typeof hp !== 'number'
+        || !Number.isFinite(hp)
+        || hp <= 0
+        || unitType === 'Villager'
+        || unitType === 'Animal'
+      ) {
+        continue;
+      }
 
-    if (militaryUnits.length > 0) {
-      const milOwnerBySample = new Int8Array(sampleCount);
-      milOwnerBySample.fill(-1);
-      const milNearestDistSq = new Float64Array(sampleCount);
-      milNearestDistSq.fill(Number.POSITIVE_INFINITY);
-      const milRadiusSq = MILITARY_CONTROL_RADIUS * MILITARY_CONTROL_RADIUS;
+      if (!milInitialized) {
+        milOwnerBySample.fill(-1, 0, sampleCount);
+        milNearestDistSq.fill(Number.POSITIVE_INFINITY, 0, sampleCount);
+        milInitialized = true;
+      }
 
-      for (let uIndex = 0; uIndex < militaryUnits.length; uIndex++) {
-        const unit = militaryUnits[uIndex];
-        const owner = unit.getData('owner') as 0 | 1;
-        const minCol = Math.max(0, Math.floor((unit.x - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
-        const maxCol = Math.min(cols - 1, Math.floor((unit.x + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
-        const minRow = Math.max(0, Math.floor((unit.y - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
-        const maxRow = Math.min(rows - 1, Math.floor((unit.y + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+      const minCol = Math.max(0, Math.floor((unit.x - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+      const maxCol = Math.min(cols - 1, Math.floor((unit.x + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+      const minRow = Math.max(0, Math.floor((unit.y - MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
+      const maxRow = Math.min(rows - 1, Math.floor((unit.y + MILITARY_CONTROL_RADIUS) / DOMINANCE_SAMPLE_SIZE));
 
-        for (let gy = minRow; gy <= maxRow; gy++) {
-          const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
-          for (let gx = minCol; gx <= maxCol; gx++) {
-            const index = gy * cols + gx;
-            if (!land[index]) continue;
-            const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
-            const dx = x - unit.x;
-            const dy = y - unit.y;
-            const distanceSq = dx * dx + dy * dy;
-            if (distanceSq > milRadiusSq) continue;
+      for (let gy = minRow; gy <= maxRow; gy++) {
+        const y = Math.min(mapHeight - 1, gy * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+        const rowOffset = gy * cols;
+        for (let gx = minCol; gx <= maxCol; gx++) {
+          const index = rowOffset + gx;
+          if (!land[index]) continue;
+          const x = Math.min(mapWidth - 1, gx * DOMINANCE_SAMPLE_SIZE + DOMINANCE_SAMPLE_SIZE / 2);
+          const dx = x - unit.x;
+          const dy = y - unit.y;
+          const distanceSq = dx * dx + dy * dy;
+          if (distanceSq > milRadiusSq) continue;
 
-            const nearest = milNearestDistSq[index];
-            if (distanceSq + DISTANCE_TIE_EPSILON < nearest) {
-              milNearestDistSq[index] = distanceSq;
-              milOwnerBySample[index] = owner;
-            } else if (
-              Math.abs(distanceSq - nearest) <= DISTANCE_TIE_EPSILON
-              && milOwnerBySample[index] !== owner
-            ) {
-              milOwnerBySample[index] = -1;
-            }
+          const nearest = milNearestDistSq[index];
+          if (distanceSq + DISTANCE_TIE_EPSILON < nearest) {
+            milNearestDistSq[index] = distanceSq;
+            milOwnerBySample[index] = owner;
+          } else if (
+            Math.abs(distanceSq - nearest) <= DISTANCE_TIE_EPSILON
+            && milOwnerBySample[index] !== owner
+          ) {
+            milOwnerBySample[index] = -1;
           }
         }
       }
+    }
 
+    if (milInitialized) {
       for (let index = 0; index < sampleCount; index++) {
         if (!land[index]) continue;
         const milOwner = milOwnerBySample[index];
@@ -363,11 +433,12 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     return;
   }
 
-  const currentDominance =
+  const rawDominance =
     snapshot?.dominanceProgress ??
     (target as { dominanceProgress?: number }).dominanceProgress ??
     (sceneAccessor?.dominanceProgress as number | undefined) ??
     0;
+  const currentDominance = Number.isFinite(rawDominance) && rawDominance > 0 ? rawDominance : 0;
   const newDominance = currentDominance + 1000;
 
   if (asContext.state) {

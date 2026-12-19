@@ -159,10 +159,16 @@ export function computeRoadAwareStepDirection(
   getRoadTierAt: (wx: number, wy: number) => number,
   out: { x: number; y: number } = { x: 0, y: 0 },
 ): { x: number; y: number } {
-  const aheadTier = getRoadTierAt(
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dirX) || !Number.isFinite(dirY)) {
+    out.x = Number.isFinite(dirX) ? dirX : 0;
+    out.y = Number.isFinite(dirY) ? dirY : 0;
+    return out;
+  }
+  const rawAheadTier = getRoadTierAt(
     x + dirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
     y + dirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
   );
+  const aheadTier = Number.isFinite(rawAheadTier) ? rawAheadTier : 0;
   if (aheadTier >= 3) {
     out.x = dirX;
     out.y = dirY;
@@ -171,17 +177,19 @@ export function computeRoadAwareStepDirection(
 
   const leftDirX = dirX * ROAD_STEER_COS - dirY * ROAD_STEER_SIN;
   const leftDirY = dirX * ROAD_STEER_SIN + dirY * ROAD_STEER_COS;
-  const leftTier = getRoadTierAt(
+  const rawLeftTier = getRoadTierAt(
     x + leftDirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
     y + leftDirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
   );
+  const leftTier = Number.isFinite(rawLeftTier) ? rawLeftTier : 0;
 
   const rightDirX = dirX * ROAD_STEER_COS + dirY * ROAD_STEER_SIN;
   const rightDirY = -dirX * ROAD_STEER_SIN + dirY * ROAD_STEER_COS;
-  const rightTier = getRoadTierAt(
+  const rawRightTier = getRoadTierAt(
     x + rightDirX * AMBIENT_ROAD_STEER_LOOKAHEAD,
     y + rightDirY * AMBIENT_ROAD_STEER_LOOKAHEAD,
   );
+  const rightTier = Number.isFinite(rawRightTier) ? rawRightTier : 0;
 
   let bestFlankX = 0;
   let bestFlankY = 0;
@@ -496,7 +504,7 @@ export class AmbientPopulationSystem {
     sunIntensity: number,
     role: AmbientRole,
   ): { speedMultiplier: number; pauseBonus: number } {
-    const sun = Math.max(0, Math.min(1, sunIntensity));
+    const sun = Number.isFinite(sunIntensity) ? Math.max(0, Math.min(1, sunIntensity)) : 1;
     if (sun >= 0.75) {
       const dayBoost = role === AmbientRole.MERCHANT || role === AmbientRole.FARMER ? 1.05 : 1.0;
       return { speedMultiplier: dayBoost, pauseBonus: 0 };
@@ -653,7 +661,13 @@ export class AmbientPopulationSystem {
   }
 
   private buildScaledAtlasTexture(source: CanvasImageSource & { width: number; height: number }): boolean {
-    if (typeof document === 'undefined' || source.width <= 0 || source.height <= 0) {
+    if (
+      typeof document === 'undefined' ||
+      !Number.isFinite(source.width) ||
+      !Number.isFinite(source.height) ||
+      source.width <= 0 ||
+      source.height <= 0
+    ) {
       return false;
     }
     // Normalize high-res painted atlases (4x supersampled 224x640) back to the canonical
@@ -725,7 +739,7 @@ export class AmbientPopulationSystem {
     }
     this.hiddenByStress = false;
 
-    const now = this.scene.gameTime;
+    const now = Number.isFinite(this.scene.gameTime) ? this.scene.gameTime : 0;
     if (now - this.lastAnchorRefresh >= ANCHOR_REFRESH_MS || now < this.lastAnchorRefresh) {
       this.lastAnchorRefresh = now;
       this.refreshAnchors();
@@ -739,9 +753,22 @@ export class AmbientPopulationSystem {
     if (this.desiredCitizenCount === 0) return;
 
     this.frameCounter++;
-    const dtSeconds = Math.min(0.05, Math.max(0, delta * this.scene.gameSpeed) / 1000);
-    const cam = this.scene.cameras.main;
-    const view = cam.worldView;
+    const safeDelta = Number.isFinite(delta) ? delta : 0;
+    const safeSpeed = Number.isFinite(this.scene.gameSpeed) ? this.scene.gameSpeed : 0;
+    const dtSeconds = Math.min(0.05, Math.max(0, safeDelta * safeSpeed) / 1000);
+    const cam = this.scene.cameras?.main;
+    const view = cam?.worldView;
+    if (
+      !view ||
+      !Number.isFinite(view.left) ||
+      !Number.isFinite(view.right) ||
+      !Number.isFinite(view.top) ||
+      !Number.isFinite(view.bottom) ||
+      !Number.isFinite(view.centerX) ||
+      !Number.isFinite(view.centerY)
+    ) {
+      return;
+    }
     const cameraCenterX = view.centerX;
     const cameraCenterY = view.centerY;
     const viewLeft = view.left - VIEW_PADDING;
@@ -753,7 +780,7 @@ export class AmbientPopulationSystem {
           this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
         ).dayNightSystem?.getState?.().sunIntensity
       : undefined;
-    const hasSun = typeof rawSun === 'number';
+    const hasSun = typeof rawSun === 'number' && Number.isFinite(rawSun);
     const clampedSun = hasSun ? Math.max(0, Math.min(1, rawSun)) : 1;
     const nightFactor = clampedSun >= 0.75 ? 0 : (0.75 - clampedSun) / 0.75;
     const seasonalProsperitySpeedMult =
@@ -1008,7 +1035,8 @@ export class AmbientPopulationSystem {
       }
 
       if (moved || citizen.positionDirty || !citizen.sprite.visible) {
-        const height = terrain.getHeightAt(citizen.x, citizen.y);
+        const rawHeight = terrain.getHeightAt(citizen.x, citizen.y);
+        const height = Number.isFinite(rawHeight) ? rawHeight : 0;
         toIsoElevInto(isoScratch, citizen.x, citizen.y, height);
         citizen.sprite.setPosition(isoScratch.x, isoScratch.y);
         citizen.sprite.setDepth(isoScratch.y);
@@ -1052,7 +1080,8 @@ export class AmbientPopulationSystem {
     for (let i = 0; i < buildings.length; i++) {
       const building = buildings[i] as Phaser.GameObjects.Image;
       if (!building || building.active === false) continue;
-      if ((building.getData('hp') as number) <= 0) continue;
+      const hp = building.getData('hp') as number | undefined;
+      if (typeof hp === 'number' && (!Number.isFinite(hp) || hp <= 0)) continue;
 
       const type = building.getData('def')?.type as BuildingType | undefined;
       if (!type) continue;
@@ -1068,6 +1097,7 @@ export class AmbientPopulationSystem {
         entrance && typeof entrance.y === 'number' && Number.isFinite(entrance.y)
           ? entrance.y
           : building.y;
+      if (!Number.isFinite(anchorX) || !Number.isFinite(anchorY)) continue;
       const owner = (building.getData('owner') as number) ?? 0;
 
       let entry = pool[count];
@@ -1096,14 +1126,16 @@ export class AmbientPopulationSystem {
 
     anchors.length = count;
     this.anchorWeightsDirty = true;
-    const populationRatio = this.scene.population / Math.max(1, this.scene.maxPopulation);
+    const safePop = Number.isFinite(this.scene.population) ? Math.max(0, this.scene.population) : 0;
+    const safeMaxPop = Number.isFinite(this.scene.maxPopulation) ? Math.max(1, this.scene.maxPopulation) : 1;
+    const populationRatio = safePop / safeMaxPop;
     const prosperity = resolveProsperityCrowdProfile(this.scene.happiness);
     const fromPopulation = Math.min(
       MAX_CITIZENS,
       Math.max(0, Math.floor(MAX_CITIZENS * populationRatio * DENSITY_FACTOR * prosperity.densityMultiplier)),
     );
     let target = Math.min(fromPopulation, anchorCapacity);
-    if (this.scene.population <= 0) {
+    if (safePop <= 0) {
       target = Math.max(target, Math.min(MIN_CITIZENS, anchorCapacity));
     }
     this.desiredCitizenCount = Math.max(0, Math.min(MAX_CITIZENS, target));
@@ -1210,7 +1242,7 @@ export class AmbientPopulationSystem {
   }
 
   private getDaylightPauseBonus(sunIntensity: number, role: AmbientRole): number {
-    const sun = Math.max(0, Math.min(1, sunIntensity));
+    const sun = Number.isFinite(sunIntensity) ? Math.max(0, Math.min(1, sunIntensity)) : 1;
     if (sun >= 0.75) return 0;
     const nightFactor = (0.75 - sun) / 0.75;
     switch (role) {
@@ -1251,7 +1283,7 @@ export class AmbientPopulationSystem {
     const rawSun = (
       this.scene as MainScene & { dayNightSystem?: { getState?: () => { sunIntensity: number } } }
     ).dayNightSystem?.getState?.().sunIntensity;
-    const daylightPause = typeof rawSun === 'number'
+    const daylightPause = typeof rawSun === 'number' && Number.isFinite(rawSun)
       ? this.getDaylightPauseBonus(rawSun, citizen.role)
       : 0;
     const seasonalPause = getSeasonalActivityTempo(this.scene.currentSeason).pauseBonus;
@@ -1298,11 +1330,14 @@ export class AmbientPopulationSystem {
       if (!unit || unit.active === false) continue;
       if (unit.getData?.('_dead')) continue;
       const hp = unit.getData?.('hp') as number | undefined;
-      if (typeof hp === 'number' && hp <= 0) continue;
+      if (typeof hp === 'number' && (!Number.isFinite(hp) || hp <= 0)) continue;
       const unitType = (unit.getData?.('unitType') ?? unit.unitType) as UnitType | undefined;
       if (unitType === UnitType.ANIMAL || unitType === UnitType.VILLAGER) continue;
       const owner = unit.getData?.('owner') as number | undefined;
-      if (typeof owner !== 'number') continue;
+      if (typeof owner !== 'number' || !Number.isFinite(owner)) continue;
+      const ux = unit.x;
+      const uy = unit.y;
+      if (!Number.isFinite(ux) || !Number.isFinite(uy)) continue;
 
       const idx = this.threatCount;
       if (idx >= this.threatNext.length) {
@@ -1310,8 +1345,6 @@ export class AmbientPopulationSystem {
         grown.set(this.threatNext);
         this.threatNext = grown;
       }
-      const ux = unit.x;
-      const uy = unit.y;
       if (idx < this.threats.length) {
         const slot = this.threats[idx];
         slot.x = ux;
@@ -1334,7 +1367,7 @@ export class AmbientPopulationSystem {
   }
 
   private findNearestThreat(x: number, y: number, citizenOwner: number, maxDistSq: number): ThreatPoint | null {
-    if (this.threatCount === 0) return null;
+    if (this.threatCount === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(maxDistSq) || maxDistSq < 0) return null;
     const maxDist = Math.sqrt(maxDistSq);
     if (
       x < this.threatMinX - maxDist ||

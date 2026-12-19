@@ -6,12 +6,15 @@ export interface ControlsHelpKeyEventLike {
   ctrlKey?: boolean;
   metaKey?: boolean;
   defaultPrevented?: boolean;
+  /** True on keydown auto-repeat events while the key is held down. */
+  repeat?: boolean;
 }
 
 /**
  * Resolves global keyboard shortcuts for the F4 Controls Help dialog:
- * - Ignores already-prevented events and modifier combinations (`Alt`/`Ctrl`/`Meta`)
- *   so OS shortcuts like `Alt+F4` (close window) are never hijacked.
+ * - Ignores already-prevented events, held-key auto-repeat events (`repeat`), and modifier
+ *   combinations (`Alt`/`Ctrl`/`Meta`) so OS shortcuts like `Alt+F4` (close window) are
+ *   never hijacked and holding `F4` does not flicker the dialog.
  * - Toggles on unmodified `F4`.
  * - Closes on unmodified `Escape` when the dialog is currently open.
  */
@@ -19,7 +22,7 @@ export function resolveControlsHelpKeyAction(
   event: ControlsHelpKeyEventLike,
   isOpen: boolean,
 ): ControlsHelpKeyAction {
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) {
+  if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) {
     return null;
   }
   if (event.key === 'F4') {

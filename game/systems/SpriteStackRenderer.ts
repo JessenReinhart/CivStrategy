@@ -78,72 +78,131 @@ export function getSliceTextureKey(
   return `__sstack_${specId}_${getAccentKey(factionAccentColor)}_s${sourceSliceIndex}`;
 }
 
+function resolvePrimitiveColor(base: string, accentCssHex: string | undefined, isAccent?: boolean): string {
+  return isAccent && accentCssHex ? accentCssHex : base;
+}
+
 export function drawPrimitiveToCanvas(
   ctx: CanvasRenderingContext2D,
   primitive: SpriteStackPrimitive,
   accentCssHex?: string,
 ): void {
-  const resolveColor = (base: string, isAccent?: boolean): string =>
-    isAccent && accentCssHex ? accentCssHex : base;
-
   ctx.save();
   switch (primitive.kind) {
     case 'rect': {
-      ctx.fillStyle = resolveColor(primitive.fill, primitive.factionAccent);
+      if (
+        !Number.isFinite(primitive.x)
+        || !Number.isFinite(primitive.y)
+        || !Number.isFinite(primitive.w)
+        || !Number.isFinite(primitive.h)
+        || primitive.w <= 0
+        || primitive.h <= 0
+      ) {
+        break;
+      }
+      ctx.fillStyle = resolvePrimitiveColor(primitive.fill, accentCssHex, primitive.factionAccent);
       ctx.fillRect(primitive.x, primitive.y, primitive.w, primitive.h);
       if (primitive.stroke) {
-        ctx.strokeStyle = resolveColor(primitive.stroke, false);
-        ctx.lineWidth = primitive.lineWidth ?? 1;
-        ctx.strokeRect(primitive.x, primitive.y, primitive.w, primitive.h);
+        const lw = primitive.lineWidth ?? 1;
+        if (Number.isFinite(lw) && lw > 0) {
+          ctx.strokeStyle = resolvePrimitiveColor(primitive.stroke, accentCssHex, false);
+          ctx.lineWidth = lw;
+          ctx.strokeRect(primitive.x, primitive.y, primitive.w, primitive.h);
+        }
       }
       break;
     }
     case 'ellipse': {
+      if (
+        !Number.isFinite(primitive.cx)
+        || !Number.isFinite(primitive.cy)
+        || !Number.isFinite(primitive.rx)
+        || !Number.isFinite(primitive.ry)
+        || primitive.rx <= 0
+        || primitive.ry <= 0
+      ) {
+        break;
+      }
       ctx.beginPath();
       ctx.ellipse(primitive.cx, primitive.cy, primitive.rx, primitive.ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = resolveColor(primitive.fill, primitive.factionAccent);
+      ctx.fillStyle = resolvePrimitiveColor(primitive.fill, accentCssHex, primitive.factionAccent);
       ctx.fill();
       if (primitive.stroke) {
-        ctx.strokeStyle = resolveColor(primitive.stroke, false);
-        ctx.lineWidth = primitive.lineWidth ?? 1;
-        ctx.stroke();
+        const lw = primitive.lineWidth ?? 1;
+        if (Number.isFinite(lw) && lw > 0) {
+          ctx.strokeStyle = resolvePrimitiveColor(primitive.stroke, accentCssHex, false);
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
       }
       break;
     }
     case 'circle': {
+      if (
+        !Number.isFinite(primitive.cx)
+        || !Number.isFinite(primitive.cy)
+        || !Number.isFinite(primitive.r)
+        || primitive.r <= 0
+      ) {
+        break;
+      }
       ctx.beginPath();
       ctx.arc(primitive.cx, primitive.cy, primitive.r, 0, Math.PI * 2);
-      ctx.fillStyle = resolveColor(primitive.fill, primitive.factionAccent);
+      ctx.fillStyle = resolvePrimitiveColor(primitive.fill, accentCssHex, primitive.factionAccent);
       ctx.fill();
       if (primitive.stroke) {
-        ctx.strokeStyle = resolveColor(primitive.stroke, false);
-        ctx.lineWidth = primitive.lineWidth ?? 1;
-        ctx.stroke();
+        const lw = primitive.lineWidth ?? 1;
+        if (Number.isFinite(lw) && lw > 0) {
+          ctx.strokeStyle = resolvePrimitiveColor(primitive.stroke, accentCssHex, false);
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
       }
       break;
     }
     case 'polygon': {
       if (primitive.points.length < 3) break;
+      let allFinite = true;
+      for (let i = 0; i < primitive.points.length; i++) {
+        if (!Number.isFinite(primitive.points[i][0]) || !Number.isFinite(primitive.points[i][1])) {
+          allFinite = false;
+          break;
+        }
+      }
+      if (!allFinite) break;
       ctx.beginPath();
       ctx.moveTo(primitive.points[0][0], primitive.points[0][1]);
       for (let i = 1; i < primitive.points.length; i++) {
         ctx.lineTo(primitive.points[i][0], primitive.points[i][1]);
       }
       ctx.closePath();
-      ctx.fillStyle = resolveColor(primitive.fill, primitive.factionAccent);
+      ctx.fillStyle = resolvePrimitiveColor(primitive.fill, accentCssHex, primitive.factionAccent);
       ctx.fill();
       if (primitive.stroke) {
-        ctx.strokeStyle = resolveColor(primitive.stroke, false);
-        ctx.lineWidth = primitive.lineWidth ?? 1;
-        ctx.stroke();
+        const lw = primitive.lineWidth ?? 1;
+        if (Number.isFinite(lw) && lw > 0) {
+          ctx.strokeStyle = resolvePrimitiveColor(primitive.stroke, accentCssHex, false);
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
       }
       break;
     }
     case 'line': {
+      if (
+        !Number.isFinite(primitive.x1)
+        || !Number.isFinite(primitive.y1)
+        || !Number.isFinite(primitive.x2)
+        || !Number.isFinite(primitive.y2)
+        || !Number.isFinite(primitive.lineWidth)
+        || primitive.lineWidth <= 0
+      ) {
+        break;
+      }
       ctx.beginPath();
       ctx.moveTo(primitive.x1, primitive.y1);
       ctx.lineTo(primitive.x2, primitive.y2);
-      ctx.strokeStyle = resolveColor(primitive.stroke, primitive.factionAccent);
+      ctx.strokeStyle = resolvePrimitiveColor(primitive.stroke, accentCssHex, primitive.factionAccent);
       ctx.lineWidth = primitive.lineWidth;
       ctx.lineCap = 'round';
       ctx.stroke();
@@ -171,14 +230,31 @@ export function ensureSpriteStackTextures(
   spec: SpriteStackSpec,
   factionAccentColor?: number,
 ): boolean {
-  if (!scene?.textures?.createCanvas || !scene.textures.exists || spec.slices.length === 0) {
+  if (
+    !scene?.textures?.createCanvas
+    || !scene.textures.exists
+    || spec.slices.length === 0
+    || !Number.isFinite(spec.sliceWidth)
+    || !Number.isFinite(spec.sliceHeight)
+    || spec.sliceWidth <= 0
+    || spec.sliceHeight <= 0
+  ) {
     return false;
   }
 
   const atlasKey = getStackAtlasTextureKey(spec.id, factionAccentColor);
   const firstSliceKey = getSliceTextureKey(spec.id, 0, factionAccentColor);
   if (scene.textures.exists(firstSliceKey)) {
-    return true;
+    let allSlicesPresent = true;
+    for (let s = 1; s < spec.slices.length; s++) {
+      if (!scene.textures.exists(getSliceTextureKey(spec.id, s, factionAccentColor))) {
+        allSlicesPresent = false;
+        break;
+      }
+    }
+    if (allSlicesPresent) {
+      return true;
+    }
   }
   if (scene.textures.exists(atlasKey)) {
     const existingAtlas = scene.textures.get?.(atlasKey);
@@ -193,17 +269,24 @@ export function ensureSpriteStackTextures(
       ? colorNumberToCssHex(factionAccentColor)
       : undefined;
 
+  const hasValidShadow = Boolean(
+    spec.shadow
+    && Number.isFinite(spec.shadow.rx)
+    && Number.isFinite(spec.shadow.ry)
+    && spec.shadow.rx > 0
+    && spec.shadow.ry > 0,
+  );
   const cellLogicalW = Math.max(
     spec.sliceWidth,
-    spec.shadow ? Math.ceil(spec.shadow.rx * 2 + 2) : 0,
+    hasValidShadow && spec.shadow ? Math.ceil(spec.shadow.rx * 2 + 2) : 0,
   );
   const cellLogicalH = Math.max(
     spec.sliceHeight,
-    spec.shadow ? Math.ceil(spec.shadow.ry * 2 + 2) : 0,
+    hasValidShadow && spec.shadow ? Math.ceil(spec.shadow.ry * 2 + 2) : 0,
   );
   const cellW = Math.max(4, Math.round(cellLogicalW * SLICE_BAKE_SUPERSAMPLE));
   const cellH = Math.max(4, Math.round(cellLogicalH * SLICE_BAKE_SUPERSAMPLE));
-  const slotCount = spec.slices.length + (spec.shadow ? 1 : 0);
+  const slotCount = spec.slices.length + (hasValidShadow ? 1 : 0);
 
   const atlasTex = scene.textures.createCanvas(atlasKey, cellW * slotCount, cellH);
   if (!atlasTex) return false;
@@ -236,15 +319,18 @@ export function ensureSpriteStackTextures(
       addFrame.call(atlasTex, getSliceFrameName(s), 0, slotX, 0, cellW, cellH);
     }
 
-    if (spec.shadow) {
+    if (hasValidShadow && spec.shadow) {
       const sh = spec.shadow;
+      const shadowAlpha = typeof sh.alpha === 'number' && Number.isFinite(sh.alpha)
+        ? Math.max(0, Math.min(1, sh.alpha))
+        : 0.35;
       const slotX = spec.slices.length * cellW;
       ctx.save();
       ctx.translate(slotX + cellW * 0.5, cellH * 0.5);
       ctx.scale(SLICE_BAKE_SUPERSAMPLE, SLICE_BAKE_SUPERSAMPLE);
       ctx.beginPath();
       ctx.ellipse(0, 0, sh.rx, sh.ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(0, 0, 0, ${sh.alpha ?? 0.35})`;
+      ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha})`;
       ctx.fill();
       ctx.restore();
       addFrame.call(atlasTex, SHADOW_FRAME_NAME, 0, slotX, 0, cellW, cellH);
@@ -262,17 +348,29 @@ export function ensureSpriteStackTextures(
   const canvasW = Math.max(4, Math.round(spec.sliceWidth * SLICE_BAKE_SUPERSAMPLE));
   const canvasH = Math.max(4, Math.round(spec.sliceHeight * SLICE_BAKE_SUPERSAMPLE));
 
+  const createdKeys: string[] = [];
+  const rollbackCreatedSlices = (): void => {
+    for (let i = 0; i < createdKeys.length; i++) {
+      scene.textures?.remove?.(createdKeys[i]);
+    }
+  };
+
   for (let s = 0; s < spec.slices.length; s++) {
     const key = getSliceTextureKey(spec.id, s, factionAccentColor);
     if (scene.textures.exists(key)) continue;
 
     const canvasTex = scene.textures.createCanvas(key, canvasW, canvasH);
-    if (!canvasTex) return false;
+    if (!canvasTex) {
+      rollbackCreatedSlices();
+      return false;
+    }
     const ctx = canvasTex.getContext();
     if (!ctx) {
       scene.textures.remove?.(key);
+      rollbackCreatedSlices();
       return false;
     }
+    createdKeys.push(key);
 
     ctx.clearRect(0, 0, canvasW, canvasH);
     ctx.save();
@@ -334,7 +432,13 @@ export class SpriteStackInstance {
       typeof options.scaleMultiplier === 'number' && Number.isFinite(options.scaleMultiplier) && options.scaleMultiplier > 0
         ? options.scaleMultiplier
         : 1;
-    this.isoAngle = normalizeAngle(options.initialIsoAngle ?? spec.defaultIsoAngle ?? 0);
+    const rawInitialAngle =
+      typeof options.initialIsoAngle === 'number' && Number.isFinite(options.initialIsoAngle)
+        ? options.initialIsoAngle
+        : typeof spec.defaultIsoAngle === 'number' && Number.isFinite(spec.defaultIsoAngle)
+          ? spec.defaultIsoAngle
+          : 0;
+    this.isoAngle = normalizeAngle(rawInitialAngle);
     this.lastX = typeof container.x === 'number' ? container.x : Number.NaN;
     this.lastY = typeof container.y === 'number' ? container.y : Number.NaN;
 
@@ -342,7 +446,7 @@ export class SpriteStackInstance {
   }
 
   private computeForeshortenY(): number {
-    return this.spec.isoForeshortenY > 0.05
+    return Number.isFinite(this.spec.isoForeshortenY) && this.spec.isoForeshortenY > 0.05
       ? this.spec.isoForeshortenY
       : DEFAULT_ISO_FORESHORTEN_Y;
   }
@@ -550,10 +654,11 @@ export class SpriteStackInstance {
 
   public setAlpha(alpha: number): void {
     if (this.isDestroyed() || !Number.isFinite(alpha)) return;
-    if (this.lastAlpha === alpha) return;
-    this.lastAlpha = alpha;
+    const clamped = Math.max(0, Math.min(1, alpha));
+    if (this.lastAlpha === clamped) return;
+    this.lastAlpha = clamped;
     if (typeof this.container.setAlpha === 'function') {
-      this.container.setAlpha(alpha);
+      this.container.setAlpha(clamped);
     }
   }
 
@@ -620,7 +725,9 @@ export function createSpriteStack(
     return null;
   }
 
-  const container = scene.add.container(options.x ?? 0, options.y ?? 0);
+  const startX = typeof options.x === 'number' && Number.isFinite(options.x) ? options.x : 0;
+  const startY = typeof options.y === 'number' && Number.isFinite(options.y) ? options.y : 0;
+  const container = scene.add.container(startX, startY);
   if (options.parentContainer) {
     options.parentContainer.add(container);
   } else if (options.addToWorldLayer !== false) {

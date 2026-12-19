@@ -20,6 +20,26 @@ describe('villager carried-resource command policy', () => {
     }, anotherBuilding)).toBe('allow');
   });
 
+  it('allows normal commands when carryAmount is non-finite or carryType is blank', () => {
+    expect(getVillagerCarryCommandPolicy({
+      carryAmount: Number.POSITIVE_INFINITY,
+      carryType: 'wood',
+      jobBuilding: currentDropsite,
+    }, anotherBuilding)).toBe('allow');
+
+    expect(getVillagerCarryCommandPolicy({
+      carryAmount: Number.NaN,
+      carryType: 'gold',
+      jobBuilding: currentDropsite,
+    }, anotherBuilding)).toBe('allow');
+
+    expect(getVillagerCarryCommandPolicy({
+      carryAmount: 5,
+      carryType: '   ',
+      jobBuilding: currentDropsite,
+    }, anotherBuilding)).toBe('allow');
+  });
+
   it('keeps the current deposit trip when the current dropsite is clicked again', () => {
     expect(getVillagerCarryCommandPolicy({
       carryAmount: 5,
@@ -73,6 +93,20 @@ describe('villager carried-resource command policy', () => {
     expect(bestGold?.id).toBe('tc-1');
   });
 
+  it('skips candidates with non-finite hp/coordinates and handles non-finite villager coordinates', () => {
+    const candidates: DropsiteCandidate[] = [
+      { id: 'lc-nan-hp', type: 'Lumber Camp', x: 105, y: 105, hp: Number.NaN },
+      { id: 'lc-nan-pos', type: 'Lumber Camp', x: Number.NaN, y: 105, hp: 400 },
+      { id: 'lc-inf-pos', type: 'Lumber Camp', x: 105, y: Number.POSITIVE_INFINITY, hp: 400 },
+      { id: 'lc-valid', type: 'Lumber Camp', x: 200, y: 200, hp: 400 },
+    ];
+
+    expect(findOptimalDropsite(100, 100, '  WOOD ', candidates)?.id).toBe('lc-valid');
+    expect(findOptimalDropsite(Number.NaN, 100, 'wood', candidates)).toBeNull();
+    expect(findOptimalDropsite(100, Number.POSITIVE_INFINITY, 'wood', candidates)).toBeNull();
+    expect(findOptimalDropsite(100, 100, '   ', candidates)).toBeNull();
+  });
+
   it('routes gold to a closer Market or Castle dropsite instead of only Town Centers', () => {
     const candidates: DropsiteCandidate[] = [
       { id: 'tc-far', type: 'Town Center', x: 500, y: 500, hp: 1200 },
@@ -92,9 +126,12 @@ describe('villager carried-resource command policy', () => {
     expect(noMarket?.id).toBe('tc-only');
   });
 
-  it('formats carried resource badges cleanly and returns null when empty', () => {
+  it('formats carried resource badges cleanly and returns null when empty or malformed', () => {
     expect(formatVillagerCarryBadge('wood', 10)).toBe('+10 WOOD');
     expect(formatVillagerCarryBadge('gold', 0)).toBeNull();
     expect(formatVillagerCarryBadge(null, 8)).toBeNull();
+    expect(formatVillagerCarryBadge('wood', Number.POSITIVE_INFINITY)).toBeNull();
+    expect(formatVillagerCarryBadge('wood', Number.NaN)).toBeNull();
+    expect(formatVillagerCarryBadge('   ', 10)).toBeNull();
   });
 });

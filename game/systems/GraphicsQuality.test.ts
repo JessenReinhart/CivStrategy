@@ -5,7 +5,10 @@ import {
   LowFrameRateWatch,
   currentGraphicsQualityStatus,
   loadGraphicsQualitySetting,
+  publishGraphicsQualityStatus,
   resolveGraphicsQuality,
+  subscribeGraphicsQualityStatus,
+  type GraphicsQualitySetting,
 } from './graphicsQuality';
 
 const GPU = 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)';
@@ -104,6 +107,16 @@ describe('LowFrameRateWatch', () => {
       expect(watch.sample(t, t > 6_000 && t < 9_000)).toBe(false);
     }
   });
+
+  it('ignores non-finite timestamps and recovers cleanly from backward clock jumps', () => {
+    const watch = new LowFrameRateWatch();
+    expect(watch.sample(Number.NaN)).toBe(false);
+    expect(watch.sample(Number.POSITIVE_INFINITY)).toBe(false);
+    expect(watch.sample(10_000)).toBe(false);
+    // Clock jumps backward to 1_000 -> should restart grace/window cleanly and still fire on sustained low FPS
+    const firedAt = runFrames(watch, 2, 20_000, 1_000);
+    expect(firedAt).not.toBeNull();
+  });
 });
 
 describe('GraphicsQualityController', () => {
@@ -127,6 +140,49 @@ describe('GraphicsQualityController', () => {
     expect(target.setPostFXEnabled).toHaveBeenLastCalledWith(false);
     expect(target.setWaterSurfaceEnabled).toHaveBeenLastCalledWith(false);
     expect(target.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('rearms low-FPS protection when the player switches back to Auto after a previous step-down', () => {
+    const target = makeTarget();
+    const controller = new GraphicsQualityController(target, GPU, 'auto');
+
+    // First sustained low-FPS period steps down to low
+    for (let t = 0; t < 20_000; t += 500) controller.update(t, false);
+    expect(controller.getStatus()).toEqual({ setting: 'auto', level: 'low', reason: 'low-frame-rate' });
+    expect(target.notify).toHaveBeenCalledTimes(1);
+
+    // Player switches to High then back to Auto -> watch must rearm so sustained low FPS steps down again
+    controller.setSetting('high');
+    controller.setSetting('auto');
+    expect(controller.getStatus()).toEqual({ setting: 'auto', level: 'high', reason: 'default' });
+
+    for (let t = 30_000; t < 50_000; t += 500) controller.update(t, false);
+    expect(controller.getStatus()).toEqual({ setting: 'auto', level: 'low', reason: 'low-frame-rate' });
+    expect(target.notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores invalid settings and avoids redundant apply/HUD notifications on no-op changes', () => {
+    const target = makeTarget();
+    const controller = new GraphicsQualityController(target, GPU, 'high');
+    const listener = vi.fn();
+    const unsub = subscribeGraphicsQualityStatus(listener);
+
+    target.setPostFXEnabled.mockClear();
+    target.setWaterSurfaceEnabled.mockClear();
+
+    controller.setSetting('ultra' as unknown as GraphicsQualitySetting);
+    controller.setSetting('high');
+    expect(controller.getStatus()).toEqual({ setting: 'high', level: 'high', reason: 'player-choice' });
+    expect(target.setPostFXEnabled).not.toHaveBeenCalled();
+    expect(target.setWaterSurfaceEnabled).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+
+    publishGraphicsQualityStatus({ setting: 'high', level: 'high', reason: 'player-choice' });
+    expect(listener).not.toHaveBeenCalled();
+
+    controller.setSetting('low');
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsub();
   });
 
   it('never overrides an explicit High choice, however slow the frames', () => {

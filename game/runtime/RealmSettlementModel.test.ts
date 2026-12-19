@@ -181,4 +181,54 @@ describe('RealmSettlementModel (Living City Phase 7)', () => {
     expect(getSuppliedFortTerritoryProjections(disrupted)).toHaveLength(0);
     expect(getSettlementRoleEffectLabel('port')).toContain('Gold/s');
   });
+
+  it('guards non-finite building/unit coordinates, hp, options, and fort projections without NaN propagation', () => {
+    const overview = detectRealmOverview(
+      [
+        { type: BuildingType.TOWN_CENTER, x: 400, y: 400, owner: 0, hp: 500 },
+        { type: BuildingType.HOUSE, x: 460, y: 420, owner: 0, hp: 100 },
+        { type: BuildingType.CASTLE, x: Number.NaN, y: 400, owner: 0, hp: 300 },
+        { type: BuildingType.CASTLE, x: 1400, y: 400, owner: 0, hp: 400 },
+      ],
+      [
+        { x: Number.NaN, y: 400, owner: 1, hp: 100, isMilitary: true },
+        { x: 1410, y: 410, owner: 1, hp: Number.NaN, isMilitary: true },
+        { x: 1410, y: 410, owner: 0, hp: 100, isMilitary: true },
+      ],
+      {
+        clusterRadius: Number.NaN,
+        maxRouteDistance: -10,
+        threatRadius: Number.NaN,
+        coastalProbeRadius: 0,
+      },
+    );
+
+    expect(overview.settlements).toHaveLength(2);
+    for (const s of overview.settlements) {
+      expect(Number.isFinite(s.centroid.x)).toBe(true);
+      expect(Number.isFinite(s.centroid.y)).toBe(true);
+      expect(s.status).not.toBe('under_attack');
+    }
+
+    const projections = getSuppliedFortTerritoryProjections({
+      ...overview,
+      settlements: [
+        ...overview.settlements,
+        {
+          id: 'bad_fort',
+          owner: 0,
+          role: 'fort',
+          name: 'Broken Fort',
+          centroid: { x: 100, y: 100 },
+          anchor: { x: Number.NaN, y: 100 },
+          radius: Number.NaN,
+          buildingCount: 1,
+          militaryGarrison: 2,
+          status: 'connected',
+        },
+      ],
+    });
+    expect(projections).toHaveLength(1);
+    expect(Number.isFinite(projections[0].radius)).toBe(true);
+  });
 });

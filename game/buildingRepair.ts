@@ -43,6 +43,10 @@ export interface RepairTickResult {
 
 const RESOURCE_KEYS: (keyof RepairResources)[] = ['wood', 'food', 'gold'];
 
+function nonNegativeFinite(value: number): number {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 /**
  * Repairing a building from 0 HP to full costs its full build cost, spread
  * linearly over REPAIR_DURATION_MS (mirrors classic RTS repair economics: you
@@ -52,25 +56,29 @@ const RESOURCE_KEYS: (keyof RepairResources)[] = ['wood', 'food', 'gold'];
  * completely at a resource boundary.
  */
 export function computeRepairTick(input: RepairTickInput): RepairTickResult {
+    const maxHp = Number.isFinite(input.maxHp) && input.maxHp > 0 ? input.maxHp : 0;
+    const hp = Number.isFinite(input.hp) ? Math.max(0, input.hp) : 0;
     const durationMs = input.durationMs ?? REPAIR_DURATION_MS;
-    const missingHp = Math.max(0, input.maxHp - input.hp);
+    const safeDeltaMs = Number.isFinite(input.deltaMs) && input.deltaMs > 0 ? input.deltaMs : 0;
+    const safeDurationMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    const missingHp = maxHp > 0 ? Math.max(0, maxHp - hp) : 0;
 
-    if (missingHp <= 0 || input.deltaMs <= 0 || durationMs <= 0) {
-        const safeRatio = input.maxHp > 0 ? Math.max(0, Math.min(1, input.hp / input.maxHp)) : 1;
+    if (maxHp <= 0 || missingHp <= 0 || safeDeltaMs <= 0 || safeDurationMs <= 0) {
+        const safeRatio = maxHp > 0 ? Math.max(0, Math.min(1, hp / maxHp)) : 1;
         return {
             hpDelta: 0,
             resourceDelta: { wood: 0, food: 0, gold: 0 },
             progressRatio: safeRatio,
-            complete: missingHp <= 0,
+            complete: maxHp <= 0 || missingHp <= 0,
             resourceStarved: false,
         };
     }
 
-    const desiredHpDelta = Math.min(missingHp, input.maxHp * (input.deltaMs / durationMs));
+    const desiredHpDelta = Math.min(missingHp, maxHp * (safeDeltaMs / safeDurationMs));
     const costPerHp: RepairResources = {
-        wood: input.cost.wood / input.maxHp,
-        food: input.cost.food / input.maxHp,
-        gold: input.cost.gold / input.maxHp,
+        wood: nonNegativeFinite(input.cost.wood) / maxHp,
+        food: nonNegativeFinite(input.cost.food) / maxHp,
+        gold: nonNegativeFinite(input.cost.gold) / maxHp,
     };
     const desiredCost: RepairResources = {
         wood: costPerHp.wood * desiredHpDelta,
@@ -81,7 +89,10 @@ export function computeRepairTick(input: RepairTickInput): RepairTickResult {
     let affordableFactor = 1;
     for (const key of RESOURCE_KEYS) {
         if (desiredCost[key] > 0) {
-            affordableFactor = Math.min(affordableFactor, Math.max(0, input.resources[key]) / desiredCost[key]);
+            affordableFactor = Math.min(
+                affordableFactor,
+                nonNegativeFinite(input.resources[key]) / desiredCost[key],
+            );
         }
     }
     affordableFactor = Math.max(0, Math.min(1, affordableFactor));
@@ -93,12 +104,12 @@ export function computeRepairTick(input: RepairTickInput): RepairTickResult {
         gold: desiredCost.gold * affordableFactor,
     };
 
-    const newHp = Math.min(input.maxHp, input.hp + hpDelta);
+    const newHp = Math.min(maxHp, hp + hpDelta);
     return {
         hpDelta,
         resourceDelta,
-        progressRatio: input.maxHp > 0 ? Math.max(0, Math.min(1, newHp / input.maxHp)) : 1,
-        complete: newHp >= input.maxHp,
+        progressRatio: Math.max(0, Math.min(1, newHp / maxHp)),
+        complete: newHp >= maxHp,
         resourceStarved: affordableFactor < 1,
     };
 }
@@ -116,17 +127,24 @@ export function getRepairShortfall(input: {
     cost: BuildingCost;
     resources: RepairResources;
 }): ResourceShortfall | null {
-    if (input.maxHp <= 0) return null;
-    const missingHp = Math.max(0, input.maxHp - input.hp);
+    if (!Number.isFinite(input.maxHp) || input.maxHp <= 0 || !Number.isFinite(input.hp)) {
+        return null;
+    }
+    const clampedHp = Math.max(0, input.hp);
+    const missingHp = Math.max(0, input.maxHp - clampedHp);
     if (missingHp <= 0) return null;
 
     const fraction = missingHp / input.maxHp;
     return getResourceShortfall(
         {
-            wood: input.cost.wood * fraction,
-            food: input.cost.food * fraction,
-            gold: input.cost.gold * fraction,
+            wood: nonNegativeFinite(input.cost.wood) * fraction,
+            food: nonNegativeFinite(input.cost.food) * fraction,
+            gold: nonNegativeFinite(input.cost.gold) * fraction,
         },
-        input.resources,
+        {
+            wood: nonNegativeFinite(input.resources.wood),
+            food: nonNegativeFinite(input.resources.food),
+            gold: nonNegativeFinite(input.resources.gold),
+        },
     );
 }

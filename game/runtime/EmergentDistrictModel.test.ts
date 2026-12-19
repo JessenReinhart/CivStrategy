@@ -272,4 +272,34 @@ describe('evaluateDistrictCombatModifiers (EPIC #116 Core Rule 6)', () => {
     expect(evaluateDistrictCombatModifiers(intact, 2000, 2000, 0)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
     expect(evaluateDistrictCombatModifiers([], 400, 400, 0)).toBe(NEUTRAL_DISTRICT_COMBAT_MODIFIERS);
   });
+
+  it('guards non-finite building/enemy coordinates, hp, options, and findDistrictAt queries without NaN propagation', () => {
+    const districts = detectEmergentDistricts(
+      [
+        { type: BuildingType.TOWN_CENTER, x: 400, y: 400, owner: 0, hp: Number.NaN, maxHp: 500 },
+        { type: BuildingType.HOUSE, x: 480, y: 420, owner: 0, hp: 100, maxHp: Number.POSITIVE_INFINITY },
+        { type: BuildingType.MARKET, x: Number.NaN, y: 400, owner: 0, hp: 100, maxHp: 100 },
+      ],
+      [
+        { x: Number.NaN, y: 400, owner: 1, hp: 100 },
+        { x: 410, y: 410, owner: 1, hp: Number.NaN },
+      ],
+      {
+        clusterRadius: Number.NaN,
+        minBuildings: Number.NaN,
+        threatRadius: -50,
+        compassThreshold: Number.NaN,
+      },
+    );
+
+    expect(districts).toHaveLength(1);
+    expect(Number.isFinite(districts[0].centroid.x)).toBe(true);
+    expect(Number.isFinite(districts[0].centroid.y)).toBe(true);
+    expect(Number.isFinite(districts[0].avgHpRatio)).toBe(true);
+    expect(Number.isFinite(districts[0].prosperity)).toBe(true);
+    expect(districts[0].status).not.toBe('under_attack');
+
+    expect(findDistrictAt(districts, Number.NaN, 400)).toBeNull();
+    expect(findDistrictAt(districts, 440, 410, Number.NaN)?.id).toBe(districts[0].id);
+  });
 });

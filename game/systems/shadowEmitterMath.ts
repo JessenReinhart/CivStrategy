@@ -26,7 +26,8 @@ interface OpaqueRowSpan {
   span: number;
 }
 
-const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
+const clamp01 = (value: number, fallback = 0): number =>
+  (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback);
 
 /**
  * Finds a broad opaque row as low as possible inside the configured ground-facing band.
@@ -43,13 +44,24 @@ export function detectShadowEmitterProfile(
   height: number,
   options: ShadowEmitterDetectionOptions,
 ): ShadowEmitterProfile | null {
-  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) return null;
+  if (
+    !Number.isInteger(width)
+    || !Number.isInteger(height)
+    || width <= 0
+    || height <= 0
+    || rgba.length < width * height * 4
+  ) {
+    return null;
+  }
 
-  const minYNorm = clamp01(Math.min(options.minYNorm, options.maxYNorm));
-  const maxYNorm = clamp01(Math.max(options.minYNorm, options.maxYNorm));
-  const alphaThreshold = Math.max(0, Math.min(255, options.alphaThreshold ?? 24));
-  const minSpan = Math.max(2, Math.ceil(width * clamp01(options.minSpanNorm ?? 0.18)));
-  const minGroundedSpanRatio = clamp01(options.minGroundedSpanRatio ?? 0.65);
+  const rawMinY = clamp01(options.minYNorm, 0);
+  const rawMaxY = clamp01(options.maxYNorm, 1);
+  const minYNorm = Math.min(rawMinY, rawMaxY);
+  const maxYNorm = Math.max(rawMinY, rawMaxY);
+  const rawThreshold = options.alphaThreshold ?? 24;
+  const alphaThreshold = Number.isFinite(rawThreshold) ? Math.max(0, Math.min(255, rawThreshold)) : 24;
+  const minSpan = Math.max(2, Math.ceil(width * clamp01(options.minSpanNorm ?? 0.18, 0.18)));
+  const minGroundedSpanRatio = clamp01(options.minGroundedSpanRatio ?? 0.65, 0.65);
   const startY = Math.max(0, Math.min(height - 1, Math.floor(minYNorm * (height - 1))));
   const endY = Math.max(startY, Math.min(height - 1, Math.ceil(maxYNorm * (height - 1))));
 
@@ -59,9 +71,10 @@ export function detectShadowEmitterProfile(
   for (let y = startY; y <= endY; y++) {
     let left = -1;
     let right = -1;
+    const rowAlphaStart = y * width * 4 + 3;
 
     for (let x = 0; x < width; x++) {
-      const alpha = rgba[(y * width + x) * 4 + 3];
+      const alpha = rgba[rowAlphaStart + x * 4];
       if (alpha < alphaThreshold) continue;
       if (left < 0) left = x;
       right = x;

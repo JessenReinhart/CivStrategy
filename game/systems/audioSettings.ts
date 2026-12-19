@@ -107,7 +107,7 @@ let current: AudioSettings | null = null;
 /** Last published settings, or the stored preference on first use. */
 export function currentAudioSettings(): AudioSettings {
   if (!current) current = loadAudioSettings();
-  return current;
+  return { ...current };
 }
 
 /** Persist + fan out to every engine. Returns the normalised settings that were applied. */
@@ -116,10 +116,17 @@ export function publishAudioSettings(
   storage: StorageLike | null = defaultStorage(),
 ): AudioSettings {
   const settings = normalizeAudioSettings(next);
+  if (
+    current !== null &&
+    current.volume === settings.volume &&
+    current.muted === settings.muted
+  ) {
+    return { ...current };
+  }
   current = settings;
   saveAudioSettings(settings, storage);
-  listeners.forEach((listener) => listener(settings));
-  return settings;
+  listeners.forEach((listener) => listener({ ...settings }));
+  return { ...settings };
 }
 
 export function subscribeAudioSettings(listener: AudioSettingsListener): () => void {

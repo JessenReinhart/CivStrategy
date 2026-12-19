@@ -746,4 +746,51 @@ describe('FeedbackSystem - VFX culling, zero-alloc pruning, and multi-front aler
 
         feedback.destroy();
     });
+
+    it('guards non-finite coordinates, amounts, durations, and timestamps, and destroys mid-flight VFX after teardown', () => {
+        const { scene, feedback, addedTexts, addedArcs, addedTweens } = makeSceneWithCamera();
+        // Remove worldView to verify headless non-finite coordinate guard
+        scene.cameras.main.worldView = undefined;
+
+        feedback.showDamageNumber(Number.NaN, 0, 25, 'Hack');
+        feedback.showDamageNumber(0, 0, Number.NaN, 'Hack');
+        feedback.showHitSpark(Number.POSITIVE_INFINITY, 0, 'Pierce');
+        feedback.showHitFlash(0, Number.NaN);
+        feedback.showFloatingText(Number.NaN, 0, 'Bad');
+        feedback.showFloatingResource(0, 0, Number.NaN, 'Wood');
+        feedback.showDeathEffect(Number.NaN, 0);
+        expect(addedTexts).toHaveLength(0);
+        expect(addedArcs).toHaveLength(0);
+
+        // Non-finite / non-positive duration falls back to 4000ms; hpPercent clamps cleanly
+        feedback.addNotification('NaN duration', 'info', Number.NaN);
+        feedback.addNotification('Zero duration', 'info', 0);
+        feedback.notifyBuildingDamaged('House', Number.NaN);
+        feedback.notifyBuildingDamaged('Barracks', 1.75);
+        const notes = feedback.getNotifications();
+        expect(notes[0].duration).toBe(4000);
+        expect(notes[1].duration).toBe(4000);
+        expect(notes[2].text).toContain('(0% HP)');
+        expect(notes[3].text).toContain('(100% HP)');
+
+        // Non-finite attack alert coordinates and ping timestamps are ignored safely
+        expect(feedback.reportPlayerUnderAttack('building', Number.NaN, 100, 'Farm')).toBeNull();
+        scene.time.now = 1_000;
+        expect(feedback.reportPlayerUnderAttack('building', 2000, 2000, 'Farm')).not.toBeNull();
+        expect(feedback.getActiveAttackPings(Number.NaN)).toHaveLength(0);
+
+        // Mid-flight VFX tween completing after destroy() destroys the display object instead of leaking it
+        feedback.showDamageNumber(10, 10, 30, 'Hack');
+        expect(addedTexts).toHaveLength(1);
+        const inflightText = addedTexts[0];
+        const inflightTween = addedTweens[addedTweens.length - 1];
+        feedback.destroy();
+        expect(inflightText.destroy).not.toHaveBeenCalled();
+        inflightTween.onComplete();
+        expect(inflightText.destroy).toHaveBeenCalledTimes(1);
+
+        // Post-destroy focus/jump calls return false
+        expect(feedback.focusLocation(100, 100)).toBe(false);
+        expect(feedback.jumpToLatestAttackAlert()).toBe(false);
+    });
 });

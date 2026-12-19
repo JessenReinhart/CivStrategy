@@ -282,3 +282,46 @@ describe('seasonal & prosperity settlement lighting modulation (#589)', () => {
     );
   });
 });
+
+describe('non-finite lighting math guards', () => {
+  it('returns finite values for NaN or Infinity lighting inputs', () => {
+    const sun = calculateSunlightStyle(Number.NaN, Number.NaN, Number.NaN);
+    expect(sun.directionalAlpha).toBe(0);
+    expect(sun.shadeAlpha).toBe(0);
+    expect(Number.isFinite(sun.color)).toBe(true);
+
+    expect(calculateLocalLightAlpha(Number.NaN, Number.NaN)).toBeCloseTo(0.025, 5);
+    expect(calculateSettlementLightAlpha(Number.NaN, Number.NaN)).toBe(0);
+    expect(calculateRoadBrazierAlpha(Number.NaN, Number.NaN)).toBe(0);
+    expect(calculateCaravanLanternAlpha(Number.NaN, Number.NaN)).toBe(0);
+    expect(calculateRaidFirelightAlpha(Number.NaN, Number.NaN, 0.2)).toBe(0);
+
+    const torch = calculateTorchFlicker(Number.NaN, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(torch.scale)).toBe(true);
+    expect(Number.isFinite(torch.alpha)).toBe(true);
+    expect(Number.isFinite(torch.tint)).toBe(true);
+
+    const lantern = calculateLanternGlow(Number.NaN, Number.NaN, Number.NaN);
+    expect(lantern.scale).toBe(1);
+    expect(lantern.alpha).toBe(1);
+
+    const raid = calculateRaidFireFlicker(Number.NaN, Number.NaN, true);
+    expect(Number.isFinite(raid.scale)).toBe(true);
+    expect(Number.isFinite(raid.alpha)).toBe(true);
+
+    const shimmer = calculateWaterSpecularShimmer(Number.NaN, Number.NaN, Number.NaN, Number.NaN);
+    expect(Number.isFinite(shimmer.shimmerAlpha)).toBe(true);
+    expect(Number.isFinite(shimmer.crestPulse)).toBe(true);
+  });
+
+  it('filters non-finite brazier candidates and guards non-finite spacing or maxCount', () => {
+    const cluster = [
+      { wx: Number.NaN, wy: 48, isoX: 0, isoY: 0 },
+      { wx: 48, wy: 48, isoX: 48, isoY: 48 },
+      { wx: 96, wy: 48, isoX: 96, isoY: 48 },
+      { wx: 240, wy: 48, isoX: 240, isoY: 48 },
+    ];
+    expect(selectSpacedRoadBrazierCells(cluster, Number.NaN, 24).map((c) => c.wx)).toEqual([48, 240]);
+    expect(selectSpacedRoadBrazierCells(cluster, 136, Number.NaN)).toEqual([]);
+  });
+});

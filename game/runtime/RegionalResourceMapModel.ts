@@ -49,6 +49,8 @@ export function isFertileMeadowSiteValid(
   y: number,
   terrain: TerrainSiteProbe,
 ): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+
   const height = terrain.getHeightAt(x, y);
   if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) return false;
 
@@ -68,7 +70,7 @@ export function isFertileMeadowSiteValid(
  * and an inner rich arable soil heart so fertile valleys read naturally on terrain.
  */
 export function computeFertileMeadowVisualLayers(radius: number): readonly [FertileMeadowLayer, FertileMeadowLayer] {
-  const r = Math.max(24, radius);
+  const r = Number.isFinite(radius) ? Math.max(24, radius) : 24;
   return [
     {
       color: 0x6b7c3a,
@@ -114,8 +116,14 @@ export function planStartingWoodlandCluster(options: {
     treeDensityByBiome,
   } = options;
 
-  const clampedTarget = Math.max(5, Math.floor(targetCount));
-  const minGuaranteed = Math.min(clampedTarget, Math.max(4, options.minGuaranteedTrees ?? 6));
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return [];
+  if (!isInfinite && (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight))) return [];
+
+  const safeTarget = Number.isFinite(targetCount) ? targetCount : 5;
+  const clampedTarget = Math.max(5, Math.floor(safeTarget));
+  const rawMin = options.minGuaranteedTrees;
+  const safeMin = typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : 6;
+  const minGuaranteed = Math.min(clampedTarget, Math.max(4, Math.floor(safeMin)));
   const points: RegionalPoint[] = [];
 
   const inBounds = (x: number, y: number): boolean =>
@@ -177,6 +185,11 @@ export function planFrontierMiningSites(options: {
   readonly terrain: TerrainSiteProbe;
 }): readonly FrontierMiningSite[] {
   const { mapWidth, mapHeight, resourceMultiplier, rng, terrain } = options;
+  if (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight) || mapWidth <= 0 || mapHeight <= 0) {
+    return [];
+  }
+
+  const safeMult = Number.isFinite(resourceMultiplier) && resourceMultiplier > 0 ? resourceMultiplier : 1.0;
   const centerX = mapWidth * 0.5;
   const centerY = mapHeight * 0.5;
   const margin = 160;
@@ -185,7 +198,7 @@ export function planFrontierMiningSites(options: {
   const maxReach = Math.min(centerX, centerY) - margin;
   if (maxReach < FRONTIER_MIN_CENTER_DIST) return [];
 
-  const desiredSites = Math.max(2, Math.min(4, Math.round(3 * resourceMultiplier)));
+  const desiredSites = Math.max(2, Math.min(4, Math.round(3 * safeMult)));
   const minCenterDistSq = FRONTIER_MIN_CENTER_DIST * FRONTIER_MIN_CENTER_DIST;
   const minSpacingSq = FRONTIER_SITE_MIN_SPACING * FRONTIER_SITE_MIN_SPACING;
   const sites: FrontierMiningSite[] = [];
@@ -220,7 +233,7 @@ export function planFrontierMiningSites(options: {
 
     if (!chosenCenter) continue;
 
-    const veinCount = resourceMultiplier >= 1.25 ? 3 : 2;
+    const veinCount = safeMult >= 1.25 ? 3 : 2;
     const veins: RegionalPoint[] = [chosenCenter];
     for (let v = 1; v < veinCount; v++) {
       for (let attempt = 0; attempt < 8; attempt++) {

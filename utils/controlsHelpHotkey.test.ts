@@ -15,6 +15,12 @@ describe('resolveControlsHelpKeyAction', () => {
     expect(resolveControlsHelpKeyAction({ key: 'Escape', defaultPrevented: true }, true)).toBeNull();
   });
 
+  it('ignores held-key auto-repeat events so holding F4 does not flicker the dialog', () => {
+    expect(resolveControlsHelpKeyAction({ key: 'F4', repeat: true }, false)).toBeNull();
+    expect(resolveControlsHelpKeyAction({ key: 'F4', repeat: true }, true)).toBeNull();
+    expect(resolveControlsHelpKeyAction({ key: 'Escape', repeat: true }, true)).toBeNull();
+  });
+
   it('closes on unmodified Escape only when open', () => {
     expect(resolveControlsHelpKeyAction({ key: 'Escape' }, false)).toBeNull();
     expect(resolveControlsHelpKeyAction({ key: 'Escape' }, true)).toBe('close');

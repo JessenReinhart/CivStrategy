@@ -12,6 +12,7 @@ import { checkSpatialDominance } from './DominanceControl';
 type TestBuilding = {
   x: number;
   y: number;
+  active?: boolean;
   getData(key: string): unknown;
 };
 
@@ -212,5 +213,65 @@ describe('DominanceControl player expansion gate', () => {
     const ungarrisonedFort = makeRealmScene('connected', 0);
     checkSpatialDominance(ungarrisonedFort);
     expect(ungarrisonedFort.playerTerritoryPercent).toBeCloseTo(baselinePct, 6);
+  });
+
+  it('guards non-finite map dimensions, entity coordinates, radii, and dominanceProgress without throwing or propagating NaN', () => {
+    const playerExpansion = Array.from(
+      { length: DOMINANCE_MIN_BUILDINGS },
+      (_, index) => createBuilding(0, BuildingType.HOUSE, 96 + index * 8, 96, Number.NaN),
+    );
+    const badBuilding = createBuilding(0, BuildingType.CASTLE, Number.NaN, 128, Number.POSITIVE_INFINITY);
+    const inactiveBuilding = {
+      ...createBuilding(1, BuildingType.CASTLE, 128, 128, 600),
+      active: false,
+    };
+
+    const invalidMapScene = createScene(playerExpansion, {
+      mapWidth: Number.POSITIVE_INFINITY,
+      mapHeight: 256,
+    });
+    invalidMapScene.dominanceProgress = 5000;
+    expect(() => checkSpatialDominance(invalidMapScene)).not.toThrow();
+    expect(invalidMapScene.dominanceProgress).toBe(0);
+    expect(invalidMapScene.playerTerritoryPercent).toBe(0);
+
+    const validScene = createScene([...playerExpansion, badBuilding, inactiveBuilding], {
+      mapWidth: 256,
+      mapHeight: 256,
+      units: [
+        {
+          x: Number.NaN,
+          y: 64,
+          active: true,
+          getData: (k: string) => ({ owner: 1, hp: 100, unitType: 'Knight' }[k]),
+        },
+      ],
+    });
+    validScene.dominanceProgress = Number.NaN;
+
+    checkSpatialDominance(validScene);
+
+    expect(Number.isFinite(validScene.playerTerritoryPercent)).toBe(true);
+    expect(validScene.playerTerritoryPercent).toBeGreaterThanOrEqual(0.6);
+    expect(validScene.dominanceProgress).toBe(1000);
+  });
+
+  it('produces identical results across repeated ticks when reusing pooled scratch buffers across changing map sizes', () => {
+    const playerExpansion = Array.from(
+      { length: DOMINANCE_MIN_BUILDINGS },
+      (_, index) => createBuilding(0, BuildingType.HOUSE, 96 + index * 8, 96, 200),
+    );
+    const largeScene = createScene(playerExpansion, { mapWidth: 1024, mapHeight: 1024 });
+    const smallScene = createScene(playerExpansion, { mapWidth: 256, mapHeight: 256 });
+
+    checkSpatialDominance(largeScene);
+    const firstLargePct = largeScene.playerTerritoryPercent;
+
+    checkSpatialDominance(smallScene);
+    const smallPct = smallScene.playerTerritoryPercent;
+
+    checkSpatialDominance(largeScene);
+    expect(largeScene.playerTerritoryPercent).toBe(firstLargePct);
+    expect(smallPct).toBeGreaterThan(firstLargePct);
   });
 });
