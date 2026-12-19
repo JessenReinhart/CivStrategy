@@ -76,22 +76,34 @@ const CORE_CIVIC_WORKPLACES = new Set<string>([
 
 /**
  * Finds the closest emergent district containing a workplace coordinate
- * (within district radius + margin), returning undefined if outside all districts.
+ * (within district radius + margin), returning undefined if outside all districts
+ * or when coordinates are non-finite.
  */
 export function matchWorkplaceDistrict(
   x: number,
   y: number,
   districts: readonly WorkforceDistrictRef[] | undefined,
 ): WorkforceDistrictRef | undefined {
-  if (!districts || districts.length === 0) return undefined;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !districts || districts.length === 0) {
+    return undefined;
+  }
   let best: WorkforceDistrictRef | undefined;
   let bestDistSq = Number.POSITIVE_INFINITY;
 
   for (const district of districts) {
+    if (
+      !district
+      || !district.centroid
+      || !Number.isFinite(district.centroid.x)
+      || !Number.isFinite(district.centroid.y)
+    ) {
+      continue;
+    }
     const dx = x - district.centroid.x;
     const dy = y - district.centroid.y;
     const distSq = dx * dx + dy * dy;
-    const maxRadius = Math.max(0, district.radius) + DISTRICT_MATCH_MARGIN;
+    const safeRadius = Number.isFinite(district.radius) ? Math.max(0, district.radius) : 0;
+    const maxRadius = safeRadius + DISTRICT_MATCH_MARGIN;
     if (distSq <= maxRadius * maxRadius && distSq < bestDistSq) {
       bestDistSq = distSq;
       best = district;
@@ -136,7 +148,9 @@ export function evaluateWorkplacePriority(
 
   // Modest spread bonus so unstaffed active workplaces get their first worker
   // before multi-slot buildings absorb the entire idle pool.
-  if (candidate.existingWorkers === 0 && candidate.targetWorkers > 0) {
+  const existingWorkers = Number.isFinite(candidate.existingWorkers) ? candidate.existingWorkers : 0;
+  const targetWorkers = Number.isFinite(candidate.targetWorkers) ? candidate.targetWorkers : 0;
+  if (existingWorkers === 0 && targetWorkers > 0) {
     score += 15;
   }
 

@@ -36,6 +36,10 @@ export interface WallLinePlan {
   readonly firstErrorReason?: string;
 }
 
+function sanitizeAmount(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
 /**
  * Generates an orthogonal cardinal sequence of flush wall centers from
  * `(startX, startY)` toward `(endX, endY)` with spacing `step`.
@@ -52,6 +56,15 @@ export function computeWallLinePoints(
   step: number = 16,
   maxSegments: number = MAX_WALL_DRAG_SEGMENTS,
 ): WallLinePoint[] {
+  if (
+    !Number.isFinite(startX)
+    || !Number.isFinite(startY)
+    || !Number.isFinite(endX)
+    || !Number.isFinite(endY)
+  ) {
+    return [];
+  }
+
   const safeStep = Number.isFinite(step) && step > 0 ? step : 16;
   const safeCap = Math.max(1, Math.floor(Number.isFinite(maxSegments) ? maxSegments : MAX_WALL_DRAG_SEGMENTS));
 
@@ -103,10 +116,15 @@ export function evaluateWallLinePlan(
   availableResources: Resources,
   checkTileValidity: (x: number, y: number) => { valid: boolean; reason?: string },
 ): WallLinePlan {
+  const safeCost: BuildingCost = {
+    wood: sanitizeAmount(unitCost?.wood),
+    food: sanitizeAmount(unitCost?.food),
+    gold: sanitizeAmount(unitCost?.gold),
+  };
   const remaining: Resources = {
-    wood: Math.max(0, availableResources.wood),
-    food: Math.max(0, availableResources.food),
-    gold: Math.max(0, availableResources.gold),
+    wood: sanitizeAmount(availableResources?.wood),
+    food: sanitizeAmount(availableResources?.food),
+    gold: sanitizeAmount(availableResources?.gold),
   };
 
   const segments: WallLineSegment[] = [];
@@ -120,6 +138,8 @@ export function evaluateWallLinePlan(
 
   for (let i = 0; i < points.length; i++) {
     const pt = points[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+
     const tile = checkTileValidity(pt.x, pt.y);
     if (!tile.valid) {
       blockedCount += 1;
@@ -129,7 +149,7 @@ export function evaluateWallLinePlan(
       continue;
     }
 
-    const shortfall = getResourceShortfall(unitCost, remaining);
+    const shortfall = getResourceShortfall(safeCost, remaining);
     if (shortfall) {
       unaffordableCount += 1;
       if (!firstErrorReason) firstErrorReason = shortfall.message;
@@ -137,12 +157,12 @@ export function evaluateWallLinePlan(
       continue;
     }
 
-    remaining.wood -= unitCost.wood;
-    remaining.food -= unitCost.food;
-    remaining.gold -= unitCost.gold;
-    totalWood += unitCost.wood;
-    totalFood += unitCost.food;
-    totalGold += unitCost.gold;
+    remaining.wood -= safeCost.wood;
+    remaining.food -= safeCost.food;
+    remaining.gold -= safeCost.gold;
+    totalWood += safeCost.wood;
+    totalFood += safeCost.food;
+    totalGold += safeCost.gold;
     buildableCount += 1;
     segments.push({ x: pt.x, y: pt.y, status: 'buildable' });
   }

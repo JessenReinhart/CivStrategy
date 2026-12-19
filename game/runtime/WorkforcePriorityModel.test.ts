@@ -223,4 +223,16 @@ describe('matchWorkplaceDistrict', () => {
     expect(matchWorkplaceDistrict(520, 480, districts)?.status).toBe('under_attack');
     expect(matchWorkplaceDistrict(1200, 1200, districts)).toBeUndefined();
   });
+
+  it('guards non-finite coordinates, malformed centroids, and NaN district radii', () => {
+    const districts = [
+      null as unknown as { id: string; name: string; centroid: { x: number; y: number }; radius: number },
+      { id: 'bad', name: 'Bad', centroid: { x: Number.NaN, y: 100 }, radius: 200 },
+      { id: 'nan-r', name: 'Fallback Radius', centroid: { x: 100, y: 100 }, radius: Number.NaN },
+    ];
+    expect(matchWorkplaceDistrict(Number.NaN, 100, districts)).toBeUndefined();
+    expect(matchWorkplaceDistrict(100, Number.POSITIVE_INFINITY, districts)).toBeUndefined();
+    expect(matchWorkplaceDistrict(120, 100, districts)?.id).toBe('nan-r');
+    expect(matchWorkplaceDistrict(180, 100, districts)).toBeUndefined();
+  });
 });
