@@ -6,6 +6,7 @@ import {
     CAMERA_ZOOM_MAX,
     CAMERA_ZOOM_MIN,
     damp,
+    dampFactor,
     dampZoom,
     nextZoomTarget,
     scrollForZoomStep,
@@ -91,5 +92,26 @@ describe('CameraSmoothing', () => {
             Math.exp(Math.log(1) + (Math.log(2) - Math.log(1)) * (1 - Math.exp(-CAMERA_ZOOM_DAMPING_PER_SEC * 16.7 / 1000))),
             10,
         );
+    });
+
+    it('guards non-finite deltas, rates, wheel deltas, zoom, and scroll inputs without returning NaN', () => {
+        expect(dampFactor(Number.NaN, 16.7)).toBe(1);
+        expect(dampFactor(-5, 16.7)).toBe(1);
+        expect(dampFactor(10, Number.NaN)).toBe(1);
+
+        expect(damp(10, 100, 10, Number.NaN)).toBe(10);
+        expect(damp(Number.NaN, 100, 10, 16.7)).toBe(100);
+        expect(damp(10, Number.NaN, 10, 16.7)).toBe(10);
+
+        expect(dampZoom(1, 1.5, Number.NaN)).toBeCloseTo(1, 10);
+        expect(dampZoom(Number.NaN, 1.5, 16.7)).toBe(1.5);
+        expect(dampZoom(1, Number.NaN, 16.7)).toBeCloseTo(1, 10);
+
+        expect(nextZoomTarget(1.2, Number.NaN)).toBe(1.2);
+        expect(nextZoomTarget(Number.NaN, Number.NaN)).toBe(1);
+        expect(nextZoomTarget(Number.NaN, -100)).toBeGreaterThan(1);
+
+        expect(scrollForZoomStep(120, 80, Number.NaN, 150, 800, 300, 1, 1.5)).toEqual({ x: 120, y: 80 });
+        expect(scrollForZoomStep(Number.NaN, 80, 400, 150, 800, 300, 1, Number.NaN)).toEqual({ x: 0, y: 80 });
     });
 });
