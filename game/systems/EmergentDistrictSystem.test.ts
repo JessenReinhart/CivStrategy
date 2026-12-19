@@ -745,4 +745,66 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     system.destroy();
   });
 
+  it('guards non-finite deltas, corrupted building/unit coordinates, NaN zoom, and post-destroy mutations', () => {
+    const validTc = makeBuilding(BuildingType.TOWN_CENTER, 400, 400);
+    const validHouse = makeBuilding(BuildingType.HOUSE, 460, 420);
+    const nanCoordBuilding = makeBuilding(BuildingType.MARKET, Number.NaN, 440);
+    const nanHpBuilding = makeBuilding(BuildingType.FARM, 430, 460, Number.NaN, 100);
+    const nanCoordEnemy = makeUnit(1, Number.NaN, 410);
+    const nanHpEnemy = {
+      x: 415,
+      y: 415,
+      active: true,
+      getData: (key: string) => (key === 'owner' ? 1 : key === 'hp' ? Number.NaN : key === 'unitType' ? 'Cavalry' : undefined),
+    };
+    const { scene, system, createdLabels, createdGraphics, centerOn } = makeHarness(
+      [validTc, validHouse, nanCoordBuilding, nanHpBuilding],
+      1000,
+      [nanCoordEnemy, nanHpEnemy],
+    );
+
+    const recomputeSpy = vi.spyOn(system, 'recompute');
+    system.recompute();
+    recomputeSpy.mockClear();
+
+    // Corrupted buildings and units are ignored; valid district stays finite and calm
+    const districts = system.getDistricts();
+    expect(districts).toHaveLength(1);
+    expect(Number.isFinite(districts[0].centroid.x)).toBe(true);
+    expect(Number.isFinite(districts[0].centroid.y)).toBe(true);
+    expect(districts[0].status).not.toBe('under_attack');
+
+    // Non-finite delta does not poison updateAccumulator into 60Hz recompute spam
+    system.update(Number.NaN);
+    system.update(Number.POSITIVE_INFINITY);
+    system.update(16);
+    expect(recomputeSpy).not.toHaveBeenCalled();
+
+    // Non-finite camera zoom falls back cleanly without poisoning label alpha
+    scene.cameras.main.zoom = Number.NaN;
+    system.update(16);
+    for (const label of createdLabels) {
+      expect(Number.isFinite(label.alpha)).toBe(true);
+    }
+
+    // Non-finite focus coordinates are rejected cleanly
+    centerOn.mockClear();
+    expect(system.focusAmbush(Number.NaN, 400)).toBe(false);
+    expect(centerOn).not.toHaveBeenCalled();
+
+    // Post-destroy mutations are safe no-ops and never re-allocate labels or overlays
+    const districtId = districts[0].id;
+    const labelsBeforeDestroy = createdLabels.length;
+    const graphicsBeforeDestroy = createdGraphics.length;
+    system.destroy();
+    expect(system.renameDistrict(districtId, 'Ghost Quarter')).toBe(false);
+    expect(system.renameSettlement('settlement_0', 'Ghost Town')).toBe(false);
+    expect(system.focusDistrict(districtId)).toBe(false);
+    system.setLabelsVisible(false);
+    system.restoreCustomNames({ [districtId]: 'Restored' });
+    system.restoreCustomSettlementNames({ settlement_0: 'Restored' });
+    expect(createdLabels.length).toBe(labelsBeforeDestroy);
+    expect(createdGraphics.length).toBe(graphicsBeforeDestroy);
+  });
+
 });
