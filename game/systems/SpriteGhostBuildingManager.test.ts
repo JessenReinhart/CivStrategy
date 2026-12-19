@@ -443,4 +443,44 @@ describe('SpriteGhostBuildingManager — Hot-Path Optimizations (#758)', () => {
         expect(mockFrontage.setVisible).toHaveBeenCalledTimes(2);
         expect(mockFrontage.setVisible).toHaveBeenLastCalledWith(false);
     });
+
+    it('guards against non-finite cursor coordinates, malformed neighbor buildings, and inactive cached overlays', () => {
+        const malformedNeighbor = {
+            x: Number.NaN,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+        const zeroWidthNeighbor = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 0, height: 32 } : undefined),
+        };
+        const validNeighbor = {
+            x: 112,
+            y: 112,
+            active: true,
+            getData: (k: string) => (k === 'def' ? { type: BuildingType.HOUSE, width: 32, height: 32 } : undefined),
+        };
+
+        const { manager, checkBuildValidity, updatePreview, tryBuild } = makePreviewManager(true, {
+            buildings: [malformedNeighbor, zeroWidthNeighbor, validNeighbor],
+        });
+
+        // Non-finite cursor coordinates bail out cleanly without calling super.updatePreview or tryBuild
+        manager.updatePreview(Number.NaN, 100);
+        manager.updatePreview(100, Number.POSITIVE_INFINITY);
+        manager.tryBuild(Number.NaN, Number.NaN);
+        expect(updatePreview).not.toHaveBeenCalled();
+        expect(tryBuild).not.toHaveBeenCalled();
+        expect(checkBuildValidity).not.toHaveBeenCalled();
+
+        // Finite cursor coordinates skip malformed neighbors and still snap cleanly to the valid neighbor
+        const cursorIso = toIso(154, 116);
+        manager.updatePreview(cursorIso.x, cursorIso.y);
+        expect(checkBuildValidity).toHaveBeenCalledWith(144, 112, BuildingType.HOUSE);
+        const scratch = (manager as unknown as { snapNeighborScratch: unknown[] }).snapNeighborScratch;
+        expect(scratch).toHaveLength(1);
+    });
 });

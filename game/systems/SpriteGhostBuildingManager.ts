@@ -111,9 +111,26 @@ export class SpriteGhostBuildingManager extends BuildingManager {
                 y?: number;
                 active?: boolean;
             };
-            if (!b || !b.active || typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+            if (
+                !b
+                || !b.active
+                || typeof b.x !== 'number'
+                || typeof b.y !== 'number'
+                || !Number.isFinite(b.x)
+                || !Number.isFinite(b.y)
+            ) {
+                continue;
+            }
             const def = b.getData?.('def') as BuildingDef | undefined;
-            if (!def) continue;
+            if (
+                !def
+                || !Number.isFinite(def.width)
+                || !Number.isFinite(def.height)
+                || def.width <= 0
+                || def.height <= 0
+            ) {
+                continue;
+            }
 
             let entry = pool[count];
             if (!entry) {
@@ -226,8 +243,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         }
         const list = preview.list;
         for (let i = 0; i < list.length; i++) {
-            const candidate = list[i] as Phaser.GameObjects.Image;
-            if (typeof candidate.getData === 'function' && candidate.getData('placementGhostSprite') === true) {
+            const candidate = list[i] as Phaser.GameObjects.Image | null | undefined;
+            if (candidate && typeof candidate.getData === 'function' && candidate.getData('placementGhostSprite') === true) {
                 this.ghostSprite = candidate;
                 return candidate;
             }
@@ -242,13 +259,13 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         const cached = dataKey === 'placementDistrictRing'
             ? this.districtRingGraphics
             : this.frontageMarkerGraphics;
-        if (cached) {
+        if (cached && (cached as { active?: boolean }).active !== false) {
             return cached;
         }
         const list = preview.list;
         for (let i = 0; i < list.length; i++) {
-            const candidate = list[i] as Phaser.GameObjects.Graphics;
-            if (typeof candidate.getData === 'function' && candidate.getData(dataKey) === true) {
+            const candidate = list[i] as Phaser.GameObjects.Graphics | null | undefined;
+            if (candidate && typeof candidate.getData === 'function' && candidate.getData(dataKey) === true) {
                 if (dataKey === 'placementDistrictRing') {
                     this.districtRingGraphics = candidate;
                 } else {
@@ -276,6 +293,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
         if (!preview || !config) return;
 
         const def = BUILDINGS[buildingType];
+        if (!def) return;
         const targetWidth = def.width * config.scaleMultiplier;
         const initialKey = config.key;
 
@@ -283,7 +301,8 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         const sprite = this.ghostScene.add.image(0, 0, initialKey);
         sprite.setOrigin(0.5, config.originY);
-        sprite.setScale(targetWidth / Math.max(1, sprite.width));
+        const spriteWidth = Number.isFinite(sprite.width) && sprite.width > 0 ? sprite.width : 1;
+        sprite.setScale(targetWidth / spriteWidth);
         sprite.setAlpha(0.62);
         sprite.setData('placementGhostSprite', true);
         preview.add(sprite);
@@ -292,6 +311,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
     }
 
     public override updatePreview(worldX: number, worldY: number): void {
+        if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return;
         if (!this.previewBuildingType) {
             super.updatePreview(worldX, worldY);
             return;
@@ -444,7 +464,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         let ring = this.getPreviewOverlayGraphics(preview, 'placementDistrictRing');
 
-        if (tone === 'none') {
+        if (tone === 'none' || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
             if (ring && this.districtRingVisible !== false) {
                 ring.clear();
                 ring.setVisible(false);
@@ -521,7 +541,14 @@ export class SpriteGhostBuildingManager extends BuildingManager {
 
         let marker = this.getPreviewOverlayGraphics(preview, 'placementFrontageMarker');
 
-        if (!orientation || orientation.adjacentRoadTier <= 0) {
+        if (
+            !orientation
+            || orientation.adjacentRoadTier <= 0
+            || !Number.isFinite(centerX)
+            || !Number.isFinite(centerY)
+            || !Number.isFinite(orientation.entrancePoint.x)
+            || !Number.isFinite(orientation.entrancePoint.y)
+        ) {
             if (marker && this.frontageMarkerVisible !== false) {
                 marker.clear();
                 marker.setVisible(false);
@@ -591,6 +618,7 @@ export class SpriteGhostBuildingManager extends BuildingManager {
     }
 
     public override tryBuild(worldX: number, worldY: number): void {
+        if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) return;
         if (!this.previewBuildingType) {
             super.tryBuild(worldX, worldY);
             return;

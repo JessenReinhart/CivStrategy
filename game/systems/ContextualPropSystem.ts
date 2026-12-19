@@ -461,7 +461,13 @@ export class ContextualPropSystem {
   }
 
   private buildScaledAtlasTexture(source: CanvasImageSource & { width: number; height: number }): boolean {
-    if (typeof document === 'undefined' || source.width <= 0 || source.height <= 0) {
+    if (
+      typeof document === 'undefined' ||
+      !Number.isFinite(source.width) ||
+      !Number.isFinite(source.height) ||
+      source.width <= 0 ||
+      source.height <= 0
+    ) {
       return false;
     }
     // Normalize high-res painted prop atlases (512x512 = 4x) to canonical world-space bob dimensions.
@@ -526,26 +532,34 @@ export class ContextualPropSystem {
 
     let placementsChanged = false;
     const now = this.scene.gameTime;
-    if (now - this.lastReconcile >= RECONCILE_INTERVAL_MS || now < this.lastReconcile) {
+    if (Number.isFinite(now) && (now - this.lastReconcile >= RECONCILE_INTERVAL_MS || now < this.lastReconcile)) {
       this.lastReconcile = now;
       placementsChanged = this.reconcileProps();
     }
 
     this.syncAtmosphere(placementsChanged);
 
-    const view = this.scene.cameras.main.worldView;
-    const cameraMoved =
-      view.left !== this.lastViewLeft ||
-      view.top !== this.lastViewTop ||
-      view.right !== this.lastViewRight ||
-      view.bottom !== this.lastViewBottom;
+    const view = this.scene.cameras?.main?.worldView;
+    if (
+      view &&
+      Number.isFinite(view.left) &&
+      Number.isFinite(view.top) &&
+      Number.isFinite(view.right) &&
+      Number.isFinite(view.bottom)
+    ) {
+      const cameraMoved =
+        view.left !== this.lastViewLeft ||
+        view.top !== this.lastViewTop ||
+        view.right !== this.lastViewRight ||
+        view.bottom !== this.lastViewBottom;
 
-    if (placementsChanged || cameraMoved) {
-      this.lastViewLeft = view.left;
-      this.lastViewTop = view.top;
-      this.lastViewRight = view.right;
-      this.lastViewBottom = view.bottom;
-      this.updateFrustumVisibility(view, placementsChanged);
+      if (placementsChanged || cameraMoved) {
+        this.lastViewLeft = view.left;
+        this.lastViewTop = view.top;
+        this.lastViewRight = view.right;
+        this.lastViewBottom = view.bottom;
+        this.updateFrustumVisibility(view, placementsChanged);
+      }
     }
   }
 
@@ -681,9 +695,11 @@ export class ContextualPropSystem {
 
     let buildingCount = 0;
     for (let i = 0; i < buildings.length; i++) {
-      const building = buildings[i] as Phaser.GameObjects.Image;
+      const building = buildings[i] as Phaser.GameObjects.Image | null | undefined;
+      if (!building || building.active === false) continue;
+      if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) continue;
       const hp = building.getData?.('hp') as number | undefined;
-      if (typeof hp === 'number' && hp <= 0) continue;
+      if (typeof hp === 'number' && (!Number.isFinite(hp) || hp <= 0)) continue;
       if (building.getData?.('constructionComplete') === false) continue;
 
       const def = building.getData?.('def') as { type?: BuildingType; width?: number; hp?: number } | undefined;
@@ -693,7 +709,7 @@ export class ContextualPropSystem {
       const owner = (building.getData?.('owner') as number | undefined) ?? 0;
       const maxHp = (building.getData?.('maxHp') as number | undefined) ?? def?.hp;
       const healthTier = resolveBuildingHealthTier(hp, maxHp);
-      const clearance = typeof def?.width === 'number'
+      const clearance = typeof def?.width === 'number' && Number.isFinite(def.width) && def.width > 0
         ? Math.max(DEFAULT_BUILDING_CLEARANCE, def.width * 0.42)
         : DEFAULT_BUILDING_CLEARANCE;
       const clearanceSq = clearance * clearance;
@@ -857,7 +873,8 @@ export class ContextualPropSystem {
     }
     const buildingCellRadius = Math.max(1, Math.ceil(maxBuildingRadius * INV_SPATIAL_CELL_SIZE));
 
-    const waterLevel = this.scene.terrainSystem.getWaterLevel();
+    const rawWaterLevel = this.scene.terrainSystem?.getWaterLevel?.();
+    const waterLevel = typeof rawWaterLevel === 'number' && Number.isFinite(rawWaterLevel) ? rawWaterLevel : 0;
     const modifiers = this.modifiersScratch;
     const districtScratch = this.districtScratch;
     let nextIndex = 0;
@@ -891,6 +908,7 @@ export class ContextualPropSystem {
       }
       const desired = computeDesiredPropCount(baseDesired, bld.type, bld.healthTier, prosperityTier, modifiers);
       const effectiveKinds = resolveContextualPropKinds(config.kinds, bld.type, modifiers);
+      if (effectiveKinds.length === 0) continue;
 
       for (let p = 0; p < desired && nextIndex < MAX_PROPS; p++) {
         const kind = effectiveKinds[Math.floor(rng() * effectiveKinds.length)];
@@ -978,8 +996,8 @@ export class ContextualPropSystem {
         continue;
       }
 
-      const height = this.scene.terrainSystem.getHeightAt(x, y);
-      if (height <= minLandHeight) {
+      const height = this.scene.terrainSystem?.getHeightAt?.(x, y);
+      if (typeof height !== 'number' || !Number.isFinite(height) || height <= minLandHeight) {
         continue;
       }
 

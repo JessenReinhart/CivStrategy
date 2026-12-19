@@ -845,4 +845,51 @@ describe('ContextualPropSystem — Age, Storage & Emergent District Evolution', 
     expect(props.getPropCount()).toBe(0);
   });
 
+  it('guards against nullish/inactive/NaN buildings, NaN terrain heights, and non-finite camera/time updates', () => {
+    const validHouse = makeBuilding(BuildingType.HOUSE, 500, 500, 0, 120);
+    const inactiveHouse = { ...makeBuilding(BuildingType.HOUSE, 700, 500, 0, 120), active: false };
+    const nanPosHouse = makeBuilding(BuildingType.HOUSE, Number.NaN, 500, 0, 120);
+    const nanHpHouse = makeBuilding(BuildingType.HOUSE, 900, 500, 0, Number.NaN);
+    const nanWidthHouse = makeBuilding(BuildingType.HOUSE, 1100, 500, 0, 120, { width: Number.NaN });
+
+    scene = makeMockScene({
+      buildings: [
+        null as unknown as MockBuilding,
+        inactiveHouse as unknown as MockBuilding,
+        nanPosHouse,
+        nanHpHouse,
+        nanWidthHouse,
+        validHouse,
+      ],
+      // Left half of map returns NaN terrain height; right half is dry land
+      heightAt: (x) => (x < 500 ? Number.NaN : 0.5),
+    });
+    props = new ContextualPropSystem(scene);
+    tickUpdate(scene, props, 1000);
+
+    const snapshot = props.getPropsSnapshot();
+    expect(snapshot.length).toBeGreaterThan(0);
+    for (const p of snapshot) {
+      expect(Number.isFinite(p.x)).toBe(true);
+      expect(Number.isFinite(p.y)).toBe(true);
+      expect(p.x).toBeGreaterThanOrEqual(500);
+    }
+    const visibleBefore = props.getVisiblePropCount();
+    expect(visibleBefore).toBe(snapshot.length);
+
+    // Non-finite gameTime and camera worldView must not poison lastReconcile or falsely cull visible props
+    const prevTime = (scene as any).gameTime;
+    (scene as any).gameTime = Number.NaN;
+    (scene as any).cameras.main.worldView = { left: Number.NaN, top: 0, right: 1000, bottom: 1000 };
+    const handler = (scene as any).__handlers['update']?.[0];
+    expect(() => handler.call(props, Number.NaN, 16)).not.toThrow();
+    expect(props.getVisiblePropCount()).toBe(visibleBefore);
+
+    // Restoring finite gameTime & camera resumes normal updates cleanly
+    (scene as any).gameTime = prevTime + 1000;
+    (scene as any).cameras.main.worldView = { left: -2000, top: -2000, right: 4000, bottom: 4000 };
+    expect(() => handler.call(props, (scene as any).gameTime, 16)).not.toThrow();
+    expect(props.getVisiblePropCount()).toBe(snapshot.length);
+  });
+
 });
