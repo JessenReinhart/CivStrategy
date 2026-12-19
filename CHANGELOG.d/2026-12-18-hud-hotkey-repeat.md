@@ -1,0 +1,1 @@
+- Made the Workforce (`V`), Realm (`N`), and Controls (`F4`) HUD hotkey resolvers ignore held-key auto-repeat events, so holding a hotkey no longer rapidly toggles the panel or dialog open and closed.

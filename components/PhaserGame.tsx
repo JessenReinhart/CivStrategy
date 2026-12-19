@@ -7,6 +7,7 @@ import { EVENTS } from '../constants';
 import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
 import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
+import { resolveSpeedHotkeyDirection } from '../utils/gameUiHelpers';
 import { isControlsSheetOpen } from '../utils/controlsHelpHotkey';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
@@ -82,11 +83,9 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
       // behind the modal instead of letting +/− change speed under it.
       if (isControlsSheetOpen()) return;
 
-      const direction = event.key === '=' || event.key === '+'
-        ? 1
-        : event.key === '-' || event.key === '_'
-          ? -1
-          : 0;
+      // Held-key auto-repeat resolves to 0: the bridge consumes it so one
+      // physical key press steps the ladder once and the legacy HUD stays quiet.
+      const direction = resolveSpeedHotkeyDirection(event);
       if (direction === 0) return;
 
       // Modified keys belong to the browser (Ctrl/Cmd + +/- zoom), and typing

@@ -336,6 +336,16 @@ export class Pathfinder {
 
     // ─── Blocking / Unblocking ─────────────────────────────────────────────
     public markGrid(x: number, y: number, width: number, height: number, blocked: boolean): void {
+        if (
+            !Number.isFinite(x) ||
+            !Number.isFinite(y) ||
+            !Number.isFinite(width) ||
+            !Number.isFinite(height) ||
+            width < 0 ||
+            height < 0
+        ) {
+            return;
+        }
         const halfW = width / 2;
         const halfH = height / 2;
         const minX = Math.max(0, this.gridX(x - halfW));
@@ -395,6 +405,19 @@ export class Pathfinder {
      */
     public findPath(start: Phaser.Math.Vector2, end: Phaser.Math.Vector2): Phaser.Math.Vector2[] {
         const _pfT0 = performance.now();
+        if (
+            !start ||
+            !end ||
+            !Number.isFinite(start.x) ||
+            !Number.isFinite(start.y) ||
+            !Number.isFinite(end.x) ||
+            !Number.isFinite(end.y)
+        ) {
+            const _ms = performance.now() - _pfT0;
+            this.frameStats.pathMs += _ms;
+            this.totals.pathMs += _ms;
+            return [];
+        }
         const clampedStartX = Phaser.Math.Clamp(start.x, 0, this.mapWidth - 1);
         const clampedStartY = Phaser.Math.Clamp(start.y, 0, this.mapHeight - 1);
         const clampedEndX = Phaser.Math.Clamp(end.x, 0, this.mapWidth - 1);
@@ -872,8 +895,10 @@ export class Pathfinder {
      * All units moving to the same destination share one flow field.
      */
     public generateFlowField(targetX: number, targetY: number): FlowField {
-        const tgx = Math.max(0, Math.min(this.gridCols - 1, this.gridX(targetX)));
-        const tgy = Math.max(0, Math.min(this.gridRows - 1, this.gridY(targetY)));
+        const safeTargetX = Number.isFinite(targetX) ? targetX : 0;
+        const safeTargetY = Number.isFinite(targetY) ? targetY : 0;
+        const tgx = Math.max(0, Math.min(this.gridCols - 1, this.gridX(safeTargetX)));
+        const tgy = Math.max(0, Math.min(this.gridRows - 1, this.gridY(safeTargetY)));
         const cols = this.gridCols;
         const rows = this.gridRows;
         const targetIdx = tgy * cols + tgx;
@@ -951,7 +976,7 @@ export class Pathfinder {
         }
 
         this.flowFieldsGenerated++;
-        const result: FlowField = { dirX, dirY, cols, rows, targetX, targetY, version: this.gridVersion };
+        const result: FlowField = { dirX, dirY, cols, rows, targetX: safeTargetX, targetY: safeTargetY, version: this.gridVersion };
 
         if (this.flowFieldCache.size >= MAX_FLOW_FIELD_CACHE) {
             const firstKey = this.flowFieldCache.keys().next().value;
@@ -1142,7 +1167,7 @@ export class Pathfinder {
      * (always processing at least 1 non-cancelled request so the queue never starves).
      */
     public processQueueBudgeted(budget: number, maxMs: number = DEFAULT_QUEUE_TIME_BUDGET_MS): void {
-        if (this.requestQueueHead >= this.requestQueue.length || budget <= 0) return;
+        if (this.requestQueueHead >= this.requestQueue.length || !Number.isFinite(budget) || budget <= 0) return;
 
         const t0 = performance.now();
         let processed = 0;

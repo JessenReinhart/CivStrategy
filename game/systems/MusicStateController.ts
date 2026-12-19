@@ -17,6 +17,17 @@ export interface UrbanMusicSignals {
   readonly sunIntensity?: number;
 }
 
+const DEFAULT_BATTLE_RELEASE_DELAY_MS = 8_000;
+
+function nonNegFinite(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function clampUnitVolume(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
 export function isPlayerEnemyEngagement(attackerOwner: unknown, targetOwner: unknown): boolean {
   return (attackerOwner === 0 && targetOwner === 1)
     || (attackerOwner === 1 && targetOwner === 0);
@@ -29,9 +40,9 @@ export function isPlayerEnemyEngagement(attackerOwner: unknown, targetOwner: unk
  */
 export function hasUrbanSiegeAlert(signals: UrbanMusicSignals | undefined): boolean {
   if (!signals) return false;
-  return (signals.underAttackDistrictCount ?? 0) > 0
-    || (signals.underAttackSettlementCount ?? 0) > 0
-    || (signals.panickingCitizenCount ?? 0) >= 2
+  return nonNegFinite(signals.underAttackDistrictCount) > 0
+    || nonNegFinite(signals.underAttackSettlementCount) > 0
+    || nonNegFinite(signals.panickingCitizenCount) >= 2
     || signals.townBellActive === true;
 }
 
@@ -43,12 +54,12 @@ export function hasUrbanSiegeAlert(signals: UrbanMusicSignals | undefined): bool
  */
 export function resolveUrbanBattleWeight(signals: UrbanMusicSignals | undefined): number {
   if (!signals) return 0;
-  const districtWeight = Math.max(0, signals.underAttackDistrictCount ?? 0) * 4;
-  const settlementAttackWeight = Math.max(0, signals.underAttackSettlementCount ?? 0) * 4;
-  const raidedSettlementWeight = Math.min(4, Math.max(0, signals.raidedSettlementCount ?? 0) * 2);
+  const districtWeight = nonNegFinite(signals.underAttackDistrictCount) * 4;
+  const settlementAttackWeight = nonNegFinite(signals.underAttackSettlementCount) * 4;
+  const raidedSettlementWeight = Math.min(4, nonNegFinite(signals.raidedSettlementCount) * 2);
   const townBellWeight = signals.townBellActive === true ? 4 : 0;
-  const panicWeight = Math.min(4, Math.floor(Math.max(0, signals.panickingCitizenCount ?? 0) / 2));
-  const supplyWeight = Math.min(2, Math.max(0, signals.disruptedSupplyRoutes ?? 0));
+  const panicWeight = Math.min(4, Math.floor(nonNegFinite(signals.panickingCitizenCount) / 2));
+  const supplyWeight = Math.min(2, nonNegFinite(signals.disruptedSupplyRoutes));
   return districtWeight
     + settlementAttackWeight
     + raidedSettlementWeight
@@ -62,11 +73,19 @@ export function resolveUrbanBattleWeight(signals: UrbanMusicSignals | undefined)
  * target swaps and formation movement do not cause rapid soundtrack flicker.
  */
 export class MusicStateController {
+  private readonly battleReleaseDelayMs: number;
   private battleHoldUntilMs = 0;
 
-  constructor(private readonly battleReleaseDelayMs = 8_000) {}
+  constructor(battleReleaseDelayMs = DEFAULT_BATTLE_RELEASE_DELAY_MS) {
+    this.battleReleaseDelayMs = Number.isFinite(battleReleaseDelayMs) && battleReleaseDelayMs >= 0
+      ? battleReleaseDelayMs
+      : DEFAULT_BATTLE_RELEASE_DELAY_MS;
+  }
 
   resolve(nowMs: number, combatActive: boolean): MusicMode {
+    if (!Number.isFinite(nowMs)) {
+      return combatActive ? 'battle' : 'idle';
+    }
     if (combatActive) {
       this.battleHoldUntilMs = Math.max(
         this.battleHoldUntilMs,
@@ -89,9 +108,10 @@ export class MusicStateController {
  * full-scale army clashes have distinct dynamic headroom.
  */
 export function resolveBattleTrackVolume(baseVolume: number, engagedUnitCount: number): number {
-  const clampedCount = Math.max(0, engagedUnitCount);
+  const safeBase = clampUnitVolume(baseVolume);
+  const clampedCount = nonNegFinite(engagedUnitCount);
   const intensity = Math.min(1, clampedCount / 8);
-  return Math.min(1, Math.max(0, baseVolume * (0.92 + intensity * 0.16)));
+  return Math.min(1, Math.max(0, safeBase * (0.92 + intensity * 0.16)));
 }
 
 /**
@@ -104,7 +124,8 @@ export function resolveIdleTrackVolume(
   baseVolume: number,
   signals: UrbanMusicSignals | undefined,
 ): number {
-  if (!signals) return Math.min(1, Math.max(0, baseVolume));
+  const safeBase = clampUnitVolume(baseVolume);
+  if (!signals) return safeBase;
 
   let diurnalFactor = 1.0;
   if (typeof signals.sunIntensity === 'number' && Number.isFinite(signals.sunIntensity)) {
@@ -116,11 +137,14 @@ export function resolveIdleTrackVolume(
   }
 
   const seasonalFactor = signals.season === Season.WINTER ? 0.92 : 1.0;
-  const damagedCount = Math.max(0, signals.damagedDistrictCount ?? 0)
-    + Math.max(0, signals.raidedSettlementCount ?? 0);
-  const repairingCount = Math.max(0, signals.repairingBuildingCount ?? 0);
-  const thrivingCount = Math.max(0, signals.thrivingDistrictCount ?? 0);
-  const extraSettlements = Math.max(0, (signals.activeSettlementCount ?? 1) - 1);
+  const damagedCount = nonNegFinite(signals.damagedDistrictCount)
+    + nonNegFinite(signals.raidedSettlementCount);
+  const repairingCount = nonNegFinite(signals.repairingBuildingCount);
+  const thrivingCount = nonNegFinite(signals.thrivingDistrictCount);
+  const activeSettlements = typeof signals.activeSettlementCount === 'number' && Number.isFinite(signals.activeSettlementCount)
+    ? signals.activeSettlementCount
+    : 1;
+  const extraSettlements = Math.max(0, activeSettlements - 1);
 
   let prosperityFactor: number;
   if (damagedCount > 0) {
@@ -131,7 +155,7 @@ export function resolveIdleTrackVolume(
     prosperityFactor = 1 + Math.min(0.08, thrivingCount * 0.04) + Math.min(0.04, extraSettlements * 0.02);
   }
 
-  return Math.min(1, Math.max(0, baseVolume * diurnalFactor * seasonalFactor * prosperityFactor));
+  return Math.min(1, Math.max(0, safeBase * diurnalFactor * seasonalFactor * prosperityFactor));
 }
 
 export type CombatThreatLevel = 'calm' | 'skirmish' | 'pitched-battle';
@@ -146,9 +170,10 @@ export function resolveCombatThreatLevel(
   nearbyClashCount = 0,
   urbanSignals?: UrbanMusicSignals,
 ): CombatThreatLevel {
-  const effectiveEngagement = Math.max(0, engagedUnitCount) + resolveUrbanBattleWeight(urbanSignals);
-  if (effectiveEngagement <= 0 && nearbyClashCount <= 0) return 'calm';
-  if (effectiveEngagement >= 6 || nearbyClashCount >= 3) return 'pitched-battle';
+  const safeClashes = nonNegFinite(nearbyClashCount);
+  const effectiveEngagement = nonNegFinite(engagedUnitCount) + resolveUrbanBattleWeight(urbanSignals);
+  if (effectiveEngagement <= 0 && safeClashes <= 0) return 'calm';
+  if (effectiveEngagement >= 6 || safeClashes >= 3) return 'pitched-battle';
   return 'skirmish';
 }
 

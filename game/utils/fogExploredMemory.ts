@@ -36,7 +36,7 @@ export function computeExploredMaskLayout(
     const safeHeight = Math.max(1, Math.round(Number.isFinite(mapHeight) ? mapHeight : 0));
     const isoWidth = safeWidth + safeHeight;
     const isoHeight = isoWidth / 2;
-    const limit = Math.max(1, maxDimension);
+    const limit = Math.max(1, Number.isFinite(maxDimension) ? maxDimension : EXPLORED_MASK_MAX_DIMENSION);
     const scale = Math.min(1, limit / Math.max(isoWidth, isoHeight));
 
     return {
@@ -186,7 +186,8 @@ export function encodeExploredMemory(
     if (!isPositiveInt(width) || !isPositiveInt(height)) return null;
     if (explored.length < width * height) return null;
 
-    const limit = Math.max(1, Math.floor(maxDimension));
+    const safeMax = Number.isFinite(maxDimension) ? maxDimension : EXPLORED_SAVE_MAX_DIMENSION;
+    const limit = Math.max(1, Math.floor(safeMax));
     const scale = Math.min(1, limit / Math.max(width, height));
     const outWidth = Math.max(1, Math.ceil(width * scale));
     const outHeight = Math.max(1, Math.ceil(height * scale));
@@ -196,6 +197,7 @@ export function encodeExploredMemory(
     for (let y = 0; y < outHeight; y++) {
         const y0 = Math.floor((y * height) / outHeight);
         const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * height) / outHeight));
+        const outRow = y * outWidth;
         for (let x = 0; x < outWidth; x++) {
             const x0 = Math.floor((x * width) / outWidth);
             const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * width) / outWidth));
@@ -211,7 +213,7 @@ export function encodeExploredMemory(
             }
             if (!seen) continue;
             anyExplored = true;
-            const cell = y * outWidth + x;
+            const cell = outRow + x;
             packed[cell >> 3] |= 1 << (cell & 7);
         }
     }
@@ -242,10 +244,12 @@ export function decodeExploredMemory(
     const explored = new Uint8Array(width * height);
     for (let y = 0; y < height; y++) {
         const srcY = Math.min(srcHeight - 1, Math.floor((y * srcHeight) / height));
+        const srcRow = srcY * srcWidth;
+        const dstRow = y * width;
         for (let x = 0; x < width; x++) {
             const srcX = Math.min(srcWidth - 1, Math.floor((x * srcWidth) / width));
-            const cell = srcY * srcWidth + srcX;
-            if ((packed[cell >> 3] >> (cell & 7)) & 1) explored[y * width + x] = 1;
+            const cell = srcRow + srcX;
+            if ((packed[cell >> 3] >> (cell & 7)) & 1) explored[dstRow + x] = 1;
         }
     }
     return explored;

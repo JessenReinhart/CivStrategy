@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TERRAIN_CONFIG } from '../../constants';
-import { toCartesian, toCartesianElev, toIsoElev, toIsoElevInto } from './iso';
+import { isoElevDepth, toCartesian, toCartesianElev, toIsoElev, toIsoElevInto } from './iso';
 
 describe('toCartesianElev', () => {
     it('falls back to flat toCartesian when no height sampler is provided', () => {
@@ -67,6 +67,29 @@ describe('toCartesianElev', () => {
         expect(recoveredS).toBeGreaterThan(500);
         const reprojected = toIsoElev(recovered.x, recovered.y, getHeight(recovered.x, recovered.y));
         expect(reprojected.y).toBeCloseTo(screenIso.y, 0);
+    });
+
+    it('guards non-finite terrainHeight and heightRef across elevation helpers', () => {
+        const flatIso = toIsoElev(400, 200, TERRAIN_CONFIG.WATER_LEVEL);
+        expect(toIsoElev(400, 200, Number.NaN)).toEqual(flatIso);
+        expect(toIsoElev(400, 200, 0.7, Number.NaN)).toEqual(toIsoElev(400, 200, 0.7));
+        expect(isoElevDepth(400, 200, Number.NaN)).toBe(flatIso.y);
+
+        const scratch = { x: 0, y: 0 };
+        toIsoElevInto(scratch, 400, 200, Number.POSITIVE_INFINITY);
+        expect(scratch).toEqual(flatIso);
+
+        let calls = 0;
+        const badCoord = toCartesianElev(Number.NaN, 100, () => {
+            calls += 1;
+            return 0.5;
+        });
+        expect(calls).toBe(0);
+        expect(Number.isNaN(badCoord.x)).toBe(true);
+
+        const validWithBadRef = toCartesianElev(flatIso.x, flatIso.y, () => 0.68, Number.NaN);
+        expect(Number.isFinite(validWithBadRef.x)).toBe(true);
+        expect(Number.isFinite(validWithBadRef.y)).toBe(true);
     });
 });
 

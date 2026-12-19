@@ -123,10 +123,11 @@ export function evaluateProductionChains(
   owner = 0,
   season?: Season,
 ): ProductionChainSummary {
-  if (routes.length === 0) {
+  if (!routes || routes.length === 0 || !Number.isFinite(owner)) {
     return EMPTY_PRODUCTION_CHAIN_SUMMARY;
   }
 
+  let matchedRoutes = 0;
   let foodActive = 0;
   let foodDisrupted = 0;
   let woodActive = 0;
@@ -143,7 +144,8 @@ export function evaluateProductionChains(
 
   for (let i = 0; i < routes.length; i++) {
     const route = routes[i];
-    if (route.owner !== owner) continue;
+    if (!route || route.owner !== owner) continue;
+    matchedRoutes++;
     const linkWeight = route.isRegional ? REGIONAL_ROUTE_LINK_WEIGHT : 1;
     switch (route.cargo) {
       case 'food':
@@ -185,6 +187,10 @@ export function evaluateProductionChains(
         }
         break;
     }
+  }
+
+  if (matchedRoutes === 0) {
+    return EMPTY_PRODUCTION_CHAIN_SUMMARY;
   }
 
   const provisions = resolveTwoLegChain(

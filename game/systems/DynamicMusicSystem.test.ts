@@ -7,8 +7,8 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { Season } from '../../types';
-import { DynamicMusicSystem } from './DynamicMusicSystem';
+import { Season, UnitState, type GameUnit } from '../../types';
+import { DynamicMusicSystem, hasActiveBattle } from './DynamicMusicSystem';
 import { publishAudioSettings } from './audioSettings';
 
 const IDLE_VOLUME = 0.34;
@@ -44,9 +44,11 @@ type Internals = {
   idleTrack: FakeTrack;
   battleTrack: FakeTrack;
   currentMode: 'idle' | 'battle' | null;
+  fadeTween: unknown;
   sampleUrbanSignals: () => Record<string, unknown>;
   updateMusicState: () => void;
   unlockAudio: () => void;
+  pause: () => void;
   resume: () => void;
   switchMode: (mode: 'idle' | 'battle', immediate?: boolean) => void;
   destroy: () => void;
@@ -115,6 +117,7 @@ describe('DynamicMusicSystem master audio', () => {
     const initialPlayCalls = internals.idleTrack.play.mock.calls.length;
 
     internals.destroy();
+    const pauseCallsAfterDestroy = internals.idleTrack.pause.mock.calls.length;
 
     expect(scene.events.off).toHaveBeenCalledWith('shutdown', expect.any(Function), expect.anything());
     expect(scene.events.off).toHaveBeenCalledWith('pause', expect.any(Function), expect.anything());
@@ -126,10 +129,12 @@ describe('DynamicMusicSystem master audio', () => {
     expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME);
 
     internals.unlockAudio();
+    internals.pause();
     internals.resume();
     internals.switchMode('battle', true);
     expect(internals.currentMode).toBe('idle');
     expect(internals.idleTrack.play.mock.calls.length).toBe(initialPlayCalls);
+    expect(internals.idleTrack.pause.mock.calls.length).toBe(pauseCallsAfterDestroy);
   });
 });
 
@@ -384,5 +389,87 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     const rebuildingVolume = internals.idleTrack.volume;
     expect(rebuildingVolume).toBeGreaterThan(damagedVolume);
     expect(rebuildingVolume).toBeLessThan(IDLE_VOLUME);
+  });
+
+  it('clears fadeTween on immediate mode switch so live volume slewing resumes', () => {
+    let sunIntensity = 0.9;
+    const { internals } = createSystem([], {
+      dayNightSystem: {
+        getState: () => ({ sunIntensity }),
+      },
+    });
+
+    // Start a non-immediate crossfade into battle, leaving fadeTween active
+    internals.switchMode('battle', false);
+    expect(internals.fadeTween).not.toBeNull();
+
+    // Immediately switch back to idle: fadeTween must be cleared so slewing is not permanently blocked
+    internals.switchMode('idle', true);
+    expect(internals.fadeTween).toBeNull();
+
+    const startVolume = internals.idleTrack.volume;
+    sunIntensity = 0.0;
+    internals.updateMusicState();
+    expect(internals.idleTrack.volume).toBeLessThan(startVolume);
+  });
+
+  it('guards against nullish entries, NaN building HP, synchronous play throws, and out-of-range tween volumes', () => {
+    expect(hasActiveBattle([
+      null as unknown as GameUnit,
+      { active: true, state: UnitState.ATTACKING, target: { active: true } } as unknown as GameUnit,
+    ])).toBe(false);
+
+    let capturedOnUpdate: ((tween: { getValue: () => number }) => void) | undefined;
+    const { internals } = createSystem([], {
+      tweens: {
+        addCounter: vi.fn((cfg: { onUpdate?: (tween: { getValue: () => number }) => void }) => {
+          capturedOnUpdate = cfg.onUpdate;
+          return { stop: vi.fn() };
+        }),
+      },
+      emergentDistrictSystem: {
+        getDistricts: () => [null as unknown as { owner?: number; status?: string }, { owner: 0, status: 'thriving' }],
+        getRealmOverview: () => ({
+          settlements: [undefined as unknown as { owner?: number; status?: string }, { owner: 0, status: 'thriving' }],
+        }),
+      },
+      buildings: {
+        getChildren: () => [
+          {
+            active: true,
+            getData: (k: string) => {
+              if (k === 'owner') return 0;
+              if (k === 'repairing') return true;
+              if (k === 'hp') return Number.NaN;
+              if (k === 'maxHp') return 100;
+              return undefined;
+            },
+          },
+        ],
+      },
+    });
+
+    const signals = internals.sampleUrbanSignals();
+    expect(signals.thrivingDistrictCount).toBe(1);
+    expect(signals.activeSettlementCount).toBe(1);
+    expect(signals.repairingBuildingCount).toBe(0);
+
+    // Synchronous play() throw in unlockAudio must not escape the gesture handler
+    internals.idleTrack.play.mockImplementationOnce(() => {
+      throw new Error('autoplay blocked');
+    });
+    expect(() => internals.unlockAudio()).not.toThrow();
+
+    // Out-of-range or NaN tween progress must clamp audio volume cleanly to [0, 1]
+    internals.switchMode('battle', false);
+    capturedOnUpdate?.({ getValue: () => 2.5 });
+    expect(internals.idleTrack.volume).toBeGreaterThanOrEqual(0);
+    expect(internals.idleTrack.volume).toBeLessThanOrEqual(1);
+    expect(internals.battleTrack.volume).toBeGreaterThanOrEqual(0);
+    expect(internals.battleTrack.volume).toBeLessThanOrEqual(1);
+
+    capturedOnUpdate?.({ getValue: () => Number.NaN });
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.battleTrack.volume).toBe(0);
   });
 });

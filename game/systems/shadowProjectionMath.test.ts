@@ -70,6 +70,21 @@ describe('calculateShadowProjection', () => {
     expect(noon.penumbraAlphaScale).toBeGreaterThan(dusk.penumbraAlphaScale);
     expect(noon.contactShadowScale).toBeGreaterThan(dusk.contactShadowScale);
   });
+
+  it('guards non-finite angle, length, and heightScale without producing NaN', () => {
+    const projection = calculateShadowProjection({
+      shadowAngleRad: Number.NaN,
+      shadowLength: Number.POSITIVE_INFINITY,
+      shadowHeightScale: Number.NaN,
+    });
+
+    expect(projection.length).toBe(0);
+    expect(Number.isFinite(projection.directionX)).toBe(true);
+    expect(Number.isFinite(projection.directionY)).toBe(true);
+    expect(Number.isFinite(projection.rotation)).toBe(true);
+    expect(projection.penumbraAlphaScale).toBe(1.0);
+    expect(projection.contactShadowScale).toBe(1.2);
+  });
 });
 
 describe('shadow emitter detection', () => {
@@ -131,6 +146,22 @@ describe('shadow emitter detection', () => {
     expect(profile?.leftNorm).toBeCloseTo(2 / 11);
     expect(profile?.rightNorm).toBeCloseTo(9 / 11);
     expect(profile?.yNorm).toBeCloseTo(8 / 11);
+  });
+
+  it('rejects non-integer dimensions and guards non-finite scan options', () => {
+    const mask = alphaMask(10, 10, [{ y: 6, left: 2, right: 8 }]);
+    expect(detectShadowEmitterProfile(mask, Number.NaN, 10, { minYNorm: 0, maxYNorm: 1 })).toBeNull();
+    expect(detectShadowEmitterProfile(mask, 10, 10.5, { minYNorm: 0, maxYNorm: 1 })).toBeNull();
+
+    const profile = detectShadowEmitterProfile(mask, 10, 10, {
+      minYNorm: Number.NaN,
+      maxYNorm: Number.POSITIVE_INFINITY,
+      alphaThreshold: Number.NaN,
+      minSpanNorm: Number.NaN,
+      minGroundedSpanRatio: Number.NaN,
+    });
+    expect(profile).not.toBeNull();
+    expect(profile?.yNorm).toBeCloseTo(6 / 9);
   });
 });
 

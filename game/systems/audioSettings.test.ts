@@ -94,6 +94,33 @@ describe('audio settings', () => {
     expect(currentAudioSettings()).toEqual({ volume: 0.5, muted: false });
   });
 
+  it('skips redundant storage writes and subscriber notifications when normalized settings are unchanged', () => {
+    const setItem = vi.fn();
+    const storage = {
+      getItem: () => null,
+      setItem,
+    };
+    const listener = vi.fn();
+    const unsubscribe = subscribeAudioSettings(listener);
+
+    // Move to a distinct baseline first
+    publishAudioSettings({ volume: 0.75, muted: false }, storage);
+    setItem.mockClear();
+    listener.mockClear();
+
+    // Exact repeat and clamped-equivalent values must be no-ops
+    const repeat = publishAudioSettings({ volume: 0.75, muted: false }, storage);
+    expect(repeat).toEqual({ volume: 0.75, muted: false });
+    expect(setItem).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+
+    // Mutating returned snapshot must not corrupt cached state
+    repeat.volume = 0;
+    expect(currentAudioSettings()).toEqual({ volume: 0.75, muted: false });
+
+    unsubscribe();
+  });
+
   it('pushes volume before mute so a muted sound system cannot be unmuted by the gain write', () => {
     const calls: string[] = [];
     const sound = {

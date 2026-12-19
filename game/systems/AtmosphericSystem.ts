@@ -663,7 +663,7 @@ export class AtmosphericSystem {
     }
 
     private updateTiltShift(cam: Phaser.Cameras.Scene2D.Camera, force: boolean = false): void {
-        if (!this.tiltShiftEffect) return;
+        if (!this.tiltShiftEffect || !Number.isFinite(cam.zoom) || cam.zoom <= 0) return;
         const zoom = Phaser.Math.Clamp(cam.zoom, 0.3, 2.5);
         
         if (!force &&
@@ -684,16 +684,20 @@ export class AtmosphericSystem {
     }
 
     public update(time: number, delta: number) {
-        if (this.destroyed) return;
+        if (this.destroyed || !Number.isFinite(time) || !Number.isFinite(delta) || delta < 0) return;
         const cam = this.context.scene.cameras?.main;
         if (!cam) return;
         const viewRect = cam.worldView;
+        if (!viewRect) return;
 
         // Track camera position for seasonal tint redraw using scalars (R33)
         const viewX = viewRect.x;
         const viewY = viewRect.y;
         const viewW = viewRect.width;
         const viewH = viewRect.height;
+        if (!Number.isFinite(viewX) || !Number.isFinite(viewY) || !Number.isFinite(viewW) || !Number.isFinite(viewH)) {
+            return;
+        }
         const cameraMoved =
             this.prevViewX !== viewX ||
             this.prevViewY !== viewY ||
@@ -789,7 +793,8 @@ export class AtmosphericSystem {
             }
 
             const suppressWorldParticles =
-                cam.zoom < HEARTH_MIN_ZOOM
+                !Number.isFinite(cam.zoom)
+                || cam.zoom < HEARTH_MIN_ZOOM
                 || Boolean((this.context.scene as { stressTestConfig?: unknown } | undefined)?.stressTestConfig);
             if (suppressWorldParticles) {
                 this.hideAllHearthSmoke();
@@ -958,8 +963,10 @@ export class AtmosphericSystem {
             const def = b.getData?.('def') as BuildingDef | undefined;
             if (!def?.type) continue;
 
-            const maxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
-            const hp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+            const rawMaxHp = (b.getData?.('maxHp') as number | undefined) ?? def.maxHp ?? 100;
+            const maxHp = Number.isFinite(rawMaxHp) ? rawMaxHp : 100;
+            const rawHp = (b.getData?.('hp') as number | undefined) ?? maxHp;
+            const hp = Number.isFinite(rawHp) ? rawHp : maxHp;
             const isDamaged = maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD;
             const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
             if (isDamaged) {
@@ -975,20 +982,22 @@ export class AtmosphericSystem {
             let isoY: number;
             let depth: number;
             if (visual && typeof visual.x === 'number' && typeof visual.y === 'number') {
+                if (!Number.isFinite(visual.x) || !Number.isFinite(visual.y)) continue;
                 isoX = visual.x;
                 isoY = visual.y;
-                depth = typeof visual.depth === 'number' ? visual.depth : isoY + 80;
+                depth = typeof visual.depth === 'number' && Number.isFinite(visual.depth) ? visual.depth : isoY + 80;
             } else {
+                if (typeof b.x !== 'number' || typeof b.y !== 'number' || !Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
                 const rawIsoX = b.x - b.y;
                 if (rawIsoX < minX || rawIsoX > maxX) continue;
-                const h = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
-                toIsoElevInto(this.isoScratch, b.x, b.y, h);
+                const rawHeight = terrain?.getHeightAt?.(b.x, b.y) ?? 0;
+                toIsoElevInto(this.isoScratch, b.x, b.y, Number.isFinite(rawHeight) ? rawHeight : 0);
                 isoX = this.isoScratch.x;
                 isoY = this.isoScratch.y;
                 depth = isoY + 80;
             }
 
-            if (isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
+            if (!Number.isFinite(isoX) || !Number.isFinite(isoY) || isoX < minX || isoX > maxX || isoY < minY || isoY > maxY) continue;
 
             if (isDamaged) {
                 const idx = this.damageCandidateCount++;
@@ -1352,7 +1361,9 @@ export class AtmosphericSystem {
                 mote.sprite.y += mote.fallSpeed * dtSec;
 
                 if (
-                    mote.sprite.x < minX
+                    !Number.isFinite(mote.sprite.x)
+                    || !Number.isFinite(mote.sprite.y)
+                    || mote.sprite.x < minX
                     || mote.sprite.x > maxX
                     || mote.sprite.y < minY
                     || mote.sprite.y > maxY
@@ -1515,6 +1526,7 @@ export class AtmosphericSystem {
     }
 
     public getWindSway(x: number, y: number, time: number): number {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(time)) return 0;
         // Use Perlin-like noise (sine combination) for wind
         // Low frequency base sway
         const base = Math.sin(time * 0.0005 + x * 0.002 + y * 0.002);

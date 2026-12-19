@@ -17,6 +17,10 @@ export interface ResourceShortfall {
   message: string;
 }
 
+function finiteOrZero(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
 /**
  * Computes how far short a stockpile is from a spend cost across wood, food,
  * and gold, formatting a single player-facing shortfall message (e.g.
@@ -26,9 +30,9 @@ export function getResourceShortfall(
   cost: ResourceCost,
   resources: ResourceStockpile,
 ): ResourceShortfall | null {
-  const wood = Math.max(0, (cost.wood ?? 0) - (resources.wood ?? 0));
-  const food = Math.max(0, (cost.food ?? 0) - (resources.food ?? 0));
-  const gold = Math.max(0, (cost.gold ?? 0) - (resources.gold ?? 0));
+  const wood = Math.max(0, finiteOrZero(cost.wood) - finiteOrZero(resources.wood));
+  const food = Math.max(0, finiteOrZero(cost.food) - finiteOrZero(resources.food));
+  const gold = Math.max(0, finiteOrZero(cost.gold) - finiteOrZero(resources.gold));
   if (wood === 0 && food === 0 && gold === 0) return null;
 
   const parts: string[] = [];

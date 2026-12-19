@@ -219,8 +219,10 @@ function cargoForSatellite(
   if (role === 'fort') return 'military';
   if (role === 'farming_settlement') return 'food';
   if (role === 'mining_settlement') {
-    const lumberCount = cluster.filter((b) => b.type === BuildingType.LUMBER_CAMP).length;
-    return lumberCount > 0 ? 'wood' : 'goods';
+    for (let i = 0; i < cluster.length; i++) {
+      if (cluster[i].type === BuildingType.LUMBER_CAMP) return 'wood';
+    }
+    return 'goods';
   }
   return 'goods';
 }
@@ -250,17 +252,30 @@ export function detectRealmOverview(
   options: RealmDetectionOptions = {},
 ): RealmOverview {
   const owner = options.owner ?? 0;
-  const clusterRadius = options.clusterRadius ?? SETTLEMENT_CLUSTER_RADIUS;
-  const maxRouteDistance = options.maxRouteDistance ?? REGIONAL_ROUTE_MAX_DISTANCE;
-  const threatRadius = options.threatRadius ?? SETTLEMENT_THREAT_RADIUS;
-  const coastalProbeRadius = options.coastalProbeRadius ?? COASTAL_PROBE_RADIUS;
+  const clusterRadius =
+    typeof options.clusterRadius === 'number' && Number.isFinite(options.clusterRadius) && options.clusterRadius > 0
+      ? options.clusterRadius
+      : SETTLEMENT_CLUSTER_RADIUS;
+  const maxRouteDistance =
+    typeof options.maxRouteDistance === 'number' && Number.isFinite(options.maxRouteDistance) && options.maxRouteDistance > 0
+      ? options.maxRouteDistance
+      : REGIONAL_ROUTE_MAX_DISTANCE;
+  const threatRadius =
+    typeof options.threatRadius === 'number' && Number.isFinite(options.threatRadius) && options.threatRadius >= 0
+      ? options.threatRadius
+      : SETTLEMENT_THREAT_RADIUS;
+  const coastalProbeRadius =
+    typeof options.coastalProbeRadius === 'number' && Number.isFinite(options.coastalProbeRadius) && options.coastalProbeRadius > 0
+      ? options.coastalProbeRadius
+      : COASTAL_PROBE_RADIUS;
   const disruptedRouteIds = options.disruptedRouteIds;
 
   const ownedBuildings: RealmBuildingInput[] = [];
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
     if (b.active === false || b.owner !== owner) continue;
-    if (b.hp !== undefined && b.hp <= 0) continue;
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+    if (b.hp !== undefined && (!Number.isFinite(b.hp) || b.hp <= 0)) continue;
     ownedBuildings.push(b);
   }
 
@@ -340,7 +355,8 @@ export function detectRealmOverview(
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (u.active === false) continue;
-    if (u.hp !== undefined && u.hp <= 0) continue;
+    if (!Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
+    if (u.hp !== undefined && (!Number.isFinite(u.hp) || u.hp <= 0)) continue;
     if (u.owner === owner) {
       if (u.isMilitary !== false) friendlyMilitary.push(u);
     } else if (u.owner >= 0) {
@@ -408,16 +424,19 @@ export function detectRealmOverview(
   const claimedPrevIds = new Set<string>();
   const stabilizedSummaries = rawSummaries.map((item) => {
     let bestPrev: RealmSettlement | null = null;
-    let bestDist = clusterRadius;
+    let bestDistSq = clusterRadius * clusterRadius;
     for (let i = 0; i < previousSettlements.length; i++) {
       const prev = previousSettlements[i];
       if (prev.owner !== owner || claimedPrevIds.has(prev.id)) continue;
+      if (!Number.isFinite(prev.centroid.x) || !Number.isFinite(prev.centroid.y)) continue;
       const prevIsCapital = prev.role === 'capital';
       if (item.isCapital !== prevIsCapital) continue;
       if (!item.isCapital && prev.role !== item.role) continue;
-      const d = Math.hypot(prev.centroid.x - item.cx, prev.centroid.y - item.cy);
-      if (d <= bestDist) {
-        bestDist = d;
+      const dx = prev.centroid.x - item.cx;
+      const dy = prev.centroid.y - item.cy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
         bestPrev = prev;
       }
     }
@@ -702,15 +721,23 @@ export function getSuppliedFortTerritoryProjections(
   const projections: FortTerritoryProjection[] = [];
   for (let i = 0; i < overview.settlements.length; i++) {
     const s = overview.settlements[i];
-    if (s.role !== 'fort' || s.status !== 'connected' || s.militaryGarrison <= 0) {
+    if (
+      s.role !== 'fort'
+      || s.status !== 'connected'
+      || !Number.isFinite(s.militaryGarrison)
+      || s.militaryGarrison <= 0
+      || !Number.isFinite(s.anchor.x)
+      || !Number.isFinite(s.anchor.y)
+    ) {
       continue;
     }
+    const baseRadius = Number.isFinite(s.radius) && s.radius > 0 ? s.radius : 0;
     projections.push({
       settlementId: s.id,
       owner: s.owner,
       x: s.anchor.x,
       y: s.anchor.y,
-      radius: Math.max(s.radius + REALM_FORT_TERRITORY_PROJECTION_BONUS, REALM_FORT_MIN_TERRITORY_RADIUS),
+      radius: Math.max(baseRadius + REALM_FORT_TERRITORY_PROJECTION_BONUS, REALM_FORT_MIN_TERRITORY_RADIUS),
     });
   }
   return projections;

@@ -640,4 +640,76 @@ describe('LiquidCombatSystem - single-pass pooling, (-1,-1) cell fix, and spatia
         system.destroy();
         expect(offSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('guards precompute() after destroy() so cleared pools/maps are not repopulated', () => {
+        const units: GameUnit[] = [
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 50, y: 50, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 105, y: 50, owner: 1, spatialKey: '0,0' }),
+        ];
+        const scene = makeScene({ units });
+        const system = new LiquidCombatSystem(scene);
+
+        system.destroy();
+        system.precompute();
+
+        expect(system.pressureCellCount).toBe(0);
+        expect(system.contactLineCount).toBe(0);
+    });
+
+    it('ignores non-finite unit positions/velocities, query coordinates, and math inputs without NaN poisoning', () => {
+        const units: GameUnit[] = [
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 50, y: 50, velocity: { x: 20, y: 0 }, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: Number.NaN, y: 50, velocity: { x: 20, y: 0 }, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 52, y: 50, velocity: { x: Number.NaN, y: Number.POSITIVE_INFINITY }, owner: 0, spatialKey: '0,0' }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 105, y: 50, velocity: { x: -20, y: 0 }, owner: 1, spatialKey: '0,0' }),
+        ];
+        const scene = makeScene({ units });
+        const system = new LiquidCombatSystem(scene);
+
+        system.precompute();
+
+        // Valid contact force stays finite despite poisoned peer units
+        const validForce = system.getContactForce(50, 50, 0);
+        expect(Number.isFinite(validForce.bx)).toBe(true);
+        expect(Number.isFinite(validForce.by)).toBe(true);
+        expect(Number.isFinite(validForce.lx)).toBe(true);
+        expect(Number.isFinite(validForce.ly)).toBe(true);
+        expect(validForce.bx).not.toBe(0);
+
+        // Non-finite query coordinates return zero force instead of NaN
+        expect(system.getContactForce(Number.NaN, 50, 0)).toEqual({ bx: 0, by: 0, lx: 0, ly: 0 });
+        expect(system.getContactForce(50, Number.POSITIVE_INFINITY, 0)).toEqual({ bx: 0, by: 0, lx: 0, ly: 0 });
+
+        // Alignment skips poisoned neighbor velocities and guards non-finite unit state
+        const target = makeUnit({ unitType: UnitType.PIKESMAN, x: 100, y: 100, velocity: { x: 10, y: 5 }, owner: 0 });
+        const validNeighbors = [
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 105, y: 100, velocity: { x: 100, y: 0 }, owner: 0 }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 110, y: 100, velocity: { x: 100, y: 0 }, owner: 0 }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 115, y: 100, velocity: { x: 100, y: 0 }, owner: 0 }),
+            makeUnit({ unitType: UnitType.PIKESMAN, x: 120, y: 100, velocity: { x: Number.NaN, y: 0 }, owner: 0 }),
+        ];
+        const alignScene = makeScene({
+            units: [target, ...validNeighbors],
+            spatialHash: { query: () => [target, ...validNeighbors] },
+        });
+        const alignSystem = new LiquidCombatSystem(alignScene);
+        expect(alignSystem.getAlignmentVelocity(target)).toEqual({ vx: 100, vy: 0, count: 3 });
+
+        alignSystem.applyAlignment(target);
+        const targetBody = target.body as { velocity: { x: number; y: number } };
+        expect(Number.isFinite(targetBody.velocity.x)).toBe(true);
+        expect(Number.isFinite(targetBody.velocity.y)).toBe(true);
+
+        const nanPosUnit = makeUnit({ unitType: UnitType.PIKESMAN, x: Number.NaN, y: 100, velocity: { x: 10, y: 5 }, owner: 0 });
+        expect(alignSystem.getAlignmentVelocity(nanPosUnit)).toBeNull();
+        alignSystem.applyAlignment(nanPosUnit);
+        expect((nanPosUnit.body as { velocity: { x: number; y: number } }).velocity).toEqual({ x: 10, y: 5 });
+
+        // Overwhelm factor and flank pinch multiplier stay finite on non-finite inputs
+        expect(system.getOverwhelmFactor(Number.NaN, 5)).toBe(1.5);
+        expect(system.getOverwhelmFactor(5, Number.NaN)).toBe(0.5);
+        expect(system.getOverwhelmFactor(Number.NaN, Number.NaN)).toBe(1);
+        expect(system.getFlankPinchMultiplier([0, Number.NaN, Math.PI])).toBeCloseTo(1.35, 5);
+        expect(system.getFlankPinchMultiplier([Number.NaN, Number.POSITIVE_INFINITY])).toBe(1);
+    });
 });

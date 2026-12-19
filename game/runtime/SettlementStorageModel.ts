@@ -18,6 +18,10 @@ export const BUILDING_STORAGE_PROFILES: Partial<Record<BuildingType, StorageCont
   [BuildingType.LUMBER_CAMP]: { wood: 75, food: 0, gold: 0, isDropsite: false },
 };
 
+function sanitizeStockpile(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+}
+
 /**
  * Returns the storage capacity and dropsite metadata contributed by a building type,
  * or null if the building does not act as a storage structure.
@@ -54,25 +58,27 @@ export function calculateSettlementStorage(
   let hubCount = 0;
   let auxiliaryHubCount = 0;
 
-  for (let i = 0; i < buildings.length; i++) {
-    const b = buildings[i];
-    if (b.active === false) continue;
-    const profile = BUILDING_STORAGE_PROFILES[b.type];
-    if (!profile) continue;
-    woodCap += profile.wood;
-    foodCap += profile.food;
-    goldCap += profile.gold;
-    if (profile.isDropsite) {
-      hubCount++;
-      if (b.type === BuildingType.MARKET || b.type === BuildingType.CASTLE) {
-        auxiliaryHubCount++;
+  if (buildings) {
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (!b || b.active === false) continue;
+      const profile = BUILDING_STORAGE_PROFILES[b.type];
+      if (!profile) continue;
+      woodCap += profile.wood;
+      foodCap += profile.food;
+      goldCap += profile.gold;
+      if (profile.isDropsite) {
+        hubCount++;
+        if (b.type === BuildingType.MARKET || b.type === BuildingType.CASTLE) {
+          auxiliaryHubCount++;
+        }
       }
     }
   }
 
-  const usedWood = Math.max(0, Math.round(resources?.wood ?? 0));
-  const usedFood = Math.max(0, Math.round(resources?.food ?? 0));
-  const usedGold = Math.max(0, Math.round(resources?.gold ?? 0));
+  const usedWood = sanitizeStockpile(resources?.wood);
+  const usedFood = sanitizeStockpile(resources?.food);
+  const usedGold = sanitizeStockpile(resources?.gold);
 
   const clampRatio = (used: number, cap: number): number =>
     cap > 0 ? Math.round(Math.min(1, used / cap) * 100) / 100 : 0;

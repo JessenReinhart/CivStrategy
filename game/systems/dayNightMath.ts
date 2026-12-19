@@ -158,35 +158,6 @@ function lerpColor(a: number, b: number, t: number): number {
     return (red << 16) | (green << 8) | blue;
 }
 
-function getAmbient(
-    hour: number,
-    profile: Readonly<SeasonalSolarProfile>,
-): Pick<DayNightState, 'ambientColor' | 'ambientAlpha'> {
-    let baseColor = AMBIENT_KEYFRAMES[AMBIENT_KEYFRAMES.length - 1].color;
-    let baseAlpha = AMBIENT_KEYFRAMES[AMBIENT_KEYFRAMES.length - 1].alpha;
-
-    for (let index = 0; index < AMBIENT_KEYFRAMES.length - 1; index++) {
-        const current = AMBIENT_KEYFRAMES[index];
-        const next = AMBIENT_KEYFRAMES[index + 1];
-        if (hour >= current.hour && hour <= next.hour) {
-            const span = next.hour - current.hour || 1;
-            const progress = clamp01((hour - current.hour) / span);
-            baseColor = lerpColor(current.color, next.color, progress);
-            baseAlpha = lerp(current.alpha, next.alpha, progress);
-            break;
-        }
-    }
-
-    const ambientColor = profile.ambientTintMix > 0
-        ? lerpColor(baseColor, profile.ambientTintTarget, profile.ambientTintMix)
-        : baseColor;
-    const ambientAlpha = profile.ambientAlphaScale === 1.0
-        ? baseAlpha
-        : Math.min(MAX_AMBIENT_ALPHA, Math.max(0, baseAlpha * profile.ambientAlphaScale));
-
-    return { ambientColor, ambientAlpha };
-}
-
 /**
  * Maps serialized game time to a deterministic 24-hour lighting state.
  * One complete visual day lasts twelve game minutes and starts at 08:00.
@@ -236,6 +207,28 @@ export function calculateDayNightState(
             * shadowVisibility
         : 0;
 
+    let baseColor = AMBIENT_KEYFRAMES[AMBIENT_KEYFRAMES.length - 1].color;
+    let baseAlpha = AMBIENT_KEYFRAMES[AMBIENT_KEYFRAMES.length - 1].alpha;
+
+    for (let index = 0; index < AMBIENT_KEYFRAMES.length - 1; index++) {
+        const current = AMBIENT_KEYFRAMES[index];
+        const next = AMBIENT_KEYFRAMES[index + 1];
+        if (hour >= current.hour && hour <= next.hour) {
+            const span = next.hour - current.hour || 1;
+            const progress = clamp01((hour - current.hour) / span);
+            baseColor = lerpColor(current.color, next.color, progress);
+            baseAlpha = lerp(current.alpha, next.alpha, progress);
+            break;
+        }
+    }
+
+    const ambientColor = profile.ambientTintMix > 0
+        ? lerpColor(baseColor, profile.ambientTintTarget, profile.ambientTintMix)
+        : baseColor;
+    const ambientAlpha = profile.ambientAlphaScale === 1.0
+        ? baseAlpha
+        : Math.min(MAX_AMBIENT_ALPHA, Math.max(0, baseAlpha * profile.ambientAlphaScale));
+
     return {
         hour,
         normalizedDay,
@@ -245,7 +238,8 @@ export function calculateDayNightState(
         shadowAngleRad,
         shadowLength,
         shadowAlpha,
-        ...getAmbient(hour, profile),
+        ambientColor,
+        ambientAlpha,
     };
 }
 
@@ -258,14 +252,15 @@ export function calculateCloudTint(
     _sunElevation: number,
     season?: Season,
 ): { tint: number; alphaScale: number } {
-    const h = wrap(hour, 24);
+    const safeHour = Number.isFinite(hour) ? hour : DAY_START_HOUR;
+    const h = wrap(safeHour, 24);
     const profile = resolveSeasonalSolarProfile(season);
     const dawnStart = profile.sunriseHour - 0.5;
     const dawnEnd = profile.sunriseHour + 1.5;
     const duskStart = profile.sunsetHour - 1.5;
     const duskEnd = profile.sunsetHour + 0.5;
-    const nightStart = profile.sunsetHour + 1.5;
-    const nightEnd = profile.sunriseHour - 1.5;
+    const nightStart = duskEnd;
+    const nightEnd = dawnStart;
 
     // Dawn golden hour: warm peach / gold
     if (h >= dawnStart && h <= dawnEnd) {
