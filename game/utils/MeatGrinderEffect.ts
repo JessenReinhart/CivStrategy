@@ -108,7 +108,13 @@ export function computeClashShakeIntensity(
     distancePx: number,
     maxDistancePx: number = CLASH_MAX_SHAKE_DISTANCE_PX,
 ): number {
-    if (!Number.isFinite(distancePx) || distancePx < 0 || maxDistancePx <= 0 || distancePx >= maxDistancePx) {
+    if (
+        !Number.isFinite(distancePx)
+        || !Number.isFinite(maxDistancePx)
+        || distancePx < 0
+        || maxDistancePx <= 0
+        || distancePx >= maxDistancePx
+    ) {
         return 0;
     }
     const proximity = 1 - distancePx / maxDistancePx;
