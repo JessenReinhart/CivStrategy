@@ -25,6 +25,13 @@ describe('RoadAppearanceModel', () => {
     expect(new Set([spring.dirtVerge, summer.dirtVerge, autumn.dirtVerge, winter.dirtVerge]).size).toBe(4);
   });
 
+  it('guards resolveRoadSeasonPalette against Object.prototype keys and unknown season strings', () => {
+    const summer = resolveRoadSeasonPalette(Season.SUMMER);
+    for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__', 'monsoon'] as const) {
+      expect(resolveRoadSeasonPalette(badKey as never)).toBe(summer);
+    }
+  });
+
   it('scales worn-trail overgrowth decay by season and preserves baseDecay when season is omitted', () => {
     const base = 0.2;
     expect(resolveSeasonalTrailDecay(undefined, base)).toBeCloseTo(base, 6);

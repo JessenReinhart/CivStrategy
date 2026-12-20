@@ -66,12 +66,12 @@ export function evaluateAbilityReadiness(
   ability: UnitAbility | undefined,
   input: AbilityReadinessInput,
 ): AbilityReadiness {
-  if (!ability) return { ok: false, reason: 'no-targets', message: 'No ability' };
+  if (typeof ability !== 'string' || !Object.prototype.hasOwnProperty.call(ABILITY_CONFIG, ability)) {
+    return { ok: false, reason: 'no-targets', message: 'No ability' };
+  }
 
   const config = ABILITY_CONFIG[ability];
-  const cooldownRemainingMs = config
-    ? getAbilityCooldownRemainingMs(input.lastUsedAt, input.now, config.cooldown)
-    : 0;
+  const cooldownRemainingMs = getAbilityCooldownRemainingMs(input.lastUsedAt, input.now, config.cooldown);
   if (cooldownRemainingMs > 0) {
     return {
       ok: false,
