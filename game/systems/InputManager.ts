@@ -1160,7 +1160,7 @@ export class InputManager {
 
         if (enemyEntity) {
             this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
-            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, enemyEntity, { charge: true });
+            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, enemyEntity);
             return;
         }
 
