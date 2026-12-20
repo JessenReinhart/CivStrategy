@@ -200,7 +200,7 @@ export const UNIT_PHYSICS_PROFILES: Record<UnitType, UnitPhysicsProfile> = {
 };
 
 export function getUnitPhysicsProfile(unitType: UnitType | string | undefined): UnitPhysicsProfile {
-    if (unitType && unitType in UNIT_PHYSICS_PROFILES) {
+    if (unitType && Object.prototype.hasOwnProperty.call(UNIT_PHYSICS_PROFILES, unitType)) {
         return UNIT_PHYSICS_PROFILES[unitType as UnitType];
     }
     return DEFAULT_PHYSICS_PROFILE;
@@ -255,7 +255,7 @@ export function computeArriveVelocity(
     const dx = targetX - x;
     const dy = targetY - y;
     const distSq = dx * dx + dy * dy;
-    if (distSq < 1e-6 || !Number.isFinite(distSq) || maxSpeed <= 0) {
+    if (distSq < 1e-6 || !Number.isFinite(distSq) || !Number.isFinite(maxSpeed) || maxSpeed <= 0) {
         out.x = 0;
         out.y = 0;
         return 0;
@@ -265,7 +265,7 @@ export function computeArriveVelocity(
 
     if (isFinalWaypoint) {
         // Braking distance d = v² / (2a), with a tight floor so short nudges stay snappy
-        const safeDecel = Math.max(100, deceleration);
+        const safeDecel = Number.isFinite(deceleration) ? Math.max(100, deceleration) : 100;
         const slowingRadius = Math.max(12, Math.min(48, (maxSpeed * maxSpeed) / (2 * safeDecel)));
         if (dist < slowingRadius) {
             desiredSpeed = maxSpeed * (dist / slowingRadius);
@@ -302,6 +302,14 @@ export function stepKinematicVelocity(
     const safeVy = Number.isFinite(curVy) ? curVy : 0;
     const safeDesVx = Number.isFinite(desiredVx) ? desiredVx : 0;
     const safeDesVy = Number.isFinite(desiredVy) ? desiredVy : 0;
+    const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
+    const cap = Number.isFinite(maxSpeed) && maxSpeed > 0 ? maxSpeed : 0;
+
+    if (safeDt === 0) {
+        out.x = safeVx;
+        out.y = safeVy;
+        return;
+    }
 
     const dvx = safeDesVx - safeVx;
     const dvy = safeDesVy - safeVy;
@@ -320,8 +328,9 @@ export function stepKinematicVelocity(
     // Sharp turn damping: when reversing or turning > 90°, allow faster braking
     // so units pivot cleanly without huge wide loops.
     const dot = safeVx * safeDesVx + safeVy * safeDesVy;
-    const rate = (isBraking || dot < 0) ? profile.deceleration : profile.acceleration;
-    const maxDeltaV = rate * dtSec;
+    const rawRate = (isBraking || dot < 0) ? profile.deceleration : profile.acceleration;
+    const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0;
+    const maxDeltaV = rate * safeDt;
     const dvLen = Math.sqrt(dvLenSq);
 
     let nextVx: number;
@@ -336,13 +345,13 @@ export function stepKinematicVelocity(
     }
 
     // Clamp to maxSpeed (allow slight overshoot headroom only if already faster from knockback)
-    const cap = Math.max(maxSpeed, 0);
     if (cap > 0) {
         const nextSpeedSq = nextVx * nextVx + nextVy * nextVy;
         if (nextSpeedSq > cap * cap) {
             const curSpeed = Math.sqrt(curSpeedSq);
+            const safeDecel = Number.isFinite(profile.deceleration) && profile.deceleration > 0 ? profile.deceleration : 0;
             const effectiveCap = curSpeed > cap
-                ? Math.max(cap, curSpeed - profile.deceleration * dtSec)
+                ? Math.max(cap, curSpeed - safeDecel * safeDt)
                 : cap;
             const nextSpeed = Math.sqrt(nextSpeedSq);
             if (nextSpeed > effectiveCap) {
@@ -369,11 +378,13 @@ export function updateChargeMomentum(
     dtSec: number,
 ): number {
     const cur = Number.isFinite(currentMomentum) ? Math.max(0, Math.min(1, currentMomentum)) : 0;
-    if (maxSpeed <= 0 || profile.chargeBonus <= 1.0) return 0;
+    if (!Number.isFinite(maxSpeed) || maxSpeed <= 0 || profile.chargeBonus <= 1.0) return 0;
+    if (!Number.isFinite(dtSec) || dtSec <= 0) return cur;
 
-    const speedRatio = speed / maxSpeed;
+    const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 0;
+    const speedRatio = safeSpeed / maxSpeed;
     if (speedRatio >= profile.chargeMinSpeedRatio) {
-        const distCovered = speed * dtSec;
+        const distCovered = safeSpeed * dtSec;
         const gain = distCovered / Math.max(15, profile.chargeDistancePx);
         return Math.min(1, cur + gain);
     }
@@ -411,7 +422,7 @@ export function computeDirectionalCombat(
     const dx = attackerX - defenderX;
     const dy = attackerY - defenderY;
     const lenSq = dx * dx + dy * dy;
-    if (lenSq < 1e-6) {
+    if (!Number.isFinite(lenSq) || lenSq < 1e-6) {
         return { arc: 'front', damageMultiplier: 1.0 };
     }
     const inv = 1 / Math.sqrt(lenSq);
@@ -508,8 +519,10 @@ export function computePriorityAvoidance(
     out.x = 0;
     out.y = 0;
     const count = neighbors.length;
-    if (count === 0) return;
+    if (count === 0 || !Number.isFinite(unit.x) || !Number.isFinite(unit.y)) return;
 
+    const safeUnitVx = Number.isFinite(unitVx) ? unitVx : 0;
+    const safeUnitVy = Number.isFinite(unitVy) ? unitVy : 0;
     const myProfile = getUnitPhysicsProfile(unit.unitType);
     const myOrderSeq = (unit.getData?.('orderSeq') as number | undefined) ?? 0;
     const myOwner = (unit.getData?.('owner') as number | undefined) ?? -1;
@@ -522,10 +535,12 @@ export function computePriorityAvoidance(
     for (let i = 0; i < count; i++) {
         const other = neighbors[i];
         if (!other || other === unit || other.active === false) continue;
+        if (!Number.isFinite(other.x) || !Number.isFinite(other.y)) continue;
 
         const dx = unit.x - other.x;
         const dy = unit.y - other.y;
         const distSq = dx * dx + dy * dy;
+        if (!Number.isFinite(distSq)) continue;
 
         const otherProfile = getUnitPhysicsProfile(other.unitType);
         const minDist = (myProfile.radius + otherProfile.radius) * spacingScale;
@@ -574,8 +589,12 @@ export function computePriorityAvoidance(
 
         // Tangential slide component when approaching head-on to prevent symmetrical deadlock
         const otherBody = other.body as { velocity?: { x: number; y: number } } | undefined;
-        const relVx = unitVx - (otherBody?.velocity?.x ?? 0);
-        const relVy = unitVy - (otherBody?.velocity?.y ?? 0);
+        const rawOtherVx = otherBody?.velocity?.x;
+        const rawOtherVy = otherBody?.velocity?.y;
+        const otherVx = typeof rawOtherVx === 'number' && Number.isFinite(rawOtherVx) ? rawOtherVx : 0;
+        const otherVy = typeof rawOtherVy === 'number' && Number.isFinite(rawOtherVy) ? rawOtherVy : 0;
+        const relVx = safeUnitVx - otherVx;
+        const relVy = safeUnitVy - otherVy;
         const closingSpeed = -(relVx * nx + relVy * ny);
         let slideX = 0;
         let slideY = 0;
@@ -616,6 +635,12 @@ export function computeSkirmishRetreatVector(
     dangerRadius: number,
     out: Vec2Out,
 ): boolean {
+    if (!Number.isFinite(unitX) || !Number.isFinite(unitY) || !Number.isFinite(dangerRadius) || dangerRadius <= 0) {
+        out.x = 0;
+        out.y = 0;
+        return false;
+    }
+
     const rSq = dangerRadius * dangerRadius;
     let sumX = 0;
     let sumY = 0;
@@ -624,6 +649,7 @@ export function computeSkirmishRetreatVector(
     for (let i = 0; i < neighbors.length; i++) {
         const other = neighbors[i];
         if (!other || other.active === false) continue;
+        if (!Number.isFinite(other.x) || !Number.isFinite(other.y)) continue;
         const otherOwner = other.getData?.('owner') as number | undefined;
         if (otherOwner === undefined || otherOwner < 0 || otherOwner === unitOwner) continue;
         if (other.unitType === UnitType.VILLAGER || other.unitType === UnitType.ANIMAL) continue;
@@ -631,7 +657,7 @@ export function computeSkirmishRetreatVector(
         const dx = unitX - other.x;
         const dy = unitY - other.y;
         const distSq = dx * dx + dy * dy;
-        if (distSq > rSq || distSq < 1e-4) continue;
+        if (!Number.isFinite(distSq) || distSq > rSq || distSq < 1e-4) continue;
 
         const dist = Math.sqrt(distSq);
         const weight = 1 - dist / dangerRadius + 0.25;
