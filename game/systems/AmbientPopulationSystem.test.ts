@@ -1018,6 +1018,81 @@ describe('AmbientPopulationSystem', () => {
 
       ambient.destroy();
     });
+
+    it('rejects prototype keys in anchor/role lookups and guards NaN gameTime, map bounds, terrain waterLevel, owner, and shelter clock rewinds', () => {
+      const validTc = makeBuilding(BuildingType.TOWN_CENTER, 200, 200, Number.NaN, 1000);
+      const protoBuilding = makeBuilding('toString' as unknown as BuildingType, 260, 200, 0, 100);
+      const scene = makeMockScene({
+        population: 20,
+        maxPopulation: 50,
+        buildings: [validTc, protoBuilding],
+      });
+      (scene as any).gameTime = Number.NaN;
+      (scene as any).mapWidth = Number.NaN;
+      (scene as any).mapHeight = Number.NaN;
+      (scene.terrainSystem as any).getWaterLevel = () => Number.NaN;
+      (scene.terrainSystem as any).getHeightAt = () => Number.NaN;
+
+      const ambient = new AmbientPopulationSystem(scene);
+      expect(ambient.getActivityProfile('toString' as unknown as BuildingType)).toBeNull();
+      expect(ambient.getActivityProfile('constructor' as unknown as BuildingType)).toBeNull();
+      expect(ambient.getActivityProfile('__proto__' as unknown as BuildingType)).toBeNull();
+
+      // Spawn under NaN gameTime, NaN mapWidth/mapHeight, NaN owner, and NaN terrain waterLevel/height
+      const handler = (scene as any).__handlers['update']?.[0];
+      handler.call(ambient, Number.NaN, 16);
+      expect(ambient.getCitizenCount()).toBeGreaterThan(0);
+
+      const citizens = (ambient as any).citizens as Array<{
+        active: boolean;
+        owner: number;
+        x: number;
+        y: number;
+        targetX: number;
+        targetY: number;
+        retargetAt: number;
+        shelteredUntil: number;
+        panicking: boolean;
+      }>;
+      const activeCitizens = citizens.filter((c) => c.active);
+      expect(activeCitizens.length).toBeGreaterThan(0);
+      for (const c of activeCitizens) {
+        expect(c.owner).toBe(0);
+        expect(Number.isFinite(c.x)).toBe(true);
+        expect(Number.isFinite(c.y)).toBe(true);
+        expect(Number.isFinite(c.targetX)).toBe(true);
+        expect(Number.isFinite(c.targetY)).toBe(true);
+        expect(Number.isFinite(c.retargetAt)).toBe(true);
+      }
+
+      // Panic flee fallback with NaN map bounds keeps target coordinates finite
+      (scene as any).gameTime = 1000;
+      (scene as any).units = {
+        getChildren: () => [
+          {
+            x: 205,
+            y: 205,
+            active: true,
+            getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 100 : k === 'unitType' ? 'Infantry' : undefined),
+          },
+        ],
+      };
+      tickUpdate(scene, ambient, 500);
+      for (const c of activeCitizens) {
+        expect(Number.isFinite(c.targetX)).toBe(true);
+        expect(Number.isFinite(c.targetY)).toBe(true);
+      }
+
+      // Clock-rewind shelter recovery: citizen sheltered far ahead of rewound clock emerges when threat clears
+      (scene as any).units = { getChildren: () => [] };
+      const first = activeCitizens[0];
+      first.shelteredUntil = 500_000;
+      (scene as any).gameTime = 2000;
+      tickUpdate(scene, ambient, 500);
+      expect(first.shelteredUntil).toBe(0);
+
+      ambient.destroy();
+    });
   });
 });
 
