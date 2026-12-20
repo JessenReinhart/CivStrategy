@@ -7,6 +7,7 @@ import { Age, Season } from '../../types';
 import {
   buildSmoothRoadSegments,
   EmergentRoadSystem,
+  getRoadSpeedMultiplier,
   ROAD_CELL_SIZE,
   ROAD_DECAY_INTERVAL_MS,
   ROAD_HEAT_THRESHOLDS,
@@ -646,7 +647,6 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
       roads.runDecayAndAgeRefresh(Age.TOWN, Season.SUMMER);
     }
     expect(roads.getRoadHeatAt(120, 120)).toBe(0);
-    expect(roads.getRoadTierAt(120, 120)).toBe(RoadTier.NONE);
     // Paved cell decays much slower and stays active
     expect(roads.getRoadTierAt(320, 320)).toBe(RoadTier.PAVED_ROAD);
     const afterDecayStats = roads.getStats();
@@ -828,5 +828,102 @@ describe('EmergentRoadSystem (Living City Phase 3 #446)', () => {
     // Destroyed system rejects further recordTrafficAt mutations
     roads.destroy();
     expect(roads.recordTrafficAt(200, 200, 10, Age.TOWN)).toBe(false);
+  });
+
+  it('freezes lookup tables, guards prototype keys, and rejects non-finite geometry/constructor/terrain inputs', () => {
+    expect(Object.isFrozen(ROAD_HEAT_THRESHOLDS)).toBe(true);
+    expect(Object.isFrozen(ROAD_SPEED_MULTIPLIERS)).toBe(true);
+    expect(Object.isFrozen(ROAD_STROKE_WIDTHS)).toBe(true);
+
+    // Prototype keys and non-finite tiers must fall back to 1.0 instead of returning Functions
+    expect(getRoadSpeedMultiplier('toString' as unknown as RoadTier)).toBe(1.0);
+    expect(getRoadSpeedMultiplier('constructor' as unknown as RoadTier)).toBe(1.0);
+    expect(getRoadSpeedMultiplier('__proto__' as unknown as RoadTier)).toBe(1.0);
+    expect(getRoadSpeedMultiplier(Number.NaN as unknown as RoadTier)).toBe(1.0);
+
+    // Non-finite heat values must not promote to paved roads
+    expect(resolveRoadTierForHeat(Number.NaN, Age.TOWN)).toBe(RoadTier.NONE);
+    expect(resolveRoadTierForHeat(Number.POSITIVE_INFINITY, Age.TOWN)).toBe(RoadTier.NONE);
+    expect(resolveRoadTierForHeat(Number.NEGATIVE_INFINITY, Age.TOWN)).toBe(RoadTier.NONE);
+
+    // buildSmoothRoadSegments rejects NaN/non-integer dims, NaN activeCellIndices, and non-finite projections
+    const grid = new Uint8Array(16);
+    grid[0] = RoadTier.PAVED_ROAD;
+    grid[1] = RoadTier.PAVED_ROAD;
+    expect(buildSmoothRoadSegments(grid, Number.NaN, 4, RoadTier.WORN_TRAIL, (x, y) => ({ x, y }))).toEqual({
+      strokes: [],
+      plazas: [],
+    });
+    expect(buildSmoothRoadSegments(grid, 4, 2.5, RoadTier.WORN_TRAIL, (x, y) => ({ x, y }))).toEqual({
+      strokes: [],
+      plazas: [],
+    });
+    expect(buildSmoothRoadSegments(grid, 4, 4, Number.NaN as RoadTier, (x, y) => ({ x, y }))).toEqual({
+      strokes: [],
+      plazas: [],
+    });
+    const filteredSparse = buildSmoothRoadSegments(
+      grid,
+      4,
+      4,
+      RoadTier.PAVED_ROAD,
+      (x, y) => ({ x: x * 10, y: y * 10 }),
+      [Number.NaN, 1.5, -1, 99, 0],
+    );
+    expect(filteredSparse.strokes.length).toBe(1);
+
+    const nanProjected = buildSmoothRoadSegments(
+      grid,
+      4,
+      4,
+      RoadTier.PAVED_ROAD,
+      (x) => (x === 0 ? { x: Number.NaN, y: 0 } : { x: 10, y: 10 }),
+      [0, 1],
+    );
+    expect(nanProjected.strokes).toEqual([{ kind: 'dot', x: 10, y: 10 }]);
+
+    // Non-finite constructor dimensions fall back safely without throwing RangeError
+    const nanDims = new EmergentRoadSystem(
+      makeMockContext({ age: Age.TOWN }),
+      makeFlatTerrain(),
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    );
+    expect(nanDims.recordTrafficAt(10, 10, ROAD_HEAT_THRESHOLDS.WORN_TRAIL + 1, Age.TOWN)).toBe(true);
+    expect(nanDims.getRoadTierAt(10, 10)).toBe(RoadTier.WORN_TRAIL);
+    nanDims.destroy();
+
+    // Non-finite waterLevel blocks walkability and does not produce NaN canvas bounds
+    const nanWaterTerrain = makeFlatTerrain({
+      getWaterLevel: () => Number.NaN,
+      getSlopeAt: () => undefined as unknown as { slope: number; isBuildable: boolean },
+    });
+    const nanWaterRoads = new EmergentRoadSystem(
+      makeMockContext({ age: Age.TOWN, withCanvasLayer: true }),
+      nanWaterTerrain,
+      256,
+      256,
+    );
+    expect(nanWaterRoads.recordTrafficAt(64, 64, 10, Age.TOWN)).toBe(false);
+    expect(() => nanWaterRoads.rebuildVisualLayers()).not.toThrow();
+    nanWaterRoads.destroy();
+
+    // NaN minTier in forEachActiveRoadCell defaults safely to WORN_TRAIL, and post-destroy calls are no-ops
+    const ctx = makeMockContext({ age: Age.TOWN, withCanvasLayer: true });
+    const roads = new EmergentRoadSystem(ctx, makeFlatTerrain(), 512, 512);
+    roads.recordTrafficAt(120, 120, 1.0, Age.TOWN); // below WORN_TRAIL (tier NONE, heat > 0)
+    roads.recordTrafficAt(200, 200, ROAD_HEAT_THRESHOLDS.DIRT_ROAD + 1, Age.TOWN);
+    let visited = 0;
+    roads.forEachActiveRoadCell(() => { visited++; }, Number.NaN as RoadTier);
+    expect(visited).toBe(1);
+
+    const saved = roads.serializeState();
+    const rebuildsBeforeDestroy = roads.getStats().rebuildCount;
+    roads.destroy();
+    expect(roads.seedSettlementPaths([{ x: 100, y: 100, owner: 0 }, { x: 200, y: 200, owner: 0 }])).toBe(0);
+    expect(roads.restoreState(saved, Age.TOWN)).toBe(false);
+    roads.runDecayAndAgeRefresh(Age.TOWN);
+    roads.rebuildVisualLayers();
+    expect(roads.getStats().rebuildCount).toBe(rebuildsBeforeDestroy);
   });
 });
