@@ -39,7 +39,7 @@ vi.mock('../utils/iso', () => ({
 import Phaser from 'phaser';
 import { BuildingType, Season } from '../../types';
 import { RoadTier } from './EmergentRoadSystem';
-import { LightingEffectsSystem } from './LightingEffectsSystem';
+import { getSettlementLightProfile, LightingEffectsSystem, SETTLEMENT_LIGHT_PROFILES } from './LightingEffectsSystem';
 
 function createMockImage() {
   const img: any = {
@@ -788,6 +788,89 @@ describe('LightingEffectsSystem - Living City dusk/night settlement lights', () 
     expect((system as unknown as { hasTintCacheKey: boolean }).hasTintCacheKey).toBe(false);
 
     // Repeat destroy() is a safe no-op
+    system.destroy();
+  });
+
+  it('guards prototype light profile keys, non-finite timeMs/worldView, NaN entities, and NaN happiness cache thrashing', () => {
+    expect(Object.isFrozen(SETTLEMENT_LIGHT_PROFILES)).toBe(true);
+    expect(getSettlementLightProfile('toString')).toBeUndefined();
+    expect(getSettlementLightProfile('constructor')).toBeUndefined();
+    expect(getSettlementLightProfile('__proto__')).toBeUndefined();
+
+    const protoBuilding = createMockBuilding({
+      type: 'toString' as unknown as BuildingType,
+      x: 200,
+      y: 200,
+    });
+    const nanBuilding = createMockBuilding({
+      type: BuildingType.HOUSE,
+      x: Number.NaN,
+      y: 200,
+    });
+    const validHouse = createMockBuilding({
+      type: BuildingType.HOUSE,
+      x: 240,
+      y: 220,
+    });
+    buildings.push(protoBuilding, nanBuilding, validHouse);
+
+    roadCells.push(
+      { wx: Number.NaN, wy: 100, tier: RoadTier.PAVED_ROAD },
+      { wx: 220, wy: 120, tier: RoadTier.PAVED_ROAD },
+    );
+    cartSnapshots.push(
+      {
+        routeId: 'bad-cart',
+        owner: 0,
+        cargo: 'goods',
+        x: Number.NaN,
+        y: 120,
+        progress: 0.5,
+        returning: false,
+      },
+      {
+        routeId: 'good-cart',
+        owner: 0,
+        cargo: 'goods',
+        x: 260,
+        y: 140,
+        progress: 0.5,
+        returning: false,
+      },
+    );
+    mockScene.terrainSystem.getHeightAt = vi.fn(() => Number.NaN);
+    mockScene.happiness = Number.NaN;
+
+    const system = new LightingEffectsSystem(mockScene);
+    const directionalLight = createdImages[1];
+    directionalLight.setPosition.mockClear();
+
+    // Non-finite timeMs must bail cleanly without poisoning lastBonfireSync or mutating lights
+    updateCallback?.(Number.NaN);
+    expect(directionalLight.setPosition).not.toHaveBeenCalled();
+    expect((system as unknown as { lastBonfireSync: number }).lastBonfireSync).toBe(Number.NEGATIVE_INFINITY);
+
+    // Non-finite worldView must skip sunlight/sync/lanterns without setting NaN transforms
+    const originalWidth = mockScene.cameras.main.worldView.width;
+    mockScene.cameras.main.worldView.width = Number.NaN;
+    updateCallback?.(1000);
+    expect(directionalLight.setPosition).not.toHaveBeenCalled();
+    expect(system.getActiveSettlementLightCount()).toBe(0);
+    expect(system.getActiveCaravanLanternCount()).toBe(0);
+
+    // Restore valid worldView: only valid entities render and NaN happiness stabilizes tint cache
+    mockScene.cameras.main.worldView.width = originalWidth;
+    updateCallback?.(1200);
+    expect(system.getActiveSettlementLightCount()).toBe(1);
+    expect(system.getActiveRoadBrazierCount()).toBe(1);
+    expect(system.getActiveCaravanLanternCount()).toBe(1);
+    expect((system as unknown as { lastTintHappiness: number | undefined }).lastTintHappiness).toBeUndefined();
+
+    const tintCache = (system as unknown as { settlementTintCache: Map<number, number> }).settlementTintCache;
+    const clearSpy = vi.spyOn(tintCache, 'clear');
+    updateCallback?.(1216);
+    expect(clearSpy).not.toHaveBeenCalled();
+
     system.destroy();
   });
 });
