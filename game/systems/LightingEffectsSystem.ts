@@ -72,7 +72,7 @@ interface BonfireLight {
   sprite: Phaser.GameObjects.Image | null;
 }
 
-interface SettlementLightProfile {
+export interface SettlementLightProfile {
   readonly width: number;
   readonly height: number;
   readonly alphaScale: number;
@@ -114,7 +114,7 @@ function hashRouteSeedBase(routeId: string): number {
   return (Math.abs(hash) % 1000) * 0.017;
 }
 
-const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightProfile>> = {
+export const SETTLEMENT_LIGHT_PROFILES: Readonly<Partial<Record<BuildingType, SettlementLightProfile>>> = Object.freeze({
   [BuildingType.TOWN_CENTER]: {
     width: 240,
     height: 145,
@@ -214,7 +214,14 @@ const SETTLEMENT_LIGHT_PROFILES: Partial<Record<BuildingType, SettlementLightPro
     flicker: 0.35,
     priority: 3,
   },
-};
+});
+
+export function getSettlementLightProfile(type: unknown): SettlementLightProfile | undefined {
+  if (typeof type !== 'string') return undefined;
+  return Object.prototype.hasOwnProperty.call(SETTLEMENT_LIGHT_PROFILES, type)
+    ? SETTLEMENT_LIGHT_PROFILES[type as BuildingType]
+    : undefined;
+}
 
 /**
  * Cheap art-directed world lighting layered after ambient + cast shadows.
@@ -355,8 +362,24 @@ export class LightingEffectsSystem {
     this.generatedTextureKeys.push(LIGHT_GLOW_KEY);
   }
 
+  private getValidWorldView(): Phaser.Geom.Rectangle | null {
+    const view = this.scene.cameras?.main?.worldView;
+    if (
+      !view
+      || !Number.isFinite(view.left)
+      || !Number.isFinite(view.top)
+      || !Number.isFinite(view.width)
+      || !Number.isFinite(view.height)
+      || view.width <= 0
+      || view.height <= 0
+    ) {
+      return null;
+    }
+    return view;
+  }
+
   private update(timeMs: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(timeMs)) return;
 
     if (this.scene.stressTestConfig) {
       this.setVisible(false);
@@ -364,20 +387,24 @@ export class LightingEffectsSystem {
     }
 
     this.setVisible(true);
-    const state = this.scene.dayNightSystem.getState();
+    const state = this.scene.dayNightSystem?.getState?.();
+    if (!state) return;
     this.updateSunlight(state, timeMs);
 
     const season = (this.scene as { currentSeason?: Season }).currentSeason;
-    const happiness = (this.scene as { happiness?: number }).happiness;
+    const rawHappiness = (this.scene as { happiness?: number }).happiness;
+    const happiness = typeof rawHappiness === 'number' && Number.isFinite(rawHappiness)
+      ? rawHappiness
+      : undefined;
     const settlementAlpha = calculateSettlementLightAlpha(state.sunIntensity, state.ambientAlpha, season, happiness);
     const shouldSync =
       this.lastBonfireSync === Number.NEGATIVE_INFINITY
       || timeMs - this.lastBonfireSync >= BONFIRE_SYNC_INTERVAL_MS;
 
-    if (shouldSync) {
+    if (shouldSync && this.getValidWorldView()) {
       this.lastBonfireSync = timeMs;
-      const needSettlements = settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA;
-      const needRaidFire = state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT;
+      const needSettlements = Number.isFinite(settlementAlpha) && settlementAlpha > SETTLEMENT_LIGHT_MIN_ALPHA;
+      const needRaidFire = Number.isFinite(state.ambientAlpha) && state.ambientAlpha > RAID_FIRELIGHT_MIN_AMBIENT;
       this.syncBuildingLights(needSettlements, needRaidFire);
       if (needSettlements) {
         this.syncRoadBraziers();
@@ -397,7 +424,16 @@ export class LightingEffectsSystem {
     state: ReturnType<MainScene['dayNightSystem']['getState']>,
     timeMs = 0,
   ): void {
-    const view = this.scene.cameras.main.worldView;
+    const view = this.getValidWorldView();
+    if (
+      !view
+      || !Number.isFinite(state.hour)
+      || !Number.isFinite(state.sunIntensity)
+      || !Number.isFinite(state.sunElevation)
+      || !Number.isFinite(state.sunAzimuthRad)
+    ) {
+      return;
+    }
     const sunChanged =
       view.left !== this.lastSunViewLeft
       || view.top !== this.lastSunViewTop
@@ -559,9 +595,11 @@ export class LightingEffectsSystem {
     this.visibleSettlementTargets.length = 0;
     this.visibleRaidFireTargets.length = 0;
 
+    const view = this.getValidWorldView();
+    if (!view) return;
+
     const buildings = this.scene.buildings?.getChildren?.();
     if (buildings && buildings.length > 0) {
-      const view = this.scene.cameras.main.worldView;
       const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
       const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
       const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
@@ -572,15 +610,19 @@ export class LightingEffectsSystem {
         if (!building || !building.active) continue;
 
         const def = building.getData('def') as { type?: BuildingType; maxHp?: number } | undefined;
-        const maxHp = (building.getData('maxHp') as number | undefined) ?? def?.maxHp ?? 100;
+        const rawMaxHp = (building.getData('maxHp') as number | undefined) ?? def?.maxHp ?? 100;
+        const maxHp = Number.isFinite(rawMaxHp) ? rawMaxHp : 100;
         const hp = (building.getData('hp') as number | undefined) ?? maxHp;
-        if (hp <= 0) continue;
+        if (!Number.isFinite(hp) || hp <= 0) continue;
 
         if (def?.type === BuildingType.BONFIRE) {
           this.scratchActiveBonfires.add(building);
           if (!this.bonfireLights.has(building)) {
             const visual = this.getBuildingVisual(building);
-            const seed = visual ? visual.x * 0.017 + visual.y * 0.011 : this.bonfireLights.size * 1.73;
+            const hasFinitePos = Boolean(visual && Number.isFinite(visual.x) && Number.isFinite(visual.y));
+            const seed = hasFinitePos && visual
+              ? visual.x * 0.017 + visual.y * 0.011
+              : this.bonfireLights.size * 1.73;
             const image = this.scene.add
               .image(0, 0, LIGHT_GLOW_KEY)
               .setBlendMode(Phaser.BlendModes.ADD)
@@ -603,10 +645,19 @@ export class LightingEffectsSystem {
         if (!def?.type) continue;
 
         const visual = this.getBuildingVisual(building);
-        if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+        if (
+          !visual?.active
+          || !visual.visible
+          || !Number.isFinite(visual.alpha)
+          || visual.alpha <= 0.01
+          || !Number.isFinite(visual.x)
+          || !Number.isFinite(visual.y)
+        ) {
+          continue;
+        }
         if (visual.x < minX || visual.x > maxX || visual.y < minY || visual.y > maxY) continue;
 
-        const profile = SETTLEMENT_LIGHT_PROFILES[def.type];
+        const profile = getSettlementLightProfile(def.type);
         if (needSettlements && profile && (maxHp <= 0 || hp / maxHp > SETTLEMENT_LIGHT_DAMAGE_THRESHOLD)) {
           this.visibleSettlementTargets.push({
             building,
@@ -679,7 +730,7 @@ export class LightingEffectsSystem {
     season?: Season,
     happiness?: number,
   ): void {
-    if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleSettlementTargets.length === 0) {
+    if (!Number.isFinite(baseAlpha) || baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA || this.visibleSettlementTargets.length === 0) {
       this.hideAllSettlementLights();
       return;
     }
@@ -689,7 +740,15 @@ export class LightingEffectsSystem {
 
     for (let i = 0; i < count; i++) {
       const target = this.visibleSettlementTargets[i];
-      if (!target.building.active || !target.visual.active || !target.visual.visible || target.visual.alpha <= 0.01) {
+      if (
+        !target.building.active
+        || !target.visual.active
+        || !target.visual.visible
+        || !Number.isFinite(target.visual.alpha)
+        || target.visual.alpha <= 0.01
+        || !Number.isFinite(target.visual.x)
+        || !Number.isFinite(target.visual.y)
+      ) {
         continue;
       }
 
@@ -734,7 +793,12 @@ export class LightingEffectsSystem {
   }
 
   private updateRaidFirelights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
-    if (ambientAlpha <= RAID_FIRELIGHT_MIN_AMBIENT || this.visibleRaidFireTargets.length === 0) {
+    if (
+      !Number.isFinite(sunIntensity)
+      || !Number.isFinite(ambientAlpha)
+      || ambientAlpha <= RAID_FIRELIGHT_MIN_AMBIENT
+      || this.visibleRaidFireTargets.length === 0
+    ) {
       this.hideAllRaidFirelights();
       return;
     }
@@ -744,7 +808,15 @@ export class LightingEffectsSystem {
 
     for (let i = 0; i < count; i++) {
       const target = this.visibleRaidFireTargets[i];
-      if (!target.building.active || !target.visual.active || !target.visual.visible || target.visual.alpha <= 0.01) {
+      if (
+        !target.building.active
+        || !target.visual.active
+        || !target.visual.visible
+        || !Number.isFinite(target.visual.alpha)
+        || target.visual.alpha <= 0.01
+        || !Number.isFinite(target.visual.x)
+        || !Number.isFinite(target.visual.y)
+      ) {
         continue;
       }
 
@@ -781,7 +853,8 @@ export class LightingEffectsSystem {
     const emergentRoads = this.scene.terrainSystem?.emergentRoads;
     if (!emergentRoads?.forEachActiveRoadCell) return;
 
-    const view = this.scene.cameras.main.worldView;
+    const view = this.getValidWorldView();
+    if (!view) return;
     const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
     const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
     const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
@@ -793,11 +866,13 @@ export class LightingEffectsSystem {
     candidates.length = 0;
 
     emergentRoads.forEachActiveRoadCell((wx, wy) => {
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
       // isoX = wx - wy is elevation-invariant; reject horizontally off-screen cells before probing terrain.
       const rawIsoX = wx - wy;
       if (rawIsoX < minX || rawIsoX > maxX) return;
 
-      const h = terrainSystem?.getHeightAt?.(wx, wy) ?? 0;
+      const rawH = terrainSystem?.getHeightAt?.(wx, wy);
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
       const iso = toIsoElevInto(this.isoScratch, wx, wy, h);
       if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) return;
 
@@ -913,7 +988,7 @@ export class LightingEffectsSystem {
 
   private updateCaravanLanterns(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
     const baseAlpha = calculateCaravanLanternAlpha(sunIntensity, ambientAlpha);
-    if (baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) {
+    if (!Number.isFinite(baseAlpha) || baseAlpha <= SETTLEMENT_LIGHT_MIN_ALPHA) {
       this.hideAllCaravanLanterns();
       return;
     }
@@ -924,7 +999,11 @@ export class LightingEffectsSystem {
       return;
     }
 
-    const view = this.scene.cameras.main.worldView;
+    const view = this.getValidWorldView();
+    if (!view) {
+      this.hideAllCaravanLanterns();
+      return;
+    }
     const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
     const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
     const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
@@ -935,11 +1014,13 @@ export class LightingEffectsSystem {
 
     for (let i = 0; i < carts.length && activeCount < MAX_CARAVAN_LANTERNS; i++) {
       const cart = carts[i];
+      if (!cart || !Number.isFinite(cart.x) || !Number.isFinite(cart.y)) continue;
       // isoX = cart.x - cart.y is elevation-invariant; reject horizontally off-screen carts before terrain height lookup.
       const rawIsoX = cart.x - cart.y;
       if (rawIsoX < minX || rawIsoX > maxX) continue;
 
-      const h = terrainSystem?.getHeightAt?.(cart.x, cart.y) ?? 0;
+      const rawH = terrainSystem?.getHeightAt?.(cart.x, cart.y);
+      const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
       const iso = toIsoElevInto(this.isoScratch, cart.x, cart.y, h);
       if (iso.x < minX || iso.x > maxX || iso.y < minY || iso.y > maxY) continue;
 
@@ -976,8 +1057,10 @@ export class LightingEffectsSystem {
   private updateBonfireLights(timeMs: number, sunIntensity: number, ambientAlpha: number): void {
     if (this.bonfireLights.size === 0) return;
 
+    const view = this.getValidWorldView();
+    if (!view) return;
     const baseAlpha = calculateLocalLightAlpha(sunIntensity, ambientAlpha);
-    const view = this.scene.cameras.main.worldView;
+    if (!Number.isFinite(baseAlpha)) return;
     const minX = view.left - SETTLEMENT_LIGHT_VIEW_PAD;
     const maxX = view.left + view.width + SETTLEMENT_LIGHT_VIEW_PAD;
     const minY = view.top - SETTLEMENT_LIGHT_VIEW_PAD;
@@ -989,7 +1072,10 @@ export class LightingEffectsSystem {
         !building.active
         || !visual?.active
         || !visual.visible
+        || !Number.isFinite(visual.alpha)
         || visual.alpha <= 0.01
+        || !Number.isFinite(visual.x)
+        || !Number.isFinite(visual.y)
         || visual.x < minX
         || visual.x > maxX
         || visual.y < minY
@@ -1004,7 +1090,13 @@ export class LightingEffectsSystem {
         sprite = this.findBonfireSprite(visual);
         light.sprite = sprite;
       }
-      if (!sprite) {
+      if (
+        !sprite
+        || !Number.isFinite(sprite.x)
+        || !Number.isFinite(sprite.y)
+        || !Number.isFinite(sprite.displayWidth)
+        || !Number.isFinite(sprite.displayHeight)
+      ) {
         if (light.image.visible) light.image.setVisible(false);
         continue;
       }
@@ -1029,19 +1121,22 @@ export class LightingEffectsSystem {
     season?: Season,
     happiness?: number,
   ): number {
+    const safeHappiness = typeof happiness === 'number' && Number.isFinite(happiness)
+      ? happiness
+      : undefined;
     if (
       !this.hasTintCacheKey
       || this.lastTintSeason !== season
-      || this.lastTintHappiness !== happiness
+      || this.lastTintHappiness !== safeHappiness
     ) {
       this.settlementTintCache.clear();
       this.lastTintSeason = season;
-      this.lastTintHappiness = happiness;
+      this.lastTintHappiness = safeHappiness;
       this.hasTintCacheKey = true;
     }
     const cached = this.settlementTintCache.get(baseTint);
     if (cached !== undefined) return cached;
-    const tinted = tintSettlementLightColor(baseTint, season, happiness);
+    const tinted = tintSettlementLightColor(baseTint, season, safeHappiness);
     this.settlementTintCache.set(baseTint, tinted);
     return tinted;
   }
