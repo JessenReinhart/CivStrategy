@@ -21,7 +21,7 @@ export type BuildingSpriteVisualConfig = {
  * cached; these bands merely constrain the search to the ground-facing portion
  * of the isometric art so roofs and tall ornaments do not become emitters.
  */
-export const BUILDING_SPRITE_VISUALS: Record<BuildingType, BuildingSpriteVisualConfig> = {
+export const BUILDING_SPRITE_VISUALS: Readonly<Record<BuildingType, BuildingSpriteVisualConfig>> = Object.freeze({
     [BuildingType.TOWN_CENTER]: {
         key: 'townhall', scaleMultiplier: 1.2, originY: 0.75,
         shadowHeightScale: 1.0, shadowEndWidthScale: 0.98,
@@ -97,4 +97,15 @@ export const BUILDING_SPRITE_VISUALS: Record<BuildingType, BuildingSpriteVisualC
         shadowHeightScale: 1.0, shadowEndWidthScale: 0.96,
         shadowEmitterScanBand: { minYNorm: 0.62, maxYNorm: 0.94 },
     },
-};
+});
+
+/**
+ * Own-property lookup for canonical building sprite visuals so malformed or
+ * `Object.prototype` keys (e.g. `'toString'`, `'constructor'`) return `undefined`.
+ */
+export function getBuildingSpriteVisual(type: unknown): BuildingSpriteVisualConfig | undefined {
+    if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(BUILDING_SPRITE_VISUALS, type)) {
+        return undefined;
+    }
+    return BUILDING_SPRITE_VISUALS[type as BuildingType];
+}
