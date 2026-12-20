@@ -266,8 +266,13 @@ export function resolveDistrictMinimapStyle(
   archetype: DistrictArchetype,
   status: DistrictStatus,
 ): MinimapDistrictStyle {
-  const byArchetype = STATUS_STYLE_TABLE[archetype] ?? STATUS_STYLE_TABLE.civic;
-  return byArchetype[status] ?? byArchetype.stable;
+  const byArchetype =
+    typeof archetype === 'string' && Object.prototype.hasOwnProperty.call(STATUS_STYLE_TABLE, archetype)
+      ? STATUS_STYLE_TABLE[archetype]
+      : STATUS_STYLE_TABLE.civic;
+  return typeof status === 'string' && Object.prototype.hasOwnProperty.call(byArchetype, status)
+    ? byArchetype[status]
+    : byArchetype.stable;
 }
 
 /**
