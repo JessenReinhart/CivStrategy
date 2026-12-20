@@ -4,7 +4,8 @@ import type { MainScene } from '../MainScene';
 import type { GameContext } from '../runtime/GameContext';
 import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { EVENTS, UNIT_ABILITIES } from '../../constants';
-import { UnitType, BuildingType, GameUnit } from '../../types';
+import { UnitType, BuildingType, GameUnit, FormationType } from '../../types';
+import { FormationSystem, type DragFormationPlan } from './FormationSystem';
 import {
     ARMY_COUNT_PUBLISH_INTERVAL_MS,
     SELECT_ARMY_EVENT,
@@ -95,7 +96,11 @@ export class InputManager {
     private cameraHasAnchor = false;
     private isRightDragging = false;
     private rightDragMoved = false;
+    private rightDragMode: 'formation' | 'path' = 'formation';
     private rightDragScreenStart = new Phaser.Math.Vector2();
+    private rightDragPlan: DragFormationPlan | null = null;
+    private lastRightClickTime = Number.NEGATIVE_INFINITY;
+    private lastRightClickPos = new Phaser.Math.Vector2();
     private isDragging = false;
     private isWallDragging = false;
     private dragMoved = false;
@@ -239,6 +244,7 @@ export class InputManager {
         this.selectedUnits = [];
         this.selectedBuilding = null;
         this.rightDragPoints = [];
+        this.rightDragPlan = null;
         this.isDragging = false;
         this.isRightDragging = false;
         this.isWallDragging = false;
@@ -308,6 +314,60 @@ export class InputManager {
             if (this.selectedUnits.length > 0) {
                 this.cancelAttackMove();
                 this.context.systems.getUnitSystem().commandHoldPosition(this.selectedUnits);
+            }
+        });
+
+        // R — Total War Run / Walk toggle
+        this.bindKeyboard(kb, 'keydown-R', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            const unitSystem = this.context.systems.getUnitSystem();
+            if (typeof unitSystem.toggleRunMode === 'function') {
+                const running = unitSystem.toggleRunMode(this.selectedUnits);
+                this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
+                    message: running ? 'Pace: Run / Charge' : 'Pace: March',
+                    type: 'info',
+                });
+            }
+        });
+
+        // G — Total War Guard Mode toggle (hold cohesion, brace, no reckless pursuit)
+        this.bindKeyboard(kb, 'keydown-G', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            if (this.selectedUnits.length === 0) return;
+            const unitSystem = this.context.systems.getUnitSystem();
+            if (typeof unitSystem.toggleGuardMode === 'function') {
+                const guarded = unitSystem.toggleGuardMode(this.selectedUnits);
+                this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
+                    message: guarded ? 'Guard Mode: ON (hold line & brace)' : 'Guard Mode: OFF',
+                    type: 'info',
+                });
+            }
+        });
+
+        // K — Total War Skirmish Mode toggle for ranged units (auto-kite closing melee)
+        this.bindKeyboard(kb, 'keydown-K', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            if (this.selectedUnits.length === 0) return;
+            const unitSystem = this.context.systems.getUnitSystem();
+            if (typeof unitSystem.toggleSkirmishMode === 'function') {
+                const skirmishing = unitSystem.toggleSkirmishMode(this.selectedUnits);
+                this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
+                    message: skirmishing ? 'Skirmish Mode: ON (auto-kite melee)' : 'Skirmish Mode: OFF',
+                    type: 'info',
+                });
+            }
+        });
+
+        // L — Total War Locked Formation toggle (preserve relative battle line on move)
+        this.bindKeyboard(kb, 'keydown-L', (event?: KeyboardEvent) => {
+            if (isTypingInTextEntry(event) || hasModifierKey(event)) return;
+            const unitSystem = this.context.systems.getUnitSystem();
+            if (typeof unitSystem.toggleFormationLock === 'function') {
+                const locked = unitSystem.toggleFormationLock();
+                this.context.scene.game.events.emit(EVENTS.NOTIFICATION, {
+                    message: locked ? 'Formation Lock: ON' : 'Formation Lock: OFF',
+                    type: 'info',
+                });
             }
         });
 
@@ -709,6 +769,8 @@ export class InputManager {
             if (this.selectedUnits.length > 0) {
                 this.isRightDragging = true;
                 this.rightDragMoved = false;
+                this.rightDragMode = pointer.event?.altKey === true ? 'path' : 'formation';
+                this.rightDragPlan = null;
                 this.rightDragScreenStart.set(pointer.x, pointer.y);
                 this.rightDragPoints = [];
                 const pointerWorld = this.getMainPointerWorld(pointer);
@@ -858,12 +920,28 @@ export class InputManager {
                 this.rightDragMoved = true;
                 const pointerWorld = this.getMainPointerWorld(pointer);
                 const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
-                const lastPoint = this.rightDragPoints[this.rightDragPoints.length - 1];
-                const dist = Phaser.Math.Distance.Between(lastPoint.x, lastPoint.y, cart.x, cart.y);
 
-                if (dist > 0.5) {
-                    this.rightDragPoints.push(new Phaser.Math.Vector2(cart.x, cart.y));
-                    this.drawRightDragPath();
+                if (this.rightDragMode === 'path') {
+                    const lastPoint = this.rightDragPoints[this.rightDragPoints.length - 1];
+                    const dist = Phaser.Math.Distance.Between(lastPoint.x, lastPoint.y, cart.x, cart.y);
+                    if (dist > 0.5) {
+                        this.rightDragPoints.push(new Phaser.Math.Vector2(cart.x, cart.y));
+                        this.drawRightDragPath();
+                    }
+                } else {
+                    const startPt = this.rightDragPoints[0];
+                    if (startPt) {
+                        const unitSystem = this.context.systems.getUnitSystem?.();
+                        const formationType = unitSystem?.currentFormation ?? FormationType.LINE;
+                        this.rightDragPlan = FormationSystem.computeDragFormation(
+                            startPt,
+                            cart,
+                            Math.max(1, this.selectedUnits.length),
+                            22,
+                            formationType,
+                        );
+                        this.drawTotalWarFormationPreview(this.rightDragPlan);
+                    }
                 }
             }
         }
@@ -898,6 +976,66 @@ export class InputManager {
         this.rightDragGraphics.strokePath();
     }
 
+    /**
+     * Render a Total War-style tactical formation ghost preview in isometric space:
+     * frontage line, facing direction chevron, and per-unit slot markers projected to terrain.
+     */
+    private drawTotalWarFormationPreview(plan: DragFormationPlan) {
+        this.rightDragGraphics.clear();
+        if (!plan || plan.slots.length === 0) return;
+
+        const getHeight = this.getTerrainHeightSampler();
+        const project = (x: number, y: number) => toIsoElev(x, y, getHeight ? getHeight(x, y) : 0);
+
+        // 1. Frontage line
+        const startIso = project(plan.frontLineStart.x, plan.frontLineStart.y);
+        const endIso = project(plan.frontLineEnd.x, plan.frontLineEnd.y);
+        this.rightDragGraphics.lineStyle(3, 0x34d399, 0.92);
+        this.rightDragGraphics.beginPath();
+        this.rightDragGraphics.moveTo(startIso.x, startIso.y);
+        this.rightDragGraphics.lineTo(endIso.x, endIso.y);
+        this.rightDragGraphics.strokePath();
+
+        // 2. Facing direction arrow from center forward
+        const centerIso = project(plan.center.x, plan.center.y);
+        const tipIso = project(plan.facingArrowTip.x, plan.facingArrowTip.y);
+        this.rightDragGraphics.lineStyle(2.5, 0xfbbf24, 0.95);
+        this.rightDragGraphics.beginPath();
+        this.rightDragGraphics.moveTo(centerIso.x, centerIso.y);
+        this.rightDragGraphics.lineTo(tipIso.x, tipIso.y);
+        this.rightDragGraphics.strokePath();
+
+        // Arrowhead wings
+        const ax = tipIso.x - centerIso.x;
+        const ay = tipIso.y - centerIso.y;
+        const aLen = Math.hypot(ax, ay);
+        if (aLen > 4) {
+            const ux = ax / aLen;
+            const uy = ay / aLen;
+            const wing = 8;
+            const lx = tipIso.x - ux * wing - uy * (wing * 0.65);
+            const ly = tipIso.y - uy * wing + ux * (wing * 0.65);
+            const rx = tipIso.x - ux * wing + uy * (wing * 0.65);
+            const ry = tipIso.y - uy * wing - ux * (wing * 0.65);
+            this.rightDragGraphics.beginPath();
+            this.rightDragGraphics.moveTo(lx, ly);
+            this.rightDragGraphics.lineTo(tipIso.x, tipIso.y);
+            this.rightDragGraphics.lineTo(rx, ry);
+            this.rightDragGraphics.strokePath();
+        }
+
+        // 3. Individual rank-and-file slot markers
+        if (typeof this.rightDragGraphics.fillStyle === 'function' && typeof this.rightDragGraphics.fillCircle === 'function') {
+            this.rightDragGraphics.fillStyle(0x34d399, 0.8);
+            const maxDots = Math.min(plan.slots.length, 160);
+            for (let i = 0; i < maxDots; i++) {
+                const s = plan.slots[i];
+                const iso = project(s.x, s.y);
+                this.rightDragGraphics.fillCircle(iso.x, iso.y, 3.2);
+            }
+        }
+    }
+
     private handlePointerUp(pointer: Phaser.Input.Pointer) {
         if (this.isWallDragging) {
             this.isWallDragging = false;
@@ -924,14 +1062,25 @@ export class InputManager {
             this.isRightDragging = false;
             this.rightDragGraphics.clear();
 
-            if (this.rightDragMoved && this.rightDragPoints.length > 1) {
-                this.context.systems.getUnitSystem().commandFollowPath(this.selectedUnits, this.rightDragPoints, pointer.event.shiftKey);
+            if (this.rightDragMoved && this.rightDragMode === 'path' && this.rightDragPoints.length > 1) {
+                this.context.systems.getUnitSystem().commandFollowPath(this.selectedUnits, this.rightDragPoints, pointer.event?.shiftKey === true);
+            } else if (this.rightDragMoved && this.rightDragPlan && this.rightDragPlan.slots.length > 0) {
+                const unitSystem = this.context.systems.getUnitSystem();
+                this.context.systems.getProceduralSound?.()?.playCommandAck?.(pointer.worldX, pointer.worldY);
+                if (typeof unitSystem.commandFormationMove === 'function') {
+                    unitSystem.commandFormationMove(this.selectedUnits, this.rightDragPlan, {
+                        queue: pointer.event?.shiftKey === true,
+                    });
+                } else {
+                    unitSystem.commandMove(this.selectedUnits, this.rightDragPlan.center, pointer.event?.shiftKey === true);
+                }
             } else {
-                // Click-vs-drag is a screen-space gesture. Camera motion must not turn a stationary RMB into a path command.
+                // Click-vs-drag is a screen-space gesture. Camera motion must not turn a stationary RMB into a drag command.
                 this.handleRightClick(pointer);
             }
             this.rightDragMoved = false;
             this.rightDragPoints = [];
+            this.rightDragPlan = null;
         }
     }
 
@@ -999,9 +1148,19 @@ export class InputManager {
             enemyEntity = nearestEnemy;
         }
 
+        const nowRightMs = performance.now();
+        const rDx = pointer.x - (this.lastRightClickPos?.x ?? 0);
+        const rDy = pointer.y - (this.lastRightClickPos?.y ?? 0);
+        const isDoubleRightClick = (nowRightMs - (this.lastRightClickTime ?? Number.NEGATIVE_INFINITY)) < 350
+            && (rDx * rDx + rDy * rDy) < 400;
+        this.lastRightClickTime = nowRightMs;
+        if (this.lastRightClickPos) {
+            this.lastRightClickPos.set(pointer.x, pointer.y);
+        }
+
         if (enemyEntity) {
             this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
-            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, enemyEntity);
+            this.context.systems.getUnitSystem().commandAttack(this.selectedUnits, enemyEntity, { charge: true });
             return;
         }
 
@@ -1019,10 +1178,15 @@ export class InputManager {
             }
         }
 
-        // Standard Move
+        // Standard Move (double right-click triggers Total War Run / Charge pace)
         const cart = toCartesianElev(pointerWorld.x, pointerWorld.y, this.getTerrainHeightSampler());
         this.context.systems.getProceduralSound().playCommandAck(pointerWorld.x, pointerWorld.y);
-        this.context.systems.getUnitSystem().commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey);
+        const unitSystem = this.context.systems.getUnitSystem();
+        if (isDoubleRightClick) {
+            unitSystem.commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey, false, { run: true });
+        } else {
+            unitSystem.commandMove(this.selectedUnits, new Phaser.Math.Vector2(cart.x, cart.y), pointer.event.shiftKey);
+        }
     }
 
     private garrisonUnits(castle: Phaser.GameObjects.GameObject) {
