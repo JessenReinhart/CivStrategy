@@ -54,13 +54,18 @@ export class TerrainSystem {
 
   constructor(ctx: GameContext<MainScene> | MainScene, mapWidth: number, mapHeight: number, seed?: number, preset: MapPreset = MapPreset.STANDARD) {
     this.context = normalizeGameContext(ctx);
-    this.gridWidth = Math.ceil(mapWidth / TERRAIN_CONFIG.CELL_SIZE);
-    this.gridHeight = Math.ceil(mapHeight / TERRAIN_CONFIG.CELL_SIZE);
+    const safeMapWidth = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : TERRAIN_CONFIG.CELL_SIZE;
+    const safeMapHeight = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : TERRAIN_CONFIG.CELL_SIZE;
+    this.gridWidth = Math.max(1, Math.ceil(safeMapWidth / TERRAIN_CONFIG.CELL_SIZE));
+    this.gridHeight = Math.max(1, Math.ceil(safeMapHeight / TERRAIN_CONFIG.CELL_SIZE));
     this.heightGrid = new Float32Array(this.gridWidth * this.gridHeight);
-    this.noise = new Noise(seed ? seed * 233280 : Math.random() * 233280);
-    this.preset = preset;
-    this.presetConfig = MAP_PRESETS[preset];
-    this.emergentRoads = new EmergentRoadSystem(this.context, this, mapWidth, mapHeight);
+    this.noise = new Noise(typeof seed === 'number' && Number.isFinite(seed) && seed !== 0 ? seed * 233280 : Math.random() * 233280);
+    const safePreset = typeof preset === 'string' && Object.prototype.hasOwnProperty.call(MAP_PRESETS, preset)
+      ? preset
+      : MapPreset.STANDARD;
+    this.preset = safePreset;
+    this.presetConfig = MAP_PRESETS[safePreset];
+    this.emergentRoads = new EmergentRoadSystem(this.context, this, safeMapWidth, safeMapHeight);
     this.currentSeason = this.scene?.currentSeason ?? Season.SPRING;
     this.previousSeason = this.currentSeason;
     this.seasonChangedHandler = (data?: { season?: Season }) => {
@@ -168,6 +173,9 @@ export class TerrainSystem {
   }
 
   getHeightAt(wx: number, wy: number): number {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+      return NO_TERRAIN;
+    }
     const gx = Math.floor(wx * this.invCellSize);
     const gy = Math.floor(wy * this.invCellSize);
 
@@ -179,6 +187,9 @@ export class TerrainSystem {
   }
 
   getHeightInterpolated(wx: number, wy: number): number {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+      return NO_TERRAIN;
+    }
     const gx = wx * this.invCellSize;
     const gy = wy * this.invCellSize;
     const gxi = Math.floor(gx);
@@ -211,6 +222,9 @@ export class TerrainSystem {
    * (avoids SlopeInfo object allocation and Math.sqrt).
    */
   private getSlopeSqAt(wx: number, wy: number): number {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+      return 0;
+    }
     const gxi = Math.floor(wx * this.invCellSize);
     const gyi = Math.floor(wy * this.invCellSize);
 
@@ -226,6 +240,9 @@ export class TerrainSystem {
   }
 
   getSlopeAt(wx: number, wy: number): SlopeInfo {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+      return { slope: 0, isBuildable: false };
+    }
     const gxi = Math.floor(wx * this.invCellSize);
     const gyi = Math.floor(wy * this.invCellSize);
 
@@ -258,7 +275,7 @@ export class TerrainSystem {
    * updates seasonal/diurnal terrain ground tinting (throttled & stress-gated).
    */
   update(gameTimeMs: number): void {
-    if (this.destroyed || this.scene?.stressTestConfig) return;
+    if (this.destroyed || this.scene?.stressTestConfig || !Number.isFinite(gameTimeMs)) return;
     this.updateEmergentRoads(gameTimeMs);
     this.updateSeasonalVisuals(gameTimeMs);
   }
@@ -268,7 +285,7 @@ export class TerrainSystem {
    * `visualSprite` via an O(1) GPU sprite tint (zero canvas re-bakes).
    */
   updateSeasonalVisuals(gameTimeMs: number, force = false): void {
-    if (this.destroyed || this.scene?.stressTestConfig) return;
+    if (this.destroyed || this.scene?.stressTestConfig || !Number.isFinite(gameTimeMs)) return;
 
     const sceneSeason = this.scene?.currentSeason;
     if (sceneSeason && sceneSeason !== this.currentSeason) {
@@ -317,7 +334,7 @@ export class TerrainSystem {
   }
 
   updateEmergentRoads(gameTimeMs: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(gameTimeMs)) return;
     this.stampMilitaryRoadTraffic(gameTimeMs);
     this.emergentRoads.update(gameTimeMs);
     if (gameTimeMs - this.lastRoadCostSyncTime < 4000) return;
@@ -395,12 +412,13 @@ export class TerrainSystem {
   getCombatModifiers(attackerX: number, attackerY: number, defenderX: number, defenderY: number): TerrainModifiers {
     const defHeight = this.getHeightInterpolated(defenderX, defenderY);
     const atkHeight = this.getHeightInterpolated(attackerX, attackerY);
-    const diff = atkHeight - defHeight;
 
     let attackBonus = 0;
     let defenseBonus = 0;
 
-    if (Math.abs(diff) > TERRAIN_CONFIG.HEIGHT_DIFF_THRESHOLD) {
+    if (isTerrainValid(atkHeight) && isTerrainValid(defHeight)) {
+      const diff = atkHeight - defHeight;
+      if (Math.abs(diff) > TERRAIN_CONFIG.HEIGHT_DIFF_THRESHOLD) {
       if (diff > 0) {
         // Attacker on high ground
         attackBonus = TERRAIN_CONFIG.HIGH_GROUND_ATTACK_BONUS;
@@ -409,6 +427,7 @@ export class TerrainSystem {
         // Defender on high ground
         attackBonus = 0;
         defenseBonus = TERRAIN_CONFIG.HIGH_GROUND_DEFENSE_BONUS;
+      }
       }
     }
 
@@ -745,8 +764,6 @@ export class TerrainSystem {
           }
         };
 
-        fillSeal(patA as string | CanvasPattern, 1, solid(baseIdx));
-
         // Cycle 5 — noise overlay: multiply the shared value-noise mask over
         // the diamond so albedo varies within and across cells (no flat fill).
         const nPat = baseIdx > 0 ? sharedNoisePattern : null;
@@ -1018,6 +1035,9 @@ export class TerrainSystem {
    * Used for river crossing penalties.
    */
   isRiverAt(worldX: number, worldY: number): boolean {
+    if (!Number.isFinite(worldX) || !Number.isFinite(worldY)) {
+      return false;
+    }
     const gx = Math.floor(worldX * this.invCellSize);
     const gy = Math.floor(worldY * this.invCellSize);
     if (gx < 0 || gx >= this.gridWidth || gy < 0 || gy >= this.gridHeight) {
@@ -1044,6 +1064,15 @@ export class TerrainSystem {
    * dry land at spawn points / bases.
    */
   flattenAroundWorld(wx: number, wy: number, radius: number, minHeight: number): void {
+    if (
+      !Number.isFinite(wx)
+      || !Number.isFinite(wy)
+      || !Number.isFinite(radius)
+      || radius <= 0
+      || !Number.isFinite(minHeight)
+    ) {
+      return;
+    }
     const cellSize = TERRAIN_CONFIG.CELL_SIZE;
     const gx0 = Math.max(0, Math.floor((wx - radius) / cellSize));
     const gy0 = Math.max(0, Math.floor((wy - radius) / cellSize));

@@ -15,6 +15,7 @@ import {
   WINTER_RIVER_CROSSING_SPEED_MULT,
   computeTerrainTintColor,
 } from '../runtime/TerrainAtmosphereModel';
+import { NO_TERRAIN } from '../utils/terrain';
 import { TerrainSystem } from './TerrainSystem';
 
 type Listener = (payload?: { season?: Season }) => void;
@@ -309,6 +310,54 @@ describe('TerrainSystem', () => {
     const slopeY = 6 * cs + cs * 0.25;
     expect(terrain.getMovementModifier(slopeX, slopeY)).toBeCloseTo(TERRAIN_CONFIG.UPHILL_SPEED_PENALTY, 5);
     expect(getSlopeAtSpy).not.toHaveBeenCalled();
+
+    terrain.destroy();
+  });
+
+  it('guards prototype/unknown presets, non-finite map sizes, NaN queries, and out-of-bounds combat modifiers', () => {
+    const env = createMockScene();
+    const protoTerrain = new TerrainSystem(
+      env.scene as never,
+      Number.NaN,
+      -500,
+      Number.NaN,
+      'toString' as unknown as MapPreset,
+    );
+    expect(protoTerrain.getPreset()).toBe(MapPreset.STANDARD);
+    expect(protoTerrain.getGridDimensions().width).toBeGreaterThanOrEqual(1);
+    expect(protoTerrain.getGridDimensions().height).toBeGreaterThanOrEqual(1);
+    protoTerrain.destroy();
+
+    const terrain = new TerrainSystem(env.scene as never, 640, 640, 5, MapPreset.STANDARD);
+    const grid = terrain.getHeightMapData();
+    grid.fill(0.5);
+
+    // NaN coordinates must return NO_TERRAIN / safe defaults instead of undefined or NaN
+    expect(terrain.getHeightAt(Number.NaN, 100)).toBe(NO_TERRAIN);
+    expect(terrain.getHeightAt(100, Number.POSITIVE_INFINITY)).toBe(NO_TERRAIN);
+    expect(terrain.getHeightInterpolated(Number.NaN, 100)).toBe(NO_TERRAIN);
+    expect(terrain.getSlopeAt(Number.NaN, 100)).toEqual({ slope: 0, isBuildable: false });
+    expect(terrain.isRiverAt(Number.NaN, 100)).toBe(false);
+
+    // Out-of-bounds or NaN combatant must not trigger bogus high-ground bonuses
+    const vsOobDefender = terrain.getCombatModifiers(200, 200, -500, -500);
+    expect(vsOobDefender.attackBonus).toBe(0);
+    expect(vsOobDefender.defenseBonus).toBe(0);
+    const vsNanAttacker = terrain.getCombatModifiers(Number.NaN, 200, 200, 200);
+    expect(vsNanAttacker.attackBonus).toBe(0);
+    expect(vsNanAttacker.defenseBonus).toBe(0);
+
+    // Non-finite flattenAroundWorld must safely no-op without modifying the entire map
+    terrain.flattenAroundWorld(200, 200, Number.POSITIVE_INFINITY, 0.99);
+    terrain.flattenAroundWorld(Number.NaN, 200, 100, 0.99);
+    expect(grid[0]).toBe(0.5);
+
+    // Non-finite timestamps must not poison throttling state
+    terrain.visualSprite = env.visualSprite as never;
+    terrain.update(Number.NaN);
+    expect(env.setTint).not.toHaveBeenCalled();
+    terrain.update(1000);
+    expect(env.setTint).toHaveBeenCalledTimes(1);
 
     terrain.destroy();
   });
