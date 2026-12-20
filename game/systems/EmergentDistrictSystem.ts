@@ -46,7 +46,7 @@ import {
 import { MAP_PRESETS } from '../../constants';
 import { MapPreset } from '../../types';
 
-export const DISTRICT_EVENTS = {
+export const DISTRICT_EVENTS = Object.freeze({
   SNAPSHOT: 'districts:snapshot',
   REQUEST_SNAPSHOT: 'districts:request-snapshot',
   RENAME: 'districts:rename',
@@ -56,7 +56,7 @@ export const DISTRICT_EVENTS = {
   FOCUS_ROUTE: 'districts:focus-route',
   FOCUS_AMBUSH: 'districts:focus-ambush',
   TOGGLE_LABELS: 'districts:toggle-labels',
-} as const;
+} as const);
 
 export interface DistrictSnapshot {
   readonly districts: readonly EmergentDistrict[];
@@ -67,13 +67,13 @@ export interface DistrictSnapshot {
   readonly labelsVisible: boolean;
 }
 
-const EMPTY_REALM: RealmOverview = {
-  settlements: [],
-  regionalRoutes: [],
+const EMPTY_REALM: RealmOverview = Object.freeze({
+  settlements: Object.freeze([]),
+  regionalRoutes: Object.freeze([]),
   satelliteCount: 0,
   connectedSatellites: 0,
   raidedRoutes: 0,
-};
+});
 
 const DISTRICT_UPDATE_INTERVAL_MS = 1000;
 const FORMATION_NOTIFY_GRACE_MS = 5000;
@@ -107,31 +107,42 @@ function hashStrB(h: number, text: string): number {
   return Math.imul((h ^ 0x5a) >>> 0, 2246822519) >>> 0;
 }
 
-const STATUS_LABEL_COLOR: Record<EmergentDistrict['status'], string> = {
+const STATUS_LABEL_COLOR: Readonly<Record<EmergentDistrict['status'], string>> = Object.freeze({
   thriving: '#fde68a',
   stable: '#e7e5e4',
   damaged: '#fdba74',
   under_attack: '#fca5a5',
-};
+});
 
-const SETTLEMENT_STATUS_COLOR: Record<SettlementStatus, string> = {
+const SETTLEMENT_STATUS_COLOR: Readonly<Record<SettlementStatus, string>> = Object.freeze({
   connected: '#fcd34d',
   isolated: '#cbd5e1',
   raided: '#fdba74',
   under_attack: '#fca5a5',
-};
+});
 
-const SETTLEMENT_ROLE_GLYPH: Record<SettlementRole, string> = {
+const SETTLEMENT_ROLE_GLYPH: Readonly<Record<SettlementRole, string>> = Object.freeze({
   capital: '♛',
   fort: '♜',
   port: '⚓',
   mining_settlement: '⛏',
   farming_settlement: '🌾',
   satellite_village: '⚑',
-};
+});
+
+function lookupOwnString<K extends string>(
+  table: Readonly<Record<K, string>>,
+  key: string,
+  fallback: string,
+): string {
+  if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(table, key)) {
+    return fallback;
+  }
+  return table[key as K];
+}
 
 export function formatSettlementWorldLabel(settlement: Pick<RealmSettlement, 'name' | 'role' | 'status'>): string {
-  const glyph = SETTLEMENT_ROLE_GLYPH[settlement.role] ?? '⚑';
+  const glyph = lookupOwnString(SETTLEMENT_ROLE_GLYPH, settlement.role, '⚑');
   const statusTag =
     settlement.status === 'under_attack'
       ? ' ⚔'
@@ -140,7 +151,8 @@ export function formatSettlementWorldLabel(settlement: Pick<RealmSettlement, 'na
         : settlement.status === 'isolated'
           ? ' ◌'
           : '';
-  return `${glyph} ${settlement.name}${statusTag}`;
+  const safeName = typeof settlement.name === 'string' ? settlement.name : '';
+  return `${glyph} ${safeName}${statusTag}`;
 }
 
 interface PooledLabelState {
@@ -305,7 +317,8 @@ export class EmergentDistrictSystem {
       customNames: this.customNames,
     });
 
-    const gameTime = this.context.state?.getSnapshot?.().gameTime ?? 0;
+    const rawGameTime = this.context.state?.getSnapshot?.().gameTime;
+    const gameTime = typeof rawGameTime === 'number' && Number.isFinite(rawGameTime) ? rawGameTime : 0;
     const wasInitialized = this.initializedBaseline;
     if (!wasInitialized) {
       for (let i = 0; i < next.length; i++) {
@@ -334,7 +347,11 @@ export class EmergentDistrictSystem {
     this.processDistrictAlerts(wasInitialized, gameTime);
     const terrain = this.context.systems?.getTerrainSystem?.();
     const mapPreset = this.context.state?.getSnapshot?.().mapPreset ?? MapPreset.STANDARD;
-    const waterLevel = MAP_PRESETS[mapPreset]?.waterLevel ?? 0.3;
+    const presetConfig = Object.prototype.hasOwnProperty.call(MAP_PRESETS, mapPreset)
+      ? MAP_PRESETS[mapPreset]
+      : undefined;
+    const rawWaterLevel = presetConfig?.waterLevel;
+    const waterLevel = typeof rawWaterLevel === 'number' && Number.isFinite(rawWaterLevel) ? rawWaterLevel : 0.3;
     const disruptedRouteIds = this.context.systems?.getLogisticsCartSystem?.()?.getDisruptedRouteIds?.();
     this.realm = detectRealmOverview(buildingInputs, this.realmUnitScratch, {
       owner: 0,
@@ -410,7 +427,7 @@ export class EmergentDistrictSystem {
   }
 
   public renameDistrict(id: string, rawName: string): boolean {
-    if (this.destroyed) return false;
+    if (this.destroyed || typeof id !== 'string' || typeof rawName !== 'string') return false;
     const trimmed = rawName.trim().slice(0, 32);
     const exists = this.districts.some((d) => d.id === id);
     if (!exists) return false;
@@ -438,7 +455,7 @@ export class EmergentDistrictSystem {
   }
 
   public renameSettlement(id: string, rawName: string): boolean {
-    if (this.destroyed) return false;
+    if (this.destroyed || typeof id !== 'string' || typeof rawName !== 'string') return false;
     const trimmed = rawName.trim().slice(0, 32);
     const exists = this.realm.settlements.some((s) => s.id === id);
     if (!exists) return false;
@@ -492,8 +509,7 @@ export class EmergentDistrictSystem {
     const hasCenter = typeof cam?.centerOn === 'function';
     if (!hasGlide && !hasCenter) return false;
 
-    const rawH = this.context.systems?.getTerrainSystem?.()?.getHeightAt?.(worldX, worldY);
-    const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
+    const h = this.sampleSafeTerrainHeight(this.context.systems?.getTerrainSystem?.(), worldX, worldY);
     const isoX = worldX - worldY;
     const isoY = isoElevDepth(worldX, worldY, h);
     if (hasGlide) {
@@ -553,9 +569,10 @@ export class EmergentDistrictSystem {
   public restoreCustomNames(names: Record<string, string> | undefined): void {
     if (this.destroyed) return;
     this.customNames.clear();
-    if (names && typeof names === 'object') {
+    this.districtAlertCooldownUntil.clear();
+    if (names && typeof names === 'object' && !Array.isArray(names)) {
       for (const [id, name] of Object.entries(names)) {
-        if (typeof name !== 'string') continue;
+        if (!id || typeof name !== 'string') continue;
         const trimmed = name.trim().slice(0, 32);
         if (trimmed.length > 0) {
           this.customNames.set(id, trimmed);
@@ -581,9 +598,10 @@ export class EmergentDistrictSystem {
     this.hasVisualSignature = false;
     this.hasSnapshotSignature = false;
     this.customSettlementNames.clear();
-    if (names && typeof names === 'object') {
+    this.settlementAlertCooldownUntil.clear();
+    if (names && typeof names === 'object' && !Array.isArray(names)) {
       for (const [id, name] of Object.entries(names)) {
-        if (typeof name !== 'string') continue;
+        if (!id || typeof name !== 'string') continue;
         const trimmed = name.trim().slice(0, 32);
         if (trimmed.length > 0) {
           this.customSettlementNames.set(id, trimmed);
@@ -670,7 +688,7 @@ export class EmergentDistrictSystem {
       activeConvoys++;
       if (cart.escorted) {
         escortedConvoys++;
-        if (!seenRouteIds.has(cart.routeId)) {
+        if (typeof cart.routeId === 'string' && cart.routeId.length > 0 && !seenRouteIds.has(cart.routeId)) {
           seenRouteIds.add(cart.routeId);
           escortedRouteIds.push(cart.routeId);
         }
@@ -682,12 +700,20 @@ export class EmergentDistrictSystem {
     const activeAmbushes: RealmConvoyAmbushAlert[] = [];
     for (let i = 0; i < ambushSites.length; i++) {
       const site = ambushSites[i];
-      if (!site || site.owner !== 0 || !Number.isFinite(site.remainingMs) || site.remainingMs <= 0 || !Number.isFinite(site.x) || !Number.isFinite(site.y)) continue;
+      if (
+        !site
+        || site.owner !== 0
+        || typeof site.routeId !== 'string'
+        || !Number.isFinite(site.remainingMs)
+        || site.remainingMs <= 0
+        || !Number.isFinite(site.x)
+        || !Number.isFinite(site.y)
+      ) continue;
       activeAmbushes.push({
         routeId: site.routeId,
         x: site.x,
         y: site.y,
-        isRegional: site.isRegional,
+        isRegional: Boolean(site.isRegional),
         remainingMs: site.remainingMs,
       });
     }
@@ -705,6 +731,7 @@ export class EmergentDistrictSystem {
   }
 
   private emitSnapshot(): void {
+    if (this.destroyed) return;
     const snapshot: DistrictSnapshot = {
       districts: this.districts,
       bonuses: this.districtBonuses,
@@ -714,6 +741,16 @@ export class EmergentDistrictSystem {
       labelsVisible: this.labelsVisible,
     };
     this.context.scene?.game?.events?.emit?.(DISTRICT_EVENTS.SNAPSHOT, snapshot);
+  }
+
+  private sampleSafeTerrainHeight(
+    terrain: { getHeightAt?: (x: number, y: number) => number } | undefined,
+    x: number,
+    y: number,
+  ): number {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    const rawH = terrain?.getHeightAt?.(x, y);
+    return typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
   }
 
   private getCachedIsWaterAt(
@@ -1022,7 +1059,7 @@ export class EmergentDistrictSystem {
 
       if (prevStatus !== 'thriving' && district.status === 'thriving') {
         const cooldownUntil = this.districtAlertCooldownUntil.get(district.id) ?? -Infinity;
-        if (gameTime >= cooldownUntil) {
+        if (gameTime >= cooldownUntil || gameTime < cooldownUntil - SETTLEMENT_ALERT_COOLDOWN_MS) {
           this.districtAlertCooldownUntil.set(district.id, gameTime + SETTLEMENT_ALERT_COOLDOWN_MS);
           const effect = getDistrictArchetypeEffectLabel(district.archetype);
           feedback?.addNotification?.(`${district.name} is thriving — ${effect} active!`, 'info', 4500, undefined, undefined, district.centroid);
@@ -1033,6 +1070,7 @@ export class EmergentDistrictSystem {
     for (const id of this.previousDistrictStatus.keys()) {
       if (!activeIds.has(id)) {
         this.previousDistrictStatus.delete(id);
+        this.districtAlertCooldownUntil.delete(id);
       }
     }
     activeIds.clear();
@@ -1065,8 +1103,8 @@ export class EmergentDistrictSystem {
       }
 
       if (settlement.status !== prevStatus && (settlement.status === 'under_attack' || settlement.status === 'raided')) {
-        const cooldownUntil = this.settlementAlertCooldownUntil.get(settlement.id) ?? 0;
-        if (gameTime >= cooldownUntil) {
+        const cooldownUntil = this.settlementAlertCooldownUntil.get(settlement.id) ?? -Infinity;
+        if (gameTime >= cooldownUntil || gameTime < cooldownUntil - SETTLEMENT_ALERT_COOLDOWN_MS) {
           this.settlementAlertCooldownUntil.set(settlement.id, gameTime + SETTLEMENT_ALERT_COOLDOWN_MS);
           const msg =
             settlement.status === 'under_attack'
@@ -1080,6 +1118,7 @@ export class EmergentDistrictSystem {
     for (const id of this.previousSettlementStatus.keys()) {
       if (!activeIds.has(id)) {
         this.previousSettlementStatus.delete(id);
+        this.settlementAlertCooldownUntil.delete(id);
       }
     }
     activeIds.clear();
@@ -1211,7 +1250,7 @@ export class EmergentDistrictSystem {
         this.labelStates.push(state);
       }
 
-      const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
+      const h = this.sampleSafeTerrainHeight(terrain, d.centroid.x, d.centroid.y);
       const isoX = d.centroid.x - d.centroid.y;
       const isoY = isoElevDepth(d.centroid.x, d.centroid.y, h);
       const statusPrefix = d.status === 'under_attack' ? '⚔ ' : d.status === 'damaged' ? '⚠ ' : d.status === 'thriving' ? '✦ ' : '';
@@ -1223,7 +1262,7 @@ export class EmergentDistrictSystem {
         label,
         state,
         `${statusPrefix}${d.name}`,
-        STATUS_LABEL_COLOR[d.status],
+        lookupOwnString(STATUS_LABEL_COLOR, d.status, '#e7e5e4'),
         isoX,
         labelY,
         isoY + 4000,
@@ -1269,7 +1308,7 @@ export class EmergentDistrictSystem {
         this.settlementLabelStates.push(state);
       }
 
-      const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
+      const h = this.sampleSafeTerrainHeight(terrain, s.centroid.x, s.centroid.y);
       const isoX = s.centroid.x - s.centroid.y;
       const isoY = isoElevDepth(s.centroid.x, s.centroid.y, h);
       let bannerY = isoY - 52;
@@ -1283,7 +1322,7 @@ export class EmergentDistrictSystem {
         banner,
         state,
         formatSettlementWorldLabel(s),
-        SETTLEMENT_STATUS_COLOR[s.status],
+        lookupOwnString(SETTLEMENT_STATUS_COLOR, s.status, '#cbd5e1'),
         isoX,
         bannerY,
         isoY + 4200,
@@ -1390,8 +1429,8 @@ export class EmergentDistrictSystem {
     // 1. Inter-settlement regional supply corridors (dashed lines)
     for (let i = 0; i < this.realm.regionalRoutes.length; i++) {
       const route = this.realm.regionalRoutes[i];
-      const hFrom = terrain?.getHeightAt?.(route.fromX, route.fromY) ?? 0;
-      const hTo = terrain?.getHeightAt?.(route.toX, route.toY) ?? 0;
+      const hFrom = this.sampleSafeTerrainHeight(terrain, route.fromX, route.fromY);
+      const hTo = this.sampleSafeTerrainHeight(terrain, route.toX, route.toY);
       const fromIsoX = route.fromX - route.fromY;
       const fromIsoY = isoElevDepth(route.fromX, route.fromY, hFrom);
       const toIsoX = route.toX - route.toY;
@@ -1419,7 +1458,7 @@ export class EmergentDistrictSystem {
     const districtCount = Math.min(this.districts.length, MAX_WORLD_LABELS);
     for (let i = 0; i < districtCount; i++) {
       const d = this.districts[i];
-      const h = terrain?.getHeightAt?.(d.centroid.x, d.centroid.y) ?? 0;
+      const h = this.sampleSafeTerrainHeight(terrain, d.centroid.x, d.centroid.y);
       const isoX = d.centroid.x - d.centroid.y;
       const isoY = isoElevDepth(d.centroid.x, d.centroid.y, h);
       const style = resolveDistrictRingStyle(d, this.overlayPulsePhase);
@@ -1447,7 +1486,7 @@ export class EmergentDistrictSystem {
     for (let i = 0; i < this.realm.settlements.length && satDrawn < MAX_SETTLEMENT_LABELS; i++) {
       const s = this.realm.settlements[i];
       if (s.role === 'capital') continue;
-      const h = terrain?.getHeightAt?.(s.centroid.x, s.centroid.y) ?? 0;
+      const h = this.sampleSafeTerrainHeight(terrain, s.centroid.x, s.centroid.y);
       const isoX = s.centroid.x - s.centroid.y;
       const isoY = isoElevDepth(s.centroid.x, s.centroid.y, h);
       const style = resolveSettlementControlRingStyle(s, this.overlayPulsePhase);
