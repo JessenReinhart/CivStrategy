@@ -36,19 +36,26 @@ const MAX_WANDER_DEST_POOL = 128;
 
 const ALL_SPECIES: readonly AnimalSpecies[] = Object.values(AnimalSpecies);
 
-const IS_WOLF_PREY: Record<AnimalSpecies, boolean> = {
+const IS_WOLF_PREY: Readonly<Record<AnimalSpecies, boolean>> = Object.freeze({
   [AnimalSpecies.DEER]: true,
   [AnimalSpecies.RABBIT]: true,
   [AnimalSpecies.WOLF]: false,
   [AnimalSpecies.BOAR]: false,
-};
+});
 
-const MAX_POPULATION: Record<AnimalSpecies, number> = {
+const MAX_POPULATION: Readonly<Record<AnimalSpecies, number>> = Object.freeze({
   [AnimalSpecies.DEER]: 30,
   [AnimalSpecies.WOLF]: 8,
   [AnimalSpecies.BOAR]: 10,
   [AnimalSpecies.RABBIT]: 40,
-};
+});
+
+function resolveValidSpecies(species: unknown): AnimalSpecies | null {
+  if (typeof species !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(ANIMAL_SPECIES_STATS, species)
+    ? (species as AnimalSpecies)
+    : null;
+}
 
 const SPECIES_WEIGHTS: { species: AnimalSpecies; weight: number }[] = [
   { species: AnimalSpecies.DEER, weight: 40 },
@@ -125,24 +132,25 @@ export class AnimalSystem {
   public spawnAnimal(x: number, y: number, species?: AnimalSpecies): AnimalData {
     const safeX = Number.isFinite(x) ? x : 0;
     const safeY = Number.isFinite(y) ? y : 0;
-    if (!species) {
+    let resolvedSpecies = resolveValidSpecies(species);
+    if (!resolvedSpecies) {
       const roll = this.rng.frac() * 100;
       let cumulative = 0;
-      species = AnimalSpecies.DEER;
+      resolvedSpecies = AnimalSpecies.DEER;
       for (const entry of SPECIES_WEIGHTS) {
         cumulative += entry.weight;
-        if (roll < cumulative) { species = entry.species; break; }
+        if (roll < cumulative) { resolvedSpecies = entry.species; break; }
       }
     }
 
-    const stats = ANIMAL_SPECIES_STATS[species];
+    const stats = ANIMAL_SPECIES_STATS[resolvedSpecies];
     const id = `animal_${this.nextId++}`;
-    const herdId = this.assignHerdId(safeX, safeY, species);
+    const herdId = this.assignHerdId(safeX, safeY, resolvedSpecies);
 
     const animal: AnimalData = {
       id, x: safeX, y: safeY,
       state: UnitState.IDLE,
-      species,
+      species: resolvedSpecies,
       hp: stats.maxHp,
       maxHp: stats.maxHp,
       speed: stats.speed,
@@ -165,7 +173,10 @@ export class AnimalSystem {
     if (this.destroyed || this.context.scene.stressTestConfig || !Number.isFinite(delta) || delta <= 0) return;
     const len = this.animals.length;
     const season = this.context.state.getSnapshot().currentSeason;
-    const breedRate = SEASON_CONFIG[season]?.breedRate ?? 1;
+    const rawBreedRate = typeof season === 'string' && Object.prototype.hasOwnProperty.call(SEASON_CONFIG, season)
+      ? SEASON_CONFIG[season].breedRate
+      : 1;
+    const breedRate = Number.isFinite(rawBreedRate) ? rawBreedRate : 1;
 
     if (len > 0) {
       const hour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
@@ -227,7 +238,17 @@ export class AnimalSystem {
   }
 
   public takeDamage(animal: AnimalData, amount: number): void {
-    if (this.destroyed || animal.state === DEAD || animal.hp <= 0 || !Number.isFinite(amount) || amount <= 0) return;
+    if (
+      this.destroyed
+      || !animal
+      || animal.state === DEAD
+      || !Number.isFinite(animal.hp)
+      || animal.hp <= 0
+      || !Number.isFinite(amount)
+      || amount <= 0
+    ) {
+      return;
+    }
     animal.hp -= amount;
     if (animal.hp <= 0) this.killAnimal(animal);
   }
@@ -357,6 +378,7 @@ export class AnimalSystem {
     try {
       while (head < queue.length) {
         const current = queue[head++];
+        if (!Number.isFinite(current.x) || !Number.isFinite(current.y)) continue;
         const dx = current.x - threatX;
         const dy = current.y - threatY;
         const dist = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -564,7 +586,11 @@ export class AnimalSystem {
 
   private moveToward(animal: AnimalData, dest: { x: number; y: number }, delta: number, speedMult: number): void {
     if (
-      !Number.isFinite(dest.x)
+      !Number.isFinite(animal.x)
+      || !Number.isFinite(animal.y)
+      || !Number.isFinite(animal.speed)
+      || animal.speed <= 0
+      || !Number.isFinite(dest.x)
       || !Number.isFinite(dest.y)
       || !Number.isFinite(delta)
       || delta <= 0
@@ -597,7 +623,6 @@ export class AnimalSystem {
     hash = this.context.entities.getUnitSpatialHash(),
   ): Phaser.GameObjects.GameObject | null {
     if (!hash || !Number.isFinite(range) || range <= 0) return null;
-
     const nearby = hash.query(animal.x, animal.y, range);
     let bestDistSq = range * range;
     let best: Phaser.GameObjects.GameObject | null = null;
@@ -620,11 +645,23 @@ export class AnimalSystem {
   }
 
   private findNearestPrey(animal: AnimalData, range: number): AnimalData | null {
+    if (!Number.isFinite(range) || range <= 0 || !Number.isFinite(animal.x) || !Number.isFinite(animal.y)) {
+      return null;
+    }
     let bestDistSq = range * range;
     let best: AnimalData | null = null;
 
     for (const other of this.animals) {
-      if (other === animal || !IS_WOLF_PREY[other.species] || other.hp <= 0) continue;
+      if (
+        other === animal
+        || !Object.prototype.hasOwnProperty.call(IS_WOLF_PREY, other.species)
+        || !IS_WOLF_PREY[other.species]
+        || other.hp <= 0
+        || !Number.isFinite(other.x)
+        || !Number.isFinite(other.y)
+      ) {
+        continue;
+      }
       const dx = other.x - animal.x;
       const dy = other.y - animal.y;
       const d2 = dx * dx + dy * dy;
@@ -646,8 +683,13 @@ export class AnimalSystem {
   // ─── Breeding ────────────────────────────────────────────────────────
 
   private tickBreeding(animal: AnimalData, delta: number, breedRate: number): void {
-    if (animal.hp <= 0) return;
-    if (breedRate <= 0) return; // Winter: no breeding
+    if (!Number.isFinite(animal.hp) || animal.hp <= 0) return;
+    if (!Number.isFinite(breedRate) || breedRate <= 0) return; // Winter: no breeding
+    if (!Number.isFinite(animal.breedCooldown)) {
+      const validSpecies = resolveValidSpecies(animal.species);
+      animal.breedCooldown = validSpecies ? ANIMAL_SPECIES_STATS[validSpecies].breedCooldownMs : 60_000;
+      return;
+    }
 
     animal.breedCooldown -= delta * breedRate;
     if (animal.breedCooldown > 0) return;
@@ -677,7 +719,7 @@ export class AnimalSystem {
 
   /** Periodic safety net: if a species is below RESPAWN_THRESHOLD, spawn one in the wildlands outside urban districts. */
   private tickRespawn(breedRate: number): void {
-    if (breedRate <= 0) return; // Winter: no respawn
+    if (!Number.isFinite(breedRate) || breedRate <= 0) return; // Winter: no respawn
 
     const districts = this.getUrbanDistricts();
     const counts = this.speciesCountScratch;
@@ -687,7 +729,9 @@ export class AnimalSystem {
     counts[AnimalSpecies.RABBIT] = 0;
     for (let i = 0; i < this.animals.length; i++) {
       const a = this.animals[i];
-      if (a.hp > 0) counts[a.species]++;
+      if (a && a.hp > 0 && Object.prototype.hasOwnProperty.call(counts, a.species)) {
+        counts[a.species]++;
+      }
     }
 
     for (let i = 0; i < ALL_SPECIES.length; i++) {
@@ -817,6 +861,14 @@ export class AnimalSystem {
     terrainSystem = this.context.systems.getTerrainSystem(),
   ): void {
     if (!animal.visual) return;
+    if (!Number.isFinite(animal.x) || !Number.isFinite(animal.y)) {
+      const state = this.visualSyncState.get(animal);
+      if (!state || state.visible) {
+        animal.visual.setVisible?.(false);
+        if (state) state.visible = false;
+      }
+      return;
+    }
 
     const hasValidView = Boolean(
       view
