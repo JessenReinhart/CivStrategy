@@ -4,7 +4,7 @@ import { TECH_DEFS } from '../../constants';
 import { getResourceShortfall } from './resourceShortfall';
 import { ResearchManager } from './ResearchManager';
 import {
-  advanceTrainQueue, cancelLastTrain, drainTrainQueueRefund, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
+  advanceTrainQueue, cancelLastTrain, countQueuedByType, drainTrainQueueRefund, enqueueTrain, getTrainShortfall, isTrainBlocked, resolveWalkableSpawnPoint, sanitizeTrainQueue,
   TRAIN_QUEUE_LIMIT, UNIT_TRAIN_TIME_MS, type TrainJob,
 } from './TrainingQueue';
 
@@ -114,6 +114,35 @@ describe('Barracks training queue', () => {
     expect(drainTrainQueueRefund(queue)).toEqual({ food: 180, gold: 90 });
     expect(queue).toHaveLength(0);
     expect(drainTrainQueueRefund(queue)).toEqual({ food: 0, gold: 0 });
+  });
+
+  it('rejects Object.prototype keys across sanitize, enqueue, count, refund, shortfall, and advance', () => {
+    const protoKey = 'toString' as UnitType;
+
+    expect(enqueueTrain([], protoKey)).toBe(false);
+    expect(getTrainShortfall(protoKey, { food: 0, gold: 0 })).toBeNull();
+    expect(sanitizeTrainQueue([
+      { type: protoKey, remainingMs: 500 },
+      { type: 'constructor' as UnitType, remainingMs: 500 },
+      { type: UnitType.ARCHER, remainingMs: 1_000 },
+    ])).toEqual([{ type: UnitType.ARCHER, remainingMs: 1_000 }]);
+
+    const corrupted: TrainJob[] = [
+      { type: protoKey, remainingMs: Number.NaN },
+      { type: UnitType.SLINGER, remainingMs: 1_000 },
+    ];
+    expect(countQueuedByType(corrupted)).toEqual({ [UnitType.SLINGER]: 1 });
+
+    const spawned: UnitType[] = [];
+    expect(advanceTrainQueue(corrupted, 1_000, (t) => { spawned.push(t); return true; })).toBe(1);
+    expect(spawned).toEqual([UnitType.SLINGER]);
+    expect(corrupted).toHaveLength(0);
+
+    const refundQueue: TrainJob[] = [
+      { type: protoKey, remainingMs: 500 },
+      { type: UnitType.ARCHER, remainingMs: 500 },
+    ];
+    expect(drainTrainQueueRefund(refundQueue)).toEqual({ food: 80, gold: 40 });
   });
 });
 
