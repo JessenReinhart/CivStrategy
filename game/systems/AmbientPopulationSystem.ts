@@ -117,34 +117,34 @@ interface AnchorConfig {
 }
 
 // Subtle warm sunlit variations so painted Roman sprites retain full detail under multiplicative tinting.
-const ROLE_TINTS: Record<AmbientRole, number[]> = {
-  [AmbientRole.CIVILIAN]: [0xffffff, 0xfbf3e6, 0xf3e8d8, 0xece6dc, 0xf7eee2, 0xf0e4d2],
-  [AmbientRole.WORKER]: [0xffffff, 0xf7efe4, 0xeee4d6, 0xf3eadc],
-  [AmbientRole.MERCHANT]: [0xffffff, 0xfaf0ea, 0xf2eaf2, 0xf6eee4],
-  [AmbientRole.FARMER]: [0xffffff, 0xf4f6e8, 0xedf2e2, 0xf8f3e4],
-};
+const ROLE_TINTS: Readonly<Record<AmbientRole, readonly number[]>> = Object.freeze({
+  [AmbientRole.CIVILIAN]: Object.freeze([0xffffff, 0xfbf3e6, 0xf3e8d8, 0xece6dc, 0xf7eee2, 0xf0e4d2]),
+  [AmbientRole.WORKER]: Object.freeze([0xffffff, 0xf7efe4, 0xeee4d6, 0xf3eadc]),
+  [AmbientRole.MERCHANT]: Object.freeze([0xffffff, 0xfaf0ea, 0xf2eaf2, 0xf6eee4]),
+  [AmbientRole.FARMER]: Object.freeze([0xffffff, 0xf4f6e8, 0xedf2e2, 0xf8f3e4]),
+});
 
 const SEASONAL_TEMPO_WINTER = Object.freeze({ speedMultiplier: 0.86, pauseBonus: 0.08 });
 const SEASONAL_TEMPO_AUTUMN = Object.freeze({ speedMultiplier: 1.05, pauseBonus: -0.02 });
 const SEASONAL_TEMPO_SPRING = Object.freeze({ speedMultiplier: 1.02, pauseBonus: 0 });
 const SEASONAL_TEMPO_DEFAULT = Object.freeze({ speedMultiplier: 1.0, pauseBonus: 0 });
 
-const ANCHOR_CONFIGS: Partial<Record<BuildingType, AnchorConfig>> = {
-  [BuildingType.TOWN_CENTER]: { weight: 18, radius: 92, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } },
-  [BuildingType.HOUSE]: { weight: 8, radius: 54, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
-  [BuildingType.MARKET]: { weight: 18, radius: 100, profile: { jitterRadius: 34, pauseChance: 0.25, retargetMs: [900, 2200] } },
-  [BuildingType.SMALL_PARK]: { weight: 10, radius: 78, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
-  [BuildingType.TAVERN]: { weight: 12, radius: 76, profile: { jitterRadius: 46, pauseChance: 0.22, retargetMs: [1600, 3600] } },
-  [BuildingType.BATHHOUSE]: { weight: 13, radius: 88, profile: { jitterRadius: 56, pauseChance: 0.20, retargetMs: [2000, 4400] } },
-  [BuildingType.AMPHITHEATER]: { weight: 16, radius: 104, profile: { jitterRadius: 68, pauseChance: 0.20, retargetMs: [2200, 4800] } },
-  [BuildingType.BONFIRE]: { weight: 8, radius: 64, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
-  [BuildingType.CATHEDRAL]: { weight: 14, radius: 96, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } },
-  [BuildingType.CASTLE]: { weight: 6, radius: 112, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } },
-  [BuildingType.BARRACKS]: { weight: 5, radius: 76, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
-  [BuildingType.FARM]: { weight: 3, radius: 72, profile: { jitterRadius: 60, pauseChance: 0.05, retargetMs: [2600, 5200] } },
-  [BuildingType.LUMBER_CAMP]: { weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
-  [BuildingType.HUNTERS_LODGE]: { weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } },
-};
+const ANCHOR_CONFIGS: Readonly<Partial<Record<BuildingType, AnchorConfig>>> = Object.freeze({
+  [BuildingType.TOWN_CENTER]: Object.freeze<AnchorConfig>({ weight: 18, radius: 92, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } }),
+  [BuildingType.HOUSE]: Object.freeze<AnchorConfig>({ weight: 8, radius: 54, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } }),
+  [BuildingType.MARKET]: Object.freeze<AnchorConfig>({ weight: 18, radius: 100, profile: { jitterRadius: 34, pauseChance: 0.25, retargetMs: [900, 2200] } }),
+  [BuildingType.SMALL_PARK]: Object.freeze<AnchorConfig>({ weight: 10, radius: 78, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } }),
+  [BuildingType.TAVERN]: Object.freeze<AnchorConfig>({ weight: 12, radius: 76, profile: { jitterRadius: 46, pauseChance: 0.22, retargetMs: [1600, 3600] } }),
+  [BuildingType.BATHHOUSE]: Object.freeze<AnchorConfig>({ weight: 13, radius: 88, profile: { jitterRadius: 56, pauseChance: 0.20, retargetMs: [2000, 4400] } }),
+  [BuildingType.AMPHITHEATER]: Object.freeze<AnchorConfig>({ weight: 16, radius: 104, profile: { jitterRadius: 68, pauseChance: 0.20, retargetMs: [2200, 4800] } }),
+  [BuildingType.BONFIRE]: Object.freeze<AnchorConfig>({ weight: 8, radius: 64, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } }),
+  [BuildingType.CATHEDRAL]: Object.freeze<AnchorConfig>({ weight: 14, radius: 96, profile: { jitterRadius: 70, pauseChance: 0.18, retargetMs: [2400, 5000] } }),
+  [BuildingType.CASTLE]: Object.freeze<AnchorConfig>({ weight: 6, radius: 112, profile: { jitterRadius: 50, pauseChance: 0.15, retargetMs: [2000, 4200] } }),
+  [BuildingType.BARRACKS]: Object.freeze<AnchorConfig>({ weight: 5, radius: 76, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } }),
+  [BuildingType.FARM]: Object.freeze<AnchorConfig>({ weight: 3, radius: 72, profile: { jitterRadius: 60, pauseChance: 0.05, retargetMs: [2600, 5200] } }),
+  [BuildingType.LUMBER_CAMP]: Object.freeze<AnchorConfig>({ weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } }),
+  [BuildingType.HUNTERS_LODGE]: Object.freeze<AnchorConfig>({ weight: 4, radius: 68, profile: { jitterRadius: 42, pauseChance: 0.12, retargetMs: [1600, 3600] } }),
+});
 
 /**
  * O(1) local road-corridor steering for decorative civilians (zero pathfinder cost).
@@ -743,7 +743,7 @@ export class AmbientPopulationSystem {
     if (now - this.lastAnchorRefresh >= ANCHOR_REFRESH_MS || now < this.lastAnchorRefresh) {
       this.lastAnchorRefresh = now;
       this.refreshAnchors();
-      this.reconcileCitizenCount();
+      this.reconcileCitizenCount(now);
     }
     if (now - this.lastThreatScan >= THREAT_SCAN_MS || now < this.lastThreatScan) {
       this.lastThreatScan = now;
@@ -846,7 +846,12 @@ export class AmbientPopulationSystem {
         if (bellAction === 'hold_shelter') {
           continue;
         }
-        if (bellAction === 'emerge_all_clear' || (now >= citizen.shelteredUntil && !hasLocalThreat)) {
+        const maxShelterWindow = Math.max(AMBIENT_BELL_SHELTER_DURATION_MS, SHELTER_MAX_DURATION_MS);
+        const shelterClockRewound = now < citizen.shelteredUntil - maxShelterWindow;
+        if (
+          bellAction === 'emerge_all_clear' ||
+          ((now >= citizen.shelteredUntil || shelterClockRewound) && !hasLocalThreat)
+        ) {
           citizen.shelteredUntil = 0;
           citizen.panicking = false;
           citizen.shelterAnchorIndex = -1;
@@ -1035,7 +1040,7 @@ export class AmbientPopulationSystem {
       }
 
       if (moved || citizen.positionDirty || !citizen.sprite.visible) {
-        const rawHeight = terrain.getHeightAt(citizen.x, citizen.y);
+        const rawHeight = terrain?.getHeightAt?.(citizen.x, citizen.y);
         const height = Number.isFinite(rawHeight) ? rawHeight : 0;
         toIsoElevInto(isoScratch, citizen.x, citizen.y, height);
         citizen.sprite.setPosition(isoScratch.x, isoScratch.y);
@@ -1098,7 +1103,8 @@ export class AmbientPopulationSystem {
           ? entrance.y
           : building.y;
       if (!Number.isFinite(anchorX) || !Number.isFinite(anchorY)) continue;
-      const owner = (building.getData('owner') as number) ?? 0;
+      const rawOwner = building.getData('owner') as number | undefined;
+      const owner = typeof rawOwner === 'number' && Number.isFinite(rawOwner) ? rawOwner : 0;
 
       let entry = pool[count];
       if (!entry) {
@@ -1141,7 +1147,7 @@ export class AmbientPopulationSystem {
     this.desiredCitizenCount = Math.max(0, Math.min(MAX_CITIZENS, target));
   }
 
-  private reconcileCitizenCount(): void {
+  private reconcileCitizenCount(now: number): void {
     while (this.citizens.length < this.desiredCitizenCount) {
       const sprite = this.scene.add.image(OFFSCREEN_POS, OFFSCREEN_POS, TEXTURE_KEY, FRAME_NEAR);
       sprite.setOrigin(0.5, 0.91);
@@ -1179,7 +1185,7 @@ export class AmbientPopulationSystem {
       const shouldBeActive = i < this.desiredCitizenCount && this.anchors.length > 0;
       if (shouldBeActive && !citizen.active) {
         citizen.active = true;
-        this.resetCitizen(citizen, this.scene.gameTime);
+        this.resetCitizen(citizen, now);
       } else if (!shouldBeActive && citizen.active) {
         citizen.active = false;
         citizen.panicking = false;
@@ -1259,6 +1265,7 @@ export class AmbientPopulationSystem {
 
   private assignTarget(citizen: AmbientCitizen, now: number): void {
     if (this.anchors.length === 0) return;
+    const safeNow = Number.isFinite(now) ? now : 0;
 
     let anchorIndex = citizen.anchorIndex;
     const currentAnchor =
@@ -1293,7 +1300,7 @@ export class AmbientPopulationSystem {
       : 0;
 
     if (profile && Math.random() < pauseChance) {
-      citizen.retargetAt = now + 2000 + Math.random() * 3000;
+      citizen.retargetAt = safeNow + 2000 + Math.random() * 3000;
       citizen.targetX = citizen.x;
       citizen.targetY = citizen.y;
       return;
@@ -1305,9 +1312,9 @@ export class AmbientPopulationSystem {
 
     if (profile) {
       const [minMs, maxMs] = profile.retargetMs;
-      citizen.retargetAt = now + minMs + Math.random() * (maxMs - minMs);
+      citizen.retargetAt = safeNow + minMs + Math.random() * (maxMs - minMs);
     } else {
-      citizen.retargetAt = now + 1800 + Math.random() * 4200;
+      citizen.retargetAt = safeNow + 1800 + Math.random() * 4200;
     }
   }
 
@@ -1459,7 +1466,13 @@ export class AmbientPopulationSystem {
     const dirY = dist > 0.001 ? citizenThreatDy / dist : 0;
     let targetX = citizen.x + dirX * FLEE_FALLBACK_DISTANCE;
     let targetY = citizen.y + dirY * FLEE_FALLBACK_DISTANCE;
-    if (this.scene.mapMode === MapMode.FIXED) {
+    if (
+      this.scene.mapMode === MapMode.FIXED &&
+      Number.isFinite(this.scene.mapWidth) &&
+      this.scene.mapWidth > 32 &&
+      Number.isFinite(this.scene.mapHeight) &&
+      this.scene.mapHeight > 32
+    ) {
       targetX = Math.max(16, Math.min(this.scene.mapWidth - 16, targetX));
       targetY = Math.max(16, Math.min(this.scene.mapHeight - 16, targetY));
     }
@@ -1624,8 +1637,14 @@ export class AmbientPopulationSystem {
 
   private pickDryPoint(anchor: AmbientAnchor): Point2D {
     const terrain = this.scene.terrainSystem;
-    const waterLevel = terrain.getWaterLevel();
+    const rawWaterLevel = terrain?.getWaterLevel?.();
+    const waterLevel = typeof rawWaterLevel === 'number' && Number.isFinite(rawWaterLevel) ? rawWaterLevel : -Infinity;
+    const hasHeightProbe = typeof terrain?.getHeightAt === 'function';
     const hasRoadProbe = typeof terrain?.getRoadTierAt === 'function';
+    const hasFiniteMapBounds =
+      this.scene.mapMode === MapMode.FIXED &&
+      Number.isFinite(this.scene.mapWidth) &&
+      Number.isFinite(this.scene.mapHeight);
     const config = this.getAnchorConfig(anchor.type);
     const profile = config?.profile;
     const out = this.dryPointScratch;
@@ -1644,16 +1663,18 @@ export class AmbientPopulationSystem {
       const x = anchor.x + Math.cos(angle) * distance;
       const y = anchor.y + Math.sin(angle) * distance;
 
-      if (this.scene.mapMode === MapMode.FIXED) {
+      if (hasFiniteMapBounds) {
         if (x < 0 || y < 0 || x > this.scene.mapWidth || y > this.scene.mapHeight) continue;
       }
-      if (terrain.getHeightAt(x, y) > waterLevel + 0.01) {
+      const rawHeight = hasHeightProbe ? terrain.getHeightAt(x, y) : 1;
+      if (typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > waterLevel + 0.01) {
         if (!hasRoadProbe) {
           out.x = x;
           out.y = y;
           return out;
         }
-        const roadTier = terrain.getRoadTierAt(x, y);
+        const rawRoadTier = terrain.getRoadTierAt(x, y);
+        const roadTier = Number.isFinite(rawRoadTier) ? rawRoadTier : 0;
         if (roadTier >= 2) {
           out.x = x;
           out.y = y;
@@ -1687,7 +1708,9 @@ export class AmbientPopulationSystem {
 
   private pickCitizenTint(role: AmbientRole, owner: number): number {
     if (Math.random() < 0.2) return this.scene.getFactionColor(owner);
-    const palette = ROLE_TINTS[role] ?? ROLE_TINTS[AmbientRole.CIVILIAN];
+    const palette = Object.prototype.hasOwnProperty.call(ROLE_TINTS, role)
+      ? ROLE_TINTS[role]
+      : ROLE_TINTS[AmbientRole.CIVILIAN];
     return palette[Math.floor(Math.random() * palette.length)];
   }
 
@@ -1707,7 +1730,7 @@ export class AmbientPopulationSystem {
   }
 
   private getAnchorConfig(type: BuildingType): AnchorConfig | null {
-    return ANCHOR_CONFIGS[type] ?? null;
+    return Object.prototype.hasOwnProperty.call(ANCHOR_CONFIGS, type) ? (ANCHOR_CONFIGS[type] ?? null) : null;
   }
 
   public destroy(): void {
