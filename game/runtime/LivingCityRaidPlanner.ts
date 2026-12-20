@@ -152,12 +152,42 @@ function hypot(ax: number, ay: number, bx: number, by: number): number {
   return Math.sqrt(dx * dx + dy * dy);
 }
 
+function resolvePersonalityProfile(personality: RaidAIPersonality): PersonalityRaidProfile {
+  if (
+    typeof personality === 'string'
+    && Object.prototype.hasOwnProperty.call(PERSONALITY_PROFILES, personality)
+  ) {
+    return PERSONALITY_PROFILES[personality];
+  }
+  return PERSONALITY_PROFILES.balanced;
+}
+
+function resolveRaidUnitPriority(unitType: UnitType): number {
+  if (
+    typeof unitType === 'string'
+    && Object.prototype.hasOwnProperty.call(RAID_UNIT_PRIORITY, unitType)
+  ) {
+    return RAID_UNIT_PRIORITY[unitType] ?? 0;
+  }
+  return 0;
+}
+
+function resolveCargoValueScore(cargo: RaidCargoType): number {
+  if (
+    typeof cargo === 'string'
+    && Object.prototype.hasOwnProperty.call(CARGO_VALUE_SCORE, cargo)
+  ) {
+    return CARGO_VALUE_SCORE[cargo];
+  }
+  return 70;
+}
+
 /**
  * Computes seasonal + personality raid cooldown so Autumn ramps harassment
  * and Winter slows raiding tempo.
  */
 export function computeRaidCooldownMs(personality: RaidAIPersonality, season: Season): number {
-  const base = PERSONALITY_PROFILES[personality]?.cooldownMs ?? PERSONALITY_PROFILES.balanced.cooldownMs;
+  const base = resolvePersonalityProfile(personality).cooldownMs;
   if (season === Season.AUTUMN) return Math.round(base * 0.75);
   if (season === Season.WINTER) return Math.round(base * 1.45);
   return base;
@@ -173,14 +203,14 @@ export function selectRaidSquad(
   personality: RaidAIPersonality,
 ): number[] {
   if (!Number.isFinite(totalMilitaryCount) || totalMilitaryCount <= 0) return [];
-  const profile = PERSONALITY_PROFILES[personality] ?? PERSONALITY_PROFILES.balanced;
+  const profile = resolvePersonalityProfile(personality);
   const availableSurplus = Math.floor(totalMilitaryCount) - profile.minHomeReserve;
   if (availableSurplus < profile.minSquadSize) return [];
 
   const eligible = candidates
-    .filter((u) => Boolean(u) && u.isIdle && (RAID_UNIT_PRIORITY[u.unitType] ?? 0) > 0)
+    .filter((u) => Boolean(u) && u.isIdle && resolveRaidUnitPriority(u.unitType) > 0)
     .sort((a, b) => {
-      const prioDiff = (RAID_UNIT_PRIORITY[b.unitType] ?? 0) - (RAID_UNIT_PRIORITY[a.unitType] ?? 0);
+      const prioDiff = resolveRaidUnitPriority(b.unitType) - resolveRaidUnitPriority(a.unitType);
       if (prioDiff !== 0) return prioDiff;
       return a.index - b.index;
     });
@@ -209,7 +239,7 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
     return null;
   }
 
-  const profile = PERSONALITY_PROFILES[inputs.personality] ?? PERSONALITY_PROFILES.balanced;
+  const profile = resolvePersonalityProfile(inputs.personality);
   const squadIndices = selectRaidSquad(
     inputs.idleMilitaryCandidates,
     inputs.totalMilitaryCount,
@@ -243,7 +273,7 @@ export function planLivingCityRaid(inputs: LivingCityRaidInputs): RaidPlan | nul
     const distPenalty = Math.min(35, distFromAI / 120);
     const capitalDist = capital ? hypot(capital.x, capital.y, cart.x, cart.y) : MIN_CAPITAL_EXPOSURE_DIST;
     const exposureBonus = capitalDist >= MIN_CAPITAL_EXPOSURE_DIST ? 14 : -10;
-    const baseScore = (CARGO_VALUE_SCORE[cart.cargo] ?? 70) + exposureBonus - distPenalty;
+    const baseScore = resolveCargoValueScore(cart.cargo) + exposureBonus - distPenalty;
     const score = Math.round(baseScore * profile.convoyWeight * 100) / 100;
     consider({
       kind: 'convoy',
