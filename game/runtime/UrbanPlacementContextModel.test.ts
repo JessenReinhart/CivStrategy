@@ -201,4 +201,17 @@ describe('UrbanPlacementContextModel', () => {
     expect(valid.districtName).toBe('Safe Bazaar');
     expect(valid.hasSynergy).toBe(true);
   });
+
+  it('guards resolveBuildingArchetype against Object.prototype keys and freezes neutral context', () => {
+    for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__', 'unknown'] as const) {
+      expect(resolveBuildingArchetype(badKey as never)).toBeNull();
+    }
+
+    const neutral = evaluateUrbanPlacementContext({
+      x: 500,
+      y: 500,
+      buildingType: BuildingType.HOUSE,
+    });
+    expect(Object.isFrozen(neutral)).toBe(true);
+  });
 });
