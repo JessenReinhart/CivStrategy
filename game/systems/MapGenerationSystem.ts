@@ -50,6 +50,9 @@ export class MapGenerationSystem {
         this.gridGraphics = null;
 
         const { mapWidth, mapHeight } = this.context.state.getSnapshot();
+        if (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight) || mapWidth <= 0 || mapHeight <= 0) {
+            return;
+        }
 
         const border = this.context.scene.add.graphics();
         border.lineStyle(8, 0x000000, 0.25);
@@ -86,7 +89,10 @@ export class MapGenerationSystem {
 
         const snapshot = this.context.state.getSnapshot();
         const { mapWidth, mapHeight } = snapshot;
-        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        if (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight) || mapWidth <= 300 || mapHeight <= 300) {
+            return;
+        }
+        const mult = MapGenerationSystem.resolveResourceMultiplier(snapshot.mapPreset);
         const zoneCount = Math.floor(((mapWidth * mapHeight) / (500 * 500)) * mult);
         const terrain = this.context.systems.getTerrainSystem();
         const fertileZones = this.context.scene.fertileZones;
@@ -146,11 +152,14 @@ export class MapGenerationSystem {
         if (this.destroyed) return;
         const snapshot = this.context.state.getSnapshot();
         const { mapWidth, mapHeight } = snapshot;
+        if (!Number.isFinite(mapWidth) || !Number.isFinite(mapHeight) || mapWidth <= 200 || mapHeight <= 200) {
+            return;
+        }
         const halfW = mapWidth * 0.5;
         const halfH = mapHeight * 0.5;
         const maxBoundX = mapWidth - 50;
         const maxBoundY = mapHeight - 50;
-        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        const mult = MapGenerationSystem.resolveResourceMultiplier(snapshot.mapPreset);
         const forestCount = Math.floor(((mapWidth * mapHeight) / (800 * 800)) * mult);
         if (forestCount <= 0) {
             if (!this.destroyed) {
@@ -253,7 +262,7 @@ export class MapGenerationSystem {
     }
 
     /** Density multiplier per biome for tree spawning. Shared with InfiniteMapSystem. */
-    public static readonly TREE_DENSITY: Record<string, number> = {
+    public static readonly TREE_DENSITY: Readonly<Record<string, number>> = Object.freeze({
         deep: 0,    // water — no trees
         sand: 0,    // shore — no trees
         swamp: 0.3, // wetlands — some water-loving trees
@@ -263,7 +272,26 @@ export class MapGenerationSystem {
         tundra: 0.05,// sparse cold-resistant
         scrub: 0.7, // thick
         stone: 0,   // bare rock — no trees
-    };
+    });
+
+    /** Safely resolves tree density for a biome, rejecting Object.prototype keys. */
+    public static getTreeDensity(biome: string | undefined): number {
+        if (typeof biome === 'string' && Object.prototype.hasOwnProperty.call(MapGenerationSystem.TREE_DENSITY, biome)) {
+            return MapGenerationSystem.TREE_DENSITY[biome];
+        }
+        return 0;
+    }
+
+    /** Safely resolves a finite positive resource multiplier for a map preset. */
+    private static resolveResourceMultiplier(mapPreset: string | undefined): number {
+        if (typeof mapPreset === 'string' && Object.prototype.hasOwnProperty.call(MAP_PRESETS, mapPreset)) {
+            const mult = MAP_PRESETS[mapPreset as keyof typeof MAP_PRESETS]?.resourceMultiplier;
+            if (typeof mult === 'number' && Number.isFinite(mult) && mult > 0) {
+                return mult;
+            }
+        }
+        return 1.0;
+    }
 
     /** Check biome at (tx,ty) and spawn tree only if the RNG passes density threshold. */
     private _trySpawnTreeAt(
@@ -273,7 +301,7 @@ export class MapGenerationSystem {
         factory = this.context.systems.getEntityFactory(),
     ): void {
         const biome = terrain.getBiomeAt(tx, ty);
-        const density = MapGenerationSystem.TREE_DENSITY[biome] ?? 0;
+        const density = MapGenerationSystem.getTreeDensity(biome);
         if (density > 0 && this.rng() < density) {
             factory.spawnTree(tx, ty);
         }
@@ -286,10 +314,11 @@ export class MapGenerationSystem {
      * on the initial building plaza.
      */
     public spawnStartingForest(cx: number, cy: number, count: number = 20): void {
-        if (this.destroyed) return;
+        if (this.destroyed || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
         const snapshot = this.context.state.getSnapshot();
-        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
-        const adjustedCount = Math.max(5, Math.floor(count * mult));
+        const mult = MapGenerationSystem.resolveResourceMultiplier(snapshot.mapPreset);
+        const safeCount = Number.isFinite(count) ? count : 20;
+        const adjustedCount = Math.max(5, Math.floor(safeCount * mult));
         const terrain = this.context.systems.getTerrainSystem();
         const factory = this.context.systems.getEntityFactory();
 
@@ -320,7 +349,7 @@ export class MapGenerationSystem {
         const snapshot = this.context.state.getSnapshot();
         if (snapshot.mapMode === MapMode.INFINITE) return 0;
 
-        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
+        const mult = MapGenerationSystem.resolveResourceMultiplier(snapshot.mapPreset);
         const terrain = this.context.systems.getTerrainSystem();
         const factory = this.context.systems.getEntityFactory();
         if (!terrain || !factory) return 0;
@@ -350,10 +379,11 @@ export class MapGenerationSystem {
      * but are reachable without a dedicated building.
      */
     public spawnStartingGoldMines(cx: number, cy: number, count: number = GOLD_MINE_COUNT): void {
-        if (this.destroyed) return;
+        if (this.destroyed || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
         const snapshot = this.context.state.getSnapshot();
-        const mult = MAP_PRESETS[snapshot.mapPreset]?.resourceMultiplier ?? 1.0;
-        const adjustedCount = Math.max(2, Math.floor(count * mult));
+        const mult = MapGenerationSystem.resolveResourceMultiplier(snapshot.mapPreset);
+        const safeCount = Number.isFinite(count) ? count : GOLD_MINE_COUNT;
+        const adjustedCount = Math.max(2, Math.floor(safeCount * mult));
         const innerRadius = 100;
         const outerRadius = 280;
         const isInfinite = snapshot.mapMode === MapMode.INFINITE;
