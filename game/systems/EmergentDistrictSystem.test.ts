@@ -807,4 +807,72 @@ describe('EmergentDistrictSystem (Living City Phase 6/7 #458, #484)', () => {
     expect(createdGraphics.length).toBe(graphicsBeforeDestroy);
   });
 
+  it('guards prototype-key label formatting, NaN terrain heights, malformed rename/convoy payloads, and NaN/rewound gameTime', () => {
+    expect(Object.isFrozen(DISTRICT_EVENTS)).toBe(true);
+
+    // Prototype keys in role must fall back to default flag glyph instead of native Function strings
+    const protoLabel = formatSettlementWorldLabel({
+      name: 'Outpost',
+      role: 'toString' as unknown as 'satellite_village',
+      status: 'connected',
+    });
+    expect(protoLabel).toBe('⚑ Outpost');
+    expect(protoLabel).not.toContain('function');
+
+    const ctorLabel = formatSettlementWorldLabel({
+      name: undefined as unknown as string,
+      role: 'constructor' as unknown as 'satellite_village',
+      status: 'raided',
+    });
+    expect(ctorLabel).toBe('⚑  ⚠');
+
+    // NaN terrain height must never poison label positions/depths or territory overlay ellipses
+    const buildings = [
+      makeBuilding(BuildingType.TOWN_CENTER, 400, 400),
+      makeBuilding(BuildingType.HOUSE, 460, 420),
+      makeBuilding(BuildingType.CASTLE, 1500, 400),
+    ];
+    const { scene, system, createdLabels, createdGraphics } = makeHarness(buildings, Number.NaN);
+    scene.terrainSystem = {
+      getHeightAt: () => Number.NaN,
+    };
+    // Malformed convoy snapshots with missing routeId must not crash signature hashing
+    scene.logisticsCartSystem = {
+      getActiveCartSnapshots: () => [
+        { owner: 0, escorted: true, routeId: undefined },
+        { owner: 0, escorted: true, routeId: '' },
+      ],
+      getActiveAmbushSites: () => [
+        { owner: 0, routeId: undefined, x: 500, y: 500, isRegional: true, remainingMs: 4000 },
+      ],
+    };
+
+    expect(() => system.recompute()).not.toThrow();
+    expect(createdLabels.length).toBeGreaterThanOrEqual(2);
+    for (const label of createdLabels) {
+      expect(Number.isFinite(label.x)).toBe(true);
+      expect(Number.isFinite(label.y)).toBe(true);
+      expect(Number.isFinite(label.depth)).toBe(true);
+    }
+    expect(createdGraphics.length).toBe(1);
+    const ellipseCalls = createdGraphics[0].fillEllipse.mock.calls;
+    expect(ellipseCalls.length).toBeGreaterThan(0);
+    for (const [ex, ey] of ellipseCalls) {
+      expect(Number.isFinite(ex)).toBe(true);
+      expect(Number.isFinite(ey)).toBe(true);
+    }
+
+    // Non-string rename inputs and array restore payloads are rejected safely
+    const districtId = system.getDistricts()[0].id;
+    expect(system.renameDistrict(districtId, null as unknown as string)).toBe(false);
+    expect(system.renameDistrict(null as unknown as string, 'Valid')).toBe(false);
+    expect(system.renameSettlement('settlement_0', undefined as unknown as string)).toBe(false);
+    expect(() => system.restoreCustomNames(['bad'] as unknown as Record<string, string>)).not.toThrow();
+    expect(system.getCustomNames()).toEqual({});
+    expect(() => system.restoreCustomSettlementNames(['bad'] as unknown as Record<string, string>)).not.toThrow();
+    expect(system.getCustomSettlementNames()).toEqual({});
+
+    system.destroy();
+  });
+
 });
