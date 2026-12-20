@@ -107,6 +107,7 @@ describe('Cursor alignment across building placement, soldier pathways, and Barr
         const getHeightInterpolated = vi.fn(() => elevation);
         const commandMove = vi.fn();
         const commandFollowPath = vi.fn();
+        const commandFormationMove = vi.fn();
         const playCommandAck = vi.fn();
         const setWaypoint = vi.fn();
         const rightDragGraphics = makeGraphicsSpy();
@@ -130,7 +131,7 @@ describe('Cursor alignment across building placement, soldier pathways, and Barr
                     getMinimapSystem: () => ({ isPointerOnMinimap: () => false }),
                     getBuildingManager: () => ({ isDemolishMode: false, previewBuildingType: null }),
                     getTerrainSystem: () => ({ getHeightInterpolated, getHeightAt: getHeightInterpolated }),
-                    getUnitSystem: () => ({ commandMove, commandFollowPath }),
+                    getUnitSystem: () => ({ commandMove, commandFollowPath, commandFormationMove }),
                     getProceduralSound: () => ({ playCommandAck }),
                 },
             },
@@ -177,28 +178,28 @@ describe('Cursor alignment across building placement, soldier pathways, and Barr
         expect(commandMove.mock.calls[0][1].x).toBeCloseTo(groundB.x, 1);
         expect(commandMove.mock.calls[0][1].y).toBeCloseTo(groundB.y, 1);
 
-        // 3. Soldier right-drag pathway on elevated terrain (both stored waypoints AND drawn preview line)
+        // 3. Soldier Alt+right-drag pathway on elevated terrain (both stored waypoints AND drawn preview line)
         (manager as unknown as { handlePointerDown(p: unknown): void }).handlePointerDown({
             x: isoA.x,
             y: isoA.y,
             worldX: isoA.x,
             worldY: isoA.y,
             rightButtonDown: () => true,
-            event: { shiftKey: false },
+            event: { shiftKey: false, altKey: true },
         });
         (manager as unknown as { handlePointerMove(p: unknown): void }).handlePointerMove({
             x: isoB.x,
             y: isoB.y,
             worldX: isoB.x,
             worldY: isoB.y,
-            event: { shiftKey: false },
+            event: { shiftKey: false, altKey: true },
         });
         (manager as unknown as { handlePointerUp(p: unknown): void }).handlePointerUp({
             x: isoB.x,
             y: isoB.y,
             worldX: isoB.x,
             worldY: isoB.y,
-            event: { shiftKey: false },
+            event: { shiftKey: false, altKey: true },
         });
 
         expect(rightDragGraphics.moveTo).toHaveBeenCalled();
@@ -214,5 +215,33 @@ describe('Cursor alignment across building placement, soldier pathways, and Barr
         expect(pathPts[0].y).toBeCloseTo(groundA.y, 1);
         expect(pathPts[1].x).toBeCloseTo(groundB.x, 1);
         expect(pathPts[1].y).toBeCloseTo(groundB.y, 1);
+
+        // 4. Default right-drag triggers Total War tactical formation deployment on elevated terrain
+        (manager as unknown as { handlePointerDown(p: unknown): void }).handlePointerDown({
+            x: isoA.x,
+            y: isoA.y,
+            worldX: isoA.x,
+            worldY: isoA.y,
+            rightButtonDown: () => true,
+            event: { shiftKey: false, altKey: false },
+        });
+        (manager as unknown as { handlePointerMove(p: unknown): void }).handlePointerMove({
+            x: isoB.x,
+            y: isoB.y,
+            worldX: isoB.x,
+            worldY: isoB.y,
+            event: { shiftKey: false, altKey: false },
+        });
+        (manager as unknown as { handlePointerUp(p: unknown): void }).handlePointerUp({
+            x: isoB.x,
+            y: isoB.y,
+            worldX: isoB.x,
+            worldY: isoB.y,
+            event: { shiftKey: false, altKey: false },
+        });
+        expect(commandFormationMove).toHaveBeenCalledOnce();
+        const plan = commandFormationMove.mock.calls[0][1];
+        expect(plan.center.x).toBeCloseTo((groundA.x + groundB.x) / 2, 1);
+        expect(plan.center.y).toBeCloseTo((groundA.y + groundB.y) / 2, 1);
     });
 });
