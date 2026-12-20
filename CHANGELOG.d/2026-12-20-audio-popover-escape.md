@@ -1,0 +1,1 @@
+- **Audio settings Escape no longer clears the selection (#955):** The open Audio settings popover is now part of the HUD keyboard bridge, so `Esc` closes only the popover and consumes the key before the match handler can deselect units or cancel the current mode.
