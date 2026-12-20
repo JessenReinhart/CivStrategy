@@ -656,4 +656,52 @@ describe('AnimalSystem viewport culling, dirty visual sync, and teardown safety'
     randSpy.mockRestore();
     system.destroy();
   });
+
+  it('guards prototype/unknown species, nullish takeDamage, NaN breedCooldown, and NaN animal coords', () => {
+    const env = createMockAnimalEnv({ season: Season.SPRING, hour: 12 });
+    const origContainer = env.scene.add.container;
+    env.scene.add.container = vi.fn(() => {
+      const c = origContainer();
+      c.visible = true;
+      c.setVisible = vi.fn((v: boolean) => {
+        c.visible = v;
+        return c;
+      });
+      return c;
+    });
+
+    const system = new AnimalSystem(env.ctx);
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+
+    // Prototype/unknown species must fall back to a valid species instead of throwing
+    const fallbackA = system.spawnAnimal(100, 100, 'toString' as unknown as AnimalSpecies);
+    const fallbackB = system.spawnAnimal(110, 100, '__proto__' as unknown as AnimalSpecies);
+    expect(Object.values(AnimalSpecies)).toContain(fallbackA.species);
+    expect(Object.values(AnimalSpecies)).toContain(fallbackB.species);
+
+    // Nullish takeDamage is a safe no-op
+    expect(() => system.takeDamage(null as never, 25)).not.toThrow();
+
+    // Corrupted NaN breedCooldown resets safely instead of triggering runaway breeding
+    const deerA = system.spawnAnimal(200, 200, AnimalSpecies.DEER);
+    const deerB = system.spawnAnimal(210, 200, AnimalSpecies.DEER);
+    deerA.breedCooldown = Number.NaN;
+    deerB.breedCooldown = 60_000;
+    const countBefore = system.getAnimals().length;
+    system.update(1000, 16);
+    expect(system.getAnimals().length).toBe(countBefore);
+    expect(Number.isFinite(deerA.breedCooldown)).toBe(true);
+    expect(deerA.breedCooldown).toBeGreaterThan(0);
+
+    // Corrupted NaN animal coordinates hide the visual without calling setPosition(NaN, NaN)
+    const setPosSpy = (deerA.visual as any).setPosition as ReturnType<typeof vi.fn>;
+    setPosSpy.mockClear();
+    deerA.x = Number.NaN;
+    system.update(1016, 16);
+    expect(setPosSpy).not.toHaveBeenCalled();
+    expect((deerA.visual as any).visible).toBe(false);
+
+    randSpy.mockRestore();
+    system.destroy();
+  });
 });
