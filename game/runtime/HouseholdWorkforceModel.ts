@@ -121,9 +121,23 @@ export class HouseholdWorkforceModel {
   private lastSnapshot: WorkforceStats | null = null;
 
   constructor(config: HouseholdWorkforceConfig = {}) {
-    this.householdSize = Math.max(1, config.householdSize ?? DEFAULT_HOUSEHOLD_SIZE);
-    this.workingAgeRatio = Math.max(0.1, Math.min(1.0, config.workingAgeRatio ?? DEFAULT_WORKING_AGE_RATIO));
+    const rawHouseholdSize = config.householdSize;
+    this.householdSize =
+      typeof rawHouseholdSize === 'number' && Number.isFinite(rawHouseholdSize)
+        ? Math.max(1, rawHouseholdSize)
+        : DEFAULT_HOUSEHOLD_SIZE;
+    const rawWorkingAgeRatio = config.workingAgeRatio;
+    this.workingAgeRatio =
+      typeof rawWorkingAgeRatio === 'number' && Number.isFinite(rawWorkingAgeRatio)
+        ? Math.max(0.1, Math.min(1.0, rawWorkingAgeRatio))
+        : DEFAULT_WORKING_AGE_RATIO;
     this.priorityOrder = config.priorityOrder ?? DEFAULT_OCCUPATION_PRIORITY;
+  }
+
+  private static safeNonNegInt(value: number | undefined, fallback = 0): number {
+    return typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(0, Math.floor(value))
+      : fallback;
   }
 
   /**
@@ -139,9 +153,12 @@ export class HouseholdWorkforceModel {
     };
 
     for (const b of buildings) {
-      if (b.active === false) continue;
+      if (!b || b.active === false) continue;
       if (b.owner !== undefined && b.owner !== 0) continue;
-      const req = BUILDING_JOB_REQUIREMENTS[b.type];
+      const req =
+        typeof b.type === 'string' && Object.prototype.hasOwnProperty.call(BUILDING_JOB_REQUIREMENTS, b.type)
+          ? BUILDING_JOB_REQUIREMENTS[b.type]
+          : undefined;
       if (req) {
         demands[req.occupation] += req.count;
       }
@@ -154,9 +171,9 @@ export class HouseholdWorkforceModel {
    * Calculate demographic breakdown and workforce distribution.
    */
   public calculate(inputs: HouseholdWorkforceInputs): WorkforceStats {
-    const population = Math.max(0, Math.floor(inputs.population));
-    const maxPopulation = Math.max(0, Math.floor(inputs.maxPopulation));
-    const militaryPersonnel = Math.max(0, Math.floor(inputs.militaryPersonnel));
+    const population = HouseholdWorkforceModel.safeNonNegInt(inputs.population);
+    const maxPopulation = HouseholdWorkforceModel.safeNonNegInt(inputs.maxPopulation);
+    const militaryPersonnel = HouseholdWorkforceModel.safeNonNegInt(inputs.militaryPersonnel);
 
     // 1. Households: derived from population hearth size
     const households = population > 0 ? Math.ceil(population / this.householdSize) : 0;
@@ -186,7 +203,7 @@ export class HouseholdWorkforceModel {
       let totalDemand = 0;
 
       for (const occ of this.priorityOrder) {
-        const demand = Math.max(0, Math.floor(inputs.jobDemands[occ] ?? 0));
+        const demand = HouseholdWorkforceModel.safeNonNegInt(inputs.jobDemands[occ]);
         totalDemand += demand;
         const assigned = Math.min(demand, remainingWorkforce);
         occupationDistribution[occ] = assigned;
@@ -197,7 +214,7 @@ export class HouseholdWorkforceModel {
       // If surplus available workforce remains and there are non-priority demands:
       for (const occ of Object.values(Occupation)) {
         if (this.priorityOrder.includes(occ)) continue;
-        const demand = Math.max(0, Math.floor(inputs.jobDemands[occ] ?? 0));
+        const demand = HouseholdWorkforceModel.safeNonNegInt(inputs.jobDemands[occ]);
         totalDemand += demand;
         const assigned = Math.min(demand, remainingWorkforce);
         occupationDistribution[occ] = assigned;
@@ -209,14 +226,17 @@ export class HouseholdWorkforceModel {
     } else {
       // Normative distribution across age weights
       const targetEmployed = inputs.employedCivilians !== undefined
-        ? Math.min(availableWorkforce, Math.max(0, Math.floor(inputs.employedCivilians)))
+        ? Math.min(availableWorkforce, HouseholdWorkforceModel.safeNonNegInt(inputs.employedCivilians))
         : availableWorkforce;
 
       employedWorkforce = targetEmployed;
       laborShortfall = 0;
 
       const currentAge = inputs.currentAge ?? Age.VILLAGE;
-      const weights = AGE_OCCUPATION_WEIGHTS[currentAge] ?? AGE_OCCUPATION_WEIGHTS[Age.VILLAGE];
+      const weights =
+        typeof currentAge === 'string' && Object.prototype.hasOwnProperty.call(AGE_OCCUPATION_WEIGHTS, currentAge)
+          ? AGE_OCCUPATION_WEIGHTS[currentAge]
+          : AGE_OCCUPATION_WEIGHTS[Age.VILLAGE];
 
       let allocatedSoFar = 0;
       const occupations = Object.values(Occupation);
@@ -254,9 +274,9 @@ export class HouseholdWorkforceModel {
       : 0;
     const warExhaustion = Math.round(Math.min(1, casualtyStress + overMobilizationStress) * 100) / 100;
 
-    const activeAmbientCivilians = Math.max(0, Math.floor(inputs.activeAmbientCivilians ?? 0));
-    const panickingCivilians = Math.max(0, Math.floor(inputs.panickingCivilians ?? 0));
-    const shelteredCivilians = Math.max(0, Math.floor(inputs.shelteredCivilians ?? 0));
+    const activeAmbientCivilians = HouseholdWorkforceModel.safeNonNegInt(inputs.activeAmbientCivilians);
+    const panickingCivilians = HouseholdWorkforceModel.safeNonNegInt(inputs.panickingCivilians);
+    const shelteredCivilians = HouseholdWorkforceModel.safeNonNegInt(inputs.shelteredCivilians);
     const affectedCivilians = Math.min(activeAmbientCivilians, panickingCivilians + shelteredCivilians);
     const civilianPanicRatio = activeAmbientCivilians > 0
       ? Math.round(Math.max(0, Math.min(1, affectedCivilians / activeAmbientCivilians)) * 100) / 100
@@ -277,12 +297,24 @@ export class HouseholdWorkforceModel {
     const commerceEfficiency = Math.round(Math.max(0.65, 1.0 - commercePenalty) * 100) / 100;
 
     // 6. Migration pressure
+    const safeHappiness =
+      typeof inputs.happiness === 'number' && Number.isFinite(inputs.happiness)
+        ? inputs.happiness
+        : 50;
+    const safeFoodStock =
+      typeof inputs.foodStock === 'number' && Number.isFinite(inputs.foodStock)
+        ? inputs.foodStock
+        : 0;
+    const safeFoodDemand =
+      typeof inputs.foodDemand === 'number' && Number.isFinite(inputs.foodDemand)
+        ? inputs.foodDemand
+        : Math.max(1, population);
     const migrationPressure = this.computeMigrationPressure({
       population,
       maxPopulation,
-      happiness: inputs.happiness,
-      foodStock: inputs.foodStock,
-      foodDemand: inputs.foodDemand ?? Math.max(1, population),
+      happiness: safeHappiness,
+      foodStock: safeFoodStock,
+      foodDemand: safeFoodDemand,
       workingAgePopulation,
       militaryPersonnel,
       availableWorkforce,
@@ -328,7 +360,7 @@ export class HouseholdWorkforceModel {
    */
   public getGrowthMultiplier(stats?: WorkforceStats): number {
     const snap = stats ?? this.lastSnapshot;
-    if (!snap) return 1.0;
+    if (!snap || !Number.isFinite(snap.migrationPressure)) return 1.0;
     // Positive pressure boosts growth up to +60%; negative pressure throttles growth down to 20%
     const mult = 1.0 + snap.migrationPressure * 0.6;
     return Math.max(0.2, Math.min(1.8, Math.round(mult * 100) / 100));
@@ -340,8 +372,16 @@ export class HouseholdWorkforceModel {
    */
   public getWorkforceAvailabilityRate(stats?: WorkforceStats): number {
     const snap = stats ?? this.lastSnapshot;
-    if (!snap || snap.workingAgePopulation <= 0) return 0;
-    return Math.round((snap.availableWorkforce / snap.workingAgePopulation) * 100) / 100;
+    if (
+      !snap
+      || !Number.isFinite(snap.workingAgePopulation)
+      || snap.workingAgePopulation <= 0
+      || !Number.isFinite(snap.availableWorkforce)
+    ) {
+      return 0;
+    }
+    const rate = Math.max(0, Math.min(1, snap.availableWorkforce / snap.workingAgePopulation));
+    return Math.round(rate * 100) / 100;
   }
 
   /**

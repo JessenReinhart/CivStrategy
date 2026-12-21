@@ -487,4 +487,59 @@ describe('HouseholdWorkforceModel', () => {
       expect(severe.commerceEfficiency).toBe(0.65);
     });
   });
+
+  describe('Input resilience and prototype-key guards', () => {
+    it('falls back safely on non-finite constructor config, inputs, and Object.prototype keys', () => {
+      const model = new HouseholdWorkforceModel({
+        householdSize: Number.NaN,
+        workingAgeRatio: Number.POSITIVE_INFINITY,
+      });
+
+      const demands = model.deriveBuildingJobDemands([
+        { type: 'toString' as never, owner: 0, active: true },
+        { type: 'constructor' as never, owner: 0, active: true },
+        { type: BuildingType.FARM, owner: 0, active: true },
+      ]);
+      expect(demands).toEqual({
+        [Occupation.FARMER]: 1,
+        [Occupation.LABORER]: 0,
+        [Occupation.ARTISAN]: 0,
+        [Occupation.MERCHANT]: 0,
+        [Occupation.SPECIALIST]: 0,
+      });
+
+      const snap = model.calculate({
+        population: Number.NaN,
+        maxPopulation: Number.POSITIVE_INFINITY,
+        militaryPersonnel: Number.NaN,
+        happiness: Number.NaN,
+        foodStock: Number.NaN,
+        foodDemand: Number.NaN,
+        currentAge: 'toString' as never,
+        activeAmbientCivilians: Number.NaN,
+        panickingCivilians: Number.POSITIVE_INFINITY,
+        shelteredCivilians: Number.NaN,
+      });
+      expect(snap.households).toBe(0);
+      expect(snap.workingAgePopulation).toBe(0);
+      expect(snap.migrationPressure).toBeGreaterThanOrEqual(-1);
+      expect(snap.migrationPressure).toBeLessThanOrEqual(1);
+      expect(Number.isFinite(snap.commerceEfficiency)).toBe(true);
+      expect(Number.isFinite(model.getGrowthMultiplier(snap))).toBe(true);
+      expect(model.getGrowthMultiplier({ ...snap, migrationPressure: Number.NaN })).toBe(1.0);
+      expect(model.getWorkforceAvailabilityRate({ ...snap, workingAgePopulation: Number.NaN })).toBe(0);
+
+      const protoAgeSnap = model.calculate({
+        population: 20,
+        maxPopulation: 30,
+        militaryPersonnel: 2,
+        happiness: 70,
+        foodStock: 100,
+        currentAge: 'constructor' as never,
+      });
+      const occTotal = Object.values(protoAgeSnap.occupationDistribution).reduce((sum, n) => sum + n, 0);
+      expect(occTotal).toBe(protoAgeSnap.employedWorkforce);
+      expect(Number.isFinite(protoAgeSnap.migrationPressure)).toBe(true);
+    });
+  });
 });
