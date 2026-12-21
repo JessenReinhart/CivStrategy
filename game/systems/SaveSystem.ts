@@ -46,6 +46,12 @@ type SerializedVillagerUnit = SerializedUnit & {
   jobBuilding?: SerializedVillagerJobBuilding;
   jobGoldMine?: SerializedVillagerJobGoldMine;
 };
+type SerializedUnitWithCommandToggles = SerializedUnit & {
+  holdGround?: boolean;
+  skirmishMode?: boolean;
+  guardMode?: boolean;
+  runMode?: boolean;
+};
 type RestoredVillager = {
   villager: any;
   saved: SerializedVillagerUnit;
@@ -77,6 +83,8 @@ type SaveGameWithResourceNodes = SaveGame & {
   camera?: SerializedCameraViewport;
   fogExplored?: SerializedExploredMemory;
   workforceFocus?: WorkforceFocusPolicy;
+  formationLocked?: boolean;
+  runModeDefault?: boolean;
 };
 
 const VILLAGER_CARRY_TYPES = new Set<VillagerCarryType>(['wood', 'food', 'gold']);
@@ -246,6 +254,8 @@ export function serializeGame(scene: MainScene): SaveGame {
     bloomIntensity: scene.bloomIntensity,
     ...(scene.unitSystem?.currentFormation ? { currentFormation: scene.unitSystem.currentFormation } : {}),
     ...(scene.unitSystem?.currentStance ? { currentStance: scene.unitSystem.currentStance } : {}),
+    ...(scene.unitSystem?.formationLocked ? { formationLocked: true } : {}),
+    ...(scene.unitSystem?.runModeDefault ? { runModeDefault: true } : {}),
     // Entities
     units,
     buildings: serializeBuildings(scene),
@@ -274,7 +284,7 @@ export function serializeGame(scene: MainScene): SaveGame {
 }
 
 function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexMap: Map<unknown, number> } {
-  const units: SerializedUnit[] = [];
+  const units: SerializedUnitWithCommandToggles[] = [];
   const unitIndexMap = new Map<unknown, number>();
 
   // Military units from scene.units group
@@ -296,6 +306,10 @@ function serializeUnits(scene: MainScene): { units: SerializedUnit[]; unitIndexM
       state: (u.state as UnitState) ?? UnitState.IDLE,
       stance: normalizeStance(u.getData('stance')),
       formation: normalizeFormation(u.getData('formation')),
+      ...(u.getData('holdGround') === true ? { holdGround: true } : {}),
+      ...(u.getData('skirmishMode') === true ? { skirmishMode: true } : {}),
+      ...(u.getData('guardMode') === true ? { guardMode: true } : {}),
+      ...(u.getData('runMode') === true ? { runMode: true } : {}),
     });
   }
 
@@ -749,6 +763,9 @@ function restoreScalarState(scene: MainScene, save: SaveGame): void {
   if (scene.unitSystem) {
     scene.unitSystem.currentFormation = normalizeFormation(save.currentFormation);
     scene.unitSystem.currentStance = normalizeStance(save.currentStance);
+    const saveExtras = save as SaveGameWithResourceNodes;
+    scene.unitSystem.formationLocked = saveExtras.formationLocked === true;
+    scene.unitSystem.runModeDefault = saveExtras.runModeDefault === true;
   }
 
   // Sync pathfinding, atmosphere, and wind audio to the restored season.
@@ -922,8 +939,16 @@ function respawnUnits(
         const formation = normalizeFormation(u.formation);
         unit.setData('hp', u.hp);
         unit.setData('maxHp', u.maxHp);
+        const savedCommand = u as SerializedUnitWithCommandToggles;
         unit.setData('stance', stance);
         unit.setData('formation', formation);
+        if (savedCommand.holdGround === true) {
+          unit.setData('holdGround', true);
+          unit.setData('holdPosition', { x: u.x, y: u.y });
+        }
+        if (savedCommand.skirmishMode === true) unit.setData('skirmishMode', true);
+        if (savedCommand.guardMode === true) unit.setData('guardMode', true);
+        if (savedCommand.runMode === true) unit.setData('runMode', true);
         scene.squadSystem?.applyFormation?.(unit as any, formation);
         syncHealthBar(unit as any);
         // State is handled by UnitSystem, defaults to IDLE
@@ -1103,7 +1128,11 @@ function isSerializedUnitShape(value: unknown): boolean {
     && isFiniteNumber(value.maxHp)
     && typeof value.state === 'string'
     && typeof value.stance === 'string'
-    && isOptionalString(value.formation);
+    && isOptionalString(value.formation)
+    && isOptionalBoolean(value.holdGround)
+    && isOptionalBoolean(value.skirmishMode)
+    && isOptionalBoolean(value.guardMode)
+    && isOptionalBoolean(value.runMode);
 }
 
 function normalizeFormation(value: unknown): FormationType {
@@ -1211,6 +1240,8 @@ export function isCurrentSaveShape(value: unknown): value is SaveGame {
     && isOptionalFiniteNumber(value.bloomIntensity)
     && isOptionalString(value.currentFormation)
     && isOptionalString(value.currentStance)
+    && isOptionalBoolean(value.formationLocked)
+    && isOptionalBoolean(value.runModeDefault)
     && isOptionalFiniteNumber(value.recentMilitaryCasualties)
     && (value.townBellActive === undefined || typeof value.townBellActive === 'boolean')
     && Array.isArray(value.units)
