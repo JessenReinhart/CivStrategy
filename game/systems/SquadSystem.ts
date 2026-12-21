@@ -104,6 +104,37 @@ const MOVING_SPEED_SQ_THRESHOLD = 100; // 10^2
 
 const MAX_UPDATE_DT_MS = 250;
 
+function getUnitStats(type: unknown): (typeof UNIT_STATS)[UnitType] | undefined {
+    if (typeof type !== 'string') return undefined;
+    return Object.prototype.hasOwnProperty.call(UNIT_STATS, type)
+        ? UNIT_STATS[type as UnitType]
+        : undefined;
+}
+
+function getTextureKey(type: unknown): string {
+    if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(TEXTURE_KEY_MAP, type)) {
+        return TEXTURE_KEY_MAP[type];
+    }
+    return 'unit_pikesman';
+}
+
+function getUnitIconFrame(type: unknown): number {
+    if (typeof type === 'string' && Object.prototype.hasOwnProperty.call(UNIT_ICON_FRAME, type)) {
+        return UNIT_ICON_FRAME[type as UnitType] ?? 0;
+    }
+    return 0;
+}
+
+function isAliveFiniteUnit(unit: GameUnit | undefined | null): unit is GameUnit {
+    return Boolean(
+        unit &&
+        unit.active !== false &&
+        unit.getData?.('_dead') !== true &&
+        Number.isFinite(unit.x) &&
+        Number.isFinite(unit.y),
+    );
+}
+
 function squaredZoomThreshold(threshold: number, zoom: number): number {
     if (threshold < 0) return -1;
     const scaled = threshold * zoom;
@@ -264,12 +295,17 @@ export class SquadSystem {
      * Return a sprite to the pool for reuse.
      */
     private releaseSprite(sprite: Phaser.GameObjects.Sprite): void {
+        if (!sprite) return;
         if (this.destroyed) {
             sprite.destroy?.();
             return;
         }
         sprite.setVisible(false).setActive(false).clearTint();
-        const key = sprite.texture.key;
+        const key = sprite.texture?.key;
+        if (!key) {
+            sprite.destroy?.();
+            return;
+        }
         let pool = this.spritePool.get(key);
         if (!pool) {
             pool = [];
@@ -279,7 +315,8 @@ export class SquadSystem {
     }
 
     public createSquad(unit: Phaser.GameObjects.GameObject, type: UnitType, _owner: number): void {
-        const stats = UNIT_STATS[type];
+        if (this.destroyed || !unit) return;
+        const stats = getUnitStats(type);
         if (!stats || stats.squadSize <= 1) return;
 
         const container = this.context.scene.add.container(0, 0);
@@ -288,7 +325,7 @@ export class SquadSystem {
         if (this.context.scene.uiCamera) this.context.scene.uiCamera.ignore(container);
 
         // Acquire soldier sprites (or pseudo-3D stacked vehicle instances for chariots)
-        const textureKey = TEXTURE_KEY_MAP[type] || 'unit_pikesman';
+        const textureKey = getTextureKey(type);
         const soldierSprites: Phaser.GameObjects.Sprite[] = [];
         const vehicleSpec = getVehicleStackSpecForUnit(type);
         const vehicleStacks: SpriteStackInstance[] = [];
@@ -320,7 +357,7 @@ export class SquadSystem {
             unit.setData('vehicleStacks', vehicleStacks);
         }
 
-        const roleIcon = this.context.scene.add.image(0, -OVERHEAD_ICON_SCREEN_OFFSET, 'unit-icons', UNIT_ICON_FRAME[type] ?? 0)
+        const roleIcon = this.context.scene.add.image(0, -OVERHEAD_ICON_SCREEN_OFFSET, 'unit-icons', getUnitIconFrame(type))
             .setScale(OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE)
             .setVisible(true);
         container.add(roleIcon);
@@ -383,6 +420,7 @@ export class SquadSystem {
 
         for (let i = 0; i < unitCount; i++) {
             const unit = allUnits[i] as unknown as GameUnit;
+            if (!isAliveFiniteUnit(unit)) continue;
             const container = unit.getData('squadContainer') as Phaser.GameObjects.Container | undefined;
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             const visual = (unit as any).visual as Phaser.GameObjects.Container | undefined;
@@ -395,7 +433,8 @@ export class SquadSystem {
                 commanderIsoX = cached.isoX;
                 commanderIsoY = cached.isoY;
             } else {
-                const h = terrainSystem.getHeightInterpolated(unit.x, unit.y);
+                const rawH = terrainSystem?.getHeightInterpolated?.(unit.x, unit.y);
+                const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
                 commanderIsoX = unit.x - unit.y;
                 commanderIsoY = isoElevDepth(unit.x, unit.y, h);
                 if (cached) {
@@ -431,9 +470,20 @@ export class SquadSystem {
                 const vehicleStack = visual.getData?.('vehicleStack') as SpriteStackInstance | undefined;
                 if (vehicleStack && !vehicleStack.isDestroyed()) {
                     const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
-                    if (body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > 16) {
+                    if (
+                        body &&
+                        Number.isFinite(body.velocity.x) &&
+                        Number.isFinite(body.velocity.y) &&
+                        (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > 16
+                    ) {
                         vehicleStack.smoothTurnToWorldHeading(body.velocity.x, body.velocity.y, 0.16);
-                    } else if (unit.target && typeof unit.target.x === 'number' && typeof unit.target.y === 'number') {
+                    } else if (
+                        unit.target &&
+                        typeof unit.target.x === 'number' &&
+                        typeof unit.target.y === 'number' &&
+                        Number.isFinite(unit.target.x) &&
+                        Number.isFinite(unit.target.y)
+                    ) {
                         vehicleStack.smoothTurnToWorldHeading(unit.target.x - unit.x, unit.target.y - unit.y, 0.16);
                     }
                 }
@@ -474,8 +524,10 @@ export class SquadSystem {
         const start = stressMode ? 0 : this.frameIndex;
         const end = stressMode ? unitCount : Math.min(start + bucketSize, unitCount);
 
-        const cam = this.context.scene.cameras.main;
+        const cam = this.context.scene.cameras?.main;
+        if (!cam) return;
         const camCenter = cam.getWorldPoint(cam.width / 2, cam.height / 2, this.camCenterScratch) ?? this.camCenterScratch;
+        if (!Number.isFinite(camCenter.x) || !Number.isFinite(camCenter.y)) return;
         const zoom = Number.isFinite(cam.zoom) && cam.zoom > 0 ? cam.zoom : 1;
         const inverseZoom = 1 / Math.max(0.1, zoom);
         const roleIconScale = (OVERHEAD_ICON_SCREEN_SIZE / OVERHEAD_ICON_SOURCE_SIZE) * inverseZoom;
@@ -527,6 +579,7 @@ export class SquadSystem {
         }
         for (let i = start; i < end; i += loopStep) {
             const unit = allUnits[i] as unknown as GameUnit;
+            if (!isAliveFiniteUnit(unit)) continue;
             const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
             if (!container) continue;
             if (!container.visible && !stressMode) continue;
@@ -591,7 +644,7 @@ export class SquadSystem {
                 }
             }
 
-            const stats = UNIT_STATS[unit.unitType as UnitType];
+            const stats = getUnitStats(unit.unitType);
             if (!stats || stats.squadSize <= 1) continue;
 
             // Stress terrain is intentionally flat; avoid 5,000 height lookups per frame.
@@ -607,7 +660,8 @@ export class SquadSystem {
                     commanderIsoX = cachedSync.isoX;
                     commanderIsoY = cachedSync.isoY;
                 } else {
-                    const h = terrainSystem.getHeightInterpolated(unit.x, unit.y);
+                    const rawH = terrainSystem?.getHeightInterpolated?.(unit.x, unit.y);
+                    const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
                     commanderIsoX = unit.x - unit.y;
                     commanderIsoY = isoElevDepth(unit.x, unit.y, h);
                     if (cachedSync) {
@@ -653,22 +707,30 @@ export class SquadSystem {
                 const color = this.context.scene.getFactionColor(owner);
                 const body = unit.body as Phaser.Physics.Arcade.Body;
                 let angle = unit.getData('formationAngle') as number || 0;
+                const hasFiniteVel = Boolean(body && Number.isFinite(body.velocity.x) && Number.isFinite(body.velocity.y));
                 const isMoving = Boolean(
-                    body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
+                    hasFiniteVel && body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
                 );
                 if (isMoving && body) {
                     // Isometric screen-space horizontal velocity: screenVx = vx - vy
                     const screenVx = body.velocity.x - body.velocity.y;
                     unit.setData('screenVx', screenVx);
-                    angle = Phaser.Math.Angle.RotateTo(angle, body.velocity.angle(), rotationStep);
-                    unit.setData('formationAngle', angle);
+                    const velAngle = body.velocity.angle();
+                    if (Number.isFinite(velAngle)) {
+                        angle = Phaser.Math.Angle.RotateTo(angle, velAngle, rotationStep);
+                        unit.setData('formationAngle', angle);
+                    }
                 } else if ((unit.state === UnitState.ATTACKING || unit.state === UnitState.CHASING) && unit.target) {
                     const tgt = unit.target as Phaser.GameObjects.Image;
-                    const targetAngle = Phaser.Math.Angle.Between(unit.x, unit.y, tgt.x, tgt.y);
-                    const screenVx = (tgt.x - unit.x) - (tgt.y - unit.y);
-                    unit.setData('screenVx', screenVx);
-                    angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
-                    unit.setData('formationAngle', angle);
+                    if (Number.isFinite(tgt.x) && Number.isFinite(tgt.y)) {
+                        const targetAngle = Phaser.Math.Angle.Between(unit.x, unit.y, tgt.x, tgt.y);
+                        const screenVx = (tgt.x - unit.x) - (tgt.y - unit.y);
+                        unit.setData('screenVx', screenVx);
+                        if (Number.isFinite(targetAngle)) {
+                            angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
+                            unit.setData('formationAngle', angle);
+                        }
+                    }
                 }
                 const hp = unit.getData('hp') as number;
                 const maxHp = unit.getData('maxHp') as number;
@@ -684,14 +746,17 @@ export class SquadSystem {
                     const soldier = soldiers[j];
                     const sdx = soldier.offset.x * cos - soldier.offset.y * sin;
                     const sdy = soldier.offset.x * sin + soldier.offset.y * cos;
-                    soldier.x = Phaser.Math.Linear(soldier.x, unit.x + sdx, tLow);
-                    soldier.y = Phaser.Math.Linear(soldier.y, unit.y + sdy, tLow);
+                    const targetSX = unit.x + sdx;
+                    const targetSY = unit.y + sdy;
+                    soldier.x = Number.isFinite(soldier.x) ? Phaser.Math.Linear(soldier.x, targetSX, tLow) : targetSX;
+                    soldier.y = Number.isFinite(soldier.y) ? Phaser.Math.Linear(soldier.y, targetSY, tLow) : targetSY;
                     soldier.z = 0;
                     let sh: number;
                     if (soldier.cachedElevH !== undefined && soldier.cachedElevX === soldier.x && soldier.cachedElevY === soldier.y) {
                         sh = soldier.cachedElevH;
                     } else {
-                        sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+                        const rawSh = terrainSystem?.getHeightInterpolated?.(soldier.x, soldier.y);
+                        sh = typeof rawSh === 'number' && Number.isFinite(rawSh) ? rawSh : 0;
                         soldier.cachedElevX = soldier.x;
                         soldier.cachedElevY = soldier.y;
                         soldier.cachedElevH = sh;
@@ -711,29 +776,37 @@ export class SquadSystem {
             // LOD_FULL/MEDIUM: sprite-based soldier rendering
             const body = unit.body as Phaser.Physics.Arcade.Body;
             let angle = unit.getData('formationAngle') as number || 0;
+            const hasFiniteVel = Boolean(body && Number.isFinite(body.velocity.x) && Number.isFinite(body.velocity.y));
             const isMoving = Boolean(
-                body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
+                hasFiniteVel && body && (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) > MOVING_SPEED_SQ_THRESHOLD,
             );
             if (isMoving && body) {
                 // Isometric screen-space horizontal velocity: screenVx = vx - vy
                 const screenVx = body.velocity.x - body.velocity.y;
                 unit.setData('screenVx', screenVx);
                 const targetAngle = body.velocity.angle();
-                angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
-                unit.setData('formationAngle', angle);
+                if (Number.isFinite(targetAngle)) {
+                    angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
+                    unit.setData('formationAngle', angle);
+                }
             } else if ((unit.state === UnitState.ATTACKING || unit.state === UnitState.CHASING) && unit.target) {
                 const tgt = unit.target as Phaser.GameObjects.Image;
-                const targetAngle = Phaser.Math.Angle.Between(unit.x, unit.y, tgt.x, tgt.y);
-                const screenVx = (tgt.x - unit.x) - (tgt.y - unit.y);
-                unit.setData('screenVx', screenVx);
-                angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
-                unit.setData('formationAngle', angle);
+                if (Number.isFinite(tgt.x) && Number.isFinite(tgt.y)) {
+                    const targetAngle = Phaser.Math.Angle.Between(unit.x, unit.y, tgt.x, tgt.y);
+                    const screenVx = (tgt.x - unit.x) - (tgt.y - unit.y);
+                    unit.setData('screenVx', screenVx);
+                    if (Number.isFinite(targetAngle)) {
+                        angle = Phaser.Math.Angle.RotateTo(angle, targetAngle, rotationStep);
+                        unit.setData('formationAngle', angle);
+                    }
+                }
             }
             const hp = unit.getData('hp') as number;
             const maxHp = unit.getData('maxHp') as number;
             const targetCount = computeSquadTargetCount(hp, maxHp, stats.squadSize);
-            const soldiers = unit.getData('soldierStates') as SoldierState[];
-            if (soldiers && soldiers.length !== targetCount) {
+            const soldiers = unit.getData('soldierStates') as SoldierState[] | undefined;
+            if (!soldiers) continue;
+            if (soldiers.length !== targetCount) {
                 if (soldiers.length > targetCount) soldiers.length = targetCount;
                 else while (soldiers.length < targetCount) soldiers.push({ x: unit.x, y: unit.y, z: 0, offset: { x: (Math.random() - 0.5) * 10, y: (Math.random() - 0.5) * 10 } });
             }
@@ -855,12 +928,14 @@ export class SquadSystem {
 
         const owner = unit.getData('owner') as number;
         const color = this.context.scene.getFactionColor(owner);
-        const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[];
+        const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
         const vehicleStacks = unit.getData('vehicleStacks') as SpriteStackInstance[] | undefined;
 
         // Selection circle & owner marker Graphics overlay (redraw only when visual state changes)
         const container = unit.getData('squadContainer') as Phaser.GameObjects.Container;
-        const gfx = container.getAt(container.length - 1) as Phaser.GameObjects.Graphics;
+        const gfx = container.length > 0
+            ? (container.getAt(container.length - 1) as Phaser.GameObjects.Graphics | undefined)
+            : undefined;
         let ringColor = 0xffffff;
         let ringAlpha = 0.8;
         const state = unit.state as UnitState;
@@ -895,7 +970,8 @@ export class SquadSystem {
         const step = LOD_FACTORS[lod];
         const cos = Math.cos(angle);
         const sin = Math.sin(angle);
-        const mo = unit.modifiedOffset;
+        const rawMo = unit.modifiedOffset;
+        const mo = rawMo && Number.isFinite(rawMo.x) && Number.isFinite(rawMo.y) ? rawMo : undefined;
         const fLen = mo ? Math.sqrt(mo.x * mo.x + mo.y * mo.y) : 0;
         const rawNow = this.context.scene.time.now;
         const now = Number.isFinite(rawNow) ? rawNow : 0;
@@ -1013,22 +1089,27 @@ export class SquadSystem {
             const targetX = unit.x + dx;
             const targetY = unit.y + dy;
 
-            const dtx = targetX - soldier.x;
-            const dty = targetY - soldier.y;
-            if (!isMoving && (dtx * dtx + dty * dty) < 0.0025) {
-                // Convergence: snap to exact target so idle soldiers stop shimmering
+            if (!Number.isFinite(soldier.x) || !Number.isFinite(soldier.y)) {
                 soldier.x = targetX;
                 soldier.y = targetY;
             } else {
-                soldier.x = Phaser.Math.Linear(soldier.x, targetX, t);
-                soldier.y = Phaser.Math.Linear(soldier.y, targetY, t);
+                const dtx = targetX - soldier.x;
+                const dty = targetY - soldier.y;
+                if (!isMoving && (dtx * dtx + dty * dty) < 0.0025) {
+                    // Convergence: snap to exact target so idle soldiers stop shimmering
+                    soldier.x = targetX;
+                    soldier.y = targetY;
+                } else {
+                    soldier.x = Phaser.Math.Linear(soldier.x, targetX, t);
+                    soldier.y = Phaser.Math.Linear(soldier.y, targetY, t);
+                }
             }
 
             // Walking animation (skip for low LOD)
             if (lod === LOD_FULL && isMoving) {
                 soldier.z = Math.abs(Math.sin((now / 150) + i)) * 3;
             } else if (lod === LOD_FULL) {
-                if (soldier.z > 0.001) {
+                if (Number.isFinite(soldier.z) && soldier.z > 0.001) {
                     soldier.z = Phaser.Math.Linear(soldier.z, 0, zT);
                 } else {
                     soldier.z = 0;
@@ -1053,7 +1134,8 @@ export class SquadSystem {
                 if (soldier.cachedElevH !== undefined && soldier.cachedElevX === soldier.x && soldier.cachedElevY === soldier.y) {
                     sh = soldier.cachedElevH;
                 } else {
-                    sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+                    const rawSh = terrainSystem?.getHeightInterpolated?.(soldier.x, soldier.y);
+                    sh = typeof rawSh === 'number' && Number.isFinite(rawSh) ? rawSh : 0;
                     soldier.cachedElevX = soldier.x;
                     soldier.cachedElevY = soldier.y;
                     soldier.cachedElevH = sh;
@@ -1070,7 +1152,7 @@ export class SquadSystem {
                 continue;
             }
 
-            const sprite = soldierSprites[i];
+            const sprite = soldierSprites?.[i];
             if (!sprite) continue;
 
             if (!visible) {
@@ -1087,7 +1169,8 @@ export class SquadSystem {
             if (soldier.cachedElevH !== undefined && soldier.cachedElevX === soldier.x && soldier.cachedElevY === soldier.y) {
                 sh = soldier.cachedElevH;
             } else {
-                sh = terrainSystem.getHeightInterpolated(soldier.x, soldier.y);
+                const rawSh = terrainSystem?.getHeightInterpolated?.(soldier.x, soldier.y);
+                sh = typeof rawSh === 'number' && Number.isFinite(rawSh) ? rawSh : 0;
                 soldier.cachedElevX = soldier.x;
                 soldier.cachedElevY = soldier.y;
                 soldier.cachedElevH = sh;
@@ -1119,10 +1202,12 @@ export class SquadSystem {
         }
 
         // Hide extra sprites beyond current soldier count
-        for (let i = soldiers.length; i < soldierSprites.length; i++) {
-            if (soldierSprites[i].visible !== false) {
-                soldierSprites[i].setVisible(false);
-                gfxDirty = true;
+        if (soldierSprites) {
+            for (let i = soldiers.length; i < soldierSprites.length; i++) {
+                if (soldierSprites[i].visible !== false) {
+                    soldierSprites[i].setVisible(false);
+                    gfxDirty = true;
+                }
             }
         }
         if (vehicleStacks) {
@@ -1133,13 +1218,15 @@ export class SquadSystem {
 
         rCache.lastFlipped = isFlipped;
 
-        if (gfxDirty) {
+        if (gfxDirty && gfx) {
             gfx.clear();
             if (isSelected) {
-                const stats = UNIT_STATS[unit.unitType as UnitType];
-                gfx.lineStyle(2, ringColor, ringAlpha);
-                const radius = Math.sqrt(stats.squadSize) * (stats.squadSpacing || 10) * 0.7 * WORLD_CHARACTER_SCALE;
-                gfx.strokeEllipse(0, 0, radius * 2.5, radius * 1.5);
+                const stats = getUnitStats(unit.unitType);
+                if (stats) {
+                    gfx.lineStyle(2, ringColor, ringAlpha);
+                    const radius = Math.sqrt(stats.squadSize) * (stats.squadSpacing || 10) * 0.7 * WORLD_CHARACTER_SCALE;
+                    gfx.strokeEllipse(0, 0, radius * 2.5, radius * 1.5);
+                }
             }
             if (ellipseCount > 0) {
                 gfx.fillStyle(color, 0.9);
@@ -1164,6 +1251,7 @@ export class SquadSystem {
     }
 
     public destroySquad(unit: Phaser.GameObjects.GameObject): void {
+        if (!unit) return;
         this.syncCache.delete(unit as unknown as GameUnit);
         this.renderCache.delete(unit as unknown as GameUnit);
         const soldierSprites = unit.getData('soldierSprites') as Phaser.GameObjects.Sprite[] | undefined;
@@ -1197,11 +1285,12 @@ export class SquadSystem {
     }
 
     public applyFormation(unit: GameUnit | Phaser.GameObjects.GameObject, formationType: FormationType): void {
+        if (!unit) return;
         const soldiers = unit.getData('soldierStates') as SoldierState[];
         if (!soldiers || soldiers.length === 0) return;
 
         const count = soldiers.length;
-        const stats = UNIT_STATS[unit.getData('unitType') as UnitType];
+        const stats = getUnitStats(unit.getData('unitType'));
         const spacing = (stats?.squadSpacing || 10) * WORLD_CHARACTER_SCALE;
 
         const offsets = FormationSystem.getFormationOffsets(formationType, count, spacing);
@@ -1223,13 +1312,15 @@ export class SquadSystem {
      * Update per-soldier steering mode based on combat state and front rank.
      */
     public updateSoldierModes(unit: GameUnit): void {
+        if (!unit) return;
         const soldiers = unit.getData('soldierStates') as SoldierState[];
         if (!soldiers) return;
         const target = unit.target as Phaser.GameObjects.Image | null;
         if (!target) {
-            // No target – all soldiers stay in formation mode.
+            // No target – all soldiers stay in formation mode with zero residual crowd push.
             for (let i = 0; i < soldiers.length; i++) {
                 soldiers[i].mode = SoldierSteeringMode.FORMATION;
+                soldiers[i].crowdPush = 0;
             }
             return;
         }
