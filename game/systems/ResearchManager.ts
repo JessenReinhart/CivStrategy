@@ -15,6 +15,12 @@ import { getResourceShortfall } from './resourceShortfall';
 const AGE_ORDER: readonly Age[] = [Age.VILLAGE, Age.TOWN, Age.CITY_STATE];
 const ALL_TECH_DEFS: readonly TechDef[] = Object.values(TECH_DEFS);
 
+function getTechDef(techId: unknown): TechDef | undefined {
+  return typeof techId === 'string' && Object.prototype.hasOwnProperty.call(TECH_DEFS, techId)
+    ? TECH_DEFS[techId as TechId]
+    : undefined;
+}
+
 /**
  * Sole mutator for per-player tech state.
  * Ages stay on MainScene; this owns research timers, escrow, and snapshots.
@@ -73,7 +79,7 @@ export class ResearchManager {
     const check = this.canStart(playerId, techId, age, hostType, true, resources);
     if (!check.ok) return check;
 
-    const def = TECH_DEFS[techId];
+    const def = getTechDef(techId)!;
     if (resources) {
         resources.wood -= def.cost.wood;
         resources.food -= def.cost.food;
@@ -131,6 +137,12 @@ export class ResearchManager {
       const playerId = playerIds[i];
       const active = this.active.get(playerId);
       if (!active) continue;
+      if (!Number.isFinite(active.remainingMs)) {
+        const fallbackTotal = Number.isFinite(active.totalMs) && active.totalMs > 0
+          ? active.totalMs
+          : (getTechDef(active.techId)?.researchTimeMs ?? 1);
+        active.remainingMs = fallbackTotal;
+      }
       active.remainingMs -= dt;
       if (active.remainingMs <= 0) {
         this.complete(playerId);
@@ -157,7 +169,7 @@ export class ResearchManager {
     checkResources: boolean,
     resources: { wood: number; food: number; gold: number } | null = null
   ): { ok: true } | { ok: false; reason: string } {
-    const def = TECH_DEFS[techId];
+    const def = getTechDef(techId);
     if (!def) return { ok: false, reason: 'Unknown tech' };
     if (this.isCompleted(playerId, techId)) return { ok: false, reason: 'Already researched' };
     if (this.active.has(playerId)) return { ok: false, reason: 'Research already in progress' };
@@ -204,7 +216,7 @@ export class ResearchManager {
     };
 
     for (const techId of completed) {
-      const def = TECH_DEFS[techId];
+      const def = getTechDef(techId);
       if (!def) continue;
       for (const mod of def.modifications) {
         if (mod.path === 'Gather/Wood') {
@@ -254,14 +266,14 @@ export class ResearchManager {
     set.clear();
     if (Array.isArray(techs)) {
       for (const t of techs) {
-        if (TECH_DEFS[t]) set.add(t);
+        if (getTechDef(t)) set.add(t);
       }
     }
     this.completed.set(playerId, set);
   }
 
   public setActiveResearch(playerId: number, techId: TechId, remainingMs: number): void {
-    const def = TECH_DEFS[techId];
+    const def = getTechDef(techId);
     if (!def || this.isCompleted(playerId, techId)) return;
     const clampedRemainingMs = Number.isFinite(remainingMs)
       ? Math.max(1, Math.min(def.researchTimeMs, remainingMs))
