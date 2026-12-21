@@ -1269,4 +1269,137 @@ describe('MinimapSystem army command', () => {
 
     minimap.destroy();
   });
+
+  it('guards prototype unitType vision, dead/NaN entities, non-finite layout/map dims, invalid attack pings, and detached canvas teardown', () => {
+    const buildings = [
+      {
+        x: 400,
+        y: 400,
+        active: true,
+        getData: (key: string) =>
+          key === '_dead'
+            ? true
+            : key === 'owner'
+              ? 0
+              : { type: 'TownCenter', width: 64, territoryRadius: 200 },
+      },
+      {
+        x: Number.NaN,
+        y: 400,
+        active: true,
+        getData: (key: string) => (key === 'owner' ? 0 : { type: 'House', width: Number.NaN, territoryRadius: Number.NaN }),
+      },
+      {
+        x: 800,
+        y: 800,
+        active: true,
+        getData: (key: string) => (key === 'owner' ? 0 : { type: 'House', width: -10, territoryRadius: Number.NaN, visionRadius: -5 }),
+      },
+    ];
+    const units = [
+      {
+        x: 500,
+        y: 500,
+        active: true,
+        unitType: 'toString' as unknown as UnitType,
+        getData: (key: string) => (key === 'owner' ? 0 : undefined),
+      },
+      {
+        x: 600,
+        y: 600,
+        active: true,
+        unitType: UnitType.VILLAGER,
+        getData: (key: string) => (key === '_dead' ? true : key === 'owner' ? 0 : undefined),
+      },
+      {
+        x: Number.NaN,
+        y: 600,
+        active: true,
+        unitType: UnitType.VILLAGER,
+        getData: (key: string) => (key === 'owner' ? 0 : undefined),
+      },
+    ];
+    const commandMove = vi.fn();
+    const { ctx, createdGraphics, documentListeners, getSnapshotSpy } = makeMockMinimapContext({
+      buildings,
+      units,
+      selectedUnits: [
+        { active: true, getData: (key: string) => (key === '_dead' ? true : undefined) } as never,
+      ],
+      unitSystem: { commandMove },
+      isTownBellActive: () => true,
+    });
+    (ctx.systems as Record<string, unknown>).getFeedbackSystem = () => ({
+      getActiveAttackPings: () => [
+        { x: 500, y: 500, age: Number.NaN },
+        { x: 500, y: 500, age: -0.2 },
+        { x: 500, y: 500, age: 1.5 },
+      ],
+    });
+    (ctx.scene as Record<string, unknown>).fertileZones = [
+      { x: Number.NaN, y: 300, radius: 80 },
+      { x: 300, y: 300, radius: -20 },
+    ];
+    getSnapshotSpy.mockReturnValue({
+      mapMode: MapMode.FIXED,
+      mapWidth: Number.NaN,
+      mapHeight: -100,
+      isFowEnabled: true,
+      currentSeason: undefined,
+    });
+
+    const minimap = new MinimapSystem(ctx as never);
+    const unitDot = createdGraphics[0];
+    const buildingRect = createdGraphics[1];
+    const viewportGraphics = createdGraphics[2];
+    const fogBrush = createdGraphics[3];
+
+    // Non-finite / non-positive camera zoom must not poison layout or throw
+    const savedZoom = ctx.scene.cameras.main.zoom;
+    ctx.scene.cameras.main.zoom = 0;
+    expect(() => minimap.update()).not.toThrow();
+    ctx.scene.cameras.main.zoom = Number.NaN;
+    expect(() => minimap.update()).not.toThrow();
+    ctx.scene.cameras.main.zoom = savedZoom;
+
+    advanceToContentRefresh(minimap);
+
+    // Only the 1 alive finite building and 1 alive finite unit draw; prototype unitType gets finite 250 vision radius
+    expect(buildingRect._log.fillRects).toHaveLength(1);
+    expect(unitDot._log.fillCircles).toHaveLength(1);
+    expect(fogBrush._log.fillCircles).toHaveLength(2);
+    for (const circle of fogBrush._log.fillCircles) {
+      expect(Number.isFinite(circle.r)).toBe(true);
+      expect(circle.r).toBeGreaterThan(0);
+    }
+
+    // Dead Town Center & invalid attack pings must not draw pulse circles
+    expect(viewportGraphics._log.strokeCircles).toHaveLength(0);
+
+    // Non-finite viewport corners must skip redraw instead of drawing NaN geometry
+    const savedGetWorldPoint = ctx.scene.cameras.main.getWorldPoint;
+    ctx.scene.cameras.main.getWorldPoint = vi.fn(() => ({ x: Number.NaN, y: Number.NaN }));
+    const clearCallsBefore = viewportGraphics.clear.mock.calls.length;
+    minimap.update();
+    expect(viewportGraphics.clear.mock.calls.length).toBe(clearCallsBefore);
+    ctx.scene.cameras.main.getWorldPoint = savedGetWorldPoint;
+
+    // Dead selected unit must not receive minimap move orders
+    documentListeners.get('contextmenu')!({
+      clientX: 120,
+      clientY: 600,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+    });
+    expect(commandMove).not.toHaveBeenCalled();
+
+    // Non-finite pointer coords are rejected
+    expect(minimap.isPointerOnMinimap({ x: Number.NaN, y: 600 } as never)).toBe(false);
+
+    // Detaching canvas before destroy() still removes the bound document contextmenu listener
+    ctx.scene.game.canvas = null as never;
+    minimap.destroy();
+    expect(documentListeners.has('contextmenu')).toBe(false);
+    expect(minimap.isPointerOnMinimap({ x: 120, y: 600 } as never)).toBe(false);
+  });
 });
