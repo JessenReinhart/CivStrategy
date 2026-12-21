@@ -219,4 +219,16 @@ describe('ContextualPropModel', () => {
     expect(tavernNightTint).not.toBe(houseNightTint);
     expect(marketDuskTint).not.toBe(farmDuskTint);
   });
+
+  it('guards computeDesiredPropCount against non-finite baseCount and resolveContextualPropKinds against unknown archetypes', () => {
+    expect(computeDesiredPropCount(Number.NaN, BuildingType.HOUSE, 'healthy', 'steady')).toBe(0);
+    expect(computeDesiredPropCount(Number.POSITIVE_INFINITY, BuildingType.HOUSE, 'healthy', 'steady')).toBe(0);
+    expect(computeDesiredPropCount(Number.NaN, BuildingType.MARKET, 'healthy', 'thriving')).toBe(1);
+
+    const houseBase: readonly PropKind[] = ['garden', 'fence'];
+    const unknownDistrict = resolveContextualPropKinds(houseBase, BuildingType.HOUSE, {
+      district: { archetype: 'unknown_archetype' as never, status: 'stable' },
+    });
+    expect(unknownDistrict).toEqual(houseBase);
+  });
 });

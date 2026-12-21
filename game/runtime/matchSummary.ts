@@ -163,9 +163,50 @@ export function collectLivingCityMatchSummary(
   };
 }
 
+interface VillagerView {
+  readonly owner?: number;
+  readonly visual?: { readonly active?: boolean } | null;
+}
+
+interface VillagerSystemView {
+  getVillagersByOwner?(owner: number): readonly VillagerView[];
+  getAllVillagers?(): readonly VillagerView[];
+}
+
 /**
- * Counts the player's surviving forces from the authoritative entity groups.
- * Villagers are civilians; every other living owned unit type is army.
+ * Player villagers live in VillagerSystem, not the military units group. Returns
+ * null only when no villager system is available so legacy hosts can fall back
+ * to counting Villager entries in the units group.
+ */
+function countPlayerVillagersFromSystem(context: GameContext): number | null {
+  const systems = context.systems as GameContext['systems'] & {
+    getVillagerSystem?: () => VillagerSystemView | null | undefined;
+  };
+  const villagerSystem = systems?.getVillagerSystem?.();
+  if (!villagerSystem) return null;
+
+  let villagers: readonly VillagerView[] | undefined;
+  if (typeof villagerSystem.getVillagersByOwner === 'function') {
+    villagers = villagerSystem.getVillagersByOwner(0);
+  } else if (typeof villagerSystem.getAllVillagers === 'function') {
+    villagers = villagerSystem.getAllVillagers();
+  }
+  if (!Array.isArray(villagers)) return null;
+
+  let count = 0;
+  for (let i = 0; i < villagers.length; i++) {
+    const villager = villagers[i];
+    if (!villager) continue;
+    if (villager.owner !== undefined && villager.owner !== 0) continue;
+    if (villager.visual && villager.visual.active === false) continue;
+    count++;
+  }
+  return count;
+}
+
+/**
+ * Counts the player's surviving forces. Villagers come from VillagerSystem (the
+ * authoritative civilian store); every other living owned unit type is army.
  */
 export function buildMatchSummary(context: GameContext): MatchSummary {
   const snapshot = context.state.getSnapshot();
@@ -177,13 +218,15 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
       : 0;
 
   let army = 0;
-  let villagers = 0;
+  let unitVillagers = 0;
   for (const entity of activeEntities(() => context.entities.getUnits())) {
     if (entity.active === false || ownerOf(entity) !== 0) continue;
     const type = (entity.getData?.('unitType') ?? entity.unitType) as string | undefined;
-    if (type === 'Villager') villagers++;
+    if (type === 'Villager') unitVillagers++;
     else if (type && type !== 'Animal') army++;
   }
+  const systemVillagers = countPlayerVillagersFromSystem(context);
+  const villagers = systemVillagers ?? unitVillagers;
 
   const buildings = activeEntities(() => context.entities.getBuildings()).filter(
     (entity) => entity.active !== false && ownerOf(entity) === 0,

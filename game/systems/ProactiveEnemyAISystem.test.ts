@@ -247,4 +247,30 @@ describe('ProactiveEnemyAISystem build rules', () => {
     internals.tickTownBuild();
     expect(buildings.length).toBe(countBefore);
   });
+
+  it('rejects NaN terrain height/slope candidates and ignores malformed building footprints', () => {
+    const { scene, buildings, spawnBuilding } = makeScene();
+    // Malformed existing building with NaN coordinates must not poison footprint overlap checks
+    buildings.push(makeBuilding(BuildingType.HOUSE, Number.NaN, Number.NaN, 1));
+    // Primary site (300, 300) returns NaN height and (348, 300) returns NaN slope -> both must be skipped
+    scene.terrainSystem.getHeightAt = vi.fn((x: number, y: number) => (x === 300 && y === 300 ? Number.NaN : 0.55));
+    scene.terrainSystem.getSlopeAt = vi.fn((x: number, y: number) => ({
+      slope: x === 348 && y === 300 ? Number.NaN : 0,
+      isBuildable: true,
+    }));
+
+    const ai = new ProactiveEnemyAISystem(scene);
+    const internals = getInternals(ai);
+    internals.selectedBlueprint = [{ type: BuildingType.HOUSE, x: 0, y: 0 }];
+    ai.buildings = [null];
+    ai.baseX = 300;
+    ai.baseY = 300;
+    ai.resources = { wood: 5000, food: 5000, gold: 5000 };
+
+    internals.tickTownBuild();
+    expect(spawnBuilding).toHaveBeenCalledTimes(1);
+    const [, placedX, placedY] = spawnBuilding.mock.calls[0];
+    expect({ x: placedX, y: placedY }).not.toEqual({ x: 300, y: 300 });
+    expect({ x: placedX, y: placedY }).not.toEqual({ x: 348, y: 300 });
+  });
 });

@@ -193,4 +193,30 @@ describe('LivingCityRaidPlanner', () => {
       computeRaidCooldownMs('aggressor', Season.SPRING),
     );
   });
+
+  it('guards personality, unitType, and cargo lookups against Object.prototype keys', () => {
+    const balancedCooldown = computeRaidCooldownMs('balanced', Season.SPRING);
+    expect(computeRaidCooldownMs('toString' as never, Season.SPRING)).toBe(balancedCooldown);
+    expect(computeRaidCooldownMs('constructor' as never, Season.SPRING)).toBe(balancedCooldown);
+
+    const plan = planLivingCityRaid(
+      makeBaseInputs({
+        personality: 'toString' as never,
+        idleMilitaryCandidates: [
+          { index: 1, unitType: 'toString' as never, x: 2000, y: 2000, isIdle: true },
+          { index: 2, unitType: UnitType.CAVALRY, x: 2000, y: 2000, isIdle: true },
+          { index: 3, unitType: UnitType.ARCHER, x: 2000, y: 2000, isIdle: true },
+        ],
+        activeConvoys: [
+          { routeId: 'convoy-proto', owner: 0, cargo: 'toString' as never, x: 1500, y: 1500 },
+        ],
+      }),
+    );
+
+    expect(plan).not.toBeNull();
+    expect(plan?.kind).toBe('convoy');
+    expect(plan?.squadIndices).toEqual([2, 3]);
+    expect(Number.isFinite(plan?.score)).toBe(true);
+    expect(plan?.cooldownMs).toBe(balancedCooldown);
+  });
 });

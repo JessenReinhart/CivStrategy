@@ -357,4 +357,68 @@ describe('LivingCityHudModel', () => {
       expect(pill?.ariaLabel).not.toMatch(buildBarCollision);
     }
   });
+
+  it('detects peak storage near-cap even when another resource utilization is NaN and sanitizes non-finite HUD fields', () => {
+    const telemetry = buildLivingCityHudTelemetry(
+      makeStats({
+        population: Number.NaN,
+        maxPopulation: Number.POSITIVE_INFINITY,
+        happiness: Number.NaN,
+        happinessChange: Number.NaN,
+        resources: { wood: Number.NaN, food: Number.POSITIVE_INFINITY, gold: -5 },
+        rates: { wood: Number.NaN, food: Number.NaN, gold: Number.POSITIVE_INFINITY, foodConsumption: Number.NaN },
+        storage: {
+          capacity: { wood: 1000, food: 1000, gold: 1000 },
+          used: { wood: Number.NaN, food: 940, gold: 100 },
+          utilization: { wood: Number.NaN, food: 0.94, gold: 0.1 },
+          hubCount: 1,
+          storageBonusMult: Number.NaN,
+        },
+        workforce: {
+          households: Number.NaN,
+          workingAgePopulation: 0,
+          dependents: 0,
+          militaryPersonnel: Number.NaN,
+          availableWorkforce: Number.NaN,
+          employedWorkforce: Number.NaN,
+          unemployedWorkforce: 0,
+          laborShortfall: Number.NaN,
+          migrationPressure: Number.NaN,
+          occupationDistribution: baseOccupations,
+          warExhaustion: Number.NaN,
+          panickingCivilians: Number.NaN,
+          shelteredCivilians: Number.NaN,
+          civilianPanicRatio: Number.NaN,
+        },
+        logistics: {
+          activeRoutes: 1,
+          activeCarts: Number.NaN,
+          disruptedRoutes: Number.NaN,
+          totalDeliveries: 0,
+          totalRaids: 0,
+        },
+      }),
+    );
+
+    // Food near-cap must still surface even though Wood utilization is NaN
+    expect(telemetry.woodNearCap).toBe(false);
+    expect(telemetry.foodNearCap).toBe(true);
+    expect(telemetry.goldNearCap).toBe(false);
+    expect(telemetry.statusPill?.id).toBe('storage-near-cap');
+    expect(telemetry.statusPill?.label).toBe('Food 94%');
+
+    // No tooltip or pill text should ever emit "NaN" or "Infinity"
+    for (const text of [
+      telemetry.woodTooltip,
+      telemetry.foodTooltip,
+      telemetry.goldTooltip,
+      telemetry.populationTooltip,
+      telemetry.moraleTooltip,
+      telemetry.statusPill?.tooltip ?? '',
+      telemetry.statusPill?.label ?? '',
+    ]) {
+      expect(text).not.toContain('NaN');
+      expect(text).not.toContain('Infinity');
+    }
+  });
 });

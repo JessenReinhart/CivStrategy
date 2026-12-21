@@ -476,4 +476,41 @@ describe('CullingSystem seasonal woodland tinting & rolling wind sway', () => {
     culling.update(1500, 16);
     expect(Number.isFinite(tree.visual!.rotation)).toBe(true);
   });
+
+  it('guards non-finite terrain elevation, building visual coords, and uninitialized unit isoX/isoY', () => {
+    const nanTree = createMockTreeEntity(Number.NaN, 120, { visualTexture: 'tree' });
+    const validTree = createMockTreeEntity(100, 120, { visualTexture: 'tree' });
+    const { scene } = createMockScene(Season.SUMMER, [nanTree, validTree]);
+    scene.terrainSystem.getHeightAt.mockReturnValue(Number.NaN);
+
+    const nanBuildingVisual = { x: Number.NaN, y: 100, visible: true, setVisible: vi.fn() };
+    (scene as { buildings?: unknown }).buildings = {
+      getChildren: () => [{ visual: nanBuildingVisual }],
+    };
+
+    const hiddenUnitVisual = Object.assign(createMockVisual(), {
+      x: 50,
+      y: 50,
+      visible: false,
+      alpha: 1,
+    });
+    const unitWithUninitIso = {
+      x: Number.NaN,
+      y: Number.NaN,
+      visual: hiddenUnitVisual,
+      getData: vi.fn(() => undefined),
+    };
+    scene.units.getChildren.mockReturnValue([unitWithUninitIso]);
+
+    const culling = new CullingSystem(scene as never);
+    culling.update(1000, 250);
+
+    expect(nanTree.visual).toBeUndefined();
+    expect(validTree.visual).toBeDefined();
+    expect(Number.isFinite(validTree.visual!.x)).toBe(true);
+    expect(Number.isFinite(validTree.visual!.y)).toBe(true);
+    expect(nanBuildingVisual.setVisible).not.toHaveBeenCalled();
+    // Newly spawned unit with finite visual in viewport must not be permanently skipped by farBounds
+    expect(hiddenUnitVisual.visible).toBe(true);
+  });
 });

@@ -465,7 +465,8 @@ export const AGE_CONFIGS: Record<Age, AgeConfig> = {
     name: 'Town Age',
     cost: { wood: 0, food: 600, gold: 400 },
     requiredBuildings: [{ type: BuildingType.BARRACKS, count: 1 }, { type: BuildingType.HOUSE, count: 1 }],
-    unlocksUnits: [UnitType.ARCHER, UnitType.CAVALRY, UnitType.AXEMAN, UnitType.RAM],
+    // Age unlocks are cumulative: advancing never relocks an earlier-age unit.
+    unlocksUnits: [UnitType.VILLAGER, UnitType.SLINGER, UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.AXEMAN, UnitType.RAM],
     unlocksBuildings: [BuildingType.SMALL_PARK, BuildingType.MARKET, BuildingType.BATHHOUSE],
     advancementTime: 120000 // 2 minutes of game time (slower, cozier pacing)
   },
@@ -473,7 +474,7 @@ export const AGE_CONFIGS: Record<Age, AgeConfig> = {
     name: 'City-State Age',
     cost: { wood: 0, food: 1200, gold: 800 },
     requiredBuildings: [{ type: BuildingType.BARRACKS, count: 2 }, { type: BuildingType.HOUSE, count: 3 }],
-    unlocksUnits: [UnitType.LEGION, UnitType.HOPLITE, UnitType.CHARIOT],
+    unlocksUnits: [UnitType.VILLAGER, UnitType.SLINGER, UnitType.PIKESMAN, UnitType.ARCHER, UnitType.CAVALRY, UnitType.AXEMAN, UnitType.RAM, UnitType.LEGION, UnitType.HOPLITE, UnitType.CHARIOT],
     unlocksBuildings: [BuildingType.CATHEDRAL, BuildingType.AMPHITHEATER, BuildingType.CASTLE],
     advancementTime: 180000 // 3 minutes of game time (slower, cozier pacing)
   }

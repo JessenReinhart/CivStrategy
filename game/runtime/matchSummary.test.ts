@@ -102,6 +102,30 @@ describe('match summary', () => {
         expect(summary.livingCity).toBeUndefined();
     });
 
+    it('counts player villagers from the authoritative VillagerSystem instead of the military units group', () => {
+        const summary = buildMatchSummary(
+            summaryContext({
+                units: [
+                    entity({ owner: 0, unitType: 'Spearman' }),
+                    entity({ owner: 0, unitType: 'Archer' }),
+                    entity({ owner: 1, unitType: 'Spearman' }),
+                ],
+                systems: {
+                    getVillagerSystem: () => ({
+                        getVillagersByOwner: (owner: number) => owner === 0 ? [
+                            { owner: 0, visual: { active: true } },
+                            { owner: 0, visual: { active: true } },
+                            { owner: 0, visual: { active: true } },
+                        ] : [],
+                    }),
+                },
+            }),
+        );
+
+        expect(summary.army).toBe(2);
+        expect(summary.villagers).toBe(3);
+    });
+
     it('collects Living City districts, realm satellites, road network, and convoy logistics stats (#632)', () => {
         const ctx = summaryContext({
             result: GameResult.WON,
