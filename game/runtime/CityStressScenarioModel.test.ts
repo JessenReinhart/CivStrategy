@@ -86,4 +86,19 @@ describe('CityStressScenarioModel', () => {
     expect(attackerTypes.has(UnitType.LEGION)).toBe(true);
     expect(attackerTypes.has(UnitType.PIKESMAN)).toBe(true);
   });
+
+  it('guards non-finite center coordinates and unknown density strings safely', () => {
+    const plan = buildCityStressPlan({
+      centerX: Number.NaN,
+      centerY: Number.POSITIVE_INFINITY,
+      density: 'ultra' as never,
+      enableEnemies: true,
+      combatUnitCount: 24,
+    });
+    expect(plan.density).toBe('high');
+    expect(plan.buildings.every((b) => Number.isFinite(b.x) && Number.isFinite(b.y))).toBe(true);
+    expect(plan.villagers.every((v) => Number.isFinite(v.x) && Number.isFinite(v.y))).toBe(true);
+    expect(plan.roadSpokes.every((s) => Number.isFinite(s.fromX) && Number.isFinite(s.toY))).toBe(true);
+    expect(plan.combatUnits.every((u) => Number.isFinite(u.x) && Number.isFinite(u.rallyY))).toBe(true);
+  });
 });
