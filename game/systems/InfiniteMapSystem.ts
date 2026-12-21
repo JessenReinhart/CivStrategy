@@ -21,6 +21,10 @@ const CHUNK_KEY_STRIDE = 0x200000;
 const SPAWN_TREE_EXCLUSION_SQ = 300 * 300;
 const SPAWN_WILDLIFE_EXCLUSION_SQ = 400 * 400;
 
+function isChunkCoordPackable(c: number): boolean {
+    return Number.isInteger(c) && c >= -CHUNK_KEY_OFFSET && c < CHUNK_KEY_OFFSET;
+}
+
 function packChunkKey(cx: number, cy: number): number {
     return (cx + CHUNK_KEY_OFFSET) * CHUNK_KEY_STRIDE + (cy + CHUNK_KEY_OFFSET);
 }
@@ -51,7 +55,7 @@ export class InfiniteMapSystem {
     }
 
     public hasGeneratedChunk(cx: number, cy: number): boolean {
-        if (!Number.isInteger(cx) || !Number.isInteger(cy)) return false;
+        if (!isChunkCoordPackable(cx) || !isChunkCoordPackable(cy)) return false;
         return this.generatedChunks.has(packChunkKey(cx, cy));
     }
 
@@ -107,6 +111,7 @@ export class InfiniteMapSystem {
     }
 
     private generateChunk(cx: number, cy: number): void {
+        if (!isChunkCoordPackable(cx) || !isChunkCoordPackable(cy)) return;
         const key = packChunkKey(cx, cy);
         if (this.generatedChunks.has(key)) return;
         this.generatedChunks.add(key);
@@ -133,7 +138,7 @@ export class InfiniteMapSystem {
             if (!isTerrainValid(height) || height < TERRAIN_CONFIG.WATER_LEVEL) continue;
 
             const biome = terrain.getBiomeAt(tx, ty);
-            const density = MapGenerationSystem.TREE_DENSITY[biome] ?? 0;
+            const density = MapGenerationSystem.getTreeDensity(biome);
             if (density <= 0 || rng.frac() >= density) continue;
 
             entityFactory.spawnTree(tx, ty);
