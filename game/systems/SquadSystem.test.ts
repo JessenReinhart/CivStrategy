@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SquadSystem, SoldierState, computeSquadTargetCount } from './SquadSystem';
-import { UnitType, UnitState, GameUnit, SoldierSteeringMode } from '../../types';
+import { UnitType, UnitState, GameUnit, SoldierSteeringMode, FormationType } from '../../types';
 import { toIsoElev } from '../utils/iso';
 import { UNIT_STATS } from '../../constants';
 
@@ -832,6 +832,62 @@ describe('SquadSystem', () => {
                 expect(s.mode).toBe(SoldierSteeringMode.FORMATION);
                 expect(s.crowdPush).toBe(0);
             }
+        });
+
+        it('guards prototype unitType, dead/NaN units, missing soldierStates, poisoned modifiedOffset/soldier coords, stale crowdPush, and post-destroy teardown', () => {
+            const squadSystem = new SquadSystem(mockScene);
+
+            // Prototype unitType is safely ignored by createSquad & applyFormation
+            const protoUnit = createMockUnit({ x: 100, y: 100, squadSize: 4 });
+            protoUnit.unitType = 'toString' as unknown as UnitType;
+            protoUnit.setData('unitType', 'constructor');
+            expect(() => squadSystem.createSquad(protoUnit as any, 'toString' as unknown as UnitType, 0)).not.toThrow();
+            expect(() => squadSystem.applyFormation(protoUnit, FormationType.LINE)).not.toThrow();
+
+            // Dead, inactive, NaN-coord, and missing-soldierStates units are skipped without throwing
+            const deadUnit = createMockUnit({ x: 120, y: 120, squadSize: 4 });
+            deadUnit.setData('_dead', true);
+            const nanUnit = createMockUnit({ x: Number.NaN, y: 100, squadSize: 4 });
+            const noSoldiersUnit = createMockUnit({ x: 140, y: 140, squadSize: 4 });
+            noSoldiersUnit.setData('soldierStates', undefined);
+
+            // Live unit with poisoned modifiedOffset and NaN soldier coordinates self-heals
+            const healUnit = createMockUnit({ x: 200, y: 200, squadSize: 4 });
+            (healUnit as any).modifiedOffset = { x: Number.NaN, y: Number.POSITIVE_INFINITY };
+            const healSoldiers = healUnit.getData('soldierStates') as SoldierState[];
+            healSoldiers[0].x = Number.NaN;
+            healSoldiers[0].y = Number.NaN;
+            healSoldiers[0].z = Number.NaN;
+            healSoldiers[0].crowdPush = 12;
+
+            mockScene.units.getChildren = () => [protoUnit, deadUnit, nanUnit, noSoldiersUnit, healUnit];
+            expect(() => squadSystem.syncPositions()).not.toThrow();
+            expect(() => squadSystem.update(16.6)).not.toThrow();
+
+            // Dead/NaN unit containers were not moved to NaN
+            expect(Number.isFinite((nanUnit.getData('squadContainer') as any).x)).toBe(true);
+
+            // Poisoned soldier self-healed to finite coordinates and cleared stale crowdPush with no target
+            expect(Number.isFinite(healSoldiers[0].x)).toBe(true);
+            expect(Number.isFinite(healSoldiers[0].y)).toBe(true);
+            expect(Number.isFinite(healSoldiers[0].z)).toBe(true);
+            expect(healSoldiers[0].crowdPush).toBe(0);
+
+            // Missing cameras.main returns cleanly
+            const savedCam = mockScene.cameras.main;
+            mockScene.cameras.main = null as any;
+            expect(() => squadSystem.update(16.6)).not.toThrow();
+            mockScene.cameras.main = savedCam;
+
+            // destroySquad tolerates sprites with cleared textures, and createSquad is a no-op after destroy()
+            const sprites = healUnit.getData('soldierSprites') as any[];
+            sprites[0].texture = null;
+            expect(() => squadSystem.destroySquad(healUnit as any)).not.toThrow();
+
+            squadSystem.destroy();
+            const containerSpy = vi.spyOn(mockScene.add, 'container');
+            squadSystem.createSquad(createMockUnit({ x: 50, y: 50, squadSize: 4 }) as any, UnitType.PIKESMAN, 0);
+            expect(containerSpy).not.toHaveBeenCalled();
         });
     });
 });
