@@ -209,4 +209,22 @@ describe('evaluateProductionChains', () => {
     expect(evaluateProductionChains(enemyOnly, 0)).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
     expect(evaluateProductionChains(enemyOnly, Number.NaN)).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
   });
+
+  it('freezes EMPTY_PRODUCTION_CHAIN_SUMMARY and ignores non-array routes or unrecognized cargo keys', () => {
+    expect(Object.isFrozen(EMPTY_PRODUCTION_CHAIN_SUMMARY)).toBe(true);
+    expect(Object.isFrozen(EMPTY_PRODUCTION_CHAIN_SUMMARY.chains)).toBe(true);
+    for (const chain of EMPTY_PRODUCTION_CHAIN_SUMMARY.chains) {
+      expect(Object.isFrozen(chain)).toBe(true);
+    }
+
+    expect(
+      evaluateProductionChains(null as unknown as SupplyRouteStatus[], 0),
+    ).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
+    expect(
+      evaluateProductionChains(
+        [{ owner: 0, cargo: 'toString' as unknown as SupplyRouteStatus['cargo'], disrupted: false }],
+        0,
+      ),
+    ).toBe(EMPTY_PRODUCTION_CHAIN_SUMMARY);
+  });
 });

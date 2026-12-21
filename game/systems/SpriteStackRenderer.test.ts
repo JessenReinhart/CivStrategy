@@ -566,4 +566,45 @@ describe('SpriteStackRenderer', () => {
     expect(rootContainer.setAlpha).toHaveBeenNthCalledWith(1, 1);
     expect(rootContainer.setAlpha).toHaveBeenNthCalledWith(2, 0);
   });
+
+  it('skips invalid/NaN shadow specs, sanitizes non-finite shadow offsetY/alpha, and guards nullish specs or polygon points', () => {
+    const ctx = createMockCanvasContext();
+    drawPrimitiveToCanvas(ctx, null as unknown as Parameters<typeof drawPrimitiveToCanvas>[1]);
+    drawPrimitiveToCanvas(ctx, {
+      kind: 'polygon',
+      points: [null as unknown as [number, number], [1, 2], [3, 4]],
+      fill: '#fff',
+    });
+    expect(ctx.fill).not.toHaveBeenCalled();
+
+    const { scene, createdImages } = createMockScene();
+    expect(ensureSpriteStackTextures(scene, null as unknown as typeof CART_FOOD_STACK_SPEC)).toBe(false);
+
+    // Invalid shadow (rx <= 0) must NOT emit a broken shadow image referencing missing 'shadow' frame
+    const badShadowSpec = {
+      ...CART_FOOD_STACK_SPEC,
+      id: 'bad_shadow_spec',
+      shadow: { rx: -4, ry: 8, offsetY: Number.NaN, alpha: Number.NaN },
+    };
+    const badShadowStack = createSpriteStack(scene, badShadowSpec)!;
+    expect(badShadowStack).not.toBeNull();
+    expect(createdImages.some((img) => img.frame === 'shadow')).toBe(false);
+    expect(badShadowStack.setSpec(null as unknown as typeof CART_FOOD_STACK_SPEC)).toBe(false);
+
+    // Valid shadow with NaN offsetY falls back cleanly to finite offsetY = 2
+    createdImages.length = 0;
+    const nanOffsetShadowSpec = {
+      ...CART_FOOD_STACK_SPEC,
+      id: 'nan_offset_shadow_spec',
+      shadow: { rx: 10, ry: 6, offsetY: Number.NaN, alpha: Number.NaN },
+    };
+    const okShadowStack = createSpriteStack(scene, nanOffsetShadowSpec)!;
+    const shadowImg = createdImages.find((img) => img.frame === 'shadow');
+    expect(shadowImg).toBeDefined();
+    expect(Number.isFinite(shadowImg!.y)).toBe(true);
+    expect(shadowImg!.y).toBe(2);
+
+    badShadowStack.destroy();
+    okShadowStack.destroy();
+  });
 });

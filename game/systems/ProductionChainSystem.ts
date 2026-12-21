@@ -40,17 +40,17 @@ export const MAX_ARMAMENTS_TRAINING_SPEED_MULTIPLIER = 1.35;
 export const AUTUMN_HARVEST_PROVISIONS_BONUS = 1;
 export const WINTER_UNPAVED_PROVISIONS_PENALTY = 1;
 
-export const EMPTY_PRODUCTION_CHAIN_SUMMARY: ProductionChainSummary = {
-  chains: [
-    { id: 'provisions', label: 'Provisions', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
-    { id: 'crafted_goods', label: 'Goods', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
-    { id: 'armaments', label: 'Armaments', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
-  ],
+export const EMPTY_PRODUCTION_CHAIN_SUMMARY: ProductionChainSummary = Object.freeze({
+  chains: Object.freeze([
+    Object.freeze({ id: 'provisions', label: 'Provisions', status: 'inactive', activeLinks: 0, disruptedLinks: 0 }),
+    Object.freeze({ id: 'crafted_goods', label: 'Goods', status: 'inactive', activeLinks: 0, disruptedLinks: 0 }),
+    Object.freeze({ id: 'armaments', label: 'Armaments', status: 'inactive', activeLinks: 0, disruptedLinks: 0 }),
+  ]),
   foodBonusPerTick: 0,
   goldBonusPerTick: 0,
   happinessBonus: 0,
   trainingSpeedMultiplier: 1.0,
-};
+});
 
 function resolveTwoLegChain(
   id: ProductionChainId,
@@ -123,7 +123,7 @@ export function evaluateProductionChains(
   owner = 0,
   season?: Season,
 ): ProductionChainSummary {
-  if (!routes || routes.length === 0 || !Number.isFinite(owner)) {
+  if (!Array.isArray(routes) || routes.length === 0 || !Number.isFinite(owner)) {
     return EMPTY_PRODUCTION_CHAIN_SUMMARY;
   }
 
@@ -145,10 +145,10 @@ export function evaluateProductionChains(
   for (let i = 0; i < routes.length; i++) {
     const route = routes[i];
     if (!route || route.owner !== owner) continue;
-    matchedRoutes++;
     const linkWeight = route.isRegional ? REGIONAL_ROUTE_LINK_WEIGHT : 1;
     switch (route.cargo) {
       case 'food':
+        matchedRoutes++;
         if (route.disrupted) {
           foodDisrupted++;
         } else {
@@ -158,6 +158,7 @@ export function evaluateProductionChains(
         }
         break;
       case 'wood':
+        matchedRoutes++;
         if (route.disrupted) {
           woodDisrupted++;
         } else {
@@ -166,6 +167,7 @@ export function evaluateProductionChains(
         }
         break;
       case 'goods':
+        matchedRoutes++;
         if (route.disrupted) {
           goodsDisrupted++;
         } else {
@@ -178,6 +180,7 @@ export function evaluateProductionChains(
         }
         break;
       case 'military':
+        matchedRoutes++;
         if (route.disrupted) {
           militaryDisrupted++;
         } else {

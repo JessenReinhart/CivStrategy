@@ -82,11 +82,22 @@ function resolvePrimitiveColor(base: string, accentCssHex: string | undefined, i
   return isAccent && accentCssHex ? accentCssHex : base;
 }
 
+function isValidShadowSpec(shadow: SpriteStackSpec['shadow']): shadow is NonNullable<SpriteStackSpec['shadow']> {
+  return Boolean(
+    shadow
+    && Number.isFinite(shadow.rx)
+    && Number.isFinite(shadow.ry)
+    && shadow.rx > 0
+    && shadow.ry > 0,
+  );
+}
+
 export function drawPrimitiveToCanvas(
   ctx: CanvasRenderingContext2D,
   primitive: SpriteStackPrimitive,
   accentCssHex?: string,
 ): void {
+  if (!ctx || !primitive) return;
   ctx.save();
   switch (primitive.kind) {
     case 'rect': {
@@ -161,10 +172,11 @@ export function drawPrimitiveToCanvas(
       break;
     }
     case 'polygon': {
-      if (primitive.points.length < 3) break;
+      if (!Array.isArray(primitive.points) || primitive.points.length < 3) break;
       let allFinite = true;
       for (let i = 0; i < primitive.points.length; i++) {
-        if (!Number.isFinite(primitive.points[i][0]) || !Number.isFinite(primitive.points[i][1])) {
+        const pt = primitive.points[i];
+        if (!Array.isArray(pt) || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
           allFinite = false;
           break;
         }
@@ -233,6 +245,8 @@ export function ensureSpriteStackTextures(
   if (
     !scene?.textures?.createCanvas
     || !scene.textures.exists
+    || !spec
+    || !Array.isArray(spec.slices)
     || spec.slices.length === 0
     || !Number.isFinite(spec.sliceWidth)
     || !Number.isFinite(spec.sliceHeight)
@@ -269,13 +283,7 @@ export function ensureSpriteStackTextures(
       ? colorNumberToCssHex(factionAccentColor)
       : undefined;
 
-  const hasValidShadow = Boolean(
-    spec.shadow
-    && Number.isFinite(spec.shadow.rx)
-    && Number.isFinite(spec.shadow.ry)
-    && spec.shadow.rx > 0
-    && spec.shadow.ry > 0,
-  );
+  const hasValidShadow = isValidShadowSpec(spec.shadow);
   const cellLogicalW = Math.max(
     spec.sliceWidth,
     hasValidShadow && spec.shadow ? Math.ceil(spec.shadow.rx * 2 + 2) : 0,
@@ -311,8 +319,10 @@ export function ensureSpriteStackTextures(
       ctx.scale(SLICE_BAKE_SUPERSAMPLE, SLICE_BAKE_SUPERSAMPLE);
 
       const slice = spec.slices[s];
-      for (let p = 0; p < slice.primitives.length; p++) {
-        drawPrimitiveToCanvas(ctx, slice.primitives[p], accentCssHex);
+      if (slice && Array.isArray(slice.primitives)) {
+        for (let p = 0; p < slice.primitives.length; p++) {
+          drawPrimitiveToCanvas(ctx, slice.primitives[p], accentCssHex);
+        }
       }
 
       ctx.restore();
@@ -378,8 +388,10 @@ export function ensureSpriteStackTextures(
     ctx.translate(spec.sliceWidth * 0.5, spec.sliceHeight * 0.5);
 
     const slice = spec.slices[s];
-    for (let p = 0; p < slice.primitives.length; p++) {
-      drawPrimitiveToCanvas(ctx, slice.primitives[p], accentCssHex);
+    if (slice && Array.isArray(slice.primitives)) {
+      for (let p = 0; p < slice.primitives.length; p++) {
+        drawPrimitiveToCanvas(ctx, slice.primitives[p], accentCssHex);
+      }
     }
 
     ctx.restore();
@@ -486,27 +498,35 @@ export class SpriteStackInstance {
     const useAtlas = this.isAtlasModeActive(atlasKey);
     const invSuper = 1 / SLICE_BAKE_SUPERSAMPLE;
 
-    if (this.spec.shadow) {
+    if (isValidShadowSpec(this.spec.shadow)) {
       const sh = this.spec.shadow;
+      const offsetY = typeof sh.offsetY === 'number' && Number.isFinite(sh.offsetY) ? sh.offsetY : 2;
+      const shadowAlpha = typeof sh.alpha === 'number' && Number.isFinite(sh.alpha)
+        ? Math.max(0, Math.min(1, sh.alpha))
+        : 0.35;
       if (useAtlas) {
-        const shadowImg = this.scene.add.image(
-          0,
-          (sh.offsetY ?? 2) * this.scaleMultiplier,
-          atlasKey,
-          SHADOW_FRAME_NAME,
-        );
-        shadowImg.setOrigin(0.5, 0.5);
-        shadowImg.setScale(this.scaleMultiplier * invSuper, this.scaleMultiplier * invSuper);
-        this.container.add(shadowImg);
-        this.shadow = shadowImg;
+        const atlasTex = this.scene.textures?.get?.(atlasKey);
+        const hasShadowFrame = !atlasTex || typeof atlasTex.has !== 'function' || atlasTex.has(SHADOW_FRAME_NAME);
+        if (hasShadowFrame) {
+          const shadowImg = this.scene.add.image(
+            0,
+            offsetY * this.scaleMultiplier,
+            atlasKey,
+            SHADOW_FRAME_NAME,
+          );
+          shadowImg.setOrigin(0.5, 0.5);
+          shadowImg.setScale(this.scaleMultiplier * invSuper, this.scaleMultiplier * invSuper);
+          this.container.add(shadowImg);
+          this.shadow = shadowImg;
+        }
       } else if (this.scene.add.ellipse) {
         const shadow = this.scene.add.ellipse(
           0,
-          (sh.offsetY ?? 2) * this.scaleMultiplier,
+          offsetY * this.scaleMultiplier,
           sh.rx * 2 * this.scaleMultiplier,
           sh.ry * 2 * this.scaleMultiplier,
           0x000000,
-          sh.alpha ?? 0.35,
+          shadowAlpha,
         );
         this.container.add(shadow);
         this.shadow = shadow;
@@ -572,7 +592,7 @@ export class SpriteStackInstance {
   }
 
   public setSpec(nextSpec: SpriteStackSpec, factionAccentColor?: number): boolean {
-    if (this.isDestroyed()) return false;
+    if (this.isDestroyed() || !nextSpec) return false;
     const nextAccent = factionAccentColor !== undefined ? factionAccentColor : this.factionAccentColor;
     if (nextSpec.id === this.spec.id && getAccentKey(nextAccent) === getAccentKey(this.factionAccentColor)) {
       return true;
@@ -664,7 +684,7 @@ export class SpriteStackInstance {
 
   public setTintOverride(color: number | null): void {
     if (this.isDestroyed()) return;
-    if (color !== null && !Number.isFinite(color)) return;
+    if (color !== null && (typeof color !== 'number' || !Number.isFinite(color))) return;
     if (this.tintOverride === color) return;
     this.tintOverride = color;
     for (let i = 0; i < this.layers.length; i++) {
