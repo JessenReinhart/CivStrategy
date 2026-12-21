@@ -223,26 +223,26 @@ const FAR_BADGE_SIZE = LOGISTICS_CART_ATLAS_META.farSize;
 const ATLAS_CANVAS_W = WORLD_CART_W * CARGO_ORDER.length;
 const ATLAS_CANVAS_H = WORLD_CART_H * 2 + FAR_BADGE_SIZE;
 
-const CARGO_FRAME_NEAR_RIGHT: Record<SupplyCargoType, string> = {
+const CARGO_FRAME_NEAR_RIGHT: Readonly<Record<SupplyCargoType, string>> = Object.freeze({
   food: 'cart.food.near',
   wood: 'cart.wood.near',
   goods: 'cart.goods.near',
   military: 'cart.military.near',
-};
+});
 
-const CARGO_FRAME_NEAR_LEFT: Record<SupplyCargoType, string> = {
+const CARGO_FRAME_NEAR_LEFT: Readonly<Record<SupplyCargoType, string>> = Object.freeze({
   food: 'cart.food.near.left',
   wood: 'cart.wood.near.left',
   goods: 'cart.goods.near.left',
   military: 'cart.military.near.left',
-};
+});
 
-const CARGO_FRAME_FAR: Record<SupplyCargoType, string> = {
+const CARGO_FRAME_FAR: Readonly<Record<SupplyCargoType, string>> = Object.freeze({
   food: 'cart.food.far',
   wood: 'cart.wood.far',
   goods: 'cart.goods.far',
   military: 'cart.military.far',
-};
+});
 
 /**
  * Pure directional helper: determines whether a cart is traveling left in isometric
@@ -268,8 +268,9 @@ export function resolveCartFrame(
   useFarLod: boolean,
   facingLeft: boolean,
 ): string {
-  if (useFarLod) return CARGO_FRAME_FAR[cargo];
-  return facingLeft ? CARGO_FRAME_NEAR_LEFT[cargo] : CARGO_FRAME_NEAR_RIGHT[cargo];
+  const safeCargo: SupplyCargoType = Object.prototype.hasOwnProperty.call(CARGO_FRAME_FAR, cargo) ? cargo : 'food';
+  if (useFarLod) return CARGO_FRAME_FAR[safeCargo];
+  return facingLeft ? CARGO_FRAME_NEAR_LEFT[safeCargo] : CARGO_FRAME_NEAR_RIGHT[safeCargo];
 }
 
 /**
@@ -284,6 +285,7 @@ function computeRoadLateralOffsetFromSamples(
   rawRight: number,
   routeT: number,
 ): number {
+  if (!Number.isFinite(routeT)) return 0;
   const clampedT = Math.max(0, Math.min(1, routeT));
   const envelope = Math.sin(Math.PI * clampedT);
   if (envelope < 0.05) return 0;
@@ -313,6 +315,15 @@ export function computeTargetRoadLateralOffset(
   routeT: number,
   sampleRoadMultiplier: (x: number, y: number) => number,
 ): number {
+  if (
+    !Number.isFinite(baseX) ||
+    !Number.isFinite(baseY) ||
+    !Number.isFinite(perpUnitX) ||
+    !Number.isFinite(perpUnitY) ||
+    !Number.isFinite(routeT)
+  ) {
+    return 0;
+  }
   const clampedT = Math.max(0, Math.min(1, routeT));
   if (Math.sin(Math.PI * clampedT) < 0.05) return 0;
 
@@ -342,6 +353,15 @@ export function evaluateConvoyRaidOutcome(
   cartOwner: number,
   units: readonly RaiderUnitPoint[],
 ): ConvoyRaidOutcome {
+  if (!Number.isFinite(cartX) || !Number.isFinite(cartY) || !Number.isFinite(cartOwner)) {
+    return {
+      raided: false,
+      raiderOwner: null,
+      escortRepelled: false,
+      raiderCount: 0,
+      escortCount: 0,
+    };
+  }
   let raiderCount = 0;
   let escortCount = 0;
   let nearestRaiderOwner: number | null = null;
@@ -349,6 +369,7 @@ export function evaluateConvoyRaidOutcome(
 
   for (let i = 0; i < units.length; i++) {
     const unit = units[i];
+    if (!unit || !Number.isFinite(unit.x) || !Number.isFinite(unit.y) || !Number.isFinite(unit.owner)) continue;
     const dx = unit.x - cartX;
     const dy = unit.y - cartY;
     const distSq = dx * dx + dy * dy;
@@ -395,12 +416,12 @@ export function evaluateConvoyRaidOutcome(
   };
 }
 
-const CARGO_COLORS: Record<SupplyCargoType, { fill: string; highlight: string; resource: 'food' | 'wood' | 'gold'; label: string }> = {
-  food: { fill: '#eab308', highlight: '#fef08a', resource: 'food', label: 'Food' },
-  wood: { fill: '#92400e', highlight: '#d97706', resource: 'wood', label: 'Wood' },
-  goods: { fill: '#b91c1c', highlight: '#facc15', resource: 'gold', label: 'Gold' },
-  military: { fill: '#475569', highlight: '#94a3b8', resource: 'gold', label: 'Gold' },
-};
+const CARGO_COLORS: Readonly<Record<SupplyCargoType, Readonly<{ fill: string; highlight: string; resource: 'food' | 'wood' | 'gold'; label: string }>>> = Object.freeze({
+  food: Object.freeze({ fill: '#eab308', highlight: '#fef08a', resource: 'food' as const, label: 'Food' }),
+  wood: Object.freeze({ fill: '#92400e', highlight: '#d97706', resource: 'wood' as const, label: 'Wood' }),
+  goods: Object.freeze({ fill: '#b91c1c', highlight: '#facc15', resource: 'gold' as const, label: 'Gold' }),
+  military: Object.freeze({ fill: '#475569', highlight: '#94a3b8', resource: 'gold' as const, label: 'Gold' }),
+});
 
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
@@ -467,12 +488,12 @@ export function deriveSupplyRoutes(
   buildings: readonly SupplyBuildingNode[],
   maxRoutes = MAX_LOGISTICS_CARTS,
 ): SupplyRoute[] {
-  if (buildings.length < 2 || maxRoutes <= 0) return [];
+  if (buildings.length < 2 || !Number.isFinite(maxRoutes) || maxRoutes <= 0) return [];
 
   const byOwner = new Map<number, SupplyBuildingNode[]>();
   for (let i = 0; i < buildings.length; i++) {
     const b = buildings[i];
-    if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
+    if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.owner)) continue;
     const list = byOwner.get(b.owner);
     if (list) list.push(b);
     else byOwner.set(b.owner, [b]);
@@ -687,6 +708,7 @@ export class LogisticsCartSystem {
   private totalDeliveries = 0;
   private totalRaids = 0;
   private totalEscortSaves = 0;
+  private pendingAtlasImage: HTMLImageElement | null = null;
   private destroyed = false;
 
   constructor(ctx: GameContext<MainScene> | MainScene) {
@@ -718,7 +740,7 @@ export class LogisticsCartSystem {
   }
 
   public getRouteStatuses(nowMs?: number): SupplyRouteStatus[] {
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     const terrain = this.context.systems?.getTerrainSystem?.();
     const statuses: SupplyRouteStatus[] = [];
     for (let i = 0; i < this.carts.length; i++) {
@@ -826,7 +848,7 @@ export class LogisticsCartSystem {
 
   public getActiveAmbushSites(nowMs?: number): ReadonlyArray<ConvoyAmbushSiteSnapshot> {
     if (this.ambushSites.size === 0) return EMPTY_AMBUSH_SITES;
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     const out = this.activeAmbushSnapshotScratch;
     const pool = this.activeAmbushSnapshotPool;
     out.length = 0;
@@ -865,6 +887,10 @@ export class LogisticsCartSystem {
     }
     const sceneTime = (this.scene as { gameTime?: number } | undefined)?.gameTime;
     return typeof sceneTime === 'number' && Number.isFinite(sceneTime) ? sceneTime : 0;
+  }
+
+  private resolveNowMs(nowMs?: number): number {
+    return typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : this.getSimulationTimeMs();
   }
 
   private registerCartFrames(tex: Phaser.Textures.Texture | Phaser.Textures.CanvasTexture): void {
@@ -1012,7 +1038,11 @@ export class LogisticsCartSystem {
       return;
     }
     const img = new Image();
+    this.pendingAtlasImage = img;
     img.onload = () => {
+      if (this.pendingAtlasImage === img) {
+        this.pendingAtlasImage = null;
+      }
       if (this.destroyed || !this.scene?.textures) return;
       if (!this.buildPaintedAtlasTexture(img)) return;
       this.blitter?.setTexture?.(TEXTURE_KEY);
@@ -1044,10 +1074,12 @@ export class LogisticsCartSystem {
     for (let i = 0; i < children.length; i++) {
       const b = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
       if (!b?.active) continue;
+      const hp = b.getData?.('hp') as number | undefined;
+      if (typeof hp === 'number' && (!Number.isFinite(hp) || hp <= 0)) continue;
       const def = b.getData?.('def') as { type?: BuildingType } | undefined;
       const owner = b.getData?.('owner') as number | undefined;
-      if (!def?.type || typeof owner !== 'number') continue;
-      if (typeof b.x !== 'number' || typeof b.y !== 'number') continue;
+      if (!def?.type || typeof owner !== 'number' || !Number.isFinite(owner)) continue;
+      if (typeof b.x !== 'number' || !Number.isFinite(b.x) || typeof b.y !== 'number' || !Number.isFinite(b.y)) continue;
       const entrance = b.getData?.('entrancePoint') as { x?: number; y?: number } | undefined;
       const hasEntrance =
         entrance != null &&
@@ -1066,12 +1098,12 @@ export class LogisticsCartSystem {
   }
 
   public syncRoutes(nowMs?: number): void {
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     this.lastRouteSyncMs = now;
 
-    // Prune expired disruption cooldowns
+    // Prune expired or clock-rewound disruption cooldowns
     for (const [routeId, until] of this.disruptedUntil) {
-      if (until <= now) this.disruptedUntil.delete(routeId);
+      if (until <= now || until - now > ROUTE_DISRUPTION_MS) this.disruptedUntil.delete(routeId);
     }
 
     const routes = deriveSupplyRoutes(this.collectBuildingNodes(), MAX_LOGISTICS_CARTS);
@@ -1386,13 +1418,14 @@ export class LogisticsCartSystem {
       for (let i = 0; i < children.length; i++) {
         const u = children[i] as Phaser.GameObjects.GameObject & { x?: number; y?: number };
         if (!u?.active) continue;
+        if (u.getData?.('_dead')) continue;
         const hp = u.getData?.('hp') as number | undefined;
-        if (typeof hp === 'number' && hp <= 0) continue;
+        if (typeof hp === 'number' && (!Number.isFinite(hp) || hp <= 0)) continue;
         const owner = u.getData?.('owner') as number | undefined;
-        if (typeof owner !== 'number' || owner < 0) continue;
+        if (typeof owner !== 'number' || !Number.isFinite(owner) || owner < 0) continue;
         const unitType = (u.getData?.('unitType') ?? (u as unknown as { unitType?: string }).unitType) as string | undefined;
         if (!unitType || unitType === 'Villager' || unitType === 'Animal') continue;
-        if (typeof u.x !== 'number' || typeof u.y !== 'number') continue;
+        if (typeof u.x !== 'number' || !Number.isFinite(u.x) || typeof u.y !== 'number' || !Number.isFinite(u.y)) continue;
         let slot = this.raiderPool[raiderCount];
         if (!slot) {
           slot = { x: u.x, y: u.y, owner };
@@ -1533,7 +1566,8 @@ export class LogisticsCartSystem {
       : 1;
     if (speed === 0) return;
 
-    const clampedDeltaMs = Math.min(100, Math.max(0, delta)) * speed;
+    const safeDelta = Number.isFinite(delta) ? delta : 0;
+    const clampedDeltaMs = Math.min(100, Math.max(0, safeDelta)) * speed;
     this.step(clampedDeltaMs, this.getSimulationTimeMs());
   };
 
@@ -1542,25 +1576,35 @@ export class LogisticsCartSystem {
    */
   public step(deltaMs: number, nowMs: number): void {
     if (this.destroyed) return;
+    const safeDeltaMs = Number.isFinite(deltaMs) ? Math.max(0, deltaMs) : 0;
+    const safeNowMs = this.resolveNowMs(nowMs);
 
-    if (nowMs - this.lastRouteSyncMs >= ROUTE_SYNC_INTERVAL_MS || this.lastRouteSyncMs > nowMs) {
-      this.syncRoutes(nowMs);
+    if (safeNowMs - this.lastRouteSyncMs >= ROUTE_SYNC_INTERVAL_MS || this.lastRouteSyncMs > safeNowMs) {
+      this.syncRoutes(safeNowMs);
     }
 
-    const dtSec = Math.max(0, deltaMs) / 1000;
+    const dtSec = safeDeltaMs / 1000;
     const terrain = this.context.systems?.getTerrainSystem?.();
-    const shouldStampRoad = nowMs - this.lastRoadStampMs >= ROAD_STAMP_INTERVAL_MS || this.lastRoadStampMs > nowMs;
+    const shouldStampRoad = safeNowMs - this.lastRoadStampMs >= ROAD_STAMP_INTERVAL_MS || this.lastRoadStampMs > safeNowMs;
     if (shouldStampRoad) {
-      this.lastRoadStampMs = nowMs;
+      this.lastRoadStampMs = safeNowMs;
     }
 
     const cam = this.scene?.cameras?.main;
-    const view = cam?.worldView;
+    const rawView = cam?.worldView;
+    const view =
+      rawView &&
+      Number.isFinite(rawView.x) &&
+      Number.isFinite(rawView.y) &&
+      Number.isFinite(rawView.width) &&
+      Number.isFinite(rawView.height)
+        ? rawView
+        : undefined;
     const viewLeft = view ? view.x - VIEW_PADDING : -Infinity;
     const viewRight = view ? view.x + view.width + VIEW_PADDING : Infinity;
     const viewTop = view ? view.y - VIEW_PADDING : -Infinity;
     const viewBottom = view ? view.y + view.height + VIEW_PADDING : Infinity;
-    const useFarLod = typeof cam?.zoom === 'number' && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
+    const useFarLod = typeof cam?.zoom === 'number' && Number.isFinite(cam.zoom) && cam.zoom < FAR_LOD_ZOOM_THRESHOLD;
     const allowSpriteStacks = !useFarLod && this.shouldUseSpriteStacks();
     const currentSeason = this.context.state?.getSnapshot?.().currentSeason;
     const currentHour = this.context.systems?.getDayNightSystem?.()?.getState?.().hour;
@@ -1575,7 +1619,7 @@ export class LogisticsCartSystem {
       const cart = this.carts[i];
       if (!cart.active) continue;
 
-      const isDisrupted = (this.disruptedUntil.get(cart.routeId) ?? 0) > nowMs;
+      const isDisrupted = (this.disruptedUntil.get(cart.routeId) ?? 0) > safeNowMs;
       let townBellActive: boolean;
       if (cart.owner === 0) {
         townBellActive = playerTownBellActive;
@@ -1611,16 +1655,18 @@ export class LogisticsCartSystem {
 
       cart.sheltered = false;
 
-      const roadMult = terrain?.getRoadSpeedMultiplierAt?.(cart.x, cart.y) ?? 1.0;
-      const envSpeedMult = resolveCaravanSpeedMultiplier(currentSeason, currentHour, roadMult, cart.cargo);
+      const rawRoadMult = terrain?.getRoadSpeedMultiplierAt?.(cart.x, cart.y);
+      const roadMult = typeof rawRoadMult === 'number' && Number.isFinite(rawRoadMult) && rawRoadMult > 0 ? rawRoadMult : 1.0;
+      const rawEnvSpeedMult = resolveCaravanSpeedMultiplier(currentSeason, currentHour, roadMult, cart.cargo);
+      const envSpeedMult = Number.isFinite(rawEnvSpeedMult) && rawEnvSpeedMult > 0 ? rawEnvSpeedMult : 1.0;
       const baseSpeed = cart.returning ? CART_RETURN_SPEED : CART_OUTBOUND_SPEED;
       const stepDist = baseSpeed * roadMult * envSpeedMult * dtSec;
       cart.progress += cart.distance > 0 ? stepDist / cart.distance : 0;
 
       if (cart.progress >= 1) {
-        cart.progress -= 1;
+        cart.progress %= 1;
         if (!cart.returning) {
-          this.handleDelivery(cart, nowMs, view, terrain);
+          this.handleDelivery(cart, safeNowMs, view, terrain);
           cart.returning = true;
         } else {
           cart.returning = false;
@@ -1700,12 +1746,12 @@ export class LogisticsCartSystem {
         }
       }
 
-      const dustAlpha = !useFarLod && deltaMs > 0
+      const dustAlpha = !useFarLod && safeDeltaMs > 0
         ? resolveCaravanDustAlpha(currentSeason, currentHour, roadMult, cart.returning)
         : 0;
       if (dustAlpha > 0) {
         const dustIntervalMs = resolveCaravanDustIntervalMs(currentSeason, roadMult, CART_DUST_INTERVAL_MS);
-        cart.dustAccumulatorMs += deltaMs;
+        cart.dustAccumulatorMs += safeDeltaMs;
         if (cart.dustAccumulatorMs >= dustIntervalMs) {
           cart.dustAccumulatorMs %= dustIntervalMs;
           this.emitDustPuff(isoX, isoY, facingLeft, dustAlpha);
@@ -1715,11 +1761,11 @@ export class LogisticsCartSystem {
       }
     }
 
-    this.updateAmbushSites(deltaMs, nowMs, view, viewLeft, viewRight, viewTop, viewBottom, useFarLod, terrain);
-    this.updateDustPuffs(deltaMs, useFarLod);
+    this.updateAmbushSites(safeDeltaMs, safeNowMs, view, viewLeft, viewRight, viewTop, viewBottom, useFarLod, terrain);
+    this.updateDustPuffs(safeDeltaMs, useFarLod);
 
-    if (nowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > nowMs) {
-      this.scanForRaids(nowMs);
+    if (safeNowMs - this.lastRaidScanMs >= RAID_SCAN_INTERVAL_MS || this.lastRaidScanMs > safeNowMs) {
+      this.scanForRaids(safeNowMs);
     }
   }
 
@@ -1738,7 +1784,7 @@ export class LogisticsCartSystem {
 
     for (const [routeId, site] of this.ambushSites) {
       const remainingMs = site.untilMs - nowMs;
-      if (remainingMs <= 0) {
+      if (remainingMs <= 0 || remainingMs > ROUTE_DISRUPTION_MS) {
         this.ambushSites.delete(routeId);
         continue;
       }
@@ -1801,10 +1847,10 @@ export class LogisticsCartSystem {
     radius = 96,
     nowMs?: number,
   ): { connected: number; raided: number; regional: number } {
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(owner) || !Number.isFinite(radius) || radius < 0) {
       return { connected: 0, raided: 0, regional: 0 };
     }
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     const radiusSq = radius * radius;
     let connected = 0;
     let raided = 0;
@@ -1829,7 +1875,7 @@ export class LogisticsCartSystem {
 
   public getDisruptedRouteIds(nowMs?: number): ReadonlySet<string> {
     if (this.disruptedUntil.size === 0) return EMPTY_DISRUPTED_ROUTE_IDS;
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     const activeIds = this.activeDisruptedRouteIdScratch;
     activeIds.clear();
     for (const [routeId, until] of this.disruptedUntil) {
@@ -1839,7 +1885,7 @@ export class LogisticsCartSystem {
   }
 
   public serializeState(nowMs?: number): SerializedLogisticsState {
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     const disruptedRoutes: Array<{ routeId: string; remainingMs: number }> = [];
     for (const [routeId, until] of this.disruptedUntil) {
       if (until > now) {
@@ -1857,7 +1903,7 @@ export class LogisticsCartSystem {
   }
 
   public restoreState(state: SerializedLogisticsState | undefined, nowMs?: number): void {
-    const now = nowMs ?? this.getSimulationTimeMs();
+    const now = this.resolveNowMs(nowMs);
     this.disruptedUntil.clear();
     this.ambushSites.clear();
     this.tacticalOverlay?.clear();
@@ -1923,6 +1969,10 @@ export class LogisticsCartSystem {
     this.destroyed = true;
     this.scene?.events?.off?.(Phaser.Scenes.Events.UPDATE, this.handleUpdate, this);
     this.scene?.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    if (this.pendingAtlasImage) {
+      this.pendingAtlasImage.onload = null;
+      this.pendingAtlasImage = null;
+    }
     for (let i = 0; i < this.carts.length; i++) {
       this.carts[i].stack?.destroy();
     }
