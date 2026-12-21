@@ -205,10 +205,12 @@ export class Pathfinder {
     public flowFieldsGenerated: number = 0;
 
     constructor(mapWidth: number = MAP_WIDTH, mapHeight: number = MAP_HEIGHT) {
-        this.mapWidth = mapWidth;
-        this.mapHeight = mapHeight;
-        this.gridCols = Math.ceil(mapWidth / CELL);
-        this.gridRows = Math.ceil(mapHeight / CELL);
+        const safeWidth = Number.isFinite(mapWidth) && mapWidth > 0 ? mapWidth : MAP_WIDTH;
+        const safeHeight = Number.isFinite(mapHeight) && mapHeight > 0 ? mapHeight : MAP_HEIGHT;
+        this.mapWidth = safeWidth;
+        this.mapHeight = safeHeight;
+        this.gridCols = Math.max(1, Math.ceil(safeWidth / CELL));
+        this.gridRows = Math.max(1, Math.ceil(safeHeight / CELL));
         const total = this.gridCols * this.gridRows;
         this.totalCells = total;
 
@@ -245,10 +247,21 @@ export class Pathfinder {
         },
         currentSeason?: Season
     ): void {
+        if (!terrainSystem || typeof terrainSystem.getBiomeAt !== 'function') return;
         const halfCell = CELL / 2;
-        const seasonMult = currentSeason != null
-            ? SEASON_CONFIG[currentSeason].movementCostMult
-            : 1.0;
+        const seasonEntry =
+            currentSeason != null && Object.prototype.hasOwnProperty.call(SEASON_CONFIG, currentSeason)
+                ? SEASON_CONFIG[currentSeason]
+                : undefined;
+        const rawSeasonMult = seasonEntry?.movementCostMult;
+        const seasonMult =
+            typeof rawSeasonMult === 'number' && Number.isFinite(rawSeasonMult) && rawSeasonMult > 0
+                ? rawSeasonMult
+                : 1.0;
+        const riverPenalty =
+            Number.isFinite(TERRAIN_CONFIG.RIVER_PATH_COST) && TERRAIN_CONFIG.RIVER_PATH_COST > 0
+                ? TERRAIN_CONFIG.RIVER_PATH_COST
+                : 1.0;
         const getRoadSpeed = typeof terrainSystem.getRoadSpeedMultiplierAt === 'function'
             ? (wx: number, wy: number) => terrainSystem.getRoadSpeedMultiplierAt!(wx, wy)
             : null;
@@ -259,11 +272,20 @@ export class Pathfinder {
                 const wx = gx * CELL + halfCell;
                 const wy = gy * CELL + halfCell;
                 const biome = terrainSystem.getBiomeAt(wx, wy);
-                const baseCost = BIOME_PATH_COSTS[biome] ?? 1.0;
+                const rawBiomeCost =
+                    typeof biome === 'string' && Object.prototype.hasOwnProperty.call(BIOME_PATH_COSTS, biome)
+                        ? BIOME_PATH_COSTS[biome]
+                        : undefined;
+                const baseCost =
+                    typeof rawBiomeCost === 'number' && Number.isFinite(rawBiomeCost) && rawBiomeCost > 0
+                        ? rawBiomeCost
+                        : 1.0;
                 // Apply river crossing penalty if terrain system supports it
-                const riverMult = terrainSystem.isRiverAt?.(wx, wy) ? TERRAIN_CONFIG.RIVER_PATH_COST : 1.0;
+                const riverMult = terrainSystem.isRiverAt?.(wx, wy) ? riverPenalty : 1.0;
                 const rawBase = baseCost * seasonMult * riverMult * PATHFINDER_COST_SCALE;
-                const clampedBase = Math.min(255, Math.max(1, Math.round(rawBase)));
+                const clampedBase = Number.isFinite(rawBase)
+                    ? Math.min(255, Math.max(1, Math.round(rawBase)))
+                    : PATHFINDER_COST_SCALE;
                 const cellIdx = this.idx(gx, gy);
                 this.baseTerrainCosts[cellIdx] = clampedBase;
 
@@ -289,7 +311,7 @@ export class Pathfinder {
     public syncRoadCosts(
         terrainSystem: { getRoadSpeedMultiplierAt?(wx: number, wy: number): number }
     ): boolean {
-        if (typeof terrainSystem.getRoadSpeedMultiplierAt !== 'function') return false;
+        if (!terrainSystem || typeof terrainSystem.getRoadSpeedMultiplierAt !== 'function') return false;
         const halfCell = CELL / 2;
         let changed = false;
         for (let gy = 0; gy < this.gridRows; gy++) {
@@ -377,6 +399,7 @@ export class Pathfinder {
 
     /** Apply permanent water mask from height samples at pathfinder cell centers. */
     public applyWaterMask(getHeight: (wx: number, wy: number) => number, waterLevel: number): void {
+        if (typeof getHeight !== 'function' || !Number.isFinite(waterLevel)) return;
         let changed = false;
         const halfCell = CELL / 2;
         for (let gy = 0; gy < this.gridRows; gy++) {
@@ -384,7 +407,8 @@ export class Pathfinder {
             const rowOffset = gy * this.gridCols;
             for (let gx = 0; gx < this.gridCols; gx++) {
                 const i = rowOffset + gx;
-                const wb = getHeight(gx * CELL + halfCell, wy) < waterLevel ? 1 : 0;
+                const h = getHeight(gx * CELL + halfCell, wy);
+                const wb = Number.isFinite(h) && h < waterLevel ? 1 : 0;
                 const nextWalkable = (wb === 0 && this.blocked[i] === 0) ? 1 : 0;
                 if (this.waterBlocked[i] !== wb || this.walkable[i] !== nextWalkable) {
                     this.waterBlocked[i] = wb;
@@ -428,10 +452,10 @@ export class Pathfinder {
         let ex = this.gridX(clampedEndX);
         let ey = this.gridY(clampedEndY);
 
-        let effStartX = start.x;
-        let effStartY = start.y;
-        let effEndX = end.x;
-        let effEndY = end.y;
+        let effStartX = start.x >= 0 && start.x < this.mapWidth ? start.x : clampedStartX;
+        let effStartY = start.y >= 0 && start.y < this.mapHeight ? start.y : clampedStartY;
+        let effEndX = end.x >= 0 && end.x < this.mapWidth ? end.x : clampedEndX;
+        let effEndY = end.y >= 0 && end.y < this.mapHeight ? end.y : clampedEndY;
 
         // If end is blocked (building or water), resolve to nearest unblocked cell
         if (this.isCellBlocked(this.idx(ex, ey))) {
@@ -807,10 +831,19 @@ export class Pathfinder {
      * and does not cut corners diagonally across blocked cells.
      */
     public hasLineOfSight(from: Phaser.Math.Vector2, to: Phaser.Math.Vector2): boolean {
+        if (!from || !to) return false;
         return this.hasLineOfSightCoords(from.x, from.y, to.x, to.y);
     }
 
     private hasLineOfSightCoords(fromX: number, fromY: number, toX: number, toY: number): boolean {
+        if (
+            !Number.isFinite(fromX) ||
+            !Number.isFinite(fromY) ||
+            !Number.isFinite(toX) ||
+            !Number.isFinite(toY)
+        ) {
+            return false;
+        }
         let gx = this.gridX(fromX);
         let gy = this.gridY(fromY);
         const endGx = this.gridX(toX);
@@ -836,7 +869,9 @@ export class Pathfinder {
         const tDeltaX = stepX !== 0 ? (stepX * CELL) / dx : Infinity;
         const tDeltaY = stepY !== 0 ? (stepY * CELL) / dy : Infinity;
 
-        while (gx !== endGx || gy !== endGy) {
+        const maxSteps = Math.abs(endGx - gx) + Math.abs(endGy - gy) + 2;
+        let steps = 0;
+        while ((gx !== endGx || gy !== endGy) && steps++ < maxSteps) {
             if (Math.abs(tMaxX - tMaxY) < 1e-8) {
                 // Ray crosses corner: ensure both adjacent orthogonal cells are walkable
                 if (!this.isWalkable(gx + stepX, gy) || !this.isWalkable(gx, gy + stepY)) {
@@ -858,7 +893,7 @@ export class Pathfinder {
                 return false;
             }
         }
-        return true;
+        return gx === endGx && gy === endGy;
     }
 
     /**
@@ -867,6 +902,7 @@ export class Pathfinder {
      * smoothing rigid 45°/90° JPS jump turns into direct straight-line corridors.
      */
     public prunePath(waypoints: Phaser.Math.Vector2[]): Phaser.Math.Vector2[] {
+        if (!Array.isArray(waypoints)) return [];
         if (waypoints.length <= 2) return waypoints;
 
         const pruned: Phaser.Math.Vector2[] = [waypoints[0]];
@@ -946,6 +982,16 @@ export class Pathfinder {
                 dirY[nIdx] = -DY[d];
                 queue.push(seedCost, nIdx);
             }
+            // Deep inside a large building (e.g. Castle/Town Center) or water:
+            // fall back to nearest unblocked perimeter cell so armies still march to it.
+            if (queue.size === 0) {
+                const nearest = this.findNearestUnblockedGrid(tgx, tgy);
+                if (nearest) {
+                    const seedIdx = nearest.gy * cols + nearest.gx;
+                    integration[seedIdx] = 0;
+                    queue.push(0, seedIdx);
+                }
+            }
         }
 
         // Zero-allocation Dijkstra propagation with stale-entry skip
@@ -1003,6 +1049,7 @@ export class Pathfinder {
         y: number,
         out: { x: number; y: number },
     ): boolean {
+        if (!flowField || !out || !Number.isFinite(x) || !Number.isFinite(y)) return false;
         if (flowField.version !== undefined && flowField.version !== this.gridVersion) {
             if (flowField.targetX === undefined || flowField.targetY === undefined) return false;
             const refreshed = this.generateFlowField(flowField.targetX, flowField.targetY);
@@ -1015,6 +1062,17 @@ export class Pathfinder {
             flowField.version = refreshed.version;
         }
 
+        if (
+            flowField.cols !== this.gridCols ||
+            flowField.rows !== this.gridRows ||
+            !flowField.dirX ||
+            !flowField.dirY ||
+            flowField.dirX.length < this.totalCells ||
+            flowField.dirY.length < this.totalCells
+        ) {
+            return false;
+        }
+
         // Primary cell check
         const gx = this.gridX(x);
         const gy = this.gridY(y);
@@ -1024,6 +1082,7 @@ export class Pathfinder {
 
         const primaryDx = flowField.dirX[primaryIdx];
         const primaryDy = flowField.dirY[primaryIdx];
+        if (!Number.isFinite(primaryDx) || !Number.isFinite(primaryDy)) return false;
 
         // Destination cell or unreachable: no interpolation needed
         if (primaryDx === 0 && primaryDy === 0) {
@@ -1054,7 +1113,7 @@ export class Pathfinder {
                 if (this.isCellBlocked(ci)) continue;
                 const cdx = flowField.dirX[ci];
                 const cdy = flowField.dirY[ci];
-                if (cdx === 0 && cdy === 0) continue; // destination / unreachable
+                if (!Number.isFinite(cdx) || !Number.isFinite(cdy) || (cdx === 0 && cdy === 0)) continue; // destination / unreachable
                 const w = (oi === 0 ? 1 - fx : fx) * (oj === 0 ? 1 - fy : fy);
                 bx += cdx * w;
                 by += cdy * w;
@@ -1075,7 +1134,14 @@ export class Pathfinder {
         by /= wSum;
 
         const len = Math.sqrt(bx * bx + by * by);
-        if (len < 0.001) return false;
+        if (len < 0.001) {
+            // Opposing neighbors canceled at a saddle point: fall back to primary cell direction.
+            const primaryLen = Math.sqrt(primaryDx * primaryDx + primaryDy * primaryDy);
+            if (primaryLen < 0.001) return false;
+            out.x = primaryDx / primaryLen;
+            out.y = primaryDy / primaryLen;
+            return true;
+        }
         out.x = bx / len;
         out.y = by / len;
         return true;
@@ -1099,6 +1165,7 @@ export class Pathfinder {
         end: Phaser.Math.Vector2,
         callback: (path: Phaser.Math.Vector2[] | null) => void
     ): number {
+        if (typeof callback !== 'function') return -1;
         if (this.activeQueueCount >= (this.maxQueueDepth ?? 500)) {
             this.droppedRequests++;
             this.frameStats.queueDropped++;

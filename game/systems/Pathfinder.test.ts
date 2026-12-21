@@ -323,4 +323,81 @@ describe('Pathfinder zero-alloc flow queries, dirty-checked invalidation, and te
         pathfinder.processQueueBudgeted(1, 50);
         expect(cb).toHaveBeenCalledTimes(1);
     });
+
+    it('guards prototype biome/season lookups, invalid constructor/waterMask args, large-building flow targets, saddle-point fallback, and invalid queue callbacks', () => {
+        // Non-finite / non-positive constructor dimensions fall back safely
+        const fallbackPf = new Pathfinder(Number.NaN, -100);
+        expect(fallbackPf.isBlocked(48, 48)).toBe(false);
+        expect(fallbackPf.getCellCost(48, 48)).toBe(PATHFINDER_COST_SCALE);
+
+        const pathfinder = new Pathfinder(320, 320);
+
+        // Prototype keys for biome and season never throw or write 0-cost cells
+        expect(() =>
+            pathfinder.updateTerrainCosts(
+                {
+                    getBiomeAt: () => 'toString',
+                    getRoadSpeedMultiplierAt: () => Number.NaN,
+                },
+                'constructor' as never,
+            ),
+        ).not.toThrow();
+        expect(pathfinder.getCellCost(48, 48)).toBe(PATHFINDER_COST_SCALE);
+
+        // Nullish terrainSystem in updateTerrainCosts and syncRoadCosts is a safe no-op
+        expect(() => pathfinder.updateTerrainCosts(null as never)).not.toThrow();
+        expect(pathfinder.syncRoadCosts(null as never)).toBe(false);
+
+        // applyWaterMask ignores non-finite waterLevel and NaN heights
+        const vBeforeWater = pathfinder.getCacheStats().gridVersion;
+        pathfinder.applyWaterMask(() => 0, Number.NaN);
+        expect(pathfinder.getCacheStats().gridVersion).toBe(vBeforeWater);
+        pathfinder.applyWaterMask(() => Number.NaN, 0.5);
+        expect(pathfinder.isBlocked(48, 48)).toBe(false);
+
+        // Large 5x5 blocked building (160x160 centered at 160,160): all 8 immediate neighbors of center are blocked
+        pathfinder.markGrid(160, 160, 160, 160, true);
+        const ff = pathfinder.generateFlowField(160, 160);
+        const marchDir = pathfinder.getFlowDirection(ff, 16, 16);
+        expect(marchDir).not.toBeNull();
+        expect(Math.hypot(marchDir!.x, marchDir!.y)).toBeCloseTo(1, 5);
+        expect(marchDir!.x).toBeGreaterThan(0);
+
+        // Saddle-point bilinear cancellation falls back to primary cell direction instead of returning false
+        const saddlePf = new Pathfinder(128, 128);
+        const cols = 4;
+        const rows = 4;
+        const dirX = new Int8Array(cols * rows);
+        const dirY = new Int8Array(cols * rows);
+        // Cell (1,1) points east (+1, 0), cell (2,1) points west (-1, 0) -> midpoint x=64, y=48 cancels bx to 0
+        dirX[1 * cols + 1] = 1;
+        dirX[1 * cols + 2] = -1;
+        const out = { x: 0, y: 0 };
+        expect(saddlePf.getFlowDirectionInto({ dirX, dirY, cols, rows }, 63.9999, 48, out)).toBe(true);
+        expect(out.x).toBeCloseTo(1, 3);
+        expect(out.y).toBeCloseTo(0, 3);
+
+        // Mismatched dimensions or non-finite query coords return false cleanly
+        expect(saddlePf.getFlowDirectionInto({ dirX: new Int8Array(1), dirY: new Int8Array(1), cols: 1, rows: 1 }, 48, 48, out)).toBe(false);
+        expect(saddlePf.getFlowDirectionInto({ dirX, dirY, cols, rows }, Number.NaN, 48, out)).toBe(false);
+        expect(saddlePf.getFlowDirectionInto(null as never, 48, 48, out)).toBe(false);
+
+        // Out-of-bounds findPath start/end still uses LOS fast-path cleanly
+        const openPf = new Pathfinder(320, 320);
+        openPf.beginFrame();
+        const clampedPath = openPf.findPath({ x: -20, y: 48 } as never, { x: 350, y: 48 } as never);
+        expect(clampedPath).toHaveLength(2);
+        expect(clampedPath[0]).toEqual({ x: 0, y: 48 });
+        expect(clampedPath[1]).toEqual({ x: 319, y: 48 });
+        expect(openPf.frameStats.jpsCalls).toBe(0);
+
+        // hasLineOfSight & prunePath guard nullish / non-finite inputs
+        expect(openPf.hasLineOfSight(null as never, { x: 48, y: 48 } as never)).toBe(false);
+        expect(openPf.hasLineOfSight({ x: Number.NaN, y: 48 } as never, { x: 48, y: 48 } as never)).toBe(false);
+        expect(openPf.prunePath(null as never)).toEqual([]);
+
+        // requestPath rejects non-function callbacks without breaking queue processing
+        expect(openPf.requestPath({ x: 32, y: 32 } as never, { x: 128, y: 32 } as never, null as never)).toBe(-1);
+        expect(openPf.getCacheStats().queueSize).toBe(0);
+    });
 });
