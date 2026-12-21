@@ -1,0 +1,1 @@
+- Fixed unit command toggles being lost on save and reload. Skirmish Mode (`K`), Guard Mode, Hold Position, per-unit Run pace, formation lock, and the default Run setting now survive a saved game, so reloaded armies keep their orders and stop behaving like fresh recruits.
