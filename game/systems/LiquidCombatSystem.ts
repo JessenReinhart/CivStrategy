@@ -54,6 +54,7 @@ const CONTACT_SAMPLE_RADIUS_SQ = CONTACT_SAMPLE_RADIUS * CONTACT_SAMPLE_RADIUS;
 
 /** Velocity alignment: max neighbor query radius (px). */
 const ALIGN_RADIUS = 30;
+const ALIGN_RADIUS_SQ = ALIGN_RADIUS * ALIGN_RADIUS;
 /** Velocity alignment: max interpolation factor toward neighbor average (per application). */
 const ALIGN_STRENGTH = 0.15;
 /** Velocity alignment: min neighbor count before alignment kicks in (avoid lone-unit drift). */
@@ -708,6 +709,10 @@ export class LiquidCombatSystem {
             if (other === unit) continue;
             if (this.isCivilian(other)) continue;
 
+            const dx = other.x - unit.x;
+            const dy = other.y - unit.y;
+            if (!Number.isFinite(dx) || !Number.isFinite(dy) || dx * dx + dy * dy > ALIGN_RADIUS_SQ) continue;
+
             const body = other.body as Phaser.Physics.Arcade.Body;
             if (!body || !Number.isFinite(body.velocity.x) || !Number.isFinite(body.velocity.y)) continue;
 
@@ -763,6 +768,10 @@ export class LiquidCombatSystem {
             const other = neighbors[i] as GameUnit;
             if (other === unit) continue;
             if (this.isCivilian(other)) continue;
+
+            const dx = other.x - unit.x;
+            const dy = other.y - unit.y;
+            if (!Number.isFinite(dx) || !Number.isFinite(dy) || dx * dx + dy * dy > ALIGN_RADIUS_SQ) continue;
 
             const otherBody = other.body as Phaser.Physics.Arcade.Body;
             if (!otherBody || !Number.isFinite(otherBody.velocity.x) || !Number.isFinite(otherBody.velocity.y)) continue;
