@@ -80,16 +80,19 @@ const SUNLIGHT_COLORS: readonly LightColorKeyframe[] = [
 ];
 
 function lerpColor(a: number, b: number, t: number): number {
-  const ar = (a >> 16) & 0xff;
-  const ag = (a >> 8) & 0xff;
-  const ab = a & 0xff;
-  const br = (b >> 16) & 0xff;
-  const bg = (b >> 8) & 0xff;
-  const bb = b & 0xff;
+  const safeA = Number.isFinite(a) ? (Math.trunc(a) & 0xffffff) : 0;
+  const safeB = Number.isFinite(b) ? (Math.trunc(b) & 0xffffff) : 0;
+  const safeT = clamp01(t);
+  const ar = (safeA >> 16) & 0xff;
+  const ag = (safeA >> 8) & 0xff;
+  const ab = safeA & 0xff;
+  const br = (safeB >> 16) & 0xff;
+  const bg = (safeB >> 8) & 0xff;
+  const bb = safeB & 0xff;
 
-  const red = Math.round(lerp(ar, br, t));
-  const green = Math.round(lerp(ag, bg, t));
-  const blue = Math.round(lerp(ab, bb, t));
+  const red = Math.round(lerp(ar, br, safeT));
+  const green = Math.round(lerp(ag, bg, safeT));
+  const blue = Math.round(lerp(ab, bb, safeT));
   return (red << 16) | (green << 8) | blue;
 }
 
@@ -153,7 +156,7 @@ export function tintSettlementLightColor(
 ): number {
   const seasonal = resolveSeasonalLightingProfile(season);
   const prosperity = resolveProsperityLightingProfile(happiness);
-  let tint = baseTint;
+  let tint = Number.isFinite(baseTint) ? (Math.trunc(baseTint) & 0xffffff) : 0xffffff;
   if (seasonal.warmthMix > 0) {
     tint = lerpColor(tint, seasonal.warmthColor, seasonal.warmthMix);
   }
@@ -435,16 +438,25 @@ export function selectSpacedRoadBrazierCells<T extends RoadBrazierCandidate>(
   minSpacingPx = 136,
   maxCount = 24,
 ): T[] {
-  if (candidates.length === 0 || !Number.isFinite(maxCount) || maxCount <= 0) return [];
+  if (!Array.isArray(candidates) || candidates.length === 0 || !Number.isFinite(maxCount)) return [];
+  const safeMaxCount = Math.floor(maxCount);
+  if (safeMaxCount <= 0) return [];
 
   const sorted = candidates
-    .filter((candidate) => Number.isFinite(candidate.wx) && Number.isFinite(candidate.wy))
+    .filter(
+      (candidate) =>
+        candidate != null
+        && Number.isFinite(candidate.wx)
+        && Number.isFinite(candidate.wy)
+        && Number.isFinite(candidate.isoX)
+        && Number.isFinite(candidate.isoY),
+    )
     .sort((a, b) => a.wx - b.wx || a.wy - b.wy);
   const safeSpacing = Number.isFinite(minSpacingPx) ? Math.max(0, minSpacingPx) : 136;
   const minDistSq = safeSpacing * safeSpacing;
   const selected: T[] = [];
 
-  for (let i = 0; i < sorted.length && selected.length < maxCount; i++) {
+  for (let i = 0; i < sorted.length && selected.length < safeMaxCount; i++) {
     const candidate = sorted[i];
     let tooClose = false;
 
