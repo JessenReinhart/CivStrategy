@@ -156,4 +156,54 @@ describe('UnitPhysicsEngine (Total War kinematics, avoidance, charge, bracing, f
         expect(out.x).toBeLessThan(-0.9); // Retreats West away from East threat
         expect(Math.abs(out.y)).toBeLessThan(0.1);
     });
+
+    it('guards prototype lookups and non-finite inputs across kinematics, avoidance, charge, and skirmish', () => {
+        // Prototype property names must fall back to DEFAULT_PHYSICS_PROFILE instead of Object.prototype
+        const protoProfile = getUnitPhysicsProfile('toString');
+        expect(typeof protoProfile.mass).toBe('number');
+        expect(protoProfile.mass).toBeGreaterThan(0);
+
+        const out = { x: 99, y: 99 };
+        expect(computeArriveVelocity(0, 0, 100, 0, Number.NaN, 500, true, out)).toBe(0);
+        expect(out).toEqual({ x: 0, y: 0 });
+        expect(computeArriveVelocity(0, 0, 10, 0, 120, Number.NaN, true, out)).toBeCloseTo(10, 4);
+        expect(Number.isFinite(out.x)).toBe(true);
+
+        // Non-finite dtSec / maxSpeed must not poison velocity
+        stepKinematicVelocity(20, -10, 100, 0, Number.NaN, protoProfile, Number.NaN, out);
+        expect(out).toEqual({ x: 20, y: -10 });
+
+        // Non-finite / negative dtSec and speed in charge momentum must stay finite in [0, 1]
+        const cav = getUnitPhysicsProfile(UnitType.CAVALRY);
+        expect(updateChargeMomentum(0.5, Number.NaN, 180, cav, 0.016)).toBeCloseTo(0.5 - 0.016 * 1.8, 5);
+        expect(updateChargeMomentum(0.5, 180, 180, cav, -0.5)).toBe(0.5);
+        expect(updateChargeMomentum(0.5, 180, Number.NaN, cav, 0.016)).toBe(0);
+
+        // Non-finite coordinates in directional combat default to front 1.0x
+        expect(computeDirectionalCombat(Number.NaN, 0, 0, 0, 0)).toEqual({ arc: 'front', damageMultiplier: 1.0 });
+
+        // Non-finite neighbor coordinates/velocities must be skipped without NaN-poisoning avoidance
+        const unit = makeMockUnit({ x: 100, y: 100, unitType: UnitType.PIKESMAN, data: { owner: 0 } });
+        const badNeighbor = makeMockUnit({
+            x: Number.NaN, y: 100,
+            unitType: UnitType.PIKESMAN,
+            vx: Number.NaN, vy: Number.POSITIVE_INFINITY,
+            data: { owner: 0 },
+        });
+        const goodNeighbor = makeMockUnit({ x: 105, y: 100, unitType: UnitType.PIKESMAN, data: { owner: 0 } });
+        computePriorityAvoidance(unit, Number.NaN, 0, [badNeighbor, goodNeighbor], false, out);
+        expect(Number.isFinite(out.x)).toBe(true);
+        expect(Number.isFinite(out.y)).toBe(true);
+        expect(out.x).toBeLessThan(0);
+
+        // Non-finite dangerRadius or enemy coordinates must not NaN-poison skirmish retreat
+        expect(computeSkirmishRetreatVector(100, 100, 0, [goodNeighbor], Number.NaN, out)).toBe(false);
+        expect(out).toEqual({ x: 0, y: 0 });
+        const badEnemy = makeMockUnit({ x: Number.NaN, y: 100, unitType: UnitType.CAVALRY, data: { owner: 1 } });
+        const goodEnemy = makeMockUnit({ x: 130, y: 100, unitType: UnitType.CAVALRY, data: { owner: 1 } });
+        expect(computeSkirmishRetreatVector(100, 100, 0, [badEnemy, goodEnemy], 80, out)).toBe(true);
+        expect(Number.isFinite(out.x)).toBe(true);
+        expect(Number.isFinite(out.y)).toBe(true);
+        expect(out.x).toBeLessThan(-0.9);
+    });
 });

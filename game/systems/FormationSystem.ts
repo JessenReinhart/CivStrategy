@@ -262,10 +262,12 @@ export class FormationSystem {
         const slotMeta = new Array<{ idx: number; fwd: number; right: number }>(n);
         for (let i = 0; i < n; i++) {
             const s = slots[i];
+            const sx = Number.isFinite(s.x) ? s.x : 0;
+            const sy = Number.isFinite(s.y) ? s.y : 0;
             slotMeta[i] = {
                 idx: i,
-                fwd: s.x * fwdX + s.y * fwdY,
-                right: s.x * rightX + s.y * rightY,
+                fwd: sx * fwdX + sy * fwdY,
+                right: sx * rightX + sy * rightY,
             };
         }
 
@@ -280,11 +282,13 @@ export class FormationSystem {
         const unitMeta = new Array<{ idx: number; roleRank: number; fwd: number; right: number }>(n);
         for (let i = 0; i < n; i++) {
             const u = units[i];
+            const ux = Number.isFinite(u.x) ? u.x : 0;
+            const uy = Number.isFinite(u.y) ? u.y : 0;
             unitMeta[i] = {
                 idx: i,
                 roleRank: roleSort ? getTacticalRolePriority(u.unitType) : 0,
-                fwd: u.x * fwdX + u.y * fwdY,
-                right: u.x * rightX + u.y * rightY,
+                fwd: ux * fwdX + uy * fwdY,
+                right: ux * rightX + uy * rightY,
             };
         }
 
@@ -317,16 +321,25 @@ export class FormationSystem {
         const n = units.length;
         if (n === 0) return { targets: [], facingAngle: 0 };
 
+        const targetX = Number.isFinite(target.x) ? target.x : 0;
+        const targetY = Number.isFinite(target.y) ? target.y : 0;
+
         let sumX = 0;
         let sumY = 0;
+        let validCount = 0;
         for (let i = 0; i < n; i++) {
-            sumX += units[i].x;
-            sumY += units[i].y;
+            const ux = units[i].x;
+            const uy = units[i].y;
+            if (Number.isFinite(ux) && Number.isFinite(uy)) {
+                sumX += ux;
+                sumY += uy;
+                validCount++;
+            }
         }
-        const cx = sumX / n;
-        const cy = sumY / n;
+        const cx = validCount > 0 ? sumX / validCount : targetX;
+        const cy = validCount > 0 ? sumY / validCount : targetY;
 
-        const moveAngle = Math.atan2(target.y - cy, target.x - cx);
+        const moveAngle = Math.atan2(targetY - cy, targetX - cx);
         const facingAngle = typeof explicitFacingRad === 'number' && Number.isFinite(explicitFacingRad)
             ? explicitFacingRad
             : moveAngle;
@@ -338,18 +351,22 @@ export class FormationSystem {
             const cos = Math.cos(deltaAngle);
             const sin = Math.sin(deltaAngle);
             for (let i = 0; i < n; i++) {
-                const rx = units[i].x - cx;
-                const ry = units[i].y - cy;
+                const ux = Number.isFinite(units[i].x) ? units[i].x : cx;
+                const uy = Number.isFinite(units[i].y) ? units[i].y : cy;
+                const rx = ux - cx;
+                const ry = uy - cy;
                 targets[i] = new Phaser.Math.Vector2(
-                    target.x + (rx * cos - ry * sin),
-                    target.y + (rx * sin + ry * cos),
+                    targetX + (rx * cos - ry * sin),
+                    targetY + (rx * sin + ry * cos),
                 );
             }
         } else {
             for (let i = 0; i < n; i++) {
+                const ux = Number.isFinite(units[i].x) ? units[i].x : cx;
+                const uy = Number.isFinite(units[i].y) ? units[i].y : cy;
                 targets[i] = new Phaser.Math.Vector2(
-                    target.x + (units[i].x - cx),
-                    target.y + (units[i].y - cy),
+                    targetX + (ux - cx),
+                    targetY + (uy - cy),
                 );
             }
         }
