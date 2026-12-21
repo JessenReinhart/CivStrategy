@@ -314,14 +314,29 @@ describe('non-finite lighting math guards', () => {
     expect(Number.isFinite(shimmer.crestPulse)).toBe(true);
   });
 
-  it('filters non-finite brazier candidates and guards non-finite spacing or maxCount', () => {
+  it('filters non-finite or nullish brazier candidates and guards non-finite spacing or fractional maxCount', () => {
     const cluster = [
+      null as unknown as { wx: number; wy: number; isoX: number; isoY: number },
       { wx: Number.NaN, wy: 48, isoX: 0, isoY: 0 },
+      { wx: 16, wy: 48, isoX: Number.NaN, isoY: 48 },
       { wx: 48, wy: 48, isoX: 48, isoY: 48 },
       { wx: 96, wy: 48, isoX: 96, isoY: 48 },
       { wx: 240, wy: 48, isoX: 240, isoY: 48 },
     ];
     expect(selectSpacedRoadBrazierCells(cluster, Number.NaN, 24).map((c) => c.wx)).toEqual([48, 240]);
     expect(selectSpacedRoadBrazierCells(cluster, 136, Number.NaN)).toEqual([]);
+    expect(selectSpacedRoadBrazierCells(cluster, 136, 0.5)).toEqual([]);
+    expect(selectSpacedRoadBrazierCells(cluster, 136, 1.9).map((c) => c.wx)).toEqual([48]);
+  });
+
+  it('guards non-finite baseTint in tintSettlementLightColor instead of returning NaN or collapsing to black', () => {
+    expect(tintSettlementLightColor(Number.NaN)).toBe(0xffffff);
+    expect(tintSettlementLightColor(Number.POSITIVE_INFINITY, Season.SPRING, 60)).toBe(0xffffff);
+
+    const winterFromNan = tintSettlementLightColor(Number.NaN, Season.WINTER, 95);
+    const winterFromWhite = tintSettlementLightColor(0xffffff, Season.WINTER, 95);
+    expect(Number.isFinite(winterFromNan)).toBe(true);
+    expect(winterFromNan).toBe(winterFromWhite);
+    expect(winterFromNan).toBeGreaterThan(0);
   });
 });

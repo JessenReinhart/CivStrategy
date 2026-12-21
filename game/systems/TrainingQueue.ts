@@ -57,9 +57,21 @@ const SPAWN_UNIT_DIRECTIONS: readonly (readonly [number, number])[] = [
   [-INV_SQRT2, -INV_SQRT2],
 ];
 
+function getTrainTimeMs(type: unknown): number | undefined {
+  return typeof type === 'string' && Object.prototype.hasOwnProperty.call(UNIT_TRAIN_TIME_MS, type)
+    ? UNIT_TRAIN_TIME_MS[type as UnitType]
+    : undefined;
+}
+
+function getTrainCost(type: unknown): { food: number; gold: number } | undefined {
+  return typeof type === 'string' && Object.prototype.hasOwnProperty.call(UNIT_TRAIN_COST, type)
+    ? UNIT_TRAIN_COST[type as UnitType]
+    : undefined;
+}
+
 export function enqueueTrain(queue: TrainJob[], type: UnitType): boolean {
   if (queue.length >= TRAIN_QUEUE_LIMIT) return false;
-  const trainTimeMs = UNIT_TRAIN_TIME_MS[type];
+  const trainTimeMs = getTrainTimeMs(type);
   if (typeof trainTimeMs !== 'number' || trainTimeMs <= 0) return false;
   queue.push({ type, remainingMs: trainTimeMs });
   return true;
@@ -80,7 +92,7 @@ export function drainTrainQueueRefund(queue: TrainJob[]): { food: number; gold: 
   let gold = 0;
   while (queue.length > 0) {
     const job = queue.pop()!;
-    const cost = UNIT_TRAIN_COST[job.type];
+    const cost = getTrainCost(job?.type);
     if (cost) {
       food += cost.food;
       gold += cost.gold;
@@ -104,8 +116,13 @@ export function advanceTrainQueue(
   let produced = 0;
   while (queue.length > 0) {
     const head = queue[0];
+    const trainTimeMs = getTrainTimeMs(head?.type);
+    if (!head || typeof trainTimeMs !== 'number' || trainTimeMs <= 0) {
+      queue.shift();
+      continue;
+    }
     if (!Number.isFinite(head.remainingMs)) {
-      head.remainingMs = UNIT_TRAIN_TIME_MS[head.type] ?? 0;
+      head.remainingMs = trainTimeMs;
     }
     const spent = Math.min(budget, Math.max(0, head.remainingMs));
     head.remainingMs -= spent;
@@ -127,7 +144,7 @@ export function getTrainShortfall(
   type: UnitType,
   resources: { food: number; gold: number },
 ): { food: number; gold: number; message: string } | null {
-  const cost = UNIT_TRAIN_COST[type];
+  const cost = getTrainCost(type);
   if (!cost) return null;
   const shortfall = getResourceShortfall(cost, resources);
   if (!shortfall) return null;
@@ -140,7 +157,11 @@ export function isTrainBlocked(queue: readonly TrainJob[]): boolean {
 
 export function countQueuedByType(queue: readonly TrainJob[]): Partial<Record<UnitType, number>> {
   const counts: Partial<Record<UnitType, number>> = {};
-  for (const job of queue) counts[job.type] = (counts[job.type] ?? 0) + 1;
+  for (const job of queue) {
+    const trainTimeMs = getTrainTimeMs(job?.type);
+    if (typeof trainTimeMs !== 'number' || trainTimeMs <= 0) continue;
+    counts[job.type] = (counts[job.type] ?? 0) + 1;
+  }
   return counts;
 }
 
@@ -152,9 +173,10 @@ export function sanitizeTrainQueue(raw: unknown): TrainJob[] {
     if (jobs.length >= TRAIN_QUEUE_LIMIT) break;
     const type = (entry as TrainJob | null)?.type;
     const remaining = (entry as TrainJob | null)?.remainingMs;
-    if (!type || !(type in UNIT_TRAIN_TIME_MS) || UNIT_TRAIN_TIME_MS[type] <= 0) continue;
+    const trainTimeMs = getTrainTimeMs(type);
+    if (typeof trainTimeMs !== 'number' || trainTimeMs <= 0) continue;
     if (typeof remaining !== 'number' || !Number.isFinite(remaining)) continue;
-    jobs.push({ type, remainingMs: Math.min(UNIT_TRAIN_TIME_MS[type], Math.max(0, remaining)) });
+    jobs.push({ type: type as UnitType, remainingMs: Math.min(trainTimeMs, Math.max(0, remaining)) });
   }
   return jobs;
 }

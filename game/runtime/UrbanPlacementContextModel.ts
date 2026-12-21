@@ -47,19 +47,25 @@ const BUILDING_ARCHETYPE: Partial<Record<BuildingType, DistrictArchetype>> = {
   [BuildingType.WALL]: 'military',
 };
 
-const NEUTRAL_PLACEMENT_CONTEXT: UrbanPlacementContextResult = {
+const NEUTRAL_PLACEMENT_CONTEXT: UrbanPlacementContextResult = Object.freeze({
   ringTone: 'none',
   hasSynergy: false,
   underAttack: false,
   foundsOutpost: false,
-};
+});
 
 /**
  * Returns the emergent district archetype associated with a building type,
  * matching `EmergentDistrictModel`.
  */
 export function resolveBuildingArchetype(buildingType: BuildingType): DistrictArchetype | null {
-  return BUILDING_ARCHETYPE[buildingType] ?? null;
+  if (
+    typeof buildingType === 'string'
+    && Object.prototype.hasOwnProperty.call(BUILDING_ARCHETYPE, buildingType)
+  ) {
+    return BUILDING_ARCHETYPE[buildingType] ?? null;
+  }
+  return null;
 }
 
 function resolveOutpostFoundingLabel(buildingType: BuildingType): string | null {

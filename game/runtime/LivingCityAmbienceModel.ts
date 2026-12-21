@@ -16,18 +16,25 @@ export interface ProsperityAmbienceProfile {
   readonly cadenceSpeedMult: number;
 }
 
-export const NEUTRAL_SEASONAL_AMBIENCE_PROFILE: SeasonalAmbienceProfile = {
+export const NEUTRAL_SEASONAL_AMBIENCE_PROFILE: SeasonalAmbienceProfile = Object.freeze({
   outdoorMurmurMult: 1.0,
   eveningVenueMult: 1.0,
   workshopMult: 1.0,
   hearthWarmthMult: 1.0,
+});
+
+const SEASONAL_AMBIENCE_PROFILES: Readonly<Record<Season, SeasonalAmbienceProfile>> = {
+  [Season.SPRING]: Object.freeze({ outdoorMurmurMult: 1.04, eveningVenueMult: 1.0, workshopMult: 1.02, hearthWarmthMult: 0.85 }),
+  [Season.SUMMER]: Object.freeze({ outdoorMurmurMult: 1.0, eveningVenueMult: 0.95, workshopMult: 1.0, hearthWarmthMult: 0.75 }),
+  [Season.AUTUMN]: Object.freeze({ outdoorMurmurMult: 1.12, eveningVenueMult: 1.05, workshopMult: 1.1, hearthWarmthMult: 1.15 }),
+  [Season.WINTER]: Object.freeze({ outdoorMurmurMult: 0.72, eveningVenueMult: 1.15, workshopMult: 0.85, hearthWarmthMult: 1.45 }),
 };
 
-export const NEUTRAL_PROSPERITY_AMBIENCE_PROFILE: ProsperityAmbienceProfile = {
+export const NEUTRAL_PROSPERITY_AMBIENCE_PROFILE: ProsperityAmbienceProfile = Object.freeze({
   murmurMult: 1.0,
   workshopMult: 1.0,
   cadenceSpeedMult: 1.0,
-};
+});
 
 export interface AmbienceBuildingSample {
   readonly type: BuildingType;
@@ -126,18 +133,10 @@ function clamp(value: number, min: number, max: number): number {
  * and street-level hearth warmth. Returns exact `1.0` neutral when omitted.
  */
 export function resolveSeasonalAmbienceProfile(season?: Season): SeasonalAmbienceProfile {
-  switch (season) {
-    case Season.SPRING:
-      return { outdoorMurmurMult: 1.04, eveningVenueMult: 1.0, workshopMult: 1.02, hearthWarmthMult: 0.85 };
-    case Season.SUMMER:
-      return { outdoorMurmurMult: 1.0, eveningVenueMult: 0.95, workshopMult: 1.0, hearthWarmthMult: 0.75 };
-    case Season.AUTUMN:
-      return { outdoorMurmurMult: 1.12, eveningVenueMult: 1.05, workshopMult: 1.1, hearthWarmthMult: 1.15 };
-    case Season.WINTER:
-      return { outdoorMurmurMult: 0.72, eveningVenueMult: 1.15, workshopMult: 0.85, hearthWarmthMult: 1.45 };
-    default:
-      return NEUTRAL_SEASONAL_AMBIENCE_PROFILE;
+  if (season && season in SEASONAL_AMBIENCE_PROFILES) {
+    return SEASONAL_AMBIENCE_PROFILES[season];
   }
+  return NEUTRAL_SEASONAL_AMBIENCE_PROFILE;
 }
 
 /**
@@ -206,6 +205,8 @@ export function computeDiurnalActivityFactor(hour: number, eveningFriendly = fal
 export function computeLivingCitySoundscape(
   input: LivingCityAmbienceInput,
 ): LivingCitySoundscapeState {
+  const safeCamIsoX = Number.isFinite(input.cameraIsoX) ? input.cameraIsoX : 0;
+  const safeCamIsoY = Number.isFinite(input.cameraIsoY) ? input.cameraIsoY : 0;
   const safeWidth = Number.isFinite(input.cameraWidth) && input.cameraWidth > 0 ? input.cameraWidth : 800;
   const safeHeight = Number.isFinite(input.cameraHeight) && input.cameraHeight > 0 ? input.cameraHeight : 600;
   const safeZoom = Number.isFinite(input.cameraZoom) && input.cameraZoom > 0 ? input.cameraZoom : 1.0;
@@ -245,16 +246,18 @@ export function computeLivingCitySoundscape(
 
   for (let i = 0; i < input.buildings.length; i++) {
     const b = input.buildings[i];
-    const dx = b.isoX - input.cameraIsoX;
-    const dy = b.isoY - input.cameraIsoY;
+    if (!b || !Number.isFinite(b.isoX) || !Number.isFinite(b.isoY)) continue;
+    const dx = b.isoX - safeCamIsoX;
+    const dy = b.isoY - safeCamIsoY;
     const distSq = dx * dx + dy * dy;
-    if (distSq > hearingRadiusSq) continue;
+    if (!Number.isFinite(distSq) || distSq > hearingRadiusSq) continue;
 
     const dist = Math.sqrt(distSq);
     const proximity = 1 - dist / hearingRadius;
     const clampedPan = clamp(dx / panScale, -1, 1);
-    const maxHp = b.maxHp > 0 ? b.maxHp : 1;
+    const maxHp = Number.isFinite(b.maxHp) && b.maxHp > 0 ? b.maxHp : 1;
     const hpRatio = clamp(b.hp / maxHp, 0, 1);
+    const hasFiniteWorld = Number.isFinite(b.worldX) && Number.isFinite(b.worldY);
 
     // 1. Burning / battle-damaged fire crackle (active at any hour)
     if (!b.underConstruction && hpRatio < BURNING_HP_RATIO_THRESHOLD && hpRatio > 0) {
@@ -296,7 +299,7 @@ export function computeLivingCitySoundscape(
     }
 
     // 3. Nearest intact civic bell anchor
-    if (CIVIC_BELL_TYPES.has(b.type) && distSq < bestCivicDistSq) {
+    if (hasFiniteWorld && CIVIC_BELL_TYPES.has(b.type) && distSq < bestCivicDistSq) {
       bestCivicDistSq = distSq;
       civicAnchor = { worldX: b.worldX, worldY: b.worldY };
     }
@@ -305,7 +308,7 @@ export function computeLivingCitySoundscape(
     if (b.repairing === true && hpRatio < 1 && hpRatio > 0) {
       repairingBuildingCount++;
       const repairScore = proximity * 1.25;
-      if (repairScore > bestWorkshopScore) {
+      if (hasFiniteWorld && repairScore > bestWorkshopScore) {
         bestWorkshopScore = repairScore;
         workshopSource = { worldX: b.worldX, worldY: b.worldY, kind: 'timber' };
       }
@@ -314,7 +317,7 @@ export function computeLivingCitySoundscape(
 
     // 4b. Diegetic workshop / smithy cadence source (daytime, intact buildings only)
     const workshopKind = WORKSHOP_KIND_BY_TYPE[b.type];
-    if (workshopKind && hpRatio >= 0.5 && daylightGeneral > 0.3) {
+    if (hasFiniteWorld && workshopKind && hpRatio >= 0.5 && daylightGeneral > 0.3) {
       const score = proximity * daylightGeneral * (workshopKind === 'smithy' ? 1.15 : 1.0);
       if (score > bestWorkshopScore) {
         bestWorkshopScore = score;
@@ -403,13 +406,17 @@ export function detectCivicBellTransition(params: {
   const panic = clamp(params.panicRatio, 0, 1);
   const alarmTriggered = params.townBellActive === true || panic >= RAID_ALARM_PANIC_THRESHOLD;
   if (alarmTriggered) {
-    if (params.nowMs - params.lastAlarmAtMs >= RAID_ALARM_COOLDOWN_MS) {
+    if (
+      Number.isFinite(params.nowMs) &&
+      Number.isFinite(params.lastAlarmAtMs) &&
+      params.nowMs - params.lastAlarmAtMs >= RAID_ALARM_COOLDOWN_MS
+    ) {
       return 'alarm';
     }
     return null;
   }
 
-  if (params.prevHour === null) {
+  if (params.prevHour === null || !Number.isFinite(params.prevHour) || !Number.isFinite(params.currentHour)) {
     return null;
   }
 

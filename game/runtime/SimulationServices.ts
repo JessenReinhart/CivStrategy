@@ -3,6 +3,7 @@ import type { MainScene } from '../MainScene';
 import type { GameContext, GameSceneAccessor } from './GameContext';
 import { GameResult } from '../../types';
 import { UrbanWarfareOverlaySystem } from '../systems/UrbanWarfareOverlaySystem';
+import { applySkirmishKite } from './skirmishKite';
 
 /** Capabilities consumed by the simulation coordinator. */
 export interface SimulationServices {
@@ -33,6 +34,10 @@ export interface SimulationServices {
 
   readonly units: {
     update(time: number, delta: number): void;
+  };
+
+  readonly skirmishKite?: {
+    apply(now: number, dt: number): void;
   };
 
   readonly squads: {
@@ -110,6 +115,9 @@ export function createSimulationServices(
     animals: systems.animalSystem ?? legacyScene.animalSystem!,
     liquidCombat: systems.liquidCombat ?? legacyScene.liquidCombat!,
     units: systems.unitSystem ?? legacyScene.unitSystem!,
+    skirmishKite: {
+      apply: (now: number, dt: number) => applySkirmishKite(context, now, dt),
+    },
     squads: systems.squadSystem ?? legacyScene.squadSystem!,
     urbanWarfareOverlay,
   };

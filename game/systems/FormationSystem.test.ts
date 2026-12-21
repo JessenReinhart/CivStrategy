@@ -161,3 +161,73 @@ describe('FormationSystem', () => {
         });
     });
 });
+
+
+describe('FormationSystem Total War tactical formations', () => {
+    it('stretches frontage width and reduces rank depth when dragging wider', () => {
+        const wide = FormationSystem.computeDragFormation({ x: 0, y: 0 }, { x: 220, y: 0 }, 10, 22);
+        const deep = FormationSystem.computeDragFormation({ x: 0, y: 0 }, { x: 30, y: 0 }, 10, 22);
+
+        expect(wide.slots).toHaveLength(10);
+        expect(deep.slots).toHaveLength(10);
+        expect(wide.cols).toBeGreaterThan(deep.cols);
+        expect(wide.rows).toBeLessThan(deep.rows);
+        // Dragging East (+X) faces North (-PI/2)
+        expect(wide.facingAngle).toBeCloseTo(-Math.PI / 2, 4);
+    });
+
+    it('assigns units to slots without left-to-right path crossing', () => {
+        const plan = FormationSystem.computeDragFormation({ x: 0, y: 100 }, { x: 80, y: 100 }, 3, 40);
+        // Units already ordered left-to-right at y=200
+        const units = [
+            { x: 0, y: 200 },
+            { x: 40, y: 200 },
+            { x: 80, y: 200 },
+        ];
+        const assigned = FormationSystem.assignUnitsToSlots(units, plan.slots, plan.facingAngle, false);
+        expect(assigned).toHaveLength(3);
+        expect(assigned[0].x).toBeLessThan(assigned[1].x);
+        expect(assigned[1].x).toBeLessThan(assigned[2].x);
+    });
+
+    it('preserves exact relative offsets in locked-group formation movement', () => {
+        const units = [
+            { x: 100, y: 100 },
+            { x: 140, y: 100 },
+            { x: 120, y: 130 },
+        ];
+        const { targets } = FormationSystem.computeLockedFormationTargets(units, { x: 300, y: 200 });
+        expect(targets).toHaveLength(3);
+        expect(targets[1].x - targets[0].x).toBeCloseTo(40, 3);
+        expect(targets[2].y - targets[0].y).toBeCloseTo(30, 3);
+    });
+
+    it('guards assignUnitsToSlots and computeLockedFormationTargets against non-finite coordinates', () => {
+        const slots = [
+            new Phaser.Math.Vector2(0, 100),
+            new Phaser.Math.Vector2(40, 100),
+            new Phaser.Math.Vector2(80, 100),
+        ];
+        const unitsWithNaN = [
+            { x: Number.NaN, y: 200 },
+            { x: 40, y: 200 },
+            { x: 80, y: 200 },
+        ];
+        const assigned = FormationSystem.assignUnitsToSlots(unitsWithNaN, slots, -Math.PI / 2, false);
+        expect(assigned).toHaveLength(3);
+        assigned.forEach((slot) => {
+            expect(Number.isFinite(slot.x)).toBe(true);
+            expect(Number.isFinite(slot.y)).toBe(true);
+        });
+
+        const locked = FormationSystem.computeLockedFormationTargets(unitsWithNaN, { x: 300, y: 200 });
+        expect(Number.isFinite(locked.facingAngle)).toBe(true);
+        expect(locked.targets).toHaveLength(3);
+        locked.targets.forEach((t) => {
+            expect(Number.isFinite(t.x)).toBe(true);
+            expect(Number.isFinite(t.y)).toBe(true);
+        });
+        // Valid units preserve their 40px relative offset even when one unit had NaN
+        expect(locked.targets[2].x - locked.targets[1].x).toBeCloseTo(40, 3);
+    });
+});

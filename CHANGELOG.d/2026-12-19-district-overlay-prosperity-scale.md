@@ -1,0 +1,1 @@
+- Fixed emergent district ground-ring glow to read the 0..100 prosperity scale reported by `EmergentDistrictModel`. A thriving district at 76% and one at 100% now draw different stroke alpha instead of both saturating at the maximum boost.

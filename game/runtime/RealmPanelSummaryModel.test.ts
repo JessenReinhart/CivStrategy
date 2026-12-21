@@ -306,4 +306,74 @@ describe('RealmPanelSummaryModel (Living City Phase 6 #629)', () => {
     expect(ambushBadge.kind).toBe('route_raid');
     expect(ambushBadge.label).toBe('1 AMBUSH');
   });
+
+  it('guards non-finite yield bonuses, route midpoints, ambush coordinates, convoy counts, and raided routes', () => {
+    const summary = buildCombinedRealmYieldSummary(
+      {
+        thrivingCount: Number.NaN,
+        disruptedCount: Number.NaN,
+        foodBonusPerTick: Number.NaN,
+        woodBonusPerTick: Number.POSITIVE_INFINITY,
+        goldBonusPerTick: -4,
+        happinessBonus: Number.NaN,
+        trainingSpeedMultiplier: Number.NaN,
+      },
+      {
+        activeSatelliteCount: 1,
+        disruptedSatelliteCount: 0,
+        foodBonusPerTick: 2,
+        woodBonusPerTick: 0,
+        goldBonusPerTick: 0,
+        happinessBonus: 0,
+        trainingSpeedMultiplier: 1.15,
+        suppliedFortCount: Number.NaN,
+      },
+    );
+
+    expect(summary.foodPerTick).toBe(2);
+    expect(summary.woodPerTick).toBe(0);
+    expect(summary.goldPerTick).toBe(0);
+    expect(summary.trainingSpeedBonusPct).toBe(15);
+    expect(summary.suppliedFortCount).toBe(0);
+    expect(summary.chips.map((c) => c.label)).toEqual(['+2 Food/s', '+15% Training']);
+
+    // Non-finite midpoint axis falls back to the finite endpoint or 0
+    expect(
+      resolveRouteMidpoint({ fromX: Number.NaN, fromY: 120, toX: 800, toY: Number.POSITIVE_INFINITY }),
+    ).toEqual({ x: 800, y: 120 });
+    expect(
+      resolveRouteMidpoint({ fromX: Number.NaN, fromY: Number.NaN, toX: Number.NaN, toY: Number.NaN }),
+    ).toEqual({ x: 0, y: 0 });
+
+    // Non-finite ambush coordinates fall back cleanly to route midpoint
+    const route = makeRoute('r-1', true);
+    expect(
+      resolveRouteFocusTarget(route, {
+        activeConvoys: 1,
+        escortedConvoys: 0,
+        escortedRouteIds: [],
+        activeAmbushes: [{ routeId: 'r-1', x: Number.NaN, y: 200, isRegional: true, remainingMs: 5000 }],
+      }),
+    ).toEqual({ x: 500, y: 300, isAmbush: false });
+
+    // Non-finite convoy counts return null cleanly rather than emitting NaN pills
+    expect(
+      buildConvoyLogisticsSummary({
+        activeConvoys: Number.NaN,
+        escortedConvoys: Number.NaN,
+        escortedRouteIds: [],
+        activeAmbushes: [],
+      }),
+    ).toBeNull();
+
+    // Non-finite raidedRoutes does not produce a NaN ROUTE alert badge
+    const badge = resolveRealmAlertBadge([], {
+      settlements: [],
+      regionalRoutes: [],
+      satelliteCount: 0,
+      connectedSatellites: 0,
+      raidedRoutes: Number.NaN,
+    });
+    expect(badge.kind).toBe('none');
+  });
 });

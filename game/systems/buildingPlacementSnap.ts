@@ -26,11 +26,15 @@ export function resolveCursorAlignedPlacement(
     getHeight?: TerrainHeightSampler,
 ): CursorAlignedPlacement {
     const safeGrid = Number.isFinite(gridSize) && gridSize > 0 ? gridSize : 1;
-    const safeWidth = Number.isFinite(width) ? width : 0;
-    const safeHeight = Number.isFinite(height) ? height : 0;
-    const cart = toCartesianElev(worldX, worldY, getHeight);
-    const centerX = Math.round((cart.x - safeWidth / 2) / safeGrid) * safeGrid + safeWidth / 2;
-    const centerY = Math.round((cart.y - safeHeight / 2) / safeGrid) * safeGrid + safeHeight / 2;
+    const safeWorldX = Number.isFinite(worldX) ? worldX : 0;
+    const safeWorldY = Number.isFinite(worldY) ? worldY : 0;
+    const safeWidth = Number.isFinite(width) ? Math.max(0, width) : 0;
+    const safeHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
+    const cart = toCartesianElev(safeWorldX, safeWorldY, getHeight);
+    const cartX = Number.isFinite(cart.x) ? cart.x : 0;
+    const cartY = Number.isFinite(cart.y) ? cart.y : 0;
+    const centerX = Math.round((cartX - safeWidth / 2) / safeGrid) * safeGrid + safeWidth / 2;
+    const centerY = Math.round((cartY - safeHeight / 2) / safeGrid) * safeGrid + safeHeight / 2;
 
     const inputCartX = centerX - safeWidth / 2 + safeGrid / 2;
     const inputCartY = centerY - safeHeight / 2 + safeGrid / 2;
@@ -152,31 +156,47 @@ export function snapWallToAdjacentSegment(
     existingWalls: readonly WallSegment[],
     snapRadius: number = 24,
 ): { x: number; y: number; snapped: boolean } {
+    const safeCenterX = Number.isFinite(centerX) ? centerX : 0;
+    const safeCenterY = Number.isFinite(centerY) ? centerY : 0;
     if (
         !Number.isFinite(snapRadius)
         || snapRadius <= 0
         || !Number.isFinite(centerX)
         || !Number.isFinite(centerY)
         || !Number.isFinite(width)
+        || width <= 0
         || !Number.isFinite(height)
+        || height <= 0
+        || !Array.isArray(existingWalls)
         || existingWalls.length === 0
     ) {
-        return { x: centerX, y: centerY, snapped: false };
+        return { x: safeCenterX, y: safeCenterY, snapped: false };
     }
 
     let bestDistSq = snapRadius * snapRadius;
-    let bestX = centerX;
-    let bestY = centerY;
+    let bestX = safeCenterX;
+    let bestY = safeCenterY;
     let snapped = false;
 
     const considerCandidate = (candX: number, candY: number): void => {
-        const dx = candX - centerX;
-        const dy = candY - centerY;
+        const dx = candX - safeCenterX;
+        const dy = candY - safeCenterY;
         const dSq = dx * dx + dy * dy;
         if (dSq >= bestDistSq) return;
 
         for (let k = 0; k < existingWalls.length; k++) {
             const other = existingWalls[k];
+            if (
+                !other
+                || !Number.isFinite(other.x)
+                || !Number.isFinite(other.y)
+                || !Number.isFinite(other.width)
+                || other.width <= 0
+                || !Number.isFinite(other.height)
+                || other.height <= 0
+            ) {
+                continue;
+            }
             if (hasStrictAreaOverlap(candX, candY, width, height, other.x, other.y, other.width, other.height)) {
                 return;
             }
@@ -190,7 +210,15 @@ export function snapWallToAdjacentSegment(
 
     for (let i = 0; i < existingWalls.length; i++) {
         const wall = existingWalls[i];
-        if (!Number.isFinite(wall.x) || !Number.isFinite(wall.y) || !Number.isFinite(wall.width) || !Number.isFinite(wall.height)) {
+        if (
+            !wall
+            || !Number.isFinite(wall.x)
+            || !Number.isFinite(wall.y)
+            || !Number.isFinite(wall.width)
+            || wall.width <= 0
+            || !Number.isFinite(wall.height)
+            || wall.height <= 0
+        ) {
             continue;
         }
         const stepX = (wall.width + width) * 0.5;
@@ -277,28 +305,44 @@ export function snapBuildingToAdjacentNeighbor(
     gridSize: number,
     snapRadius: number = 22,
 ): DensePlacementResult {
+    const safeCenterX = Number.isFinite(centerX) ? centerX : 0;
+    const safeCenterY = Number.isFinite(centerY) ? centerY : 0;
+    const safeWidth = Number.isFinite(width) && width > 0 ? width : 0;
+    const safeHeight = Number.isFinite(height) && height > 0 ? height : 0;
     const canSnap = Number.isFinite(snapRadius)
         && snapRadius > 0
         && Number.isFinite(centerX)
         && Number.isFinite(centerY)
-        && Number.isFinite(width)
-        && Number.isFinite(height)
+        && safeWidth > 0
+        && safeHeight > 0
+        && Array.isArray(existingBuildings)
         && existingBuildings.length > 0;
     let bestDistSq = canSnap ? snapRadius * snapRadius : 0;
-    let bestX = centerX;
-    let bestY = centerY;
+    let bestX = safeCenterX;
+    let bestY = safeCenterY;
     let snapped = false;
 
     if (canSnap) {
         const considerCandidate = (candX: number, candY: number): void => {
-            const dx = candX - centerX;
-            const dy = candY - centerY;
+            const dx = candX - safeCenterX;
+            const dy = candY - safeCenterY;
             const dSq = dx * dx + dy * dy;
             if (dSq >= bestDistSq) return;
 
             for (let k = 0; k < existingBuildings.length; k++) {
                 const other = existingBuildings[k];
-                if (hasStrictAreaOverlap(candX, candY, width, height, other.x, other.y, other.width, other.height)) {
+                if (
+                    !other
+                    || !Number.isFinite(other.x)
+                    || !Number.isFinite(other.y)
+                    || !Number.isFinite(other.width)
+                    || other.width <= 0
+                    || !Number.isFinite(other.height)
+                    || other.height <= 0
+                ) {
+                    continue;
+                }
+                if (hasStrictAreaOverlap(candX, candY, safeWidth, safeHeight, other.x, other.y, other.width, other.height)) {
                     return;
                 }
             }
@@ -311,16 +355,23 @@ export function snapBuildingToAdjacentNeighbor(
 
         for (let i = 0; i < existingBuildings.length; i++) {
             const neighbor = existingBuildings[i];
-            if (!canSnapFlushWithNeighbor(buildingType, neighbor.type)) continue;
-            if (!Number.isFinite(neighbor.x) || !Number.isFinite(neighbor.y) || !Number.isFinite(neighbor.width) || !Number.isFinite(neighbor.height)) {
+            if (!neighbor || !canSnapFlushWithNeighbor(buildingType, neighbor.type)) continue;
+            if (
+                !Number.isFinite(neighbor.x)
+                || !Number.isFinite(neighbor.y)
+                || !Number.isFinite(neighbor.width)
+                || neighbor.width <= 0
+                || !Number.isFinite(neighbor.height)
+                || neighbor.height <= 0
+            ) {
                 continue;
             }
 
-            const stepX = (neighbor.width + width) * 0.5;
-            const stepY = (neighbor.height + height) * 0.5;
+            const stepX = (neighbor.width + safeWidth) * 0.5;
+            const stepY = (neighbor.height + safeHeight) * 0.5;
             if (
-                Math.abs(neighbor.x - centerX) > stepX + snapRadius
-                || Math.abs(neighbor.y - centerY) > stepY + snapRadius
+                Math.abs(neighbor.x - safeCenterX) > stepX + snapRadius
+                || Math.abs(neighbor.y - safeCenterY) > stepY + snapRadius
             ) {
                 continue;
             }
@@ -333,8 +384,8 @@ export function snapBuildingToAdjacentNeighbor(
     }
 
     const safeGrid = Number.isFinite(gridSize) && gridSize > 0 ? gridSize : 1;
-    const inputCartX = bestX - width * 0.5 + safeGrid * 0.5;
-    const inputCartY = bestY - height * 0.5 + safeGrid * 0.5;
+    const inputCartX = bestX - safeWidth * 0.5 + safeGrid * 0.5;
+    const inputCartY = bestY - safeHeight * 0.5 + safeGrid * 0.5;
     const input = toIso(inputCartX, inputCartY);
 
     return {
@@ -374,20 +425,33 @@ export function resolveBuildingRoadOrientation(
     height: number,
     probeRoadTier: (wx: number, wy: number) => number,
 ): BuildingRoadOrientation {
-    const hw = width * 0.5;
-    const hh = height * 0.5;
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeY = Number.isFinite(y) ? y : 0;
+    const safeWidth = Number.isFinite(width) && width > 0 ? width : 0;
+    const safeHeight = Number.isFinite(height) && height > 0 ? height : 0;
+    const hw = safeWidth * 0.5;
+    const hh = safeHeight * 0.5;
 
     let bestSide: BuildingEntranceSide = 'south';
-    let bestEntranceX = x;
-    let bestEntranceY = y + hh + ENTRANCE_CLEARANCE_PX;
+    let bestEntranceX = safeX;
+    let bestEntranceY = safeY + hh + ENTRANCE_CLEARANCE_PX;
     let bestFlipX = false;
     let bestScore = 0;
     let bestTier = 0;
 
+    if (typeof probeRoadTier !== 'function') {
+        return {
+            entranceSide: bestSide,
+            entrancePoint: { x: bestEntranceX, y: bestEntranceY },
+            flipX: bestFlipX,
+            adjacentRoadTier: bestTier,
+        };
+    }
+
     // South (default tie-breaker)
     {
-        const nearTier = safeRoadTier(probeRoadTier(x, y + hh + ROAD_PROBE_NEAR_OFFSET));
-        const farTier = safeRoadTier(probeRoadTier(x, y + hh + ROAD_PROBE_FAR_OFFSET));
+        const nearTier = safeRoadTier(probeRoadTier(safeX, safeY + hh + ROAD_PROBE_NEAR_OFFSET));
+        const farTier = safeRoadTier(probeRoadTier(safeX, safeY + hh + ROAD_PROBE_FAR_OFFSET));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
@@ -397,14 +461,14 @@ export function resolveBuildingRoadOrientation(
 
     // East
     {
-        const nearTier = safeRoadTier(probeRoadTier(x + hw + ROAD_PROBE_NEAR_OFFSET, y));
-        const farTier = safeRoadTier(probeRoadTier(x + hw + ROAD_PROBE_FAR_OFFSET, y));
+        const nearTier = safeRoadTier(probeRoadTier(safeX + hw + ROAD_PROBE_NEAR_OFFSET, safeY));
+        const farTier = safeRoadTier(probeRoadTier(safeX + hw + ROAD_PROBE_FAR_OFFSET, safeY));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
             bestSide = 'east';
-            bestEntranceX = x + hw + ENTRANCE_CLEARANCE_PX;
-            bestEntranceY = y;
+            bestEntranceX = safeX + hw + ENTRANCE_CLEARANCE_PX;
+            bestEntranceY = safeY;
             bestFlipX = true;
             bestTier = Math.max(nearTier, farTier);
         }
@@ -412,14 +476,14 @@ export function resolveBuildingRoadOrientation(
 
     // West
     {
-        const nearTier = safeRoadTier(probeRoadTier(x - hw - ROAD_PROBE_NEAR_OFFSET, y));
-        const farTier = safeRoadTier(probeRoadTier(x - hw - ROAD_PROBE_FAR_OFFSET, y));
+        const nearTier = safeRoadTier(probeRoadTier(safeX - hw - ROAD_PROBE_NEAR_OFFSET, safeY));
+        const farTier = safeRoadTier(probeRoadTier(safeX - hw - ROAD_PROBE_FAR_OFFSET, safeY));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestScore = score;
             bestSide = 'west';
-            bestEntranceX = x - hw - ENTRANCE_CLEARANCE_PX;
-            bestEntranceY = y;
+            bestEntranceX = safeX - hw - ENTRANCE_CLEARANCE_PX;
+            bestEntranceY = safeY;
             bestFlipX = false;
             bestTier = Math.max(nearTier, farTier);
         }
@@ -427,13 +491,13 @@ export function resolveBuildingRoadOrientation(
 
     // North
     {
-        const nearTier = safeRoadTier(probeRoadTier(x, y - hh - ROAD_PROBE_NEAR_OFFSET));
-        const farTier = safeRoadTier(probeRoadTier(x, y - hh - ROAD_PROBE_FAR_OFFSET));
+        const nearTier = safeRoadTier(probeRoadTier(safeX, safeY - hh - ROAD_PROBE_NEAR_OFFSET));
+        const farTier = safeRoadTier(probeRoadTier(safeX, safeY - hh - ROAD_PROBE_FAR_OFFSET));
         const score = nearTier * 2 + farTier;
         if (score > bestScore) {
             bestSide = 'north';
-            bestEntranceX = x;
-            bestEntranceY = y - hh - ENTRANCE_CLEARANCE_PX;
+            bestEntranceX = safeX;
+            bestEntranceY = safeY - hh - ENTRANCE_CLEARANCE_PX;
             bestFlipX = true;
             bestTier = Math.max(nearTier, farTier);
         }

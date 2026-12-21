@@ -1,0 +1,1 @@
+- Liquid combat velocity alignment now only averages units within its intended 30px neighbor radius; previously the cell-based spatial hash query let units far across neighboring cells steer a unit's velocity, so nearby formations and passing columns could pull units toward distant motion (#960).

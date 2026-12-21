@@ -25,8 +25,17 @@ export class FeedbackSystem {
     private notifications: Notification[] = [];
     private nextId = 1;
     private static readonly MAX_NOTIFICATIONS = 50;
-    private readonly notificationHandler: (data: { text: string; severity?: Notification['severity']; duration?: number; x?: number; y?: number }) => void;
+    private readonly notificationHandler: (data?: {
+        text?: string;
+        message?: string;
+        severity?: Notification['severity'];
+        type?: Notification['severity'] | string;
+        duration?: number;
+        x?: number;
+        y?: number;
+    } | null) => void;
     private readonly shutdownHandler: () => void;
+    private gameEvents: Phaser.Events.EventEmitter | null = null;
     private destroyed = false;
     private readonly attackAlerts = new AttackAlertLog();
     private static readonly NO_ATTACK_PINGS: Array<AttackAlert & { age: number }> = [];
@@ -81,15 +90,33 @@ export class FeedbackSystem {
     private static readonly MAX_POOL_DEATH_RING = 40;
     private static readonly MAX_POOL_DEATH_FLASH = 40;
 
+    private static resolveNotificationSeverity(raw?: string): Notification['severity'] {
+        if (raw === 'warning' || raw === 'danger' || raw === 'success' || raw === 'info') {
+            return raw;
+        }
+        return 'info';
+    }
+
     constructor(ctx: GameContext<MainScene> | MainScene) {
         this.context = normalizeGameContext(ctx);
         this.notificationHandler = (data) => {
-            this.addNotification(data.text, data.severity ?? 'info', data.duration, undefined, undefined, normalizeNotificationLocation(data.x, data.y));
+            if (!data) return;
+            const text = typeof data.text === 'string' && data.text.trim().length > 0
+                ? data.text
+                : (typeof data.message === 'string' && data.message.trim().length > 0 ? data.message : '');
+            if (!text) return;
+            const severity = FeedbackSystem.resolveNotificationSeverity(data.severity ?? data.type);
+            this.addNotification(text, severity, data.duration, undefined, undefined, normalizeNotificationLocation(data.x, data.y));
         };
         this.shutdownHandler = () => {
             this.destroy();
         };
         this.context.events.on(EVENTS.NOTIFICATION, this.notificationHandler);
+        const gameEvents = (this.context.scene as unknown as { game?: { events?: Phaser.Events.EventEmitter } })?.game?.events;
+        if (gameEvents && gameEvents !== this.context.events && typeof gameEvents.on === 'function') {
+            this.gameEvents = gameEvents;
+            this.gameEvents.on(EVENTS.NOTIFICATION, this.notificationHandler);
+        }
         this.context.events.once?.(FeedbackSystem.SHUTDOWN_EVENT, this.shutdownHandler);
     }
 
@@ -98,6 +125,10 @@ export class FeedbackSystem {
         if (this.destroyed) return;
         this.destroyed = true;
         this.context.events.off(EVENTS.NOTIFICATION, this.notificationHandler);
+        if (this.gameEvents) {
+            this.gameEvents.off?.(EVENTS.NOTIFICATION, this.notificationHandler);
+            this.gameEvents = null;
+        }
         this.context.events.off?.(FeedbackSystem.SHUTDOWN_EVENT, this.shutdownHandler);
 
         const pools = [

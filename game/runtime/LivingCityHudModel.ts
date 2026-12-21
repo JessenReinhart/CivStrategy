@@ -35,8 +35,16 @@ export interface LivingCityHudTelemetry {
   readonly statusPill: LivingCityRibbonPill | null;
 }
 
+function finiteOrZero(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function nonNegativeFinite(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 function formatSigned(value: number): string {
-  const rounded = Math.round(value);
+  const rounded = Math.round(finiteOrZero(value));
   return rounded >= 0 ? `+${rounded}` : `${rounded}`;
 }
 
@@ -49,7 +57,24 @@ function findChain(
   logistics: LogisticsSummary | undefined,
   id: ProductionChainState['id'],
 ): ProductionChainState | undefined {
-  return logistics?.productionChains?.chains.find((chain) => chain.id === id);
+  const chains = logistics?.productionChains?.chains;
+  if (!chains) return undefined;
+  for (let i = 0; i < chains.length; i++) {
+    if (chains[i].id === id) return chains[i];
+  }
+  return undefined;
+}
+
+function countChainsByStatus(
+  chains: readonly ProductionChainState[] | undefined,
+  status: ProductionChainState['status'],
+): number {
+  if (!chains) return 0;
+  let count = 0;
+  for (let i = 0; i < chains.length; i++) {
+    if (chains[i].status === status) count++;
+  }
+  return count;
 }
 
 function formatStorageFragment(
@@ -57,7 +82,7 @@ function formatStorageFragment(
   cap: number,
   utilization: number,
 ): string {
-  return `Storage ${Math.round(used)}/${Math.round(cap)} (${formatPercent(utilization)})`;
+  return `Storage ${Math.round(nonNegativeFinite(used))}/${Math.round(nonNegativeFinite(cap))} (${formatPercent(utilization)})`;
 }
 
 function formatWarehouseBonusFragment(storage: StorageStats | undefined): string | null {
@@ -77,10 +102,10 @@ function formatMigrationLabel(pressure: number): string {
 
 function buildWoodTooltip(stats: GameStats): string {
   const parts: string[] = [
-    `Wood: ${Math.round(stats.resources.wood)} (${formatSigned(stats.rates.wood)}/tick)`,
+    `Wood: ${Math.round(finiteOrZero(stats.resources.wood))} (${formatSigned(stats.rates.wood)}/tick)`,
   ];
   const storage = stats.storage;
-  if (storage && storage.capacity.wood > 0) {
+  if (storage && nonNegativeFinite(storage.capacity.wood) > 0) {
     parts.push(
       formatStorageFragment(
         storage.used.wood,
@@ -94,22 +119,25 @@ function buildWoodTooltip(stats: GameStats): string {
 
   const goodsChain = findChain(stats.logistics, 'crafted_goods');
   if (goodsChain && goodsChain.status !== 'inactive') {
+    const activeLinks = Math.round(nonNegativeFinite(goodsChain.activeLinks));
     parts.push(
       goodsChain.status === 'disrupted'
         ? 'Goods chain disrupted'
-        : `Goods chain active (${goodsChain.activeLinks} links)`,
+        : `Goods chain active (${activeLinks} links)`,
     );
   }
   return parts.join(' • ');
 }
 
 function buildFoodTooltip(stats: GameStats): string {
-  const netFood = stats.rates.food - stats.rates.foodConsumption;
+  const foodProd = finiteOrZero(stats.rates.food);
+  const foodUpkeep = finiteOrZero(stats.rates.foodConsumption);
+  const netFood = foodProd - foodUpkeep;
   const parts: string[] = [
-    `Food: ${Math.round(stats.resources.food)} (${formatSigned(netFood)}/tick; +${Math.round(stats.rates.food)} prod, -${Math.round(stats.rates.foodConsumption)} upkeep)`,
+    `Food: ${Math.round(finiteOrZero(stats.resources.food))} (${formatSigned(netFood)}/tick; +${Math.round(foodProd)} prod, -${Math.round(foodUpkeep)} upkeep)`,
   ];
   const storage = stats.storage;
-  if (storage && storage.capacity.food > 0) {
+  if (storage && nonNegativeFinite(storage.capacity.food) > 0) {
     parts.push(
       formatStorageFragment(
         storage.used.food,
@@ -119,7 +147,7 @@ function buildFoodTooltip(stats: GameStats): string {
     );
   }
   const provisions = findChain(stats.logistics, 'provisions');
-  const foodBonus = stats.logistics?.productionChains?.foodBonusPerTick ?? 0;
+  const foodBonus = nonNegativeFinite(stats.logistics?.productionChains?.foodBonusPerTick);
   if (provisions && provisions.status !== 'inactive') {
     if (provisions.status === 'disrupted') {
       parts.push('Provisions chain disrupted');
@@ -134,10 +162,10 @@ function buildFoodTooltip(stats: GameStats): string {
 
 function buildGoldTooltip(stats: GameStats): string {
   const parts: string[] = [
-    `Gold: ${Math.round(stats.resources.gold)} (${formatSigned(stats.rates.gold)}/tick)`,
+    `Gold: ${Math.round(finiteOrZero(stats.resources.gold))} (${formatSigned(stats.rates.gold)}/tick)`,
   ];
   const storage = stats.storage;
-  if (storage && storage.capacity.gold > 0) {
+  if (storage && nonNegativeFinite(storage.capacity.gold) > 0) {
     parts.push(
       formatStorageFragment(
         storage.used.gold,
@@ -146,7 +174,7 @@ function buildGoldTooltip(stats: GameStats): string {
       ),
     );
   }
-  const goodsBonus = stats.logistics?.productionChains?.goldBonusPerTick ?? 0;
+  const goodsBonus = nonNegativeFinite(stats.logistics?.productionChains?.goldBonusPerTick);
   if (goodsBonus > 0) {
     parts.push(`Crafted Goods +${Math.round(goodsBonus)}/tick`);
   }
@@ -158,16 +186,23 @@ function buildGoldTooltip(stats: GameStats): string {
 }
 
 function buildPopulationTooltip(stats: GameStats): string {
-  const parts: string[] = [`Population: ${stats.population}/${stats.maxPopulation}`];
+  const pop = Math.round(nonNegativeFinite(stats.population));
+  const maxPop = Math.round(nonNegativeFinite(stats.maxPopulation));
+  const parts: string[] = [`Population: ${pop}/${maxPop}`];
   const wf = stats.workforce;
   if (wf) {
-    parts.push(`${wf.households} households`);
-    parts.push(`${wf.employedWorkforce}/${wf.availableWorkforce} workforce`);
-    if (wf.militaryPersonnel > 0) {
-      parts.push(`${wf.militaryPersonnel} mobilized`);
+    const households = Math.round(nonNegativeFinite(wf.households));
+    const employed = Math.round(nonNegativeFinite(wf.employedWorkforce));
+    const available = Math.round(nonNegativeFinite(wf.availableWorkforce));
+    const military = Math.round(nonNegativeFinite(wf.militaryPersonnel));
+    const shortfall = Math.round(nonNegativeFinite(wf.laborShortfall));
+    parts.push(`${households} households`);
+    parts.push(`${employed}/${available} workforce`);
+    if (military > 0) {
+      parts.push(`${military} mobilized`);
     }
-    if (wf.laborShortfall > 0) {
-      parts.push(`${wf.laborShortfall} labor shortfall`);
+    if (shortfall > 0) {
+      parts.push(`${shortfall} labor shortfall`);
     }
     parts.push(`Migration: ${formatMigrationLabel(wf.migrationPressure)}`);
   }
@@ -175,19 +210,26 @@ function buildPopulationTooltip(stats: GameStats): string {
 }
 
 function buildMoraleTooltip(stats: GameStats): string {
-  const delta = stats.happinessChange !== 0 ? ` (${formatSigned(stats.happinessChange)})` : '';
-  const parts: string[] = [`Morale: ${Math.round(stats.happiness)}%${delta}`];
-  const happinessBonus = stats.logistics?.productionChains?.happinessBonus ?? 0;
+  const change = finiteOrZero(stats.happinessChange);
+  const delta = change !== 0 ? ` (${formatSigned(change)})` : '';
+  const parts: string[] = [`Morale: ${Math.round(finiteOrZero(stats.happiness))}%${delta}`];
+  const happinessBonus = nonNegativeFinite(stats.logistics?.productionChains?.happinessBonus);
   if (happinessBonus > 0) {
     parts.push(`Provisions +${Math.round(happinessBonus)} morale`);
   }
   const wf = stats.workforce;
   if (wf) {
-    const panicking = (wf.panickingCivilians ?? 0) + (wf.shelteredCivilians ?? 0);
+    const panicking =
+      Math.round(nonNegativeFinite(wf.panickingCivilians)) +
+      Math.round(nonNegativeFinite(wf.shelteredCivilians));
     if (panicking > 0) {
       parts.push(`${panicking} citizens sheltering/fleeing`);
     }
-    if (typeof wf.warExhaustion === 'number' && wf.warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD) {
+    if (
+      typeof wf.warExhaustion === 'number' &&
+      Number.isFinite(wf.warExhaustion) &&
+      wf.warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD
+    ) {
       parts.push(`War exhaustion ${formatPercent(wf.warExhaustion)}`);
     }
   }
@@ -199,18 +241,26 @@ function getPeakStorageUtilization(storage: StorageStats | undefined): {
   utilization: number;
 } | null {
   if (!storage) return null;
-  const entries: Array<{ resource: 'Wood' | 'Food' | 'Gold'; utilization: number }> = [
-    { resource: 'Wood', utilization: storage.utilization.wood },
-    { resource: 'Food', utilization: storage.utilization.food },
-    { resource: 'Gold', utilization: storage.utilization.gold },
-  ];
-  let best = entries[0];
-  for (let i = 1; i < entries.length; i++) {
-    if (entries[i].utilization > best.utilization) {
-      best = entries[i];
-    }
+  let bestResource: 'Wood' | 'Food' | 'Gold' | null = null;
+  let bestUtil = Number.NEGATIVE_INFINITY;
+
+  const wood = storage.utilization.wood;
+  if (Number.isFinite(wood) && wood > bestUtil) {
+    bestUtil = wood;
+    bestResource = 'Wood';
   }
-  return Number.isFinite(best.utilization) ? best : null;
+  const food = storage.utilization.food;
+  if (Number.isFinite(food) && food > bestUtil) {
+    bestUtil = food;
+    bestResource = 'Food';
+  }
+  const gold = storage.utilization.gold;
+  if (Number.isFinite(gold) && gold > bestUtil) {
+    bestUtil = gold;
+    bestResource = 'Gold';
+  }
+
+  return bestResource ? { resource: bestResource, utilization: bestUtil } : null;
 }
 
 function buildSocietySummaryLine(
@@ -220,12 +270,15 @@ function buildSocietySummaryLine(
 ): string {
   const lines: string[] = [];
   if (logistics) {
-    const activeChains = logistics.productionChains?.chains.filter((c) => c.status === 'active').length ?? 0;
-    const disruptedChains = logistics.productionChains?.chains.filter((c) => c.status === 'disrupted').length ?? 0;
-    const convoyText = `${logistics.activeCarts} active convoy${logistics.activeCarts === 1 ? '' : 's'}`;
-    if (logistics.disruptedRoutes > 0) {
-      lines.push(`${logistics.disruptedRoutes} raided route${logistics.disruptedRoutes === 1 ? '' : 's'} (${convoyText})`);
-    } else if (activeChains > 0 || logistics.activeCarts > 0) {
+    const chains = logistics.productionChains?.chains;
+    const activeChains = countChainsByStatus(chains, 'active');
+    const disruptedChains = countChainsByStatus(chains, 'disrupted');
+    const activeCarts = Math.round(nonNegativeFinite(logistics.activeCarts));
+    const disruptedRoutes = Math.round(nonNegativeFinite(logistics.disruptedRoutes));
+    const convoyText = `${activeCarts} active convoy${activeCarts === 1 ? '' : 's'}`;
+    if (disruptedRoutes > 0) {
+      lines.push(`${disruptedRoutes} raided route${disruptedRoutes === 1 ? '' : 's'} (${convoyText})`);
+    } else if (activeChains > 0 || activeCarts > 0) {
       lines.push(
         activeChains > 0
           ? `${activeChains} active chain${activeChains === 1 ? '' : 's'}, ${convoyText}`
@@ -237,14 +290,21 @@ function buildSocietySummaryLine(
     }
   }
   if (wf) {
-    const panicTotal = (wf.panickingCivilians ?? 0) + (wf.shelteredCivilians ?? 0);
+    const panicTotal =
+      Math.round(nonNegativeFinite(wf.panickingCivilians)) +
+      Math.round(nonNegativeFinite(wf.shelteredCivilians));
     if (panicTotal > 0) {
       lines.push(`${panicTotal} civilian${panicTotal === 1 ? '' : 's'} fleeing/sheltering`);
     }
-    if (wf.laborShortfall > 0) {
-      lines.push(`Labor shortfall: ${wf.laborShortfall}`);
+    const laborShortfall = Math.round(nonNegativeFinite(wf.laborShortfall));
+    if (laborShortfall > 0) {
+      lines.push(`Labor shortfall: ${laborShortfall}`);
     }
-    if (typeof wf.warExhaustion === 'number' && wf.warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD) {
+    if (
+      typeof wf.warExhaustion === 'number' &&
+      Number.isFinite(wf.warExhaustion) &&
+      wf.warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD
+    ) {
       lines.push(`War exhaustion ${formatPercent(wf.warExhaustion)}`);
     }
   }
@@ -265,9 +325,9 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
   const { workforce, storage, logistics } = stats;
   const tooltip = buildSocietySummaryLine(workforce, storage, logistics);
 
-  if (logistics && logistics.disruptedRoutes > 0) {
-    const count = logistics.disruptedRoutes;
-    const label = count === 1 ? 'Route Raided' : `${count} Routes Raided`;
+  const disruptedRoutes = Math.round(nonNegativeFinite(logistics?.disruptedRoutes));
+  if (disruptedRoutes > 0) {
+    const label = disruptedRoutes === 1 ? 'Route Raided' : `${disruptedRoutes} Routes Raided`;
     return {
       id: 'raided-routes',
       label,
@@ -277,10 +337,10 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
     };
   }
 
-  const panicking = workforce?.panickingCivilians ?? 0;
-  const sheltered = workforce?.shelteredCivilians ?? 0;
+  const panicking = Math.round(nonNegativeFinite(workforce?.panickingCivilians));
+  const sheltered = Math.round(nonNegativeFinite(workforce?.shelteredCivilians));
   const panicTotal = panicking + sheltered;
-  const panicRatio = workforce?.civilianPanicRatio ?? 0;
+  const panicRatio = nonNegativeFinite(workforce?.civilianPanicRatio);
   if (panicTotal > 0 && (panicRatio >= CIVILIAN_PANIC_WARNING_THRESHOLD || panicking > 0)) {
     // Sheltered citizens are indoors, not fleeing; report each group by what
     // it is actually doing so the ribbon never mislabels a safe shelter.
@@ -299,8 +359,8 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
     };
   }
 
-  const warExhaustion = workforce?.warExhaustion ?? 0;
-  const laborShortfall = workforce?.laborShortfall ?? 0;
+  const warExhaustion = nonNegativeFinite(workforce?.warExhaustion);
+  const laborShortfall = Math.round(nonNegativeFinite(workforce?.laborShortfall));
   if (warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD || laborShortfall > 0) {
     const label =
       warExhaustion >= WAR_EXHAUSTION_WARNING_THRESHOLD
@@ -330,9 +390,8 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
     };
   }
 
-  const activeChains =
-    logistics?.productionChains?.chains.filter((chain) => chain.status === 'active').length ?? 0;
-  const activeCarts = logistics?.activeCarts ?? 0;
+  const activeChains = countChainsByStatus(logistics?.productionChains?.chains, 'active');
+  const activeCarts = Math.round(nonNegativeFinite(logistics?.activeCarts));
   if (activeChains > 0 || activeCarts > 0) {
     const parts: string[] = [];
     if (activeChains > 0) {
@@ -360,15 +419,18 @@ export function resolveLivingCityRibbonPill(stats: GameStats): LivingCityRibbonP
  */
 export function buildLivingCityHudTelemetry(stats: GameStats): LivingCityHudTelemetry {
   const storage = stats.storage;
+  const woodUtil = storage?.utilization.wood;
+  const foodUtil = storage?.utilization.food;
+  const goldUtil = storage?.utilization.gold;
   return {
     woodTooltip: buildWoodTooltip(stats),
     foodTooltip: buildFoodTooltip(stats),
     goldTooltip: buildGoldTooltip(stats),
     populationTooltip: buildPopulationTooltip(stats),
     moraleTooltip: buildMoraleTooltip(stats),
-    woodNearCap: Boolean(storage && storage.utilization.wood >= STORAGE_HIGHLIGHT_THRESHOLD),
-    foodNearCap: Boolean(storage && storage.utilization.food >= STORAGE_HIGHLIGHT_THRESHOLD),
-    goldNearCap: Boolean(storage && storage.utilization.gold >= STORAGE_HIGHLIGHT_THRESHOLD),
+    woodNearCap: typeof woodUtil === 'number' && Number.isFinite(woodUtil) && woodUtil >= STORAGE_HIGHLIGHT_THRESHOLD,
+    foodNearCap: typeof foodUtil === 'number' && Number.isFinite(foodUtil) && foodUtil >= STORAGE_HIGHLIGHT_THRESHOLD,
+    goldNearCap: typeof goldUtil === 'number' && Number.isFinite(goldUtil) && goldUtil >= STORAGE_HIGHLIGHT_THRESHOLD,
     statusPill: resolveLivingCityRibbonPill(stats),
   };
 }

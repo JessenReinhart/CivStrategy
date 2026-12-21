@@ -30,12 +30,14 @@ export const CONTROL_SECTIONS: ControlSection[] = [
   {
     title: 'Commands',
     entries: [
-      { keys: 'Right-click', action: 'Move, attack what you click, or put a villager to work' },
-      { keys: 'Right-drag', action: 'Draw a movement path for the selected group' },
+      { keys: 'Right-click / double right-click', action: 'Move, attack, or double-click to run / charge' },
+      { keys: 'Right-drag', action: 'Drag a tactical formation line, depth, and facing direction' },
+      { keys: 'Alt + right-drag', action: 'Draw a freehand waypoint path for flanking maneuvers' },
       { keys: 'Shift + right-click', action: 'Queue the order behind the current one' },
       { keys: 'Barracks + right-click', action: 'Set the rally point for newly trained units' },
       { keys: 'F, then left-click', action: 'Attack-move: advance while engaging what you meet' },
       { keys: 'X / H', action: 'Stop, or hold position and fight without chasing' },
+      { keys: 'R / G / K / L', action: 'Toggle Run pace, Guard mode, Skirmish kiting, or Formation Lock' },
       { keys: 'Castle + right-click', action: 'Garrison the selected units inside' },
       { keys: 'Q', action: 'Use the selected units\u2019 ability' },
       { keys: 'Delete', action: 'Demolish the selected building' },

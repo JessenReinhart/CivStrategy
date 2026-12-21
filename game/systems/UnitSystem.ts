@@ -8,7 +8,20 @@ import { UNIT_SPEED, UNIT_STATS, UNIT_VISION, FORMATION_BONUSES, STANCE_TETHER_R
 import { toIso, toIsoElev } from '../utils/iso';
 import { releaseToBoundedPool } from '../utils/boundedPool';
 import { SoldierState } from './SquadSystem';
-import { FormationSystem } from './FormationSystem';
+import { FormationSystem, type DragFormationPlan } from './FormationSystem';
+import {
+    clampPhysicsDtSec,
+    computeArriveVelocity,
+    computeDirectionalCombat,
+    computePriorityAvoidance,
+    computeSkirmishRetreatVector,
+    getUnitPhysicsProfile,
+    resolveChargeImpact,
+    rotateAngleToward,
+    stepKinematicVelocity,
+    updateChargeMomentum,
+    type Vec2Out,
+} from './UnitPhysicsEngine';
 import { evaluateAbilityReadiness } from './abilityActivation';
 import {
   findResumePathStep,
@@ -41,7 +54,7 @@ const COMBAT_UNIT_TYPES: UnitType[] = [
 ];
 const COMBAT_UNIT_TYPE_SET: ReadonlySet<UnitType> = new Set(COMBAT_UNIT_TYPES);
 const FLOW_FIELD_THRESHOLD = 12;     // min units to trigger flow field instead of individual paths
-const FLOW_STEER_INTERVAL = 80;    // ms between flow direction updates per unit
+const FLOW_STEER_INTERVAL = 32;    // ms between flow direction updates per unit (snappy 30Hz)
 const MAX_ENGAGE_PER_TARGET = 3;    // max friendly units engaging the same enemy before spread kicks in
 
 /**
@@ -150,13 +163,23 @@ export class UnitSystem {
 
     public currentFormation: FormationType = FormationType.BOX;
     public currentStance: UnitStance = UnitStance.HOLD;
+    public formationLocked: boolean = false;
+    public runModeDefault: boolean = false;
 
     // Per-frame update budget
     private maxUnitsPerFrame: number = 300;
     private updateIndex: number = 0;
     private separationFrame: number = 0;
+    private currentDtSec: number = 1 / 60;
+    // Monotonic order priority token for reciprocal collision avoidance
+    private nextOrderSeq: number = 1;
     // E4: monotonic token for stale async path-request cancellation.
     private nextPendingPathId: number = 1;
+    // Zero-allocation scratch vectors for kinematic physics & avoidance
+    private readonly arriveVelScratch: Vec2Out = { x: 0, y: 0 };
+    private readonly nextVelScratch: Vec2Out = { x: 0, y: 0 };
+    private readonly avoidForceScratch: Vec2Out = { x: 0, y: 0 };
+    private readonly skirmishDirScratch: Vec2Out = { x: 0, y: 0 };
     // Reusable snapshot and spatial-query scratch buffers for 60Hz hot paths.
     private readonly unitSnapshotScratch: GameUnit[] = [];
     private readonly separationQueryScratch: GameUnit[] = [];
@@ -305,8 +328,9 @@ export class UnitSystem {
 
 
     // ─── Main Update ──────────────────────────────────────────────────────
-    public update(time: number, _delta: number): void {
+    public update(time: number, delta: number): void {
         if (this.destroyed) return;
+        this.currentDtSec = clampPhysicsDtSec(delta);
         // E7: copy into a reusable snapshot buffer so unit deaths/removals during the
         // bucket loop cannot shift indices or grow `updateIndex` past the array, with
         // zero per-frame array allocation.
@@ -434,7 +458,7 @@ export class UnitSystem {
      */
     private updateUnitLogicTimed(unit: GameUnit, time: number, peacefulMode?: boolean): void {
         const body = unit.body as Phaser.Physics.Arcade.Body;
-        if (!body) return;
+        if (!body || !body.velocity) return;
 
         // Skip villagers and animals (managed by their own systems)
         if (unit.unitType === UnitType.VILLAGER || unit.unitType === UnitType.ANIMAL) return;
@@ -508,64 +532,83 @@ export class UnitSystem {
         else if (unit.path && unit.path.length > 0) {
             this.moveAlongPath(unit);
         }
-        // Idle: auto-target scan (throttled)
+        // Idle: smooth braking, wheeling to ordered Total War facing, & auto-target scan
         else if (unit.state === UnitState.IDLE) {
+            const profile = getUnitPhysicsProfile(unit.unitType);
+            const curSpeedSq = body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y;
+            if (curSpeedSq > 1) {
+                stepKinematicVelocity(
+                    body.velocity.x,
+                    body.velocity.y,
+                    0,
+                    0,
+                    0,
+                    profile,
+                    this.currentDtSec,
+                    this.nextVelScratch,
+                );
+                body.setVelocity(this.nextVelScratch.x, this.nextVelScratch.y);
+            } else if (curSpeedSq > 0) {
+                body.setVelocity(0, 0);
+            }
+            const curMom = (unit.getData('chargeMomentum') as number | undefined) ?? 0;
+            if (curMom > 0) {
+                unit.setData('chargeMomentum', Math.max(0, curMom - this.currentDtSec * 2.0));
+            }
+            // Wheel regiment smoothly toward ordered formation facing angle
+            const desiredFacing = unit.getData('targetFacingAngle') as number | undefined;
+            if (typeof desiredFacing === 'number' && Number.isFinite(desiredFacing)) {
+                const curFacing = (unit.getData('formationAngle') as number | undefined) ?? desiredFacing;
+                const nextFacing = rotateAngleToward(curFacing, desiredFacing, profile.turnRateRadPerSec * this.currentDtSec);
+                unit.setData('formationAngle', nextFacing);
+            }
+            // Skirmish Mode: ranged units kite away if hostile melee gets too close
+            if (profile.isRanged && unit.getData('skirmishMode') === true) {
+                this.trySkirmishKite(unit);
+            }
             this.scanForTargets(unit, time);
         }
 
-        // Fallback: stop any residual velocity
+        // Fallback: stop any residual velocity smoothly
         else {
             if (body.velocity.length() > 0) body.setVelocity(0, 0);
         }
     }
 
-    // ─── Separation (O(n) using SpatialHash) ──────────────────────────────
+    // ─── Priority-Weighted Reciprocal Avoidance (O(n) using SpatialHash) ──
     private applySeparation(): void {
         const units = this.context.entities.getUnits().getChildren() as unknown as GameUnit[];
         if (units.length < 2) return;
 
-        // Use SpatialHash for neighbor queries
-        const queryRadius = 20;
+        // Scale avoidance impulse by actual elapsed step across separation intervals
+        const dtScale = Math.min(0.12, this.currentDtSec * SEPARATION_INTERVAL);
+        const queryRadius = 28;
         const spatialHash = this.context.entities.getUnitSpatialHash() as unknown as SpatialHashQueryLike | null;
 
         if (spatialHash) {
             const useQueryInto = typeof spatialHash.queryInto === 'function';
-            for (const unit of units) {
-                // Skip flow field units — crowd steering handles spacing
-                if (unit.flowTarget) continue;
-
-                // Skip IDLE units — they should not be pushed by separation
-                if (unit.state === UnitState.IDLE) continue;
+            for (let i = 0; i < units.length; i++) {
+                const unit = units[i];
+                if (!unit || unit.active === false) continue;
+                if (unit.getData('holdGround') === true || unit.getData('shieldWall') === true) continue;
 
                 const body = unit.body as Phaser.Physics.Arcade.Body;
-                if (!body || (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) < 1) continue;
+                if (!body || body.enable === false) continue;
+
+                // Skip flow-field units (handled by flow steering) and stationary IDLE units
+                if (unit.flowTarget) continue;
+                if (unit.state === UnitState.IDLE && !unit.path) continue;
+                const speedSq = body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y;
+                if (speedSq < 1) continue;
 
                 const neighbors = useQueryInto
                     ? spatialHash.queryInto!<GameUnit>(unit.x, unit.y, queryRadius, this.separationQueryScratch)
                     : (spatialHash.query(unit.x, unit.y, queryRadius) as GameUnit[]);
-                for (let nIdx = 0; nIdx < neighbors.length; nIdx++) {
-                    const other = neighbors[nIdx];
-                    if (other === unit) continue;
-                    const otherBody = other.body as Phaser.Physics.Arcade.Body;
-                    if (!otherBody) continue;
-
-                    const dx = unit.x - other.x;
-                    const dy = unit.y - other.y;
-                    const distSq = dx * dx + dy * dy;
-                    if (distSq < 324 && distSq > 0.0001) {
-                        const dist = Math.sqrt(distSq);
-                        // Combat units use reduced separation (SEP_COMBAT) so they cluster/dempet
-                        // instead of maintaining boid spacing. Front-rank lock & flank wrap rely on this.
-                        const isCombat = unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING;
-                        const sepScale = isCombat ? SEP_COMBAT : 1.0;
-                        const force = (18 - dist) * 0.8 * sepScale;
-                        const nx = dx / dist;
-                        const ny = dy / dist;
-                        // Apply only to unit's body to prevent double-application when the loop reaches `other`.
-                        body.velocity.x += nx * force;
-                        body.velocity.y += ny * force;
-                    }
-                }
+                const isCombat = unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING;
+                computePriorityAvoidance(unit, body.velocity.x, body.velocity.y, neighbors, isCombat, this.avoidForceScratch);
+                const sepScale = isCombat ? SEP_COMBAT : 1.0;
+                body.velocity.x += this.avoidForceScratch.x * dtScale * sepScale;
+                body.velocity.y += this.avoidForceScratch.y * dtScale * sepScale;
             }
             if (useQueryInto) {
                 this.separationQueryScratch.length = 0;
@@ -574,31 +617,67 @@ export class UnitSystem {
             // Fallback: brute force for very small unit counts
             for (let i = 0; i < units.length; i++) {
                 const unit = units[i];
+                if (!unit || unit.active === false) continue;
                 const body = unit.body as Phaser.Physics.Arcade.Body;
                 if (!body || (body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y) < 1) continue;
-
-                for (let j = i + 1; j < units.length; j++) {
-                    const other = units[j];
-                    const otherBody = other.body as Phaser.Physics.Arcade.Body;
-                    if (!otherBody) continue;
-                    const dx = unit.x - other.x;
-                    const dy = unit.y - other.y;
-                    const distSq = dx * dx + dy * dy;
-                    if (distSq < 324 && distSq > 0.0001) {
-                        const dist = Math.sqrt(distSq);
-                        const isCombat = unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING;
-                        const sepScale = isCombat ? SEP_COMBAT : 1.0;
-                        const force = (18 - dist) * 0.8 * sepScale;
-                        const nx = dx / dist;
-                        const ny = dy / dist;
-                        body.velocity.x += nx * force;
-                        body.velocity.y += ny * force;
-                        otherBody.velocity.x -= nx * force;
-                        otherBody.velocity.y -= ny * force;
-                    }
-                }
+                const isCombat = unit.state === UnitState.CHASING || unit.state === UnitState.ATTACKING;
+                computePriorityAvoidance(unit, body.velocity.x, body.velocity.y, units, isCombat, this.avoidForceScratch);
+                const sepScale = isCombat ? SEP_COMBAT : 1.0;
+                body.velocity.x += this.avoidForceScratch.x * dtScale * sepScale;
+                body.velocity.y += this.avoidForceScratch.y * dtScale * sepScale;
             }
         }
+    }
+
+    /**
+     * Total War Skirmish Mode: if hostile melee units enter danger radius of a
+     * ranged unit, smoothly kite away while preserving line of fire.
+     */
+    private trySkirmishKite(unit: GameUnit): boolean {
+        const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
+        if (!body || body.enable === false) return false;
+        const spatialHash = this.context.entities.getUnitSpatialHash?.() as unknown as SpatialHashQueryLike | null;
+        if (!spatialHash) return false;
+        const owner = (unit.getData('owner') as number | undefined) ?? -1;
+        if (owner < 0) return false;
+
+        const dangerRadius = 85;
+        const neighbors = typeof spatialHash.queryInto === 'function'
+            ? spatialHash.queryInto<GameUnit>(unit.x, unit.y, dangerRadius, this.separationQueryScratch)
+            : (spatialHash.query(unit.x, unit.y, dangerRadius) as GameUnit[]);
+
+        const shouldFlee = computeSkirmishRetreatVector(
+            unit.x,
+            unit.y,
+            owner,
+            neighbors,
+            dangerRadius,
+            this.skirmishDirScratch,
+        );
+        if (typeof spatialHash.queryInto === 'function') {
+            this.separationQueryScratch.length = 0;
+        }
+        if (!shouldFlee) return false;
+
+        const speed = this.resolveUnitMaxSpeed(unit, true);
+        const profile = getUnitPhysicsProfile(unit.unitType);
+        const desVx = this.skirmishDirScratch.x * speed;
+        const desVy = this.skirmishDirScratch.y * speed;
+        stepKinematicVelocity(body.velocity.x, body.velocity.y, desVx, desVy, speed, profile, this.currentDtSec, this.nextVelScratch);
+        body.setVelocity(this.nextVelScratch.x, this.nextVelScratch.y);
+        return true;
+    }
+
+    /** Compute effective unit movement speed including formation, terrain, research, and run mode. */
+    private resolveUnitMaxSpeed(unit: GameUnit, forceRun: boolean = false): number {
+        const baseSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
+        const formation = (unit.getData('formation') as FormationType) || FormationType.BOX;
+        const formationMultiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
+        const terrainModifier = this.context.systems.getTerrainSystem?.()?.getMovementModifier?.(unit.x, unit.y) ?? 1;
+        const moveMult = this.context.systems.getResearchManager?.()?.getSnapshot?.(unit.getData('owner') as number)?.movementSpeedMult ?? 1;
+        const isRunning = forceRun || unit.getData('runMode') === true;
+        const runMult = isRunning ? getUnitPhysicsProfile(unit.unitType).runSpeedMult : 1.0;
+        return computeUnitMoveSpeed(baseSpeed, formationMultiplier, terrainModifier, moveMult) * runMult;
     }
 
 
@@ -705,46 +784,71 @@ export class UnitSystem {
         unit.setData('holdGround', false);
     }
 
-    public commandMove(units: Phaser.GameObjects.GameObject[], target: Phaser.Math.Vector2, queue: boolean = false, forceIndividualPaths: boolean = false): void {
+    public commandMove(
+        units: Phaser.GameObjects.GameObject[],
+        target: Phaser.Math.Vector2,
+        queue: boolean = false,
+        forceIndividualPaths: boolean = false,
+        options?: { run?: boolean; facingAngle?: number },
+    ): void {
+        if (!units || units.length === 0) return;
+
         // Attack-move needs resumable per-unit routes; ordinary mass moves retain flow-field scaling.
-        if (units.length >= FLOW_FIELD_THRESHOLD && !queue && !forceIndividualPaths) {
-            this.commandMoveFlowField(units, target);
+        if (units.length >= FLOW_FIELD_THRESHOLD && !queue && !forceIndividualPaths && !this.formationLocked) {
+            this.commandMoveFlowField(units, target, options);
             return;
         }
 
-        const spacing = 15;
-        const groupOffsets = FormationSystem.getFormationOffsets(this.currentFormation, units.length, spacing);
+        const typedUnits = units as unknown as GameUnit[];
+        const orderSeq = this.nextOrderSeq++;
+        const runFlag = options?.run ?? this.runModeDefault;
 
-        let rotationAngle = 0;
-        if (this.currentFormation === FormationType.LINE || this.currentFormation === FormationType.WEDGE) {
-            let sumX = 0, sumY = 0;
-            for (const u of units) {
-                const unit = u as Phaser.GameObjects.Image;
-                sumX += unit.x;
-                sumY += unit.y;
+        // Compute group centroid & natural march facing
+        let sumX = 0;
+        let sumY = 0;
+        for (let i = 0; i < typedUnits.length; i++) {
+            sumX += typedUnits[i].x;
+            sumY += typedUnits[i].y;
+        }
+        const avgX = sumX / typedUnits.length;
+        const avgY = sumY / typedUnits.length;
+        const marchAngle = typeof options?.facingAngle === 'number' && Number.isFinite(options.facingAngle)
+            ? options.facingAngle
+            : Math.atan2(target.y - avgY, target.x - avgX);
+
+        let assignedTargets: Phaser.Math.Vector2[];
+        if (this.formationLocked && typedUnits.length > 1 && !queue) {
+            assignedTargets = FormationSystem.computeLockedFormationTargets(typedUnits, target, options?.facingAngle).targets;
+        } else {
+            const spacing = 18;
+            const groupOffsets = FormationSystem.getFormationOffsets(this.currentFormation, typedUnits.length, spacing);
+            const rotationAngle = (this.currentFormation === FormationType.LINE || this.currentFormation === FormationType.WEDGE)
+                ? marchAngle + Math.PI / 2
+                : 0;
+            const cosRot = Math.cos(rotationAngle);
+            const sinRot = Math.sin(rotationAngle);
+            const worldSlots = new Array<Phaser.Math.Vector2>(typedUnits.length);
+            for (let i = 0; i < typedUnits.length; i++) {
+                const o = groupOffsets[i];
+                worldSlots[i] = new Phaser.Math.Vector2(
+                    target.x + (o.x * cosRot - o.y * sinRot),
+                    target.y + (o.x * sinRot + o.y * cosRot),
+                );
             }
-            const avgX = sumX / units.length;
-            const avgY = sumY / units.length;
-            rotationAngle = Phaser.Math.Angle.Between(avgX, avgY, target.x, target.y) + Math.PI / 2;
+            // Distance-minimizing slot assignment prevents unit path crossing & tangles
+            assignedTargets = FormationSystem.assignUnitsToSlots(typedUnits, worldSlots, marchAngle, false);
         }
 
-        const cosRot = Math.cos(rotationAngle);
-        const sinRot = Math.sin(rotationAngle);
         const squadSystem = this.context.systems.getSquadSystem();
         const pathfinder = this.context.systems.getPathfinder();
         const nowGameTime = this.context.state.getSnapshot().gameTime;
 
-        for (let index = 0; index < units.length; index++) {
-            const unit = units[index] as unknown as GameUnit;
+        for (let index = 0; index < typedUnits.length; index++) {
+            const unit = typedUnits[index];
+            const unitTarget = assignedTargets[index] ?? target;
 
-            squadSystem.applyFormation(unit, this.currentFormation);
+            squadSystem.applyFormation(unit as unknown as Phaser.GameObjects.GameObject, this.currentFormation);
             unit.setData('formation', this.currentFormation);
-
-            const baseOffset = groupOffsets[index];
-            const rotX = baseOffset.x * cosRot - baseOffset.y * sinRot;
-            const rotY = baseOffset.x * sinRot + baseOffset.y * cosRot;
-
-            const unitTarget = new Phaser.Math.Vector2(target.x + rotX, target.y + rotY);
 
             const startPos = (queue && unit.path && unit.path.length > 0)
                 ? unit.path[unit.path.length - 1]
@@ -762,10 +866,13 @@ export class UnitSystem {
                     unit.pathCreatedAt = nowGameTime;
                     unit.state = UnitState.IDLE;
                     unit.target = null;
-                    (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
-                    unit.setData('anchor', { x: target.x, y: target.y });
+                    unit.setData('orderSeq', orderSeq);
+                    unit.setData('runMode', runFlag);
+                    unit.setData('targetFacingAngle', marchAngle);
+                    unit.setData('anchor', { x: unitTarget.x, y: unitTarget.y });
+                    // Zero-latency steering kick: do NOT body.reset() (preserves momentum!)
+                    this.kickInitialVelocity(unit, path[1] ?? unitTarget);
                 }
-
             }
 
             // Per-unit path memory cleanup: cap path length for long queues
@@ -775,17 +882,113 @@ export class UnitSystem {
             }
         }
 
-        // Visual feedback
-        const iso = toIso(target.x, target.y);
-        const color = queue ? 0xffff00 : 0xffffff;
-        const circle = this.context.scene.add.circle(iso.x, iso.y, 5, color);
+        // Visual feedback (golden double-pulse when Running/Charging)
+        this.spawnMoveFeedback(target.x, target.y, queue ? 0xffff00 : (runFlag ? 0xfbbf24 : 0xffffff), runFlag);
+    }
+
+    /**
+     * Total War Right-Click + Drag tactical formation deployment.
+     * Assigns selected units to the dragged rank-and-file slots with zero path crossing,
+     * role-sorted battle lines (infantry front, ranged rear), and exact facing alignment.
+     */
+    public commandFormationMove(
+        units: Phaser.GameObjects.GameObject[],
+        plan: DragFormationPlan,
+        options?: { queue?: boolean; run?: boolean },
+    ): void {
+        if (!units || units.length === 0 || !plan || plan.slots.length === 0) return;
+
+        const typedUnits = units as unknown as GameUnit[];
+        const queue = options?.queue === true;
+        const runFlag = options?.run ?? this.runModeDefault;
+        const orderSeq = this.nextOrderSeq++;
+
+        const assignedSlots = FormationSystem.assignUnitsToSlots(
+            typedUnits,
+            plan.slots,
+            plan.facingAngle,
+            true, // Role-sort mixed armies: melee front, ranged rear
+        );
+
+        const squadSystem = this.context.systems.getSquadSystem();
+        const pathfinder = this.context.systems.getPathfinder();
+        const nowGameTime = this.context.state.getSnapshot().gameTime;
+
+        for (let i = 0; i < typedUnits.length; i++) {
+            const unit = typedUnits[i];
+            const slot = assignedSlots[i] ?? plan.center;
+
+            squadSystem.applyFormation(unit as unknown as Phaser.GameObjects.GameObject, this.currentFormation);
+            unit.setData('formation', this.currentFormation);
+
+            const startPos = (queue && unit.path && unit.path.length > 0)
+                ? unit.path[unit.path.length - 1]
+                : new Phaser.Math.Vector2(unit.x, unit.y);
+
+            const path = pathfinder.findPath(startPos, slot);
+            if (path && path.length > 1) {
+                if (queue && unit.path) {
+                    unit.path = unit.path.concat(path);
+                } else {
+                    this.clearTransientCommandState(unit);
+                    unit.path = path;
+                    unit.pathStep = 0;
+                    unit.pathCreatedAt = nowGameTime;
+                    unit.state = UnitState.IDLE;
+                    unit.target = null;
+                    unit.setData('orderSeq', orderSeq);
+                    unit.setData('runMode', runFlag);
+                    unit.setData('targetFacingAngle', plan.facingAngle);
+                    unit.setData('anchor', { x: slot.x, y: slot.y });
+                    this.kickInitialVelocity(unit, path[1] ?? slot);
+                }
+            } else if (!queue) {
+                // Already standing on slot: wheel immediately to face dragged direction
+                unit.setData('targetFacingAngle', plan.facingAngle);
+                unit.setData('orderSeq', orderSeq);
+            }
+
+            if (unit.path && unit.path.length > 200) {
+                unit.path = unit.path.slice(unit.pathStep);
+                unit.pathStep = 0;
+            }
+        }
+
+        this.spawnMoveFeedback(plan.center.x, plan.center.y, runFlag ? 0xfbbf24 : 0x34d399, runFlag);
+    }
+
+    /** Instant initial velocity nudge on command issue so units respond on frame 0 without stalling. */
+    private kickInitialVelocity(unit: GameUnit, nextTarget: { x: number; y: number }): void {
+        const body = unit.body as Phaser.Physics.Arcade.Body | undefined;
+        if (!body || !body.velocity) return;
+        if (body.enable === false) body.enable = true;
+        const dx = nextTarget.x - unit.x;
+        const dy = nextTarget.y - unit.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 1) return;
+        const speed = this.resolveUnitMaxSpeed(unit);
+        const kickSpeed = Math.min(speed, Math.max(speed * 0.45, Math.hypot(body.velocity.x, body.velocity.y)));
+        const targetVx = (dx / dist) * kickSpeed;
+        const targetVy = (dy / dist) * kickSpeed;
+        if (typeof body.setVelocity === 'function' && body.velocity) {
+            body.setVelocity(
+                body.velocity.x * 0.35 + targetVx * 0.65,
+                body.velocity.y * 0.35 + targetVy * 0.65,
+            );
+        }
+    }
+
+    private spawnMoveFeedback(x: number, y: number, color: number, doubleRing: boolean = false): void {
+        const iso = toIso(x, y);
+        const circle = this.context.scene.add?.circle?.(iso.x, iso.y, doubleRing ? 8 : 5, color);
+        if (!circle) return;
         circle.setScale(1, 0.5);
         circle.setDepth(iso.y);
-        this.context.scene.tweens.add({
+        this.context.scene.tweens?.add?.({
             targets: circle,
             scaleX: 0, scaleY: 0, alpha: 0,
-            duration: 500,
-            onComplete: () => circle.destroy()
+            duration: doubleRing ? 600 : 500,
+            onComplete: () => circle.destroy(),
         });
     }
 
@@ -840,61 +1043,71 @@ export class UnitSystem {
      * Mass movement using flow fields.
      * Computes one flow field for the target, assigns it to all units.
      */
-    private commandMoveFlowField(units: Phaser.GameObjects.GameObject[], target: Phaser.Math.Vector2): void {
+    private commandMoveFlowField(
+        units: Phaser.GameObjects.GameObject[],
+        target: Phaser.Math.Vector2,
+        options?: { run?: boolean; facingAngle?: number },
+    ): void {
         const flowField = this.context.systems.getPathfinder().generateFlowField(target.x, target.y);
-        const spacing = 15;
-        const groupOffsets = FormationSystem.getFormationOffsets(this.currentFormation, units.length, spacing);
+        const typedUnits = units as unknown as GameUnit[];
+        const spacing = 18;
+        const groupOffsets = FormationSystem.getFormationOffsets(this.currentFormation, typedUnits.length, spacing);
+        const orderSeq = this.nextOrderSeq++;
+        const runFlag = options?.run ?? this.runModeDefault;
 
-        let rotationAngle = 0;
-        if (this.currentFormation === FormationType.LINE || this.currentFormation === FormationType.WEDGE) {
-            let sumX = 0, sumY = 0;
-            for (const u of units) {
-                const img = u as Phaser.GameObjects.Image;
-                sumX += img.x;
-                sumY += img.y;
-            }
-            const avgX = sumX / units.length;
-            const avgY = sumY / units.length;
-            rotationAngle = Phaser.Math.Angle.Between(avgX, avgY, target.x, target.y) + Math.PI / 2;
+        let sumX = 0, sumY = 0;
+        for (let i = 0; i < typedUnits.length; i++) {
+            sumX += typedUnits[i].x;
+            sumY += typedUnits[i].y;
         }
+        const avgX = sumX / typedUnits.length;
+        const avgY = sumY / typedUnits.length;
+        const marchAngle = typeof options?.facingAngle === 'number' && Number.isFinite(options.facingAngle)
+            ? options.facingAngle
+            : Math.atan2(target.y - avgY, target.x - avgX);
 
+        const rotationAngle = (this.currentFormation === FormationType.LINE || this.currentFormation === FormationType.WEDGE)
+            ? marchAngle + Math.PI / 2
+            : 0;
         const cosRot = Math.cos(rotationAngle);
         const sinRot = Math.sin(rotationAngle);
+
+        const worldSlots = new Array<Phaser.Math.Vector2>(typedUnits.length);
+        for (let i = 0; i < typedUnits.length; i++) {
+            const baseOffset = groupOffsets[i];
+            worldSlots[i] = new Phaser.Math.Vector2(
+                target.x + (baseOffset.x * cosRot - baseOffset.y * sinRot),
+                target.y + (baseOffset.x * sinRot + baseOffset.y * cosRot),
+            );
+        }
+        const assignedSlots = FormationSystem.assignUnitsToSlots(typedUnits, worldSlots, marchAngle, false);
+
         const squadSystem = this.context.systems.getSquadSystem();
         const nowGameTime = this.context.state.getSnapshot().gameTime;
 
-        for (let index = 0; index < units.length; index++) {
-            const unit = units[index] as unknown as GameUnit;
+        for (let index = 0; index < typedUnits.length; index++) {
+            const unit = typedUnits[index];
+            const slot = assignedSlots[index] ?? target;
 
-            squadSystem.applyFormation(unit, this.currentFormation);
+            squadSystem.applyFormation(unit as unknown as Phaser.GameObjects.GameObject, this.currentFormation);
             unit.setData('formation', this.currentFormation);
 
-            const baseOffset = groupOffsets[index];
-            const rotX = baseOffset.x * cosRot - baseOffset.y * sinRot;
-            const rotY = baseOffset.x * sinRot + baseOffset.y * cosRot;
-
             this.clearTransientCommandState(unit);
-            unit.flowTarget = { x: target.x + rotX, y: target.y + rotY };
+            unit.flowTarget = { x: slot.x, y: slot.y };
             unit.path = null;
             unit.state = UnitState.IDLE;
             unit.target = null;
             unit.pathCreatedAt = nowGameTime;
+            unit.setData('orderSeq', orderSeq);
+            unit.setData('runMode', runFlag);
+            unit.setData('targetFacingAngle', marchAngle);
             unit.setData('_lastFlowSteer', 0);
             unit.setData('_flowField', flowField);
-            (unit.body as Phaser.Physics.Arcade.Body).reset(unit.x, unit.y);
-            unit.setData('anchor', { x: target.x, y: target.y });
+            unit.setData('anchor', { x: slot.x, y: slot.y });
+            this.kickInitialVelocity(unit, slot);
         }
 
-        const iso = toIso(target.x, target.y);
-        const circle = this.context.scene.add.circle(iso.x, iso.y, 5, 0xffffff);
-        circle.setScale(1, 0.5);
-        circle.setDepth(iso.y);
-        this.context.scene.tweens.add({
-            targets: circle,
-            scaleX: 0, scaleY: 0, alpha: 0,
-            duration: 500,
-            onComplete: () => circle.destroy()
-        });
+        this.spawnMoveFeedback(target.x, target.y, runFlag ? 0xfbbf24 : 0xffffff, runFlag);
     }
 
     /**
@@ -947,28 +1160,41 @@ export class UnitSystem {
         unit.setData('_lastFlowSteer', this.context.scene.time.now);
 
         const dir = this.context.systems.getPathfinder().getFlowDirection(flowField, unit.x, unit.y);
-
-        const baseSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
-        const formation = unit.getData('formation') as FormationType || FormationType.BOX;
-        const multiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
-        const terrainModifier = this.context.systems.getTerrainSystem()?.getMovementModifier?.(unit.x, unit.y) ?? 1;
-        const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
-        const speed = computeUnitMoveSpeed(baseSpeed, multiplier, terrainModifier, moveMult);
+        const speed = this.resolveUnitMaxSpeed(unit);
+        const profile = getUnitPhysicsProfile(unit.unitType);
+        const steerDt = Math.max(this.currentDtSec, FLOW_STEER_INTERVAL / 1000);
 
         if (!dir || (dir.x === 0 && dir.y === 0)) {
-            // Destination cell or blocked tile: if close to destination cell but still
-            // a few pixels from the unit's specific formation slot, steer directly to it
-            // if line of sight is clear. Otherwise stop cleanly.
             if (dist > 8 && !this.context.systems.getPathfinder().isBlocked(unit.flowTarget.x, unit.flowTarget.y)) {
-                const toX = -dx / dist;
-                const toY = -dy / dist;
-                if (body) body.setVelocity(toX * speed * 0.7, toY * speed * 0.7);
+                computeArriveVelocity(
+                    unit.x,
+                    unit.y,
+                    unit.flowTarget.x,
+                    unit.flowTarget.y,
+                    speed,
+                    profile.deceleration,
+                    true,
+                    this.arriveVelScratch,
+                );
+                if (body) {
+                    stepKinematicVelocity(
+                        body.velocity.x,
+                        body.velocity.y,
+                        this.arriveVelScratch.x,
+                        this.arriveVelScratch.y,
+                        speed,
+                        profile,
+                        steerDt,
+                        this.nextVelScratch,
+                    );
+                    body.setVelocity(this.nextVelScratch.x, this.nextVelScratch.y);
+                }
                 return;
             }
             if (body) body.setVelocity(0, 0);
             return;
         }
-        // Blend flow (70%) + direct bias (30%); zero bias if it points into blocked/water
+        // Blend flow (70%) + direct slot bias (30%) with arrival braking near destination
         const toTargetLen = dist;
         let biasX = 0;
         let biasY = 0;
@@ -985,7 +1211,30 @@ export class UnitSystem {
         const blendLen = Math.sqrt(blendX * blendX + blendY * blendY);
 
         if (body && blendLen > 0.001) {
-            body.setVelocity((blendX / blendLen) * speed, (blendY / blendLen) * speed);
+            const slowRadius = Math.max(16, Math.min(48, (speed * speed) / (2 * Math.max(100, profile.deceleration))));
+            const targetSpeed = dist < slowRadius ? Math.max(20, speed * (dist / slowRadius)) : speed;
+            const desVx = (blendX / blendLen) * targetSpeed;
+            const desVy = (blendY / blendLen) * targetSpeed;
+            const curSpeedSq = body.velocity.x * body.velocity.x + body.velocity.y * body.velocity.y;
+            if (curSpeedSq < 1) {
+                this.nextVelScratch.x = desVx;
+                this.nextVelScratch.y = desVy;
+            } else {
+                stepKinematicVelocity(
+                    body.velocity.x,
+                    body.velocity.y,
+                    desVx,
+                    desVy,
+                    speed,
+                    profile,
+                    steerDt,
+                    this.nextVelScratch,
+                );
+            }
+            body.setVelocity(this.nextVelScratch.x, this.nextVelScratch.y);
+            const curSpeed = Math.hypot(this.nextVelScratch.x, this.nextVelScratch.y);
+            const prevMom = (unit.getData('chargeMomentum') as number | undefined) ?? 0;
+            unit.setData('chargeMomentum', updateChargeMomentum(prevMom, curSpeed, speed, profile, steerDt));
         }
     }
 
@@ -1127,9 +1376,70 @@ export class UnitSystem {
         }
     }
 
+    /** Toggle Total War Guard Mode on selected units (hold cohesion, brace, never break line to chase). */
+    public toggleGuardMode(units: Phaser.GameObjects.GameObject[]): boolean {
+        if (!units || units.length === 0) return false;
+        const typed = units as unknown as GameUnit[];
+        const nextGuard = !typed.every((u) => u.getData('guardMode') === true);
+        for (let i = 0; i < typed.length; i++) {
+            const u = typed[i];
+            if (u.active === false) continue;
+            u.setData('guardMode', nextGuard);
+            u.setData('anchor', { x: u.x, y: u.y });
+            if (nextGuard && u.state === UnitState.CHASING) {
+                u.state = UnitState.IDLE;
+                u.target = null;
+                const body = u.body as Phaser.Physics.Arcade.Body | undefined;
+                if (body) body.setVelocity(0, 0);
+            }
+        }
+        return nextGuard;
+    }
+
+    /** Toggle Total War Skirmish Mode on selected ranged units (auto-kite closing enemy melee). */
+    public toggleSkirmishMode(units: Phaser.GameObjects.GameObject[]): boolean {
+        if (!units || units.length === 0) return false;
+        const typed = units as unknown as GameUnit[];
+        const ranged = typed.filter((u) => u.active !== false && getUnitPhysicsProfile(u.unitType).isRanged);
+        if (ranged.length === 0) return false;
+        const nextSkirmish = !ranged.every((u) => u.getData('skirmishMode') === true);
+        for (let i = 0; i < ranged.length; i++) {
+            ranged[i].setData('skirmishMode', nextSkirmish);
+        }
+        return nextSkirmish;
+    }
+
+    /** Toggle Total War Run / Walk pace on selected units. */
+    public toggleRunMode(units: Phaser.GameObjects.GameObject[]): boolean {
+        if (!units || units.length === 0) {
+            this.runModeDefault = !this.runModeDefault;
+            return this.runModeDefault;
+        }
+        const typed = units as unknown as GameUnit[];
+        const nextRun = !typed.every((u) => u.getData('runMode') === true);
+        this.runModeDefault = nextRun;
+        for (let i = 0; i < typed.length; i++) {
+            if (typed[i].active === false) continue;
+            typed[i].setData('runMode', nextRun);
+        }
+        return nextRun;
+    }
+
+    /** Toggle Total War Locked Formation (preserves exact relative battle line on move). */
+    public toggleFormationLock(): boolean {
+        this.formationLocked = !this.formationLocked;
+        return this.formationLocked;
+    }
+
     // ─── Attack Commands ───────────────────────────────────────────────────
-    public commandAttack(units: Phaser.GameObjects.GameObject[], target: Phaser.GameObjects.GameObject): void {
+    public commandAttack(
+        units: Phaser.GameObjects.GameObject[],
+        target: Phaser.GameObjects.GameObject,
+        options?: { charge?: boolean },
+    ): void {
         const snap = this.context.state.getSnapshot();
+        const orderSeq = this.nextOrderSeq++;
+        const chargeRun = options?.charge ?? true;
         for (const unitObj of units) {
             const unit = unitObj as unknown as GameUnit;
 
@@ -1148,6 +1458,8 @@ export class UnitSystem {
                 this.clearTransientCommandState(unit);
                 unit.target = target as Phaser.GameObjects.Image;
                 unit.state = UnitState.CHASING;
+                unit.setData('orderSeq', orderSeq);
+                unit.setData('runMode', chargeRun);
                 unit.path = null;
                 unit.setData('explicitTarget', true);
                 unit.setData('_lastPathRecalc', 0);
@@ -1400,7 +1712,7 @@ export class UnitSystem {
                     );
                     return;
                 }
-            } else if (stance === UnitStance.HOLD) {
+            } else if (stance === UnitStance.HOLD || unit.getData('guardMode') === true) {
                 if (effectiveDist > range) {
                     body.setVelocity(0, 0);
                     unit.target = null;
@@ -1408,6 +1720,12 @@ export class UnitSystem {
                     return;
                 }
             }
+        } else if (unit.getData('guardMode') === true && getUnitPhysicsProfile(unit.unitType).isRanged && effectiveDist > range * 1.15) {
+            // Total War Guard Mode for ranged troops: never march into melee if target leaves range
+            body.setVelocity(0, 0);
+            unit.target = null;
+            unit.state = UnitState.IDLE;
+            return;
         }
 
         // Attack or chase
@@ -1427,14 +1745,58 @@ export class UnitSystem {
             if (enteringAttack) {
                 body.setVelocity(0, 0);
 
-                // Charge impulse only on the CHASING -> ATTACKING transition, never repeated.
-                if (wasChasing) {
+                // Total War Charge Impact: momentum-scaled bonus, mass knockback, & spear/pike bracing
+                if (wasChasing && rawDist > 0.001) {
                     const chargeDirX = -dx / rawDist;
                     const chargeDirY = -dy / rawDist;
-                    body.velocity.x += chargeDirX * CHARGE_IMPULSE;
-                    body.velocity.y += chargeDirY * CHARGE_IMPULSE;
-                    // Store charge timer on squad soldiers for visual effect
-                    unit.setData('chargeTimer', CHARGE_IMPULSE_DURATION_MS);
+                    const momentum = Math.max(0.35, (unit.getData('chargeMomentum') as number | undefined) ?? 0);
+                    const targetUnit = target as unknown as GameUnit;
+                    const isBuildingTarget = Boolean(target.getData('def'));
+                    const defenderType = (targetUnit.unitType ?? UnitType.PIKESMAN) as UnitType;
+                    const defenderFacing = target.getData('formationAngle') as number | undefined;
+                    const dirCombat = computeDirectionalCombat(unit.x, unit.y, target.x, target.y, defenderFacing);
+                    const targetBody = targetUnit.body as Phaser.Physics.Arcade.Body | undefined;
+                    const targetSpeedSq = targetBody
+                        ? targetBody.velocity.x * targetBody.velocity.x + targetBody.velocity.y * targetBody.velocity.y
+                        : 0;
+                    const defenderBracing = !isBuildingTarget
+                        && targetSpeedSq < 25
+                        && (target.getData('holdGround') === true
+                            || target.getData('guardMode') === true
+                            || target.getData('shieldWall') === true
+                            || targetUnit.state === UnitState.IDLE);
+
+                    const impact = resolveChargeImpact(
+                        unit.unitType,
+                        momentum,
+                        defenderType,
+                        defenderBracing,
+                        dirCombat.arc,
+                    );
+
+                    if (impact.braced) {
+                        // Braced infantry halt the charge and deal counter-charge damage to cavalry
+                        body.setVelocity(0, 0);
+                        unit.setData('chargeMomentum', 0);
+                        unit.setData('activeChargeMult', 1.0);
+                        if (impact.counterChargeReflectRatio > 0 && unit.takeDamage) {
+                            const baseAtk = (unit.getData('attack') as number | undefined) ?? 12;
+                            unit.takeDamage(Math.max(1, Math.round(baseAtk * impact.counterChargeReflectRatio)));
+                        }
+                    } else {
+                        const impulseScale = 0.5 + 0.5 * momentum;
+                        body.velocity.x += chargeDirX * CHARGE_IMPULSE * impulseScale;
+                        body.velocity.y += chargeDirY * CHARGE_IMPULSE * impulseScale;
+                        unit.setData('chargeTimer', CHARGE_IMPULSE_DURATION_MS);
+                        unit.setData('activeChargeMult', impact.attackerDamageMult);
+                        unit.setData('chargeMomentum', 0);
+
+                        // Apply mass-ratio knockback to non-building defenders
+                        if (!isBuildingTarget && targetBody && targetBody.enable !== false && impact.knockbackSpeed > 0) {
+                            targetBody.velocity.x += chargeDirX * impact.knockbackSpeed;
+                            targetBody.velocity.y += chargeDirY * impact.knockbackSpeed;
+                        }
+                    }
                 }
 
                 // Track attacker index on target for front-rank lock / flank wrap.
@@ -1613,27 +1975,19 @@ export class UnitSystem {
             return;
         }
 
-        const baseSpeed = UNIT_SPEED[unit.unitType as UnitType] || 100;
-        const formation = unit.getData('formation') as FormationType || FormationType.BOX;
-        const formationMultiplier = FORMATION_BONUSES[formation]?.speed || 1.0;
-        
-        // Apply terrain-based movement speed modifier
-        const terrainModifier = this.context.systems.getTerrainSystem().getMovementModifier(unit.x, unit.y);
-        const moveMult = this.context.systems.getResearchManager()?.getSnapshot(unit.getData('owner') as number).movementSpeedMult ?? 1;
-        const finalSpeed = baseSpeed * formationMultiplier * terrainModifier * moveMult;
+        const finalSpeed = this.resolveUnitMaxSpeed(unit);
+        const profile = getUnitPhysicsProfile(unit.unitType);
+        const dtSec = this.currentDtSec;
 
-        // Velocity-scaled arrival radius: at high speed a unit covers more than 4px
-        // per frame, so a fixed 4px gate can be overshot every frame and trigger a
-        // 180° turnaround (waypoint ping-pong). Scale by roughly one frame of travel.
-        const arrivalRadius = Math.max(8, finalSpeed * 0.016 * 1.2);
+        // Velocity-scaled arrival radius using real frame dt so units never overshoot waypoints
+        const arrivalRadius = Math.max(8, finalSpeed * dtSec * 1.35);
 
         let nextPoint = unit.path[unit.pathStep];
         let dx = unit.x - nextPoint.x;
         let dy = unit.y - nextPoint.y;
         let dist = Math.sqrt(dx * dx + dy * dy);
 
-        // Advance past near waypoints, but immediately steer toward the next one
-        // in the same frame so there is no 1-frame stall at every corner.
+        // Advance past near waypoints smoothly in the same frame
         while (dist < arrivalRadius && unit.pathStep < unit.path.length - 1) {
             unit.pathStep++;
             nextPoint = unit.path[unit.pathStep];
@@ -1642,8 +1996,9 @@ export class UnitSystem {
             dist = Math.sqrt(dx * dx + dy * dy);
         }
 
-        if (dist < arrivalRadius && unit.pathStep >= unit.path.length - 1) {
-            // Arrived at the final destination.
+        const isFinal = unit.pathStep >= unit.path.length - 1;
+        if (dist < arrivalRadius && isFinal) {
+            // Arrived cleanly at final formation slot
             const body = unit.body as Phaser.Physics.Arcade.Body;
             if (body) body.setVelocity(0, 0);
             unit.path = null;
@@ -1656,16 +2011,32 @@ export class UnitSystem {
         }
 
         if (dist > 0.0001) {
-            // Smooth steering blend toward the next waypoint instead of a hard
-            // `moveTo` velocity overwrite. This preserves separation/pressure forces
-            // and prevents the 3-frame jerk loop where forces fight the path follower.
-            const desiredVx = (-dx / dist) * finalSpeed;
-            const desiredVy = (-dy / dist) * finalSpeed;
+            computeArriveVelocity(
+                unit.x,
+                unit.y,
+                nextPoint.x,
+                nextPoint.y,
+                finalSpeed,
+                profile.deceleration,
+                isFinal,
+                this.arriveVelScratch,
+            );
             const body = unit.body as Phaser.Physics.Arcade.Body;
             if (body) {
-                const agility = 0.3; // blend factor per frame toward desired velocity
-                body.velocity.x = Phaser.Math.Linear(body.velocity.x, desiredVx, agility);
-                body.velocity.y = Phaser.Math.Linear(body.velocity.y, desiredVy, agility);
+                stepKinematicVelocity(
+                    body.velocity.x,
+                    body.velocity.y,
+                    this.arriveVelScratch.x,
+                    this.arriveVelScratch.y,
+                    finalSpeed,
+                    profile,
+                    dtSec,
+                    this.nextVelScratch,
+                );
+                body.setVelocity(this.nextVelScratch.x, this.nextVelScratch.y);
+                const curSpeed = Math.hypot(this.nextVelScratch.x, this.nextVelScratch.y);
+                const prevMom = (unit.getData('chargeMomentum') as number | undefined) ?? 0;
+                unit.setData('chargeMomentum', updateChargeMomentum(prevMom, curSpeed, finalSpeed, profile, dtSec));
             }
         }
 
@@ -1898,18 +2269,47 @@ export class UnitSystem {
                 const ramWallMult = isRamVsWall ? RAM_VS_WALL_MULTIPLIER : 1;
                 // Forest defense bonus — trees block projectiles (Design Pillar 5: terrain matters)
                 const forestMult = this.context.systems.getTerrainSystem().isForestAt(target.x, target.y) ? 0.7 : 1.0;
-                // Cavalry Charge: 2x damage on first hit while charging
-                const chargeMult = unit.getData('charging') ? 2 : 1;
-                if (chargeMult > 1) {
-                    unit.setData('charging', false); // Consume charge
+                // Cavalry Ability Charge (2x) + Total War momentum charge bonus (consumed on first hit)
+                const abilityChargeMult = unit.getData('charging') ? 2 : 1;
+                if (abilityChargeMult > 1) {
+                    unit.setData('charging', false); // Consume ability charge
                     if (unit.visual) (unit.visual as unknown as Phaser.GameObjects.Image).clearTint();
                 }
+                const momentumChargeMult = (unit.getData('activeChargeMult') as number | undefined) ?? 1;
+                if (momentumChargeMult > 1) {
+                    unit.setData('activeChargeMult', 1); // Consume impact charge bonus
+                }
+                const chargeMult = Math.max(abilityChargeMult, momentumChargeMult);
+
+                // Total War directional flanking (+30% flank, +60% rear) against non-building targets
+                const isBuildingTarget = Boolean(target.getData('def'));
+                const directional = isBuildingTarget
+                    ? { arc: 'front' as const, damageMultiplier: 1.0 }
+                    : computeDirectionalCombat(
+                        unit.x,
+                        unit.y,
+                        target.x,
+                        target.y,
+                        target.getData('formationAngle') as number | undefined,
+                    );
+
                 // Wall proximity defense: units near a wall take less damage
                 const nearWall = this.context.systems.getBuildingManager().getWallsNear(target.x, target.y, WALL_PROXIMITY_RADIUS).length > 0;
                 const wallDefenseMult = nearWall ? (1 - WALL_DEFENSE_BONUS) : 1;
                 // Melee penalty: non-ram melee attackers deal reduced damage to targets behind walls
                 const wallMeleeMult = (nearWall && unit.unitType !== UnitType.RAM) ? WALL_MELEE_PENALTY : 1;
-                const finalDmg = Math.round(dmg * heightDefenseMult * dmgMult * siegeMult * ramWallMult * forestMult * chargeMult * wallDefenseMult * wallMeleeMult);
+                const finalDmg = Math.round(
+                    dmg
+                    * heightDefenseMult
+                    * dmgMult
+                    * siegeMult
+                    * ramWallMult
+                    * forestMult
+                    * chargeMult
+                    * directional.damageMultiplier
+                    * wallDefenseMult
+                    * wallMeleeMult
+                );
 
                 if (isOpposingFactions) {
                     // Show floating damage number for melee hits on units and animals (buildings handled by EntityFactory)

@@ -32,6 +32,25 @@ export interface NotificationCategoryDescriptor {
 }
 
 /**
+ * Dismisses each notification once. Snapshot IDs first: the live feed array is
+ * mutated in place by FeedbackSystem.dismissNotification, so iterating it while
+ * dismissing would skip entries and leave about half of them on screen.
+ */
+export function dismissAllNotifications(
+  notifications: readonly Pick<NotificationLike, 'id'>[],
+  onDismiss: (id: number) => void,
+): void {
+  const ids: number[] = [];
+  for (let i = 0; i < notifications.length; i++) {
+    const id = notifications[i].id;
+    if (typeof id === 'number') ids.push(id);
+  }
+  for (let i = 0; i < ids.length; i++) {
+    onDismiss(ids[i]);
+  }
+}
+
+/**
  * Returns a sanitized world-space location when both coordinates are finite numbers,
  * or undefined otherwise.
  */
