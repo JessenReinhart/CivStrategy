@@ -106,7 +106,7 @@ interface SeasonalMote {
     pulseSpeed: number;
 }
 
-const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> = {
+const HEARTH_SMOKE_PROFILES: Readonly<Partial<Record<BuildingType, Readonly<HearthSmokeProfile>>>> = Object.freeze({
     [BuildingType.HOUSE]: {
         offsetX: 8,
         offsetY: -32,
@@ -206,7 +206,16 @@ const HEARTH_SMOKE_PROFILES: Partial<Record<BuildingType, HearthSmokeProfile>> =
         riseSpeed: 18,
         tint: 0xe5ddd2,
     },
-};
+});
+for (const profile of Object.values(HEARTH_SMOKE_PROFILES)) {
+    if (profile) Object.freeze(profile);
+}
+
+function getHearthSmokeProfile(type: BuildingType): Readonly<HearthSmokeProfile> | undefined {
+    return Object.prototype.hasOwnProperty.call(HEARTH_SMOKE_PROFILES, type)
+        ? HEARTH_SMOKE_PROFILES[type]
+        : undefined;
+}
 
 export class AtmosphericSystem {
     private readonly context: GameContext<MainScene>;
@@ -308,12 +317,13 @@ export class AtmosphericSystem {
         this.context.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
     }
     private createCloudTexture() {
-        if (this.context.scene.textures?.exists?.(this.cloudTextureKey)) return;
+        if (!this.context.scene?.textures?.createCanvas || this.context.scene.textures.exists?.(this.cloudTextureKey)) return;
         const size = 128;
         const canvas = this.context.scene.textures.createCanvas(this.cloudTextureKey, size, size);
         if (!canvas) return;
 
-        const ctx = canvas.context;
+        const ctx = canvas.context ?? canvas.getContext?.();
+        if (!ctx) return;
 
         // Keep cloud shade broad and feathered. The sprite is stretched along
         // the solar axis at runtime, so this gradient must not read as a dark
@@ -330,12 +340,13 @@ export class AtmosphericSystem {
     }
 
     private createHearthSmokeTexture() {
-        if (this.context.scene.textures?.exists?.(this.hearthSmokeTextureKey)) return;
+        if (!this.context.scene?.textures?.createCanvas || this.context.scene.textures.exists?.(this.hearthSmokeTextureKey)) return;
         const size = 32;
         const canvas = this.context.scene.textures.createCanvas(this.hearthSmokeTextureKey, size, size);
         if (!canvas) return;
 
-        const ctx = canvas.context;
+        const ctx = canvas.context ?? canvas.getContext?.();
+        if (!ctx) return;
         const grd = ctx.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
         grd.addColorStop(0, 'rgba(255, 250, 242, 0.85)');
         grd.addColorStop(0.45, 'rgba(232, 226, 218, 0.42)');
@@ -348,12 +359,13 @@ export class AtmosphericSystem {
     }
 
     private createEmberSparkTexture() {
-        if (this.context.scene.textures?.exists?.(this.emberSparkTextureKey)) return;
+        if (!this.context.scene?.textures?.createCanvas || this.context.scene.textures.exists?.(this.emberSparkTextureKey)) return;
         const size = 12;
         const canvas = this.context.scene.textures.createCanvas(this.emberSparkTextureKey, size, size);
         if (!canvas) return;
 
-        const ctx = canvas.context;
+        const ctx = canvas.context ?? canvas.getContext?.();
+        if (!ctx) return;
         const grd = ctx.createRadialGradient(size / 2, size / 2, 0.5, size / 2, size / 2, size / 2);
         grd.addColorStop(0, 'rgba(255, 245, 200, 1)');
         grd.addColorStop(0.45, 'rgba(255, 148, 42, 0.85)');
@@ -366,12 +378,13 @@ export class AtmosphericSystem {
     }
 
     private createSeasonalMoteTexture() {
-        if (this.context.scene.textures?.exists?.(this.seasonalMoteTextureKey)) return;
+        if (!this.context.scene?.textures?.createCanvas || this.context.scene.textures.exists?.(this.seasonalMoteTextureKey)) return;
         const size = 12;
         const canvas = this.context.scene.textures.createCanvas(this.seasonalMoteTextureKey, size, size);
         if (!canvas) return;
 
-        const ctx = canvas.context;
+        const ctx = canvas.context ?? canvas.getContext?.();
+        if (!ctx) return;
         const grd = ctx.createRadialGradient(size / 2, size / 2, 0.5, size / 2, size / 2, size / 2);
         grd.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
         grd.addColorStop(0.55, 'rgba(255, 255, 255, 0.58)');
@@ -424,9 +437,14 @@ export class AtmosphericSystem {
         };
     }
 
+    private resolveCameraZoom(): number {
+        const rawZoom = this.context.scene.cameras?.main?.zoom;
+        return typeof rawZoom === 'number' && Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1.0;
+    }
+
     private applyBloomNow(timeMs?: number): void {
         if (!this.bloomEffect) return;
-        const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
+        const zoom = this.resolveCameraZoom();
         const params = resolveBloomParametersInto(
             this.userBloomMultiplier,
             zoom,
@@ -445,7 +463,7 @@ export class AtmosphericSystem {
       const target = this.context.scene.worldLayer ? this.context.scene.worldLayer.postFX : this.context.scene.cameras?.main?.postFX;
       if (!target) return;
       if (!this.bloomEffect) {
-        const zoom = this.context.scene.cameras?.main?.zoom ?? 1.0;
+        const zoom = this.resolveCameraZoom();
         const initialBloom = resolveBloomParametersInto(
           this.userBloomMultiplier,
           zoom,
@@ -582,23 +600,24 @@ export class AtmosphericSystem {
         if (this.destroyed) return;
         this.postFXEnabled = enabled;
         if (!enabled) {
-            const target = this.context.scene.worldLayer
+            const target = this.context.scene?.worldLayer
                 ? this.context.scene.worldLayer.postFX
-                : this.context.scene.cameras.main.postFX;
+                : this.context.scene?.cameras?.main?.postFX;
             if (this.bloomEffect) {
-                target.remove(this.bloomEffect);
-                this.bloomEffect.destroy();
+                target?.remove?.(this.bloomEffect);
+                this.bloomEffect.destroy?.();
                 this.bloomEffect = null;
             }
             if (this.vignetteEffect) {
-                target.remove(this.vignetteEffect);
-                this.vignetteEffect.destroy();
+                target?.remove?.(this.vignetteEffect);
+                this.vignetteEffect.destroy?.();
                 this.vignetteEffect = null;
             }
             if (this.tiltShiftEffect) {
-                const tiltTarget = this.tiltShiftController ?? this.context.scene.cameras?.main?.postFX ?? target;
-                (tiltTarget as unknown as { remove: (controller: Phaser.FX.Controller) => void }).remove(this.tiltShiftEffect as unknown as Phaser.FX.Controller);
-                this.tiltShiftEffect.destroy();
+                const tiltTarget = this.tiltShiftController ?? this.context.scene?.cameras?.main?.postFX ?? target;
+                (tiltTarget as unknown as { remove?: (controller: Phaser.FX.Controller) => void } | undefined)
+                    ?.remove?.(this.tiltShiftEffect as unknown as Phaser.FX.Controller);
+                this.tiltShiftEffect.destroy?.();
                 this.tiltShiftEffect = null;
                 this.tiltShiftController = null;
                 this.lastTiltShiftZoom = null;
@@ -607,7 +626,7 @@ export class AtmosphericSystem {
             if (this.colorGradeEffect) {
                 // Phaser's runtime ColorMatrix is an FX controller, but its
                 // declaration omits that inheritance from the remove() input.
-                target.remove(this.colorGradeEffect as unknown as Phaser.FX.Controller);
+                target?.remove?.(this.colorGradeEffect as unknown as Phaser.FX.Controller);
                 (this.colorGradeEffect as unknown as Phaser.FX.Controller).destroy?.();
                 this.colorGradeEffect = null;
             }
@@ -649,6 +668,7 @@ export class AtmosphericSystem {
      */
     public setQualityPreset(preset: 'low' | 'medium' | 'high'): void {
         if (this.destroyed) return;
+        if (preset !== 'low' && preset !== 'medium' && preset !== 'high') return;
         this.qualityPreset = preset;
         if (preset === 'low') {
             this.setTiltShiftEnabled(false);
@@ -715,7 +735,7 @@ export class AtmosphericSystem {
         if (this.postFXEnabled && this.bloomEffect) {
             const params = resolveBloomParametersInto(
                 this.userBloomMultiplier,
-                cam.zoom,
+                this.resolveCameraZoom(),
                 time,
                 this.qualityPreset,
                 this.bloomScratch,
@@ -775,7 +795,8 @@ export class AtmosphericSystem {
                 const right = viewX + viewW + pad;
                 const top = viewY - pad;
                 const bottom = viewY + viewH + pad;
-                const speed = 2 * this.cloudSpeedMult * (delta / 16.6);
+                const cloudDelta = Math.min(delta, HEARTH_MAX_DELTA_MS);
+                const speed = 2 * this.cloudSpeedMult * (cloudDelta / 16.6);
 
                 for (let i = 0; i < this.clouds.length; i++) {
                     const cloud = this.clouds[i];
@@ -958,6 +979,7 @@ export class AtmosphericSystem {
         for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i] as Phaser.GameObjects.Image | undefined;
             if (!b || b.active === false) continue;
+            if (b.getData?.('_dead') === true) continue;
             if (b.getData?.('constructionComplete') === false) continue;
 
             const def = b.getData?.('def') as BuildingDef | undefined;
@@ -967,10 +989,11 @@ export class AtmosphericSystem {
             const maxHp = Number.isFinite(rawMaxHp) ? rawMaxHp : 100;
             const rawHp = (b.getData?.('hp') as number | undefined) ?? maxHp;
             const hp = Number.isFinite(rawHp) ? rawHp : maxHp;
+            if (hp <= 0) continue;
             const isDamaged = maxHp > 0 && hp / maxHp <= HEARTH_DAMAGE_THRESHOLD;
-            const hearthProfile = HEARTH_SMOKE_PROFILES[def.type];
+            const hearthProfile = getHearthSmokeProfile(def.type);
             if (isDamaged) {
-                if (def.type === BuildingType.SMALL_PARK || hp <= 0) continue;
+                if (def.type === BuildingType.SMALL_PARK) continue;
             } else if (!hearthProfile) {
                 continue;
             }
@@ -1494,7 +1517,6 @@ export class AtmosphericSystem {
 
     public applySeasonalTint(season: Season): void {
         if (this.destroyed) return;
-        this.currentSeason = season;
         switch (season) {
             case Season.SPRING:
                 this.seasonalTintTarget.color = 0x88CC88;
@@ -1516,7 +1538,10 @@ export class AtmosphericSystem {
                 this.seasonalTintTarget.alpha = 0.10;
                 this.cloudSpeedMult = 1.6;
                 break;
+            default:
+                return;
         }
+        this.currentSeason = season;
         // Mark tint dirty so it redraws with new target on next update
         this.seasonalTintDirty = true;
     }
