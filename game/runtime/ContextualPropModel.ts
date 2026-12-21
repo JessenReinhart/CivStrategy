@@ -257,9 +257,14 @@ export function getStockpilePropDelta(
     case BuildingType.BARRACKS:
       return stockpile.wood === 'abundant' ? 1 : 0;
     case BuildingType.TOWN_CENTER: {
-      const bands = [stockpile.food, stockpile.wood, stockpile.gold];
-      const abundantCount = bands.filter((b) => b === 'abundant').length;
-      const scarceCount = bands.filter((b) => b === 'scarce').length;
+      let abundantCount = 0;
+      let scarceCount = 0;
+      if (stockpile.food === 'abundant') abundantCount++;
+      else if (stockpile.food === 'scarce') scarceCount++;
+      if (stockpile.wood === 'abundant') abundantCount++;
+      else if (stockpile.wood === 'scarce') scarceCount++;
+      if (stockpile.gold === 'abundant') abundantCount++;
+      else if (stockpile.gold === 'scarce') scarceCount++;
       if (abundantCount >= 2) return 1;
       if (scarceCount >= 2) return -1;
       return 0;
@@ -312,7 +317,7 @@ export function computeDesiredPropCount(
   modifiers?: PropEvolutionModifiers,
 ): number {
   if (healthTier === 'critical') return 0;
-  let count = Math.max(0, Math.floor(baseCount));
+  let count = Number.isFinite(baseCount) ? Math.max(0, Math.floor(baseCount)) : 0;
   if (prosperityTier === 'thriving' && PROSPERITY_BONUS_BUILDINGS.has(buildingType)) {
     count += 1;
   } else if (prosperityTier === 'struggling' && count > 1) {
@@ -379,8 +384,10 @@ export function resolveContextualPropKinds(
   const palette: PropKind[] = [...baseKinds];
   if (hasDistrictShift && district) {
     const sig = DISTRICT_SIGNATURE_PROPS[district.archetype];
-    for (let i = 0; i < sig.length; i++) {
-      palette.push(sig[i]);
+    if (sig) {
+      for (let i = 0; i < sig.length; i++) {
+        palette.push(sig[i]);
+      }
     }
   }
   if (hasFoodAbundance) {
