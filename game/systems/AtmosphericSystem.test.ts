@@ -1336,4 +1336,71 @@ describe('AtmosphericSystem - PostFX dedup, pre-cull, and lifecycle hardening', 
 
         system.destroy();
     });
+
+    it('guards prototype building types, dead/0-hp buildings, invalid seasons/presets, null PostFX targets, and huge cloud deltas', () => {
+        const protoBuilding = createMockBuilding({
+            type: 'toString' as unknown as BuildingType,
+            isoX: 200,
+            isoY: 200,
+            hp: 100,
+            maxHp: 100,
+        });
+        const deadFlagBuilding = {
+            active: true,
+            getData: (key: string) => ({
+                _dead: true,
+                def: { type: BuildingType.HOUSE, maxHp: 100 },
+                hp: 100,
+                maxHp: 100,
+                constructionComplete: true,
+                visual: { x: 250, y: 250, depth: 300, visible: true },
+            }[key]),
+        };
+        const zeroMaxHpDeadBuilding = createMockBuilding({
+            type: BuildingType.HOUSE,
+            isoX: 280,
+            isoY: 260,
+            hp: 0,
+            maxHp: 0,
+        });
+
+        const { scene } = createHardeningScene({
+            buildings: [protoBuilding, deadFlagBuilding, zeroMaxHpDeadBuilding],
+        });
+        const system = new AtmosphericSystem(scene);
+
+        // Prototype-keyed building type & dead buildings must emit zero hearth or damage smoke
+        system.update(400, 400);
+        expect(system.getActiveHearthSmokeCount()).toBe(0);
+        expect(system.getActiveDamageSmokeCount()).toBe(0);
+
+        // Invalid season and invalid quality preset are ignored without corrupting state
+        system.applySeasonalTint(Season.WINTER);
+        const winterWind = system.getSeasonalWindMultiplier();
+        system.applySeasonalTint('INVALID_SEASON' as unknown as Season);
+        expect(system.getSeasonalWindMultiplier()).toBe(winterWind);
+        expect((system as any).currentSeason).toBe(Season.WINTER);
+
+        system.setQualityPreset('low');
+        system.setQualityPreset('ultra' as unknown as 'high');
+        expect((system as any).qualityPreset).toBe('low');
+
+        // setPostFXEnabled(false) stays safe even if worldLayer and cameras.main.postFX are missing
+        const savedWorldLayer = scene.worldLayer;
+        const savedPostFX = scene.cameras.main.postFX;
+        scene.worldLayer = undefined;
+        scene.cameras.main.postFX = undefined;
+        expect(() => system.setPostFXEnabled(false)).not.toThrow();
+        scene.worldLayer = savedWorldLayer;
+        scene.cameras.main.postFX = savedPostFX;
+
+        // Huge background-tab delta is clamped for cloud movement
+        system.setPostFXEnabled(true);
+        const fakeCloud = { x: 100, y: 100, scaleX: 1, setVisible: vi.fn(), destroy: vi.fn() };
+        (system as any).clouds = [fakeCloud];
+        system.update(1000, 60_000);
+        expect(fakeCloud.x).toBeLessThan(160);
+
+        system.destroy();
+    });
 });
