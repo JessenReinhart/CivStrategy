@@ -47,6 +47,8 @@ export interface HudKeyboardBridgeOptions {
 const SPEED_BUTTON_SELECTOR = 'button[title="Increase speed (+)"], button[title="Decrease speed (-)"]';
 const TAX_SLIDER_SELECTOR = 'input[type="range"][max="5"][step="1"]';
 const CONTROLS_SHEET_SELECTOR = '[data-testid="controls-help"]';
+const AUDIO_SETTINGS_PANEL_SELECTOR = '[data-testid="audio-settings-panel"]';
+const AUDIO_SETTINGS_CLOSE_SELECTOR = 'button[aria-label="Close audio settings"]';
 
 function buttonsIn(doc: HudBridgeDocument): ClickableButton[] {
     return Array.from(doc.querySelectorAll('button')) as ClickableButton[];
@@ -87,6 +89,10 @@ function clickElement(element: unknown): boolean {
     return true;
 }
 
+function closeAudioSettings(doc: HudBridgeDocument): boolean {
+    return clickElement(doc.querySelector(AUDIO_SETTINGS_CLOSE_SELECTOR));
+}
+
 function closeMenu(doc: HudBridgeDocument): boolean {
     return clickElement(doc.querySelector('button[aria-label="menu"]'));
 }
@@ -122,7 +128,7 @@ function resolveSpeedButton(target: unknown): 1 | -1 | null {
 
 /**
  * Bridges the publishable match shell to the HUD's keyboard and speed controls:
- * Escape closes the first open HUD overlay (menu -> research -> tax -> build dock)
+ * Escape closes the first open HUD overlay (audio settings -> menu -> research -> tax -> build dock)
  * and is consumed, or passes through to the match when no overlay is open;
  * Ctrl/Cmd+S saves case-insensitively; HUD `+`/`-` clicks and keyboard steps share
  * one speed ladder; modified keys and contentEditable typing stay with the browser.
@@ -135,6 +141,22 @@ export function installHudKeyboardBridge(options: HudKeyboardBridgeOptions): () 
     const handleKeyDown: EventListener = (rawEvent) => {
         const event = rawEvent as unknown as KeyboardEventLike;
         const overlays = readHudOverlays(doc);
+        const audioSettingsOpen = overlays.controlsSheetOpen !== true
+            && doc.querySelector(AUDIO_SETTINGS_PANEL_SELECTOR) !== null;
+        if (
+            audioSettingsOpen
+            && event.key === 'Escape'
+            && !event.defaultPrevented
+            && !event.repeat
+            && !event.ctrlKey
+            && !event.metaKey
+            && !event.altKey
+        ) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            closeAudioSettings(doc);
+            return;
+        }
         const action = resolveGameUiKeyAction(event, overlays);
 
         if (!action) {
