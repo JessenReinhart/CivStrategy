@@ -109,12 +109,29 @@ export function getRegionalCargoLabel(cargo: RegionalCargoType): string {
  * Computes the world-space midpoint of a regional supply route so the camera
  * can pan directly to the convoy corridor (or ambush zone when raided).
  */
+function nonNegativeFinite(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function finiteOrDefault(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function safeAxisMidpoint(a: number, b: number): number {
+  const aOk = Number.isFinite(a);
+  const bOk = Number.isFinite(b);
+  if (aOk && bOk) return (a + b) / 2;
+  if (aOk) return a;
+  if (bOk) return b;
+  return 0;
+}
+
 export function resolveRouteMidpoint(
   route: Pick<InterSettlementRoute, 'fromX' | 'fromY' | 'toX' | 'toY'>,
 ): RouteMidpoint {
   return {
-    x: (route.fromX + route.toX) / 2,
-    y: (route.fromY + route.toY) / 2,
+    x: safeAxisMidpoint(route.fromX, route.toX),
+    y: safeAxisMidpoint(route.fromY, route.toY),
   };
 }
 
@@ -126,23 +143,38 @@ export function buildCombinedRealmYieldSummary(
   districtBonuses?: DistrictBonusSummary,
   realmBonuses?: RealmSatelliteBonuses,
 ): CombinedRealmYieldSummary {
-  const foodPerTick = (districtBonuses?.foodBonusPerTick ?? 0) + (realmBonuses?.foodBonusPerTick ?? 0);
-  const woodPerTick = (districtBonuses?.woodBonusPerTick ?? 0) + (realmBonuses?.woodBonusPerTick ?? 0);
-  const goldPerTick = (districtBonuses?.goldBonusPerTick ?? 0) + (realmBonuses?.goldBonusPerTick ?? 0);
-  const happinessBonus = (districtBonuses?.happinessBonus ?? 0) + (realmBonuses?.happinessBonus ?? 0);
+  const foodPerTick =
+    nonNegativeFinite(districtBonuses?.foodBonusPerTick) +
+    nonNegativeFinite(realmBonuses?.foodBonusPerTick);
+  const woodPerTick =
+    nonNegativeFinite(districtBonuses?.woodBonusPerTick) +
+    nonNegativeFinite(realmBonuses?.woodBonusPerTick);
+  const goldPerTick =
+    nonNegativeFinite(districtBonuses?.goldBonusPerTick) +
+    nonNegativeFinite(realmBonuses?.goldBonusPerTick);
+  const happinessBonus =
+    nonNegativeFinite(districtBonuses?.happinessBonus) +
+    nonNegativeFinite(realmBonuses?.happinessBonus);
 
   // EconomySystem adds each training source's bonus (district + fort + armaments)
   // instead of multiplying the multipliers, so mirror that additive rule here.
-  const districtTrainingBonus = Math.max(0, (districtBonuses?.trainingSpeedMultiplier ?? 1.0) - 1.0);
-  const realmTrainingBonus = Math.max(0, (realmBonuses?.trainingSpeedMultiplier ?? 1.0) - 1.0);
+  const districtTrainingBonus = Math.max(
+    0,
+    finiteOrDefault(districtBonuses?.trainingSpeedMultiplier, 1.0) - 1.0,
+  );
+  const realmTrainingBonus = Math.max(
+    0,
+    finiteOrDefault(realmBonuses?.trainingSpeedMultiplier, 1.0) - 1.0,
+  );
   const combinedTrainingMult = 1.0 + districtTrainingBonus + realmTrainingBonus;
   const trainingSpeedBonusPct = Math.round((combinedTrainingMult - 1.0) * 100);
 
-  const suppliedFortCount = realmBonuses?.suppliedFortCount ?? 0;
-  const thrivingDistrictCount = districtBonuses?.thrivingCount ?? 0;
-  const activeSatelliteCount = realmBonuses?.activeSatelliteCount ?? 0;
+  const suppliedFortCount = Math.round(nonNegativeFinite(realmBonuses?.suppliedFortCount));
+  const thrivingDistrictCount = Math.round(nonNegativeFinite(districtBonuses?.thrivingCount));
+  const activeSatelliteCount = Math.round(nonNegativeFinite(realmBonuses?.activeSatelliteCount));
   const disruptedCount =
-    (districtBonuses?.disruptedCount ?? 0) + (realmBonuses?.disruptedSatelliteCount ?? 0);
+    Math.round(nonNegativeFinite(districtBonuses?.disruptedCount)) +
+    Math.round(nonNegativeFinite(realmBonuses?.disruptedSatelliteCount));
 
   const chips: RealmYieldChip[] = [];
   if (foodPerTick > 0) {
@@ -194,7 +226,8 @@ export function sortDistrictsByUrgency(
     .map((district, index) => ({ district, index }))
     .sort((a, b) => {
       const rankDelta =
-        DISTRICT_URGENCY_RANK[a.district.status] - DISTRICT_URGENCY_RANK[b.district.status];
+        (DISTRICT_URGENCY_RANK[a.district.status] ?? 99) -
+        (DISTRICT_URGENCY_RANK[b.district.status] ?? 99);
       if (rankDelta !== 0) return rankDelta;
       return a.index - b.index;
     })
@@ -218,7 +251,8 @@ export function sortSettlementsByUrgency(
         if (bCapital && a.settlement.status !== 'under_attack') return 1;
       }
       const rankDelta =
-        SATELLITE_URGENCY_RANK[a.settlement.status] - SATELLITE_URGENCY_RANK[b.settlement.status];
+        (SATELLITE_URGENCY_RANK[a.settlement.status] ?? 99) -
+        (SATELLITE_URGENCY_RANK[b.settlement.status] ?? 99);
       if (rankDelta !== 0) return rankDelta;
       return a.index - b.index;
     })
@@ -273,7 +307,7 @@ export function resolveRouteFocusTarget(
   convoySecurity?: RealmConvoySecuritySnapshot,
 ): RouteFocusTarget {
   const ambush = convoySecurity?.activeAmbushes.find((site) => site.routeId === route.id);
-  if (ambush) {
+  if (ambush && Number.isFinite(ambush.x) && Number.isFinite(ambush.y)) {
     return { x: ambush.x, y: ambush.y, isAmbush: true };
   }
   const midpoint = resolveRouteMidpoint(route);
@@ -288,8 +322,11 @@ export function buildConvoyLogisticsSummary(
   convoySecurity?: RealmConvoySecuritySnapshot,
 ): ConvoyLogisticsSummary | null {
   if (!convoySecurity) return null;
-  const activeConvoys = Math.max(0, convoySecurity.activeConvoys);
-  const escortedConvoys = Math.max(0, Math.min(activeConvoys, convoySecurity.escortedConvoys));
+  const activeConvoys = Math.round(nonNegativeFinite(convoySecurity.activeConvoys));
+  const escortedConvoys = Math.min(
+    activeConvoys,
+    Math.round(nonNegativeFinite(convoySecurity.escortedConvoys)),
+  );
   const activeAmbushCount = convoySecurity.activeAmbushes.length;
   if (activeConvoys === 0 && activeAmbushCount === 0) return null;
 
@@ -329,11 +366,18 @@ export function resolveRealmAlertBadge(
   realm?: RealmOverview,
   convoySecurity?: RealmConvoySecuritySnapshot,
 ): RealmAlertBadge {
-  const underAttackDistricts = districts.filter((d) => d.status === 'under_attack').length;
-  const underAttackSettlements = (realm?.settlements ?? []).filter(
-    (s) => s.status === 'under_attack',
-  ).length;
-  const raidedRoutes = realm?.raidedRoutes ?? 0;
+  let underAttackDistricts = 0;
+  for (let i = 0; i < districts.length; i++) {
+    if (districts[i].status === 'under_attack') underAttackDistricts++;
+  }
+  let underAttackSettlements = 0;
+  const settlements = realm?.settlements;
+  if (settlements) {
+    for (let i = 0; i < settlements.length; i++) {
+      if (settlements[i].status === 'under_attack') underAttackSettlements++;
+    }
+  }
+  const raidedRoutes = Math.round(nonNegativeFinite(realm?.raidedRoutes));
 
   const directAttackCount = underAttackDistricts + underAttackSettlements;
   if (directAttackCount > 0) {
