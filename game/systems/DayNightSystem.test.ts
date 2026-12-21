@@ -42,6 +42,7 @@ vi.mock('phaser', () => {
 import Phaser from 'phaser';
 import { BuildingType, Season } from '../../types';
 import { DAY_LENGTH_GAME_MS, DAY_START_HOUR, calculateDayNightState } from './dayNightMath';
+import { BUILDING_SPRITE_VISUALS, getBuildingSpriteVisual } from './BuildingSpriteVisuals';
 import { DayNightSystem } from './DayNightSystem';
 
 const gameTimeForHour = (hour: number): number =>
@@ -646,5 +647,60 @@ describe('DayNightSystem hot-path caching and zero-alloc shadow quads', () => {
         expect(internal.cachedUnitProjection).toBeNull();
         expect(internal.cachedAmbientProjection).toBeNull();
         expect(internal.ambientShadowBuffer).toBeNull();
+    });
+
+    it('guards prototype building visual lookups, non-finite timestamps/camera bounds, and NaN ambient citizen shadows', () => {
+        expect(Object.isFrozen(BUILDING_SPRITE_VISUALS)).toBe(true);
+        expect(getBuildingSpriteVisual('toString')).toBeUndefined();
+        expect(getBuildingSpriteVisual('constructor')).toBeUndefined();
+        expect(getBuildingSpriteVisual('__proto__')).toBeUndefined();
+
+        const afternoonMs = gameTimeForHour(15);
+        const { scene, createdRectangles, createdImages } = createMockScene(Season.SPRING, afternoonMs);
+        const protoBuilding = {
+            active: true,
+            getData: (key: string) => {
+                if (key === 'hp') return 100;
+                if (key === 'def') return { type: 'toString' };
+                return undefined;
+            },
+            visual: { active: true, visible: true, alpha: 1, x: 400, y: 300, list: [] },
+        };
+        scene.buildings = {
+            getLength: () => 2,
+            getChildren: () => [null, protoBuilding],
+        };
+        scene.ambientSystem = {
+            forEachVisibleCitizen: (cb) => {
+                cb(Number.NaN, 310, 0.9);
+                cb(460, 310, Number.NaN);
+                cb(460, 310, 0.9);
+            },
+        };
+
+        const system = new DayNightSystem(scene as never);
+
+        // Non-finite sceneTimeMs must bail cleanly without poisoning refresh or crossfade state
+        system.update(Number.NaN, afternoonMs);
+        expect(system.getDiagnostics().shadowRefreshCount).toBe(0);
+
+        // Non-finite camera zoom must skip overlay/shadow buffer layout without setting NaN transforms
+        const ambientRect = createdRectangles[0];
+        (ambientRect.setPosition as ReturnType<typeof vi.fn>).mockClear();
+        scene.cameras.main.zoom = Number.NaN;
+        system.update(1000, afternoonMs);
+        expect(ambientRect.setPosition).not.toHaveBeenCalled();
+        expect(system.getDiagnostics().shadowRefreshCount).toBe(0);
+
+        // Restore valid zoom: prototype building is skipped safely, NaN citizen callbacks are skipped,
+        // and the single valid ambient citizen shadow still stamps cleanly
+        scene.cameras.main.zoom = 1;
+        system.update(1300, Number.NaN);
+        expect(system.getDiagnostics().shadowRefreshCount).toBe(1);
+        expect(system.getDiagnostics().lastDrawnBuildings).toBe(0);
+        expect(system.getDiagnostics().lastStampedUnitProjections).toBe(1);
+        expect(createdImages[0].setAlpha).toHaveBeenCalledWith(1);
+
+        system.destroy();
     });
 });

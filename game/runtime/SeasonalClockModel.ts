@@ -96,7 +96,9 @@ export function getDaypart(hour: number): Daypart {
 export function formatGameClock(hour: number): string {
   const safeHour = Number.isFinite(hour) ? ((hour % 24) + 24) % 24 : 8;
   const wholeHour = Math.floor(safeHour);
-  const minute = Math.floor((safeHour - wholeHour) * 60);
+  // Add a tiny epsilon so binary float error (for example 8.3 -> 17.99999999999983 minutes)
+  // does not drop a real minute when flooring. Clamp so rounding never produces :60.
+  const minute = Math.min(59, Math.floor((safeHour - wholeHour) * 60 + 1e-9));
   return `${wholeHour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}`;
 }
 

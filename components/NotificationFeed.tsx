@@ -18,6 +18,7 @@ import type { GameStats } from '../types';
 import {
   buildNotificationJumpLabel,
   classifyNotificationCategory,
+  dismissAllNotifications,
   hasNotificationLocation,
   type NotificationCategoryId,
 } from '../game/runtime/NotificationFeedModel';
@@ -73,9 +74,7 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = ({
       return;
     }
     if (!onDismiss) return;
-    for (let i = 0; i < notifications.length; i++) {
-      onDismiss(notifications[i].id);
-    }
+    dismissAllNotifications(notifications, onDismiss);
   };
 
   return (

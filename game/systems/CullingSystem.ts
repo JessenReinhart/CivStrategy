@@ -110,7 +110,9 @@ export class CullingSystem {
   private getTreeIsoPosition(tree: TreeEntity): { x: number; y: number } {
     let cached = this.treeIsoCache.get(tree);
     if (!cached) {
-      cached = toIsoElev(tree.x, tree.y, this.scene.terrainSystem.getHeightAt(tree.x, tree.y));
+      const rawElev = this.scene.terrainSystem?.getHeightAt?.(tree.x, tree.y);
+      const elev = typeof rawElev === 'number' && Number.isFinite(rawElev) ? rawElev : 0;
+      cached = toIsoElev(tree.x, tree.y, elev);
       this.treeIsoCache.set(tree, cached);
     }
     return cached;
@@ -152,7 +154,11 @@ export class CullingSystem {
     }
 
     // R12: cull on camera movement (scroll/zoom) instead of only the 200ms timer.
-    const cam = this.scene.cameras.main;
+    const cam = this.scene.cameras?.main;
+    if (!cam) {
+      this.animateTrees(time);
+      return;
+    }
     const camScrollValid =
       Number.isFinite(cam.scrollX) &&
       Number.isFinite(cam.scrollY) &&
@@ -224,7 +230,9 @@ export class CullingSystem {
     return typeof v.setVisible === 'function'
       && typeof v.setAlpha === 'function'
       && typeof v.x === 'number'
-      && typeof v.y === 'number';
+      && Number.isFinite(v.x)
+      && typeof v.y === 'number'
+      && Number.isFinite(v.y);
   }
 
   private fadeToggle(obj: unknown, shouldShow: boolean, instant = false) {
@@ -287,8 +295,8 @@ export class CullingSystem {
   }
 
   private cullObjects() {
-    const cam = this.scene.cameras.main;
-    const view = cam.worldView;
+    const cam = this.scene.cameras?.main;
+    const view = cam?.worldView;
     if (
       !view ||
       !Number.isFinite(view.x) ||
@@ -345,7 +353,8 @@ export class CullingSystem {
     const treesInView = this.treesInView;
     treesInView.clear();
     for (let i = 0; i < candidates.length; i++) {
-      const tree = candidates[i] as TreeEntity;
+      const tree = candidates[i] as TreeEntity | undefined;
+      if (!tree || !Number.isFinite(tree.x) || !Number.isFinite(tree.y)) continue;
       const isoX = tree.x - tree.y;
       const isoY = (tree.x + tree.y) * 0.5;
       if (cullBounds.contains(isoX, isoY)) {
@@ -419,12 +428,14 @@ export class CullingSystem {
       const buildingBounds = this.buildingBounds;
       const buildings = buildingGroup.getChildren();
       for (let i = 0; i < buildings.length; i++) {
-        const visual = (buildings[i] as BuildingEntity).visual;
+        const visual = (buildings[i] as BuildingEntity | undefined)?.visual;
         if (
           !visual ||
           typeof visual.setVisible !== 'function' ||
           typeof visual.x !== 'number' ||
-          typeof visual.y !== 'number'
+          !Number.isFinite(visual.x) ||
+          typeof visual.y !== 'number' ||
+          !Number.isFinite(visual.y)
         ) {
           continue;
         }
@@ -452,11 +463,19 @@ export class CullingSystem {
       const squad = this.isFadeable(rawSquad) ? rawSquad : null;
       const visual = this.isFadeable(unit.visual) ? unit.visual : null;
 
-      // Skip if both are already hidden and position is far from viewport
+      // Skip if both are already hidden and finite position is far from viewport
       if (!(squad && squad.visible) && !(visual && visual.visible)) {
         const ux = uObj.getData('isoX') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).x;
         const uy = uObj.getData('isoY') ?? (uObj as unknown as Phaser.GameObjects.Components.Transform).y;
-        if (!farBounds.contains(ux, uy)) continue;
+        if (
+          typeof ux === 'number'
+          && Number.isFinite(ux)
+          && typeof uy === 'number'
+          && Number.isFinite(uy)
+          && !farBounds.contains(ux, uy)
+        ) {
+          continue;
+        }
       }
 
       if (visual) {

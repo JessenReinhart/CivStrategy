@@ -136,14 +136,16 @@ function clampCombatCount(raw: number | undefined, fallback: number): number {
  * diffed in unit tests before launching a live browser or GPU profile.
  */
 export function buildCityStressPlan(options: CityStressPlanOptions): CityStressPlan {
-  const density: CityStressDensity = options.density ?? 'high';
+  const density: CityStressDensity =
+    options.density && options.density in DENSITY_CONFIG ? options.density : 'high';
   const seed = typeof options.seed === 'number' && Number.isFinite(options.seed)
     ? Math.trunc(options.seed)
     : CITY_STRESS_DEFAULT_SEED;
   const enableEnemies = options.enableEnemies === true;
   const cfg = DENSITY_CONFIG[density];
   const rng = createSeededRng(seed ^ (density === 'high' ? 0x11 : density === 'medium' ? 0x22 : 0x33));
-  const { centerX, centerY } = options;
+  const centerX = Number.isFinite(options.centerX) ? options.centerX : 0;
+  const centerY = Number.isFinite(options.centerY) ? options.centerY : 0;
 
   const buildings: CityStressBuildingPlan[] = [];
   const roadSpokes: CityStressRoadSpoke[] = [];

@@ -1,0 +1,1 @@
+- Match Summary now counts surviving player villagers from VillagerSystem, so the Villagers row no longer reads 0 in the real game.

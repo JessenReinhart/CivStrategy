@@ -369,4 +369,19 @@ describe('InfiniteMapSystem', () => {
     expect(sys.getGeneratedChunkCount()).toBe(50);
     expect(sys.hasGeneratedChunk(6, 0)).toBe(true);
   });
+
+  it('never spawns trees when terrain reports Object.prototype biome keys and guards out-of-range chunk coordinates', () => {
+    const h = createHarness({
+      mapSeed: 12345,
+      getHeightAt: () => TERRAIN_CONFIG.WATER_LEVEL + 0.35,
+      getBiomeAt: () => 'toString',
+      getSlopeAt: () => ({ isBuildable: true }),
+    });
+    const sys = new InfiniteMapSystem(h.context);
+
+    expect(sys.getGeneratedChunkCount()).toBe(25);
+    expect(h.trees).toHaveLength(0);
+    expect(sys.hasGeneratedChunk(0x100000, 0)).toBe(false);
+    expect(sys.hasGeneratedChunk(-0x100001, 0)).toBe(false);
+  });
 });

@@ -94,10 +94,26 @@ describe('InfiniteChunkModel', () => {
       expect(inner.alpha).toBeGreaterThan(0);
     });
 
-    it('clamps tiny or negative radii to the 24px minimum', () => {
+    it('clamps tiny, negative, and non-finite radii to the 24px minimum', () => {
       const [outerSmall] = computeInfiniteMeadowLayers(5);
       const [outerFloor] = computeInfiniteMeadowLayers(24);
+      const [outerNan, innerNan] = computeInfiniteMeadowLayers(Number.NaN);
+      const [outerInf, innerInf] = computeInfiniteMeadowLayers(Number.POSITIVE_INFINITY);
       expect(outerSmall).toEqual(outerFloor);
+      expect(outerNan).toEqual(outerFloor);
+      expect(outerInf).toEqual(outerFloor);
+      expect(Number.isFinite(innerNan.width)).toBe(true);
+      expect(Number.isFinite(innerInf.height)).toBe(true);
+    });
+
+    it('rejects non-finite coordinates before probing terrain across all spot validators', () => {
+      const terrain = makeTerrain();
+      expect(isInfiniteWildlifeSpotValid(Number.NaN, 100, terrain)).toBe(false);
+      expect(isInfiniteWildlifeSpotValid(100, Number.POSITIVE_INFINITY, terrain)).toBe(false);
+      expect(isInfiniteFertileSpotValid(Number.NaN, 500, terrain)).toBe(false);
+      expect(isInfiniteFertileSpotValid(500, Number.NEGATIVE_INFINITY, terrain)).toBe(false);
+      expect(isInfiniteGoldMineSpotValid(Number.NaN, 900, terrain)).toBe(false);
+      expect(isInfiniteGoldMineSpotValid(900, Number.POSITIVE_INFINITY, terrain)).toBe(false);
     });
   });
 

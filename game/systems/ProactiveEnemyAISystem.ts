@@ -51,7 +51,8 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
     super.update(time, delta);
 
     if (this.mainScene.aiDisabled || this.mainScene.gameResult !== GameResult.PLAYING) return;
-    if (!Number.isFinite(time) || time - this.lastProactiveBuildTick < PROACTIVE_BUILD_INTERVAL_MS) return;
+    if (!Number.isFinite(time)) return;
+    if (time >= this.lastProactiveBuildTick && time - this.lastProactiveBuildTick < PROACTIVE_BUILD_INTERVAL_MS) return;
 
     this.lastProactiveBuildTick = time;
     this.tickTownBuild();
@@ -191,9 +192,10 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
     footprints.length = 0;
     for (let i = 0; i < existingBuildings.length; i++) {
       const building = existingBuildings[i];
-      if (!building.scene || building.getData('hp') <= 0) continue;
+      if (!building || !building.scene || building.getData('hp') <= 0) continue;
+      if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) continue;
       const otherDef = building.getData('def') as BuildingDef | undefined;
-      if (!otherDef) continue;
+      if (!otherDef || !Number.isFinite(otherDef.width) || !Number.isFinite(otherDef.height)) continue;
       footprints.push(
         building.x,
         building.y,
@@ -215,13 +217,14 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
       if (this.overlapsFootprints(x, y, footprints)) continue;
 
       const height = terrain.getHeightAt(x, y);
-      if (height <= minBuildableHeight) continue;
+      if (!Number.isFinite(height) || height <= minBuildableHeight) continue;
       const biome = terrain.getBiomeLabel(x, y);
       if (biome === 'deep' || biome === 'stone') continue;
-      if (terrain.getSlopeAt(x, y).slope > TERRAIN_CONFIG.MAX_BUILDABLE_SLOPE) continue;
+      const slope = terrain.getSlopeAt(x, y)?.slope;
+      if (typeof slope !== 'number' || !Number.isFinite(slope) || slope > TERRAIN_CONFIG.MAX_BUILDABLE_SLOPE) continue;
 
       const score = scoreBuildSiteTerrain(type, height, offset.x, offset.y, distances[i]);
-      if (score < bestScore) {
+      if (Number.isFinite(score) && score < bestScore) {
         bestScore = score;
         bestX = x;
         bestY = y;

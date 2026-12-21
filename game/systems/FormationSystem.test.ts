@@ -201,4 +201,33 @@ describe('FormationSystem Total War tactical formations', () => {
         expect(targets[1].x - targets[0].x).toBeCloseTo(40, 3);
         expect(targets[2].y - targets[0].y).toBeCloseTo(30, 3);
     });
+
+    it('guards assignUnitsToSlots and computeLockedFormationTargets against non-finite coordinates', () => {
+        const slots = [
+            new Phaser.Math.Vector2(0, 100),
+            new Phaser.Math.Vector2(40, 100),
+            new Phaser.Math.Vector2(80, 100),
+        ];
+        const unitsWithNaN = [
+            { x: Number.NaN, y: 200 },
+            { x: 40, y: 200 },
+            { x: 80, y: 200 },
+        ];
+        const assigned = FormationSystem.assignUnitsToSlots(unitsWithNaN, slots, -Math.PI / 2, false);
+        expect(assigned).toHaveLength(3);
+        assigned.forEach((slot) => {
+            expect(Number.isFinite(slot.x)).toBe(true);
+            expect(Number.isFinite(slot.y)).toBe(true);
+        });
+
+        const locked = FormationSystem.computeLockedFormationTargets(unitsWithNaN, { x: 300, y: 200 });
+        expect(Number.isFinite(locked.facingAngle)).toBe(true);
+        expect(locked.targets).toHaveLength(3);
+        locked.targets.forEach((t) => {
+            expect(Number.isFinite(t.x)).toBe(true);
+            expect(Number.isFinite(t.y)).toBe(true);
+        });
+        // Valid units preserve their 40px relative offset even when one unit had NaN
+        expect(locked.targets[2].x - locked.targets[1].x).toBeCloseTo(40, 3);
+    });
 });
