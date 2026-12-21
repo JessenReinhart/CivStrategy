@@ -1323,4 +1323,89 @@ describe('LogisticsCartSystem (Living City Phase 5 #454)', () => {
     expect(env.eventsOff).toHaveBeenCalledWith('update', expect.any(Function), sys);
     expect(env.eventsOff).toHaveBeenCalledWith('shutdown', sys.destroy, sys);
   });
+
+  it('guards prototype cargo keys, NaN step/clock/road/camera inputs, dead/NaN entities, and clock-rewind recovery', () => {
+    expect(resolveCartFrame('toString' as unknown as Parameters<typeof resolveCartFrame>[0], false, false)).toBe('cart.food.near');
+    expect(resolveCartFrame('constructor' as unknown as Parameters<typeof resolveCartFrame>[0], true, false)).toBe('cart.food.far');
+    expect(resolveCartFrame('__proto__' as unknown as Parameters<typeof resolveCartFrame>[0], false, true)).toBe('cart.food.near.left');
+
+    expect(computeTargetRoadLateralOffset(Number.NaN, 100, 0, 1, 0.5, () => 1.5)).toBe(0);
+    expect(computeTargetRoadLateralOffset(100, 100, 0, 1, Number.NaN, () => 1.5)).toBe(0);
+
+    const nanRaidOutcome = evaluateConvoyRaidOutcome(Number.NaN, 100, 0, [{ x: 100, y: 100, owner: 1 }]);
+    expect(nanRaidOutcome.raided).toBe(false);
+    expect(nanRaidOutcome.raiderCount).toBe(0);
+    const corruptedUnitOutcome = evaluateConvoyRaidOutcome(100, 100, 0, [
+      { x: Number.NaN, y: 100, owner: 1 },
+      { x: 100, y: 100, owner: Number.NaN },
+    ]);
+    expect(corruptedUnitOutcome.raided).toBe(false);
+
+    expect(
+      deriveSupplyRoutes(
+        [
+          { x: 100, y: 100, owner: Number.NaN, type: BuildingType.FARM },
+          { x: 300, y: 100, owner: 0, type: BuildingType.TOWN_CENTER },
+        ],
+        Number.NaN,
+      ),
+    ).toEqual([]);
+
+    const farm = makeBuildingObj(100, 200, 0, BuildingType.FARM);
+    const tc = makeBuildingObj(420, 200, 0, BuildingType.TOWN_CENTER);
+    const deadHouse = {
+      active: true,
+      x: 200,
+      y: 200,
+      getData: (k: string) => (k === 'hp' ? 0 : k === 'owner' ? 0 : k === 'def' ? { type: BuildingType.MARKET } : undefined),
+    };
+    const nanOwnerBldg = makeBuildingObj(250, 200, Number.NaN, BuildingType.MARKET);
+    const deadRaider = {
+      active: true,
+      x: 100,
+      y: 200,
+      getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? 100 : k === '_dead' ? true : k === 'unitType' ? 'Cavalry' : undefined),
+    };
+    const nanRaider = {
+      active: true,
+      x: Number.NaN,
+      y: 200,
+      getData: (k: string) => (k === 'owner' ? 1 : k === 'hp' ? Number.NaN : k === 'unitType' ? 'Cavalry' : undefined),
+    };
+
+    const env = makeMockContext({
+      buildings: [farm, tc, deadHouse, nanOwnerBldg],
+      units: [deadRaider as unknown as ReturnType<typeof makeUnitObj>, nanRaider],
+      roadMultiplier: Number.NaN,
+    });
+    env.scene.cameras.main.zoom = Number.NaN;
+    env.scene.cameras.main.worldView.x = Number.NaN;
+
+    const sys = new LogisticsCartSystem(env.ctx);
+    sys.step(Number.NaN, Number.NaN);
+    sys.step(100, 500);
+
+    const snaps = sys.getActiveCartSnapshots();
+    expect(snaps).toHaveLength(1);
+    expect(Number.isFinite(snaps[0].x)).toBe(true);
+    expect(Number.isFinite(snaps[0].y)).toBe(true);
+    expect(Number.isFinite(snaps[0].progress)).toBe(true);
+    expect(sys.getStats().totalRaids).toBe(0);
+
+    expect(sys.getRouteSummaryNear(100, 200, 0, Number.NaN)).toEqual({ connected: 0, raided: 0, regional: 0 });
+    expect(sys.getRouteSummaryNear(100, 200, Number.NaN, 96)).toEqual({ connected: 0, raided: 0, regional: 0 });
+
+    // Trigger a live raid at t=100_000, then rewind clock to t=1_000 -> disruption & ambush site clear cleanly
+    env.units.push(makeUnitObj(snaps[0].x, snaps[0].y, 1, 'Cavalry', 100));
+    sys.step(16, 100_000);
+    expect(sys.getDisruptedRouteIds(100_000).size).toBe(1);
+    expect(sys.getActiveAmbushSites(100_000)).toHaveLength(1);
+
+    env.units.length = 0;
+    sys.step(16, 1_000);
+    expect(sys.getDisruptedRouteIds(1_000).size).toBe(0);
+    expect(sys.getActiveAmbushSites(1_000)).toHaveLength(0);
+
+    sys.destroy();
+  });
 });
