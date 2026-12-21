@@ -15,28 +15,34 @@ let initialized = false;
 let unsubscribeAudioSettings: (() => void) | null = null;
 
 function ensureAudioContext(): AudioContext | null {
-    if (initialized) return audioContext;
-    try {
-        const AudioCtx =
-            window.AudioContext ||
-            (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return null;
-        audioContext = new AudioCtx();
-        masterGain = audioContext.createGain();
-        masterGain.gain.value = uiMasterGain(currentAudioSettings());
-        masterGain.connect(audioContext.destination);
-        initialized = true;
-        if (!unsubscribeAudioSettings) {
-            unsubscribeAudioSettings = subscribeAudioSettings((settings) => {
-                if (masterGain) masterGain.gain.value = uiMasterGain(settings);
-            });
+    if (!initialized) {
+        try {
+            const AudioCtx =
+                window.AudioContext ||
+                (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+            if (!AudioCtx) return null;
+            const created = new AudioCtx();
+            const gain = created.createGain();
+            gain.gain.value = uiMasterGain(currentAudioSettings());
+            gain.connect(created.destination);
+            audioContext = created;
+            masterGain = gain;
+            initialized = true;
+            if (!unsubscribeAudioSettings) {
+                unsubscribeAudioSettings = subscribeAudioSettings((settings) => {
+                    if (masterGain) masterGain.gain.value = uiMasterGain(settings);
+                });
+            }
+        } catch (e) {
+            console.warn('[uiAudio] AudioContext not available:', e);
+            return null;
         }
-    } catch (e) {
-        console.warn('[uiAudio] AudioContext not available:', e);
-        return null;
     }
-    if (audioContext!.state === 'suspended') {
-        audioContext!.resume();
+    // The browser suspends the context after the tab is hidden or an audio
+    // interruption ends. Resume on every call, not only on first creation, so
+    // HUD and menu sounds recover like ProceduralSoundSystem does.
+    if (audioContext && audioContext.state === 'suspended') {
+        audioContext.resume();
     }
     return audioContext;
 }
