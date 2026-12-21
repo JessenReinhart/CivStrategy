@@ -1,0 +1,1 @@
+- **Skirmish Mode kites closing threats even after ranged units engage (#966):** Ranged units set to Skirmish Mode (`K`) now retreat from nearby hostile melee while attacking or chasing, instead of only kiting when idle. Hold Position still pins the unit in place.
