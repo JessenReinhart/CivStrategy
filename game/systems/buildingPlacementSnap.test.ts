@@ -260,4 +260,62 @@ describe('resolveBuildingRoadOrientation (Living City Phase 3 #450)', () => {
         expect(orientation.entranceSide).toBe('south');
         expect(orientation.adjacentRoadTier).toBe(0);
     });
+
+    it('sanitizes non-finite or negative coordinates and footprint dimensions across placement helpers', () => {
+        const cursor = resolveCursorAlignedPlacement(
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            -32,
+            Number.NaN,
+            GRID,
+            () => Number.NaN,
+        );
+        expect(Number.isFinite(cursor.centerX)).toBe(true);
+        expect(Number.isFinite(cursor.centerY)).toBe(true);
+        expect(Number.isFinite(cursor.inputWorldX)).toBe(true);
+        expect(Number.isFinite(cursor.inputWorldY)).toBe(true);
+
+        const wallList = [
+            null as unknown as { x: number; y: number; width: number; height: number },
+            { x: Number.NaN, y: 100, width: 32, height: 32 },
+            { x: 100, y: 100, width: 32, height: 32 },
+        ];
+        const validWallSnap = snapWallToAdjacentSegment(134, 102, 32, 32, wallList, 24);
+        expect(validWallSnap).toEqual({ x: 132, y: 100, snapped: true });
+
+        const nanWallSnap = snapWallToAdjacentSegment(Number.NaN, Number.POSITIVE_INFINITY, 32, 32, wallList, 24);
+        expect(nanWallSnap).toEqual({ x: 0, y: 0, snapped: false });
+
+        const buildingList = [
+            undefined as unknown as { x: number; y: number; width: number; height: number; type: BuildingType },
+            { x: 112, y: 112, width: -16, height: 32, type: BuildingType.HOUSE },
+            { x: 112, y: 112, width: 32, height: 32, type: BuildingType.HOUSE },
+        ];
+        const validBuildingSnap = snapBuildingToAdjacentNeighbor(156, 118, 32, 32, BuildingType.HOUSE, buildingList, GRID, 22);
+        expect(validBuildingSnap.snapped).toBe(true);
+        expect(validBuildingSnap.centerX).toBe(144);
+
+        const nanBuildingSnap = snapBuildingToAdjacentNeighbor(Number.NaN, Number.NEGATIVE_INFINITY, Number.NaN, -32, BuildingType.HOUSE, buildingList, GRID, 22);
+        expect(nanBuildingSnap.snapped).toBe(false);
+        expect(Number.isFinite(nanBuildingSnap.centerX)).toBe(true);
+        expect(Number.isFinite(nanBuildingSnap.centerY)).toBe(true);
+        expect(Number.isFinite(nanBuildingSnap.inputWorldX)).toBe(true);
+        expect(Number.isFinite(nanBuildingSnap.inputWorldY)).toBe(true);
+
+        const probedCoords: Array<{ wx: number; wy: number }> = [];
+        const orientation = resolveBuildingRoadOrientation(
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            -32,
+            Number.NaN,
+            (wx, wy) => {
+                probedCoords.push({ wx, wy });
+                return 0;
+            },
+        );
+        expect(probedCoords.length).toBe(8);
+        expect(probedCoords.every((pt) => Number.isFinite(pt.wx) && Number.isFinite(pt.wy))).toBe(true);
+        expect(orientation.entranceSide).toBe('south');
+        expect(orientation.entrancePoint).toEqual({ x: 0, y: 12 });
+    });
 });

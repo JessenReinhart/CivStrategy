@@ -180,9 +180,11 @@ export function resolveDistrictRingStyle(
       district.archetype === 'civic' || district.archetype === 'market'
         ? THRIVING_GOLD_COLOR
         : baseColor;
-    const prosperityBoost = Number.isFinite(district.prosperity)
-      ? Math.min(0.06, Math.max(0, (district.prosperity - 0.7) * 0.2))
+    // EmergentDistrictModel reports prosperity on a 0..100 scale.
+    const prosperityPercent = Number.isFinite(district.prosperity)
+      ? Math.max(0, Math.min(100, district.prosperity))
       : 0;
+    const prosperityBoost = Math.min(0.06, Math.max(0, (prosperityPercent / 100 - 0.7) * 0.2));
     return {
       isoRadiusX,
       isoRadiusY,

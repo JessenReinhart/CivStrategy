@@ -1,0 +1,1 @@
+- Made `AGE_CONFIGS` unit unlocks cumulative so advancing an age no longer relocks earlier-age units: players can keep training Pikemen, Archers, Cavalry, Slingers, Axemen, and Rams after reaching Town or City-State Age, and the AI keeps recruiting them too.

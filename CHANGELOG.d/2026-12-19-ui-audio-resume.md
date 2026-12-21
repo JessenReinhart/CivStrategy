@@ -1,0 +1,1 @@
+- Fixed menu and HUD sounds (button clicks, command acknowledgement, error cues) staying silent for the rest of the session after the browser suspended the audio context (tab hidden, mobile audio interruption). `uiAudio` now resumes a suspended context on every call, as `ProceduralSoundSystem` already does.

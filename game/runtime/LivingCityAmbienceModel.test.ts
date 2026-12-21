@@ -503,4 +503,53 @@ describe('LivingCityAmbienceModel', () => {
     expect(repairingUnderBell.workshopSource).toBeNull();
     expect(repairingUnderBell.workshopActivityGain).toBe(0);
   });
+
+  it('returns frozen pre-allocated seasonal profiles and guards soundscape & bell transitions against non-finite inputs', () => {
+    const winterA = resolveSeasonalAmbienceProfile(Season.WINTER);
+    const winterB = resolveSeasonalAmbienceProfile(Season.WINTER);
+    expect(winterA).toBe(winterB);
+    expect(Object.isFrozen(winterA)).toBe(true);
+
+    const soundscape = computeLivingCitySoundscape({
+      cameraIsoX: Number.NaN,
+      cameraIsoY: Number.POSITIVE_INFINITY,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.0,
+      buildings: [
+        makeBuilding({ type: BuildingType.MARKET, isoX: Number.NaN, isoY: 0, worldX: 10, worldY: 10 }),
+        makeBuilding({ type: BuildingType.TOWN_CENTER, isoX: 20, isoY: 10, worldX: Number.NaN, worldY: 10 }),
+        makeBuilding({ type: BuildingType.MARKET, isoX: 40, isoY: 0, worldX: 40, worldY: 0 }),
+      ],
+      ambientCitizenCount: 30,
+      panicRatio: 0,
+      hour: 12,
+    });
+    expect(Number.isFinite(soundscape.marketMurmurGain)).toBe(true);
+    expect(soundscape.marketMurmurGain).toBeGreaterThan(0);
+    expect(Number.isFinite(soundscape.fireCrackleGain)).toBe(true);
+    // Closer Town Center with NaN worldX is skipped in favor of the finite Market anchor
+    expect(soundscape.civicAnchor).toEqual({ worldX: 40, worldY: 0 });
+
+    expect(
+      detectCivicBellTransition({
+        prevHour: Number.NaN,
+        currentHour: 6.1,
+        panicRatio: 0,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: 0,
+        nowMs: 30_000,
+      }),
+    ).toBeNull();
+    expect(
+      detectCivicBellTransition({
+        prevHour: 5.9,
+        currentHour: 6.1,
+        panicRatio: 0.9,
+        hasCivicAnchor: true,
+        lastAlarmAtMs: Number.NaN,
+        nowMs: 30_000,
+      }),
+    ).toBeNull();
+  });
 });

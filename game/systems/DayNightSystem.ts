@@ -6,6 +6,7 @@ import { normalizeGameContext } from '../runtime/normalizeGameContext';
 import { BuildingDef, type GameUnit, Season } from '../../types';
 import {
   BUILDING_SPRITE_VISUALS,
+  getBuildingSpriteVisual,
   type BuildingSpriteVisualConfig,
 } from './BuildingSpriteVisuals';
 import {
@@ -146,6 +147,7 @@ export class DayNightSystem {
     const layout = this.ambientShadowLayout;
     const projection = this.ambientShadowProjection;
     if (!buffer || !layout || !projection) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(alpha) || alpha <= 0) return;
     if (!this.contains(layout, x, y)) return;
     this.stampUnitProjection(
       buffer,
@@ -295,7 +297,7 @@ export class DayNightSystem {
 
   /** Called by MainScene after serialized game time advances. */
   public update(sceneTimeMs: number, gameTimeMs: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || !Number.isFinite(sceneTimeMs)) return;
 
     if (this.scene.stressTestConfig) {
       this.setVisualsVisible(false);
@@ -306,9 +308,12 @@ export class DayNightSystem {
     const activeSeason = this.getActiveSeason();
     const seasonChanged = activeSeason !== this.lastAppliedSeason;
     this.lastAppliedSeason = activeSeason;
-    if (seasonChanged || gameTimeMs !== this.lastStateGameTimeMs) {
-      this.lastStateGameTimeMs = gameTimeMs;
-      this.currentState = this.createStateSnapshot(gameTimeMs, activeSeason);
+    const safeGameTimeMs = Number.isFinite(gameTimeMs)
+      ? gameTimeMs
+      : (Number.isFinite(this.lastStateGameTimeMs) ? this.lastStateGameTimeMs : 0);
+    if (seasonChanged || safeGameTimeMs !== this.lastStateGameTimeMs) {
+      this.lastStateGameTimeMs = safeGameTimeMs;
+      this.currentState = this.createStateSnapshot(safeGameTimeMs, activeSeason);
     }
     this.updateAmbientOverlay(this.currentState);
     this.updateShadowCrossfade(sceneTimeMs);
@@ -484,10 +489,22 @@ export class DayNightSystem {
   }
 
   private updateAmbientOverlay(state: Readonly<DayNightState>): void {
-    const camera = this.scene.cameras.main;
+    const camera = this.scene.cameras?.main;
+    const worldView = camera?.worldView;
+    if (
+      !camera
+      || !worldView
+      || !Number.isFinite(camera.zoom)
+      || camera.zoom <= 0
+      || !Number.isFinite(worldView.left)
+      || !Number.isFinite(worldView.top)
+      || !Number.isFinite(worldView.width)
+      || !Number.isFinite(worldView.height)
+    ) {
+      return;
+    }
     const zoom = Math.max(0.01, camera.zoom);
     const padding = 4 / zoom;
-    const worldView = camera.worldView;
     const x = worldView.left - padding;
     const y = worldView.top - padding;
     const width = worldView.width + padding * 2;
@@ -565,6 +582,7 @@ export class DayNightSystem {
     const nextBufferIndex = this.hasRenderedShadows ? 1 - this.currentBufferIndex : this.currentBufferIndex;
     const nextBuffer = this.shadowBuffers[nextBufferIndex];
     const layout = this.layoutShadowBuffer(nextBuffer);
+    if (!layout) return;
     const ctx = nextBuffer.texture.context;
 
     ctx.save();
@@ -612,8 +630,23 @@ export class DayNightSystem {
     this.lastCrossfadeProgress = Number.NaN;
   }
 
-  private layoutShadowBuffer(buffer: ShadowBuffer): ShadowBufferLayout {
-    const camera = this.scene.cameras.main;
+  private layoutShadowBuffer(buffer: ShadowBuffer): ShadowBufferLayout | null {
+    const camera = this.scene.cameras?.main;
+    const worldView = camera?.worldView;
+    if (
+      !camera
+      || !worldView
+      || !Number.isFinite(camera.zoom)
+      || camera.zoom <= 0
+      || !Number.isFinite(camera.width)
+      || !Number.isFinite(camera.height)
+      || camera.width <= 0
+      || camera.height <= 0
+      || !Number.isFinite(worldView.left)
+      || !Number.isFinite(worldView.top)
+    ) {
+      return null;
+    }
     const zoom = Math.max(0.01, camera.zoom);
     const worldPadding = SHADOW_BUFFER_PADDING_PX / zoom;
     const worldWidth = camera.width / zoom + worldPadding * 2;
@@ -656,16 +689,16 @@ export class DayNightSystem {
     const canProjectBuildings =
       state.shadowAlpha > MIN_VISIBLE_SHADOW_ALPHA && state.shadowLength > 0;
     for (const building of buildings) {
-      if (!building.active || building.getData('hp') <= 0) continue;
+      if (!building || !building.active || building.getData('hp') <= 0) continue;
 
       const visual = (building as BuildingWithVisual).visual;
-      if (!visual?.active || !visual.visible || visual.alpha <= 0.01) continue;
+      if (!visual?.active || !visual.visible || !Number.isFinite(visual.alpha) || visual.alpha <= 0.01) continue;
       if (!this.contains(layout, visual.x, visual.y)) continue;
 
       const def = building.getData('def') as BuildingDef | undefined;
       if (!def) continue;
 
-      const config = BUILDING_SPRITE_VISUALS[def.type];
+      const config = getBuildingSpriteVisual(def.type);
       if (!config) continue;
       const sprite = this.findBuildingSprite(visual, config.key);
       if (!sprite) continue;
@@ -781,11 +814,12 @@ export class DayNightSystem {
 
     for (const visual of visuals) {
       this.lastScannedTreeVisuals++;
-      if (!visual.active || !visual.visible || visual.alpha <= 0.01) continue;
-      if (visual.texture.key !== 'tree' && visual.texture.key !== 'stump') continue;
+      if (!visual || !visual.active || !visual.visible || !Number.isFinite(visual.alpha) || visual.alpha <= 0.01) continue;
+      if (visual.texture?.key !== 'tree' && visual.texture?.key !== 'stump') continue;
       if (!this.contains(layout, visual.x, visual.y)) continue;
 
-      const width = Math.max(12, visual.displayWidth * 0.65);
+      const safeDisplayWidth = Number.isFinite(visual.displayWidth) ? Math.abs(visual.displayWidth) : 0;
+      const width = Math.max(12, safeDisplayWidth * 0.65);
       this.stampContact(
         buffer,
         layout,
@@ -819,7 +853,7 @@ export class DayNightSystem {
     projection: ReturnType<typeof calculateShadowProjection>,
     alpha: number,
   ): void {
-    if (projection.length <= 0 || alpha <= 0) return;
+    if (!Number.isFinite(projection.length) || projection.length <= 0 || !Number.isFinite(alpha) || alpha <= 0) return;
 
     const baseX = visual.x;
     const baseY = visual.y + 2;
@@ -998,7 +1032,7 @@ export class DayNightSystem {
     projection: ReturnType<typeof calculateShadowProjection>,
     alpha: number,
   ): void {
-    if (projection.length <= 0 || alpha <= 0) return;
+    if (!Number.isFinite(projection.length) || projection.length <= 0 || !Number.isFinite(alpha) || alpha <= 0) return;
 
     const contactWidth = rootWidth * 2.4;
     this.stampContact(
@@ -1054,7 +1088,7 @@ export class DayNightSystem {
     alpha: number,
     endWidthScale: number,
   ): void {
-    if (projection.length <= 0 || alpha <= 0) return;
+    if (!Number.isFinite(projection.length) || projection.length <= 0 || !Number.isFinite(alpha) || alpha <= 0) return;
 
     const endCenterX = shadowBase.centerX + projection.directionX * projection.length;
     const endCenterY = shadowBase.centerY + projection.directionY * projection.length;
@@ -1133,7 +1167,7 @@ export class DayNightSystem {
     y3: number,
     alpha: number,
   ): void {
-    if (alpha <= 0) return;
+    if (!Number.isFinite(alpha) || alpha <= 0) return;
 
     const ctx = buffer.texture.context;
     const scale = layout.pixelsPerWorld;
@@ -1169,7 +1203,7 @@ export class DayNightSystem {
     gradEndY: number,
     alpha: number,
   ): void {
-    if (alpha <= 0) return;
+    if (!Number.isFinite(alpha) || alpha <= 0) return;
 
     const ctx = buffer.texture.context;
     const scale = layout.pixelsPerWorld;
@@ -1223,7 +1257,7 @@ export class DayNightSystem {
     height: number,
     alpha: number,
   ): void {
-    if (alpha <= 0) return;
+    if (!Number.isFinite(alpha) || alpha <= 0) return;
     const source = this.getContactShadowSource();
     if (!source) return;
 
@@ -1248,7 +1282,7 @@ export class DayNightSystem {
     rotation: number,
     alpha: number,
   ): void {
-    if (alpha <= 0) return;
+    if (!Number.isFinite(alpha) || alpha <= 0) return;
     const source = this.getContactShadowSource();
     if (!source) return;
 

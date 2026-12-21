@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { NotificationFeed } from './NotificationFeed';
+import { dismissAllNotifications } from '../game/runtime/NotificationFeedModel';
 
 describe('NotificationFeed', () => {
   it('renders nothing when there are no notifications', () => {
@@ -99,5 +100,26 @@ describe('NotificationFeed', () => {
     expect(multiWithHandlerHtml).toContain('aria-label="Clear all notifications"');
     expect(multiWithHandlerHtml).toContain('Clear all');
     expect(NotificationFeed.displayName).toBe('NotificationFeed');
+  });
+
+  it('dismisses every notification even when each dismiss mutates the shared feed array', () => {
+    const liveNotifications = [1, 2, 3, 4].map((id) => ({
+      id,
+      text: `Event ${id}`,
+      severity: 'info' as const,
+      timestamp: Date.now(),
+      duration: 4000,
+    }));
+    const dismissedIds: number[] = [];
+    const onDismiss = (id: number) => {
+      dismissedIds.push(id);
+      const index = liveNotifications.findIndex((notification) => notification.id === id);
+      if (index !== -1) liveNotifications.splice(index, 1);
+    };
+
+    dismissAllNotifications(liveNotifications, onDismiss);
+
+    expect(dismissedIds).toEqual([1, 2, 3, 4]);
+    expect(liveNotifications).toEqual([]);
   });
 });

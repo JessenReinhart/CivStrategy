@@ -151,6 +151,30 @@ describe('ResearchManager', () => {
     rm.setActiveResearch(0, VILLAGE_TECH.id, 1000);
     expect(rm.getActive(0)).toBeNull();
   });
+
+  it('rejects Object.prototype tech keys and recovers from corrupted NaN active remainingMs', () => {
+    const rm = new ResearchManager(makeScene() as never);
+    const protoTech = 'toString' as TechId;
+
+    expect(rm.tryStart(0, protoTech, Age.VILLAGE, VILLAGE_TECH.hostBuildingTypes[0])).toEqual({
+      ok: false,
+      reason: 'Unknown tech',
+    });
+
+    rm.setCompleted(0, [protoTech, 'constructor' as TechId, VILLAGE_TECH.id]);
+    expect(rm.getCompleted(0)).toEqual([VILLAGE_TECH.id]);
+    expect(() => rm.rebuildSnapshotPublic(0)).not.toThrow();
+
+    rm.setActiveResearch(0, protoTech, 1_000);
+    expect(rm.getActive(0)).toBeNull();
+
+    // Corrupted NaN remainingMs on an active research recovers to totalMs instead of soft-locking
+    rm.setCompleted(0, []);
+    expect(rm.tryStart(0, VILLAGE_TECH.id, Age.VILLAGE, VILLAGE_TECH.hostBuildingTypes[0])).toEqual({ ok: true });
+    rm.getActive(0)!.remainingMs = Number.NaN;
+    expect(rm.tick(100)).toBe(true);
+    expect(rm.getActive(0)?.remainingMs).toBe(VILLAGE_TECH.researchTimeMs - 100);
+  });
 });
 
 describe('PlayerSceneBootstrap research event handlers', () => {

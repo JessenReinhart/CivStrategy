@@ -277,4 +277,21 @@ describe('MapGenerationSystem', () => {
     harness.system.spawnStartingGoldMines(1200, 1200, 4);
     expect(harness.spawnedGoldMines).toHaveLength(0);
   });
+
+  it('guards TREE_DENSITY and map dimensions against Object.prototype keys and non-finite bounds', () => {
+    expect(Object.isFrozen(MapGenerationSystem.TREE_DENSITY)).toBe(true);
+    expect(MapGenerationSystem.getTreeDensity('forest')).toBe(1.0);
+    for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__', 'unknown'] as const) {
+      expect(MapGenerationSystem.getTreeDensity(badKey)).toBe(0);
+    }
+
+    const harness = createHarness({ mapWidth: Number.POSITIVE_INFINITY, mapHeight: Number.NaN });
+    harness.system.createEnvironment();
+    harness.system.generateFertileZones();
+    harness.system.generateForestsAndAnimals();
+    harness.system.spawnStartingForest(Number.NaN, 1200, 10);
+    harness.system.spawnStartingGoldMines(1200, Number.POSITIVE_INFINITY, 4);
+    expect(harness.spawnedTrees).toHaveLength(0);
+    expect(harness.spawnedGoldMines).toHaveLength(0);
+  });
 });
