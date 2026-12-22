@@ -112,6 +112,23 @@ const TIER_RANK: Record<WorkforcePriorityTier, number> = {
   normal: 3,
 };
 
+interface PrioritizedBuildingEntry {
+  building: WorkBuilding;
+  index: number;
+  target: number;
+  decision: ReturnType<typeof evaluateWorkplacePriority>;
+}
+
+interface IndexedSnapshotRow {
+  row: WorkforceBuildingSnapshot;
+  index: number;
+}
+
+function isAliveBuilding(candidate: WorkBuilding): boolean {
+  const hp = Number(candidate.getData('hp') ?? 0);
+  return Number.isFinite(hp) && hp > 0;
+}
+
 function getAcceptedResources(type: string): string[] {
   let cached = acceptedResourcesCache.get(type);
   if (!cached) {
@@ -159,7 +176,10 @@ export class StrongholdWorkforceSystem {
   private readonly workerListPool: VillagerData[][] = [];
   private readonly districtByBuildingScratch = new Map<WorkBuilding, WorkforceDistrictRef | undefined>();
   private readonly scoreCacheScratch = new Map<WorkBuilding, number>();
+  private readonly prioritizedScratch: PrioritizedBuildingEntry[] = [];
+  private readonly indexedRowsScratch: IndexedSnapshotRow[] = [];
   private readonly militiaStrongholdCandidatesScratch: MilitiaStrongholdCandidate<WorkBuilding>[] = [];
+  private readonly militiaRecruitCandidatesScratch: MilitiaRecruitCandidate<VillagerData>[] = [];
   private readonly isoScratch: Point2D = { x: 0, y: 0 };
   private readonly onShutdown = (): void => {
     this.destroy();
@@ -206,7 +226,10 @@ export class StrongholdWorkforceSystem {
     this.idleScratch.length = 0;
     this.districtByBuildingScratch.clear();
     this.scoreCacheScratch.clear();
+    this.prioritizedScratch.length = 0;
+    this.indexedRowsScratch.length = 0;
     this.militiaStrongholdCandidatesScratch.length = 0;
+    this.militiaRecruitCandidatesScratch.length = 0;
     this.lastSnapshotKey = '';
     if ((this.scene as LivingCityWorkforceScene).workforceSystem === this) {
       (this.scene as LivingCityWorkforceScene).workforceSystem = undefined;
@@ -285,12 +308,8 @@ export class StrongholdWorkforceSystem {
     const districtByBuilding = this.districtByBuildingScratch;
     districtByBuilding.clear();
 
-    const prioritized = new Array<{
-      building: WorkBuilding;
-      index: number;
-      target: number;
-      decision: ReturnType<StrongholdWorkforceSystem['evaluateBuilding']>;
-    }>(buildings.length);
+    const prioritized = this.prioritizedScratch;
+    prioritized.length = 0;
 
     for (let index = 0; index < buildings.length; index++) {
       const building = buildings[index];
@@ -301,7 +320,7 @@ export class StrongholdWorkforceSystem {
       const district = matchWorkplaceDistrict(building.x, building.y, districts);
       districtByBuilding.set(building, district);
       const decision = this.evaluateBuilding(building, workerCount, target, district, priorityContext);
-      prioritized[index] = { building, index, target, decision };
+      prioritized.push({ building, index, target, decision });
     }
 
     prioritized.sort((a, b) => {
@@ -341,6 +360,7 @@ export class StrongholdWorkforceSystem {
       building.setData('assignedWorker', workers && workers.length > 0 ? workers[0] : undefined);
     }
 
+    prioritized.length = 0;
     idle.length = 0;
     this.publishSnapshot(forceSnapshot, {
       buildingScan,
@@ -372,8 +392,11 @@ export class StrongholdWorkforceSystem {
     const cam = this.scene.cameras?.main;
     if (!building || !cam?.centerOn) return false;
 
-    const h = this.scene.terrainSystem?.getHeightAt?.(building.x, building.y) ?? 0;
+    if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) return false;
+    const rawH = this.scene.terrainSystem?.getHeightAt?.(building.x, building.y) ?? 0;
+    const h = Number.isFinite(rawH) ? rawH : 0;
     const iso = toIsoElevInto(this.isoScratch, building.x, building.y, h);
+    if (!Number.isFinite(iso.x) || !Number.isFinite(iso.y)) return false;
     cam.centerOn(iso.x, iso.y);
     return true;
   }
@@ -403,7 +426,8 @@ export class StrongholdWorkforceSystem {
     const resources = snap?.resources ?? this.scene.resources;
     const food = Number(resources?.food ?? 0);
     const wood = Number(resources?.wood ?? 0);
-    const gameTimeMs = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+    const rawGameTimeMs = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+    const gameTimeMs = Number.isFinite(rawGameTimeMs) ? rawGameTimeMs : 0;
 
     return evaluateMilitiaLevyStatus({
       villagerCount,
@@ -449,14 +473,17 @@ export class StrongholdWorkforceSystem {
     this.scene.villagerSystem.destroyVillager(recruit);
 
     if (this.scene.resources) {
-      this.scene.resources.food = Math.max(0, this.scene.resources.food - MILITIA_LEVY_FOOD_COST);
-      this.scene.resources.wood = Math.max(0, this.scene.resources.wood - MILITIA_LEVY_WOOD_COST);
+      const currentFood = Number.isFinite(this.scene.resources.food) ? this.scene.resources.food : 0;
+      const currentWood = Number.isFinite(this.scene.resources.wood) ? this.scene.resources.wood : 0;
+      this.scene.resources.food = Math.max(0, currentFood - MILITIA_LEVY_FOOD_COST);
+      this.scene.resources.wood = Math.max(0, currentWood - MILITIA_LEVY_WOOD_COST);
     }
     if (typeof this.scene.happiness === 'number' && Number.isFinite(this.scene.happiness)) {
       this.scene.happiness = Math.max(0, this.scene.happiness - MILITIA_LEVY_HAPPINESS_PENALTY);
     }
 
-    this.lastMilitiaLevyAtMs = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+    const rawLevyTime = Number((this.scene as MainScene & { gameTime?: number }).gameTime ?? 0);
+    this.lastMilitiaLevyAtMs = Number.isFinite(rawLevyTime) ? rawLevyTime : 0;
 
     const sound = (this.scene as MainScene & {
       soundSystem?: { playCivicBell?: (x: number, y: number, mode: 'dawn' | 'dusk' | 'alarm') => void };
@@ -498,7 +525,8 @@ export class StrongholdWorkforceSystem {
     for (let i = 0; i < allBuildings.length; i++) {
       const candidate = allBuildings[i];
       if (candidate.getData('owner') !== 0) continue;
-      if (Number(candidate.getData('hp') ?? 0) <= 0) continue;
+      if (!isAliveBuilding(candidate)) continue;
+      if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
       const type = candidate.getData('def')?.type as BuildingType | undefined;
       if (type !== BuildingType.TOWN_CENTER && type !== BuildingType.CASTLE) continue;
       candidates.push({ building: candidate, type, x: candidate.x, y: candidate.y });
@@ -517,13 +545,14 @@ export class StrongholdWorkforceSystem {
     const districts = this.getDistricts();
     const scoreCache = this.scoreCacheScratch;
     scoreCache.clear();
-    const candidates = new Array<MilitiaRecruitCandidate<VillagerData>>(villagers.length);
+    const candidates = this.militiaRecruitCandidatesScratch;
+    candidates.length = 0;
 
     for (let i = 0; i < villagers.length; i++) {
       const villager = villagers[i];
       const job = villager.jobBuilding as WorkBuilding | undefined;
       if (!job) {
-        candidates[i] = { villager, isIdle: true, workplacePriorityScore: 0 };
+        candidates.push({ villager, isIdle: true, workplacePriorityScore: 0 });
         continue;
       }
       let score = scoreCache.get(job);
@@ -535,11 +564,13 @@ export class StrongholdWorkforceSystem {
         score = this.evaluateBuilding(job, workerCount, target, district, priorityContext).priorityScore;
         scoreCache.set(job, score);
       }
-      candidates[i] = { villager, isIdle: false, workplacePriorityScore: score };
+      candidates.push({ villager, isIdle: false, workplacePriorityScore: score });
     }
 
     scoreCache.clear();
-    return selectMilitiaRecruit(candidates);
+    const selected = selectMilitiaRecruit(candidates);
+    candidates.length = 0;
+    return selected;
   }
 
   private handleSetTarget(payload: { buildingId?: string; target?: number }): void {
@@ -553,7 +584,7 @@ export class StrongholdWorkforceSystem {
     this.targets.set(building, target);
     building.setData('workforceTarget', target);
     this.reconcile();
-    this.scene.economySystem.updateStats();
+    this.scene.economySystem.updateStats?.();
   }
 
   private buildPriorityContext(playerVillagerCount?: number): WorkforcePriorityContext {
@@ -589,7 +620,9 @@ export class StrongholdWorkforceSystem {
     const def = building.getData('def');
     const hp = Number(building.getData('hp') ?? 0);
     const maxHp = Number(building.getData('maxHp') ?? def?.maxHp ?? 0);
-    const hpRatio = maxHp > 0 ? hp / maxHp : 1;
+    const hpRatio = Number.isFinite(hp) && Number.isFinite(maxHp) && maxHp > 0
+      ? Math.max(0, Math.min(1, hp / maxHp))
+      : 1;
 
     return evaluateWorkplacePriority(
       {
@@ -612,7 +645,8 @@ export class StrongholdWorkforceSystem {
     const priorityContext = precomputed?.priorityContext ?? this.buildPriorityContext(villagers.length);
     const districts = precomputed?.districts ?? this.getDistricts();
 
-    const indexedRows = new Array<{ row: WorkforceBuildingSnapshot; index: number }>(buildings.length);
+    const indexedRows = this.indexedRowsScratch;
+    indexedRows.length = 0;
     let totalSlots = 0;
     let enabledSlots = 0;
     let filledSlots = 0;
@@ -651,7 +685,7 @@ export class StrongholdWorkforceSystem {
         priorityTier: decision.tier,
         ...(decision.reason ? { staffingReason: decision.reason } : {}),
       };
-      indexedRows[index] = { row, index };
+      indexedRows.push({ row, index });
     }
 
     indexedRows.sort((a, b) => {
@@ -665,6 +699,7 @@ export class StrongholdWorkforceSystem {
     for (let i = 0; i < indexedRows.length; i++) {
       orderedRows[i] = indexedRows[i].row;
     }
+    indexedRows.length = 0;
 
     return {
       totalVillagers: villagers.length,
@@ -710,6 +745,7 @@ export class StrongholdWorkforceSystem {
     for (let i = 0; i < allBuildings.length; i++) {
       const candidate = allBuildings[i];
       if (candidate.getData('owner') !== 0) continue;
+      if (!isAliveBuilding(candidate)) continue;
       const def = candidate.getData('def');
       const type = def?.type as BuildingType | undefined;
 
@@ -717,14 +753,15 @@ export class StrongholdWorkforceSystem {
         bonfires.push(candidate);
       }
 
-      if (Number(candidate.getData('hp') ?? 0) <= 0) continue;
-
-      if (type === BuildingType.TOWN_CENTER || type === BuildingType.CASTLE) {
+      if (
+        (type === BuildingType.TOWN_CENTER || type === BuildingType.CASTLE) &&
+        Number.isFinite(candidate.x) &&
+        Number.isFinite(candidate.y)
+      ) {
         hasStronghold = true;
       }
 
-      const isGoldDropsite = type === BuildingType.TOWN_CENTER;
-      if ((def?.workerNeeds ?? 0) > 0 || isGoldDropsite) {
+      if (this.getCapacity(candidate) > 0) {
         workBuildings.push(candidate);
       }
     }
@@ -737,11 +774,8 @@ export class StrongholdWorkforceSystem {
     for (let i = 0; i < allBuildings.length; i++) {
       const candidate = allBuildings[i];
       if (candidate.getData('owner') !== 0) continue;
-      if (Number(candidate.getData('hp') ?? 0) <= 0) continue;
-      const def = candidate.getData('def');
-      const type = def?.type as BuildingType | undefined;
-      const isGoldDropsite = type === BuildingType.TOWN_CENTER;
-      if ((def?.workerNeeds ?? 0) <= 0 && !isGoldDropsite) continue;
+      if (!isAliveBuilding(candidate)) continue;
+      if (this.getCapacity(candidate) <= 0) continue;
       if (this.getBuildingId(candidate) === buildingId) {
         return candidate;
       }
@@ -791,7 +825,8 @@ export class StrongholdWorkforceSystem {
     // job. Surface that legacy job as a real workforce slot instead of letting
     // gold production bypass the management model.
     if (def?.type === BuildingType.TOWN_CENTER) return 1;
-    return Math.max(0, Math.floor(def?.workerNeeds ?? 0));
+    const rawNeeds = Number(def?.workerNeeds ?? 0);
+    return Number.isFinite(rawNeeds) && rawNeeds > 0 ? Math.floor(rawNeeds) : 0;
   }
 
   private ensureTarget(building: WorkBuilding, capacity: number): number {
@@ -813,11 +848,13 @@ export class StrongholdWorkforceSystem {
 
   private releaseWorker(villager: VillagerData, bonfires?: readonly WorkBuilding[]): void {
     const rally = this.findNearestBonfire(villager, bonfires);
-    this.scene.villagerSystem.sendToRallyPoint(
-      villager,
-      rally?.x ?? villager.x,
-      rally?.y ?? villager.y,
-    );
+    const targetX = rally && Number.isFinite(rally.x)
+      ? rally.x
+      : (Number.isFinite(villager.x) ? villager.x : 0);
+    const targetY = rally && Number.isFinite(rally.y)
+      ? rally.y
+      : (Number.isFinite(villager.y) ? villager.y : 0);
+    this.scene.villagerSystem.sendToRallyPoint(villager, targetX, targetY);
 
     // If pathfinding rejects even the rally/current-position request, force a
     // safe idle state so a disabled slot can never be silently refilled.
@@ -838,11 +875,14 @@ export class StrongholdWorkforceSystem {
     let nearest: WorkBuilding | undefined;
     let bestDistance = Number.POSITIVE_INFINITY;
 
+    const hasFiniteVillager = Number.isFinite(villager.x) && Number.isFinite(villager.y);
     if (precomputedBonfires) {
       for (let i = 0; i < precomputedBonfires.length; i++) {
         const candidate = precomputedBonfires[i];
+        if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
+        if (!hasFiniteVillager) return candidate;
         const distance = Phaser.Math.Distance.Squared(villager.x, villager.y, candidate.x, candidate.y);
-        if (distance < bestDistance) {
+        if (Number.isFinite(distance) && distance < bestDistance) {
           bestDistance = distance;
           nearest = candidate;
         }
@@ -854,9 +894,12 @@ export class StrongholdWorkforceSystem {
     for (let i = 0; i < allBuildings.length; i++) {
       const candidate = allBuildings[i];
       if (candidate.getData('owner') !== villager.owner) continue;
+      if (!isAliveBuilding(candidate)) continue;
       if (candidate.getData('def')?.type !== BuildingType.BONFIRE) continue;
+      if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
+      if (!hasFiniteVillager) return candidate;
       const distance = Phaser.Math.Distance.Squared(villager.x, villager.y, candidate.x, candidate.y);
-      if (distance < bestDistance) {
+      if (Number.isFinite(distance) && distance < bestDistance) {
         bestDistance = distance;
         nearest = candidate;
       }
@@ -866,13 +909,15 @@ export class StrongholdWorkforceSystem {
   }
 
   private findNearestWorkerIndex(villagers: VillagerData[], building: WorkBuilding): number {
+    if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) return 0;
     let bestIndex = 0;
     let bestDistance = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < villagers.length; i++) {
       const villager = villagers[i];
+      if (!Number.isFinite(villager.x) || !Number.isFinite(villager.y)) continue;
       const distance = Phaser.Math.Distance.Squared(villager.x, villager.y, building.x, building.y);
-      if (distance < bestDistance) {
+      if (Number.isFinite(distance) && distance < bestDistance) {
         bestDistance = distance;
         bestIndex = i;
       }
