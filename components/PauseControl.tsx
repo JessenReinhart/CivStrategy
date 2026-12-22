@@ -5,6 +5,7 @@ import {
   subscribePauseState,
   type PauseState,
 } from '../game/runtime/pauseState';
+import { installPauseSpaceKeyGuard } from '../utils/pauseSpaceKeyGuard';
 
 export interface PauseIndicatorProps {
   state: PauseState;
@@ -76,6 +77,13 @@ export const PauseControl: React.FC = React.memo(() => {
   const [state, setState] = useState<PauseState>(() => currentPauseState());
 
   useEffect(() => subscribePauseState(setState), []);
+
+  // Space pauses the match, but it also clicks whatever HUD control has focus.
+  // While a match is live, route Space on a focused control through the pause toggle.
+  useEffect(() => {
+    if (!state.active) return;
+    return installPauseSpaceKeyGuard({ onToggle: requestTogglePause });
+  }, [state.active]);
 
   return <PauseIndicator state={state} onToggle={requestTogglePause} />;
 });
