@@ -119,16 +119,18 @@ export interface ExpandedSliceLayer {
 export const DEFAULT_ISO_FORESHORTEN_Y = 0.5;
 export const DEFAULT_MIN_SHADE = 0.8;
 export const DEFAULT_MAX_SHADE = 1.0;
+export const MAX_SLICE_REPEAT = 64;
+
+const TWO_PI = Math.PI * 2;
 
 /**
- * Wrap any radian angle into `[-Math.PI, Math.PI]`.
+ * Wrap any radian angle into `[-Math.PI, Math.PI]` in O(1) time.
  */
 export function normalizeAngle(rad: number): number {
   if (!Number.isFinite(rad)) return 0;
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
+  const wrapped = ((((rad + Math.PI) % TWO_PI) + TWO_PI) % TWO_PI) - Math.PI;
+  if (wrapped === -Math.PI && rad > 0) return Math.PI;
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -139,7 +141,8 @@ export function normalizeAngle(rad: number): number {
  */
 export function worldVectorToIsoAngle(dx: number, dy: number, epsilon = 1e-4): number | null {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
-  if (Math.hypot(dx, dy) <= epsilon) return null;
+  const safeEpsilon = Number.isFinite(epsilon) && epsilon >= 0 ? epsilon : 1e-4;
+  if (Math.hypot(dx, dy) <= safeEpsilon) return null;
   const isoDx = dx - dy;
   const isoDy = (dx + dy) * 0.5;
   return Math.atan2(isoDy, isoDx);
@@ -199,9 +202,13 @@ export function computeSliceShadeTint(
   minShade = DEFAULT_MIN_SHADE,
   maxShade = DEFAULT_MAX_SHADE,
 ): number {
-  const safeMin = Math.max(0.2, Math.min(1, minShade));
-  const safeMax = Math.max(safeMin, Math.min(1, maxShade));
-  const t = totalLayers <= 1 ? 1 : Math.max(0, Math.min(1, layerIndex / (totalLayers - 1)));
+  const rawMin = Number.isFinite(minShade) ? minShade : DEFAULT_MIN_SHADE;
+  const rawMax = Number.isFinite(maxShade) ? maxShade : DEFAULT_MAX_SHADE;
+  const safeMin = Math.max(0.2, Math.min(1, rawMin));
+  const safeMax = Math.max(safeMin, Math.min(1, rawMax));
+  const safeTotal = Number.isFinite(totalLayers) ? Math.floor(totalLayers) : 1;
+  const safeIndex = Number.isFinite(layerIndex) ? layerIndex : 0;
+  const t = safeTotal <= 1 ? 1 : Math.max(0, Math.min(1, safeIndex / (safeTotal - 1)));
   const brightness = safeMin + (safeMax - safeMin) * t;
   const channel = Math.max(0, Math.min(255, Math.round(brightness * 255)));
   return (channel << 16) | (channel << 8) | channel;
@@ -215,7 +222,10 @@ export function computeSliceLayouts(spec: SpriteStackSpec): ExpandedSliceLayer[]
   const expanded: Array<{ sourceSliceIndex: number; slice: SpriteStackSlice }> = [];
   for (let s = 0; s < spec.slices.length; s++) {
     const slice = spec.slices[s];
-    const repeat = Math.max(1, Math.floor(slice.repeat ?? 1));
+    const rawRepeat = slice.repeat ?? 1;
+    const repeat = Number.isFinite(rawRepeat)
+      ? Math.min(MAX_SLICE_REPEAT, Math.max(1, Math.floor(rawRepeat)))
+      : 1;
     for (let r = 0; r < repeat; r++) {
       expanded.push({ sourceSliceIndex: s, slice });
     }
@@ -224,15 +234,20 @@ export function computeSliceLayouts(spec: SpriteStackSpec): ExpandedSliceLayer[]
   const total = expanded.length;
   const minShade = spec.minShade ?? DEFAULT_MIN_SHADE;
   const maxShade = spec.maxShade ?? DEFAULT_MAX_SHADE;
-  const foreshorten = spec.isoForeshortenY > 0 ? spec.isoForeshortenY : DEFAULT_ISO_FORESHORTEN_Y;
+  const foreshorten =
+    Number.isFinite(spec.isoForeshortenY) && spec.isoForeshortenY > 0
+      ? spec.isoForeshortenY
+      : DEFAULT_ISO_FORESHORTEN_Y;
+  const layerStepY = Number.isFinite(spec.layerStepY) ? spec.layerStepY : 0;
+  const baseScale = Number.isFinite(spec.baseScale) && spec.baseScale > 0 ? spec.baseScale : 1;
 
   return expanded.map((entry, layerIndex) => ({
     layerIndex,
     sourceSliceIndex: entry.sourceSliceIndex,
     slice: entry.slice,
-    offsetY: -layerIndex * spec.layerStepY,
-    scaleX: spec.baseScale,
-    scaleY: spec.baseScale * foreshorten,
+    offsetY: -layerIndex * layerStepY,
+    scaleX: baseScale,
+    scaleY: baseScale * foreshorten,
     tint: computeSliceShadeTint(layerIndex, total, minShade, maxShade),
   }));
 }
@@ -241,6 +256,7 @@ export function computeSliceLayouts(spec: SpriteStackSpec): ExpandedSliceLayer[]
  * Convert a numeric RGB color (`0x3b82f6`) to a CSS `#rrggbb` hex string.
  */
 export function colorNumberToCssHex(color: number): string {
+  if (!Number.isFinite(color)) return '#000000';
   const clamped = Math.max(0, Math.min(0xffffff, Math.floor(color)));
   return `#${clamped.toString(16).padStart(6, '0')}`;
 }

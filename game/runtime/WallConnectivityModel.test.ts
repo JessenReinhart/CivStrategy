@@ -128,6 +128,26 @@ describe('WallConnectivityModel', () => {
       }
     }
   });
+
+  it('guards neighbor connectivity and topology resolution against non-finite or non-positive inputs', () => {
+    const valid = makeNode(160, 160, 0);
+    const east = makeNode(176, 160, 0);
+    const badPos: WallPlacementNode = { x: Number.NaN, y: 160, width: 16, height: 16, owner: 0 };
+    const zeroSize: WallPlacementNode = { x: 160, y: 160, width: 0, height: 16, owner: 0 };
+    const negSize: WallPlacementNode = { x: 160, y: 160, width: 16, height: -8, owner: 0 };
+
+    expect(computeWallNeighborMask(badPos, [valid, east])).toBe(0);
+    expect(computeWallNeighborMask(zeroSize, [valid, east])).toBe(0);
+    expect(computeWallNeighborMask(negSize, [valid, east])).toBe(0);
+    expect(computeWallNeighborMask(valid, [badPos, east])).toBe(WALL_BIT_EAST);
+
+    expect(isCardinalWallNeighbor(badPos, east)).toBe(false);
+    expect(isCardinalWallNeighbor(zeroSize, east)).toBe(false);
+    expect(isCardinalWallNeighbor(valid, badPos)).toBe(false);
+
+    expect(resolveWallTopology(Number.NaN).shape).toBe('pillar');
+    expect(resolveWallTopology(Number.POSITIVE_INFINITY).shape).toBe('pillar');
+  });
 });
 
 describe('EntityFactory connected 3D wall lifecycle', () => {

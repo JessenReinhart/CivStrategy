@@ -7,6 +7,7 @@ import {
   CART_MILITARY_STACK_SPEC,
   CART_WOOD_STACK_SPEC,
   DEFAULT_ISO_FORESHORTEN_Y,
+  MAX_SLICE_REPEAT,
   WAR_CHARIOT_STACK_SPEC,
   colorNumberToCssHex,
   computeSliceLayouts,
@@ -127,9 +128,58 @@ describe('SpriteStackModel', () => {
     expect(isoAngleToSlicePlaneAngle(Math.PI / 2, 0.5)).toBeCloseTo(Math.PI / 2, 6);
   });
 
-  it('formats numeric RGB colors as padded CSS hex strings', () => {
+  it('formats numeric RGB colors as padded CSS hex strings and guards non-finite inputs', () => {
     expect(colorNumberToCssHex(0x3b82f6)).toBe('#3b82f6');
     expect(colorNumberToCssHex(0x0000ff)).toBe('#0000ff');
     expect(colorNumberToCssHex(0)).toBe('#000000');
+    expect(colorNumberToCssHex(Number.NaN)).toBe('#000000');
+    expect(colorNumberToCssHex(Number.POSITIVE_INFINITY)).toBe('#000000');
+    expect(colorNumberToCssHex(-50)).toBe('#000000');
+    expect(colorNumberToCssHex(0x1ffffff)).toBe('#ffffff');
+  });
+
+  it('guards normalizeAngle, worldVectorToIsoAngle, computeSliceShadeTint, and computeSliceLayouts against non-finite/extreme inputs', () => {
+    // O(1) wrapping for huge finite angles and exact +/-PI boundary preservation
+    const huge = 1e9;
+    const wrappedHuge = normalizeAngle(huge);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(-Math.PI);
+    expect(wrappedHuge).toBeLessThanOrEqual(Math.PI);
+    expect(normalizeAngle(Math.PI)).toBe(Math.PI);
+    expect(normalizeAngle(-Math.PI)).toBe(-Math.PI);
+    expect(normalizeAngle(Number.NaN)).toBe(0);
+
+    // Invalid epsilon falls back cleanly instead of collapsing valid vectors
+    expect(worldVectorToIsoAngle(1, 0, Number.NaN)).toBeCloseTo(Math.atan2(0.5, 1), 6);
+    expect(worldVectorToIsoAngle(1, 0, -1)).toBeCloseTo(Math.atan2(0.5, 1), 6);
+
+    // Non-finite shade bounds or indices never produce pitch-black 0x000000
+    expect(computeSliceShadeTint(0, 4, Number.NaN, Number.NaN)).toBe(computeSliceShadeTint(0, 4));
+    expect(computeSliceShadeTint(Number.NaN, Number.NaN, 0.75, 1.0)).toBe(0xffffff);
+
+    // Non-finite / extreme spec parameters are sanitized and capped against OOM
+    const corruptedSpec: SpriteStackSpec = {
+      id: 'corrupted_test_stack',
+      mode: 'static',
+      sliceWidth: 32,
+      sliceHeight: 32,
+      layerStepY: Number.NaN,
+      isoForeshortenY: Number.POSITIVE_INFINITY,
+      baseScale: Number.NaN,
+      minShade: Number.NaN,
+      maxShade: Number.POSITIVE_INFINITY,
+      slices: [
+        { primitives: [], repeat: Number.POSITIVE_INFINITY },
+        { primitives: [], repeat: 9999 },
+      ],
+    };
+    const layouts = computeSliceLayouts(corruptedSpec);
+    expect(layouts).toHaveLength(1 + MAX_SLICE_REPEAT);
+    for (const layer of layouts) {
+      expect(Number.isFinite(layer.offsetY)).toBe(true);
+      expect(layer.scaleX).toBe(1);
+      expect(layer.scaleY).toBe(DEFAULT_ISO_FORESHORTEN_Y);
+      expect(layer.tint).toBeGreaterThan(0);
+    }
   });
 });
