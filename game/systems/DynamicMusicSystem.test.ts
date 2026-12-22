@@ -472,4 +472,24 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     expect(internals.idleTrack.volume).toBe(0);
     expect(internals.battleTrack.volume).toBe(0);
   });
+
+  it('pauses the faded-out track when master volume interrupts an active crossfade', () => {
+    const { internals } = createSystem([]);
+    internals.switchMode('battle', false);
+    expect(internals.fadeTween).not.toBeNull();
+    internals.idleTrack.pause.mockClear();
+
+    publishAudioSettings({ volume: 0.6, muted: false });
+    expect(internals.fadeTween).toBeNull();
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.idleTrack.pause).toHaveBeenCalledTimes(1);
+
+    internals.switchMode('idle', false);
+    internals.battleTrack.pause.mockClear();
+    publishAudioSettings({ volume: 0.4, muted: false });
+    expect(internals.battleTrack.volume).toBe(0);
+    expect(internals.battleTrack.pause).toHaveBeenCalledTimes(1);
+
+    publishAudioSettings({ volume: 1, muted: false });
+  });
 });

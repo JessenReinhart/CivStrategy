@@ -552,27 +552,38 @@ export class UrbanWarfareOverlaySystem {
 
         // 2b. Active urban reconstruction ring & progress bar
         if (isRepairing) {
-          const hp = Number(b.getData('hp'));
-          const maxHp = Number(b.getData('maxHp'));
-          if (craftedGoodsActive === undefined) {
-            craftedGoodsActive = hasActiveCraftedGoodsChain(
-              this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
-            );
-          }
-          const district = districtSystem?.getDistrictAt?.(bx, by) ?? null;
-          const roadTier = sampleAdjacentRoadTier(bx, by, roadTierSampler);
-          const paceInput = this.reconstructionContextScratch;
-          paceInput.districtArchetype = district?.archetype;
-          paceInput.districtStatus = district?.status;
-          paceInput.districtName = district?.name;
-          paceInput.roadTier = roadTier;
-          paceInput.craftedGoodsActive = craftedGoodsActive;
-          paceInput.isUnderAttack = b.getData('underAttack') === true;
-          const pace = evaluateReconstructionPace(paceInput);
-          const reconStyle = resolveReconstructionOverlayStyle(0, true, hp, maxHp, pace);
+          const rawHp = b.getData('hp');
+          const rawMaxHp = b.getData('maxHp');
+          if (
+            typeof rawHp === 'number' &&
+            typeof rawMaxHp === 'number' &&
+            Number.isFinite(rawHp) &&
+            Number.isFinite(rawMaxHp) &&
+            rawMaxHp > 0 &&
+            rawHp < rawMaxHp
+          ) {
+            if (craftedGoodsActive === undefined) {
+              craftedGoodsActive = hasActiveCraftedGoodsChain(
+                this.context.systems.getLogisticsCartSystem?.()?.getProductionChains?.(0),
+              );
+            }
+            const district = districtSystem?.getDistrictAt?.(bx, by) ?? null;
+            const roadTier = sampleAdjacentRoadTier(bx, by, roadTierSampler);
+            const paceInput = this.reconstructionContextScratch;
+            paceInput.districtArchetype = district?.archetype;
+            paceInput.districtStatus = district?.status;
+            paceInput.districtName = district?.name;
+            paceInput.roadTier = roadTier;
+            paceInput.craftedGoodsActive = craftedGoodsActive;
+            paceInput.isUnderAttack = b.getData('underAttack') === true;
+            const pace = evaluateReconstructionPace(paceInput);
+            const reconStyle = resolveReconstructionOverlayStyle(0, true, rawHp, rawMaxHp, pace);
 
-          if (reconStyle) {
-              const def = buildingType ? BUILDINGS[buildingType] : undefined;
+            if (reconStyle) {
+              const def =
+                typeof buildingType === 'string' && Object.prototype.hasOwnProperty.call(BUILDINGS, buildingType)
+                  ? BUILDINGS[buildingType as BuildingType]
+                  : undefined;
               const rx = Math.max(26, (def?.width ?? 64) * 0.48);
               const ry = Math.max(15, (def?.height ?? 64) * 0.28);
               const pulseAlpha = computeUrbanCuePulseAlpha(
@@ -596,7 +607,7 @@ export class UrbanWarfareOverlaySystem {
               }
 
               if (typeof g.fillStyle === 'function' && typeof g.fillRect === 'function') {
-                const progress = computeReconstructionProgressRatio(hp, maxHp);
+                const progress = computeReconstructionProgressRatio(rawHp, rawMaxHp);
                 const barX = isoX - REPAIR_BAR_WIDTH / 2;
                 const barY = isoY + ry + 5;
                 g.fillStyle(reconStyle.barTrackColor, 0.85);
@@ -607,6 +618,7 @@ export class UrbanWarfareOverlaySystem {
                 }
               }
               drewForBuilding = true;
+            }
           }
         }
 

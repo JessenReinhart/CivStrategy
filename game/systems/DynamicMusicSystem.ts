@@ -300,7 +300,7 @@ export class DynamicMusicSystem {
     const urbanSignals = this.sampleUrbanSignals();
     const combatOrRaidActive = hasActiveBattle(units) || hasUrbanSiegeAlert(urbanSignals);
     const desiredMode = this.controller.resolve(
-      this.scene.time.now,
+      this.scene.time?.now ?? 0,
       combatOrRaidActive,
     );
 
@@ -411,12 +411,15 @@ export class DynamicMusicSystem {
     if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === null) return;
     this.fadeTween?.stop();
     this.fadeTween = null;
-    this.idleTrack.volume = this.currentMode === 'idle'
-      ? clampAudioVolume(this.idleBaseVolume * this.masterVolume)
-      : 0;
-    this.battleTrack.volume = this.currentMode === 'battle'
-      ? clampAudioVolume(this.battleBaseVolume * this.masterVolume)
-      : 0;
+    if (this.currentMode === 'idle') {
+      this.idleTrack.volume = clampAudioVolume(this.idleBaseVolume * this.masterVolume);
+      this.battleTrack.volume = 0;
+      this.battleTrack.pause();
+    } else {
+      this.battleTrack.volume = clampAudioVolume(this.battleBaseVolume * this.masterVolume);
+      this.idleTrack.volume = 0;
+      this.idleTrack.pause();
+    }
   }
 
   private tryPlay(track: HTMLAudioElement): void {
