@@ -764,6 +764,8 @@ export class TerrainSystem {
           }
         };
 
+        fillSeal(patA as string | CanvasPattern, 1, solid(baseIdx));
+
         // Cycle 5 — noise overlay: multiply the shared value-noise mask over
         // the diamond so albedo varies within and across cells (no flat fill).
         const nPat = baseIdx > 0 ? sharedNoisePattern : null;
