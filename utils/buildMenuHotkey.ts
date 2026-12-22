@@ -12,6 +12,8 @@
  * frame, which is the sequence a player expects from a build key.
  */
 
+import { isTextEntryLike } from '../game/utils/textEntry';
+
 export const BUILD_MENU_TOGGLE_EVENT = 'toggle-build-menu';
 
 /** Same window event the HUD's clear-selection buttons dispatch. */
@@ -46,14 +48,9 @@ export function isOpenBuildDockButton(button: BuildDockButton): boolean {
 }
 
 function isTextEntryFocused(root: BuildDockRoot): boolean {
-  const active = root.activeElement as
-    | { tagName?: string; isContentEditable?: boolean }
-    | null
-    | undefined;
-  if (!active) return false;
-  return active.tagName === 'INPUT'
-    || active.tagName === 'TEXTAREA'
-    || active.isContentEditable === true;
+  // Range sliders, checkboxes and buttons stay controls: pressing B after a
+  // slider drag must still open the build dock while the slider holds focus.
+  return isTextEntryLike(root.activeElement);
 }
 
 /**

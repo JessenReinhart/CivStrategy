@@ -1,4 +1,5 @@
 import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
+import { isTextEntryLike } from '../game/utils/textEntry';
 
 export type GameSpeedDirection = 1 | -1;
 
@@ -33,12 +34,13 @@ export interface GameUiKeyEventLike {
     target?: unknown;
 }
 
+/**
+ * True only for text-entry fields. HUD sliders, checkboxes and buttons are
+ * controls, not text entry: speed and save hotkeys must keep working while one
+ * of them still holds focus after a drag.
+ */
 export function isEditableTarget(target: unknown): boolean {
-    if (!target || typeof target !== 'object') return false;
-    const element = target as { tagName?: string; isContentEditable?: boolean };
-    return element.tagName === 'INPUT'
-        || element.tagName === 'TEXTAREA'
-        || element.isContentEditable === true;
+    return isTextEntryLike(target);
 }
 
 export function hasOpenHudOverlay(overlays: GameUiOverlayState): boolean {

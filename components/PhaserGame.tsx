@@ -8,6 +8,7 @@ import { attachPhaserGameProbe } from '../utils/phaserGameProbe';
 import { attachPhaserReadyHandler } from '../utils/phaserReadyLifecycle';
 import { resolveSteppedGameSpeed } from '../game/runtime/gameSpeedStepping';
 import { resolveSpeedHotkeyDirection } from '../utils/gameUiHelpers';
+import { isTextEntryLike } from '../game/utils/textEntry';
 import { isControlsSheetOpen } from '../utils/controlsHelpHotkey';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
@@ -77,7 +78,10 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     // Capture them before HUD-level key listeners so exactly one owner advances the
     // authoritative simulation speed for each physical key press.
     const handleSpeedKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      // Text fields keep their keys; sliders, checkboxes and other controls must
+      // not swallow +/- after the player drags a HUD slider.
+      const target = event.target as { isContentEditable?: boolean } | null;
+      if (target?.isContentEditable !== true && isTextEntryLike(target)) return;
       // This capture listener is installed before the F4 controls sheet mounts,
       // so it fires before the sheet's capture guard. Keep the match frozen
       // behind the modal instead of letting +/− change speed under it.
