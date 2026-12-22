@@ -40,3 +40,66 @@ export function resolveHudDrawerKeyAction(
   }
   return null;
 }
+
+export interface HudDrawerKeyboardEvent extends HudDrawerKeyEventLike {
+  preventDefault?(): void;
+  stopImmediatePropagation?(): void;
+}
+
+export interface HudDrawerKeyboardTarget {
+  addEventListener(
+    type: 'keydown',
+    listener: EventListener,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: 'keydown',
+    listener: EventListener,
+    options?: boolean | EventListenerOptions,
+  ): void;
+}
+
+export interface HudDrawerKeyboardGuardOptions {
+  /** Unmodified key that opens and closes the drawer (`v` for Workforce, `n` for Realm). */
+  toggleKey: string;
+  getOpen(): boolean;
+  /** True while an inline text edit inside the drawer owns Escape. */
+  isEditing?: () => boolean;
+  onToggle(): void;
+  onClose(): void;
+  target?: HudDrawerKeyboardTarget;
+}
+
+/**
+ * Installs a drawer's hotkey handler in the capture phase so a handled key
+ * never reaches the match behind the HUD.
+ *
+ * Phaser's keyboard manager listens on window in the bubble phase and was
+ * registered before the HUD mounts, and the drawer's own bubble listener ran
+ * after it. Escape therefore closed the drawer and still reached the game,
+ * clearing the selection, cancelling a build preview or leaving attack-move.
+ * Consuming the key here keeps the drawer's close/toggle keys HUD-only, while
+ * unhandled keys (gameplay hotkeys, typing, inline rename) pass through.
+ */
+export function installHudDrawerKeyboardGuard(options: HudDrawerKeyboardGuardOptions): () => void {
+  const target = options.target ?? (typeof window === 'undefined' ? undefined : window);
+  if (!target) return () => undefined;
+
+  const handleKeyDown: EventListener = (rawEvent) => {
+    const event = rawEvent as unknown as HudDrawerKeyboardEvent;
+    const action = resolveHudDrawerKeyAction(
+      event,
+      options.toggleKey,
+      options.getOpen(),
+      options.isEditing?.() ?? false,
+    );
+    if (!action) return;
+    event.preventDefault?.();
+    event.stopImmediatePropagation?.();
+    if (action === 'toggle') options.onToggle();
+    else options.onClose();
+  };
+
+  target.addEventListener('keydown', handleKeyDown, true);
+  return () => target.removeEventListener('keydown', handleKeyDown, true);
+}
