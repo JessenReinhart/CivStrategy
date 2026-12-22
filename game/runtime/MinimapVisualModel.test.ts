@@ -146,4 +146,15 @@ describe('MinimapVisualModel', () => {
     expect(directMove.startRadius).toBeGreaterThan(directMove.endRadius);
     expect(queuedMove.durationMs).toBeGreaterThan(0);
   });
+
+  it('guards resolveDistrictMinimapStyle against Object.prototype keys and unknown inputs', () => {
+    const civicStable = resolveDistrictMinimapStyle('civic', 'stable');
+    const marketStable = resolveDistrictMinimapStyle('market', 'stable');
+
+    for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__', 'unknown'] as const) {
+      expect(resolveDistrictMinimapStyle(badKey as never, 'stable')).toBe(civicStable);
+      expect(resolveDistrictMinimapStyle('market', badKey as never)).toBe(marketStable);
+      expect(resolveDistrictMinimapStyle(badKey as never, badKey as never)).toBe(civicStable);
+    }
+  });
 });

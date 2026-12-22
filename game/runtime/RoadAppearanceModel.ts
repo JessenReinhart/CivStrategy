@@ -93,7 +93,7 @@ const ROAD_SEASON_PALETTES: Record<Season, RoadSeasonPalette> = {
  * Falls back to Summer when season is undefined.
  */
 export function resolveRoadSeasonPalette(season: Season | undefined): RoadSeasonPalette {
-  if (season && season in ROAD_SEASON_PALETTES) {
+  if (typeof season === 'string' && Object.prototype.hasOwnProperty.call(ROAD_SEASON_PALETTES, season)) {
     return ROAD_SEASON_PALETTES[season];
   }
   return ROAD_SEASON_PALETTES[Season.SUMMER];

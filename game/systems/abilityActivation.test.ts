@@ -59,4 +59,19 @@ describe('ability activation readiness', () => {
     expect(formatAbilityBlockedMessage('cooldown', Number.POSITIVE_INFINITY)).toBe('Ability ready in 1s');
     expect(formatAbilityBlockedMessage('cooldown', -5000)).toBe('Ability ready in 1s');
   });
+
+  it('rejects Object.prototype keys and unknown ability IDs instead of returning ok', () => {
+    for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__', 'unknown_ability'] as const) {
+      const readiness = evaluateAbilityReadiness(badKey as never, {
+        now: 10_000,
+        lastUsedAt: null,
+        hasTargets: true,
+      });
+      expect(readiness).toEqual({
+        ok: false,
+        reason: 'no-targets',
+        message: 'No ability',
+      });
+    }
+  });
 });
