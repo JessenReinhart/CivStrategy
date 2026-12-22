@@ -48,6 +48,8 @@ export class FeedbackSystem {
     private static readonly ALERT_CYCLE_WINDOW_MS = 2_500;
     private lastAlertJumpAt = Number.NEGATIVE_INFINITY;
     private lastAlertJumpId: number | null = null;
+    /** Wall-clock stamp of the previous update while the match was paused. */
+    private lastPausedUpdateAt: number | null = null;
 
     private static readonly DAMAGE_COLOR_MAP: Readonly<Record<string, string>> = {
         Hack: '#ef4444',
@@ -154,6 +156,7 @@ export class FeedbackSystem {
         this.activePingPool.length = 0;
         this.lastAlertJumpId = null;
         this.lastAlertJumpAt = Number.NEGATIVE_INFINITY;
+        this.lastPausedUpdateAt = null;
     }
 
     addNotification(
@@ -195,9 +198,24 @@ export class FeedbackSystem {
 
     update(_time: number, _delta: number): void {
         const list = this.notifications;
+        const paused = (this.context.scene as unknown as { isPaused?: boolean })?.isPaused === true;
+        const now = Date.now();
+        if (paused) {
+            // The world is frozen, so alert cards must not expire while the player
+            // reads them. Advance timestamps with wall time so both remaining
+            // lifetime and the HUD "Xs ago" label stay frozen until resume.
+            if (this.lastPausedUpdateAt !== null) {
+                const drift = now - this.lastPausedUpdateAt;
+                if (drift > 0) {
+                    for (let i = 0; i < list.length; i++) list[i].timestamp += drift;
+                }
+            }
+            this.lastPausedUpdateAt = now;
+            return;
+        }
+        this.lastPausedUpdateAt = null;
         const len = list.length;
         if (len === 0) return;
-        const now = Date.now();
         let write = 0;
         for (let read = 0; read < len; read++) {
             const item = list[read];
