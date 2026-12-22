@@ -535,4 +535,52 @@ describe('FogOfWarSystem (Living City Phase 5/7 atmosphere & caravan vision)', (
     expect(system.restoreExplored(payload)).toBe(false);
     expect(exploredCanvas.context.putImageData).not.toHaveBeenCalled();
   });
+
+  it('guards non-finite camera scroll, prototype unitType vision lookups, and non-finite entity coordinates', () => {
+    const inForestSpy = vi.fn(() => false);
+    const protoUnit = {
+      x: 100,
+      y: 100,
+      active: true,
+      unitType: 'toString' as unknown as UnitType,
+      getData: (k: string) => (k === 'owner' ? 0 : undefined),
+    };
+    const nanUnit = {
+      x: Number.NaN,
+      y: 100,
+      active: true,
+      unitType: UnitType.HOPLITE,
+      getData: (k: string) => (k === 'owner' ? 0 : undefined),
+    };
+    const nanBuilding = {
+      x: Number.NaN,
+      y: 200,
+      active: true,
+      getData: (k: string) => (k === 'owner' ? 0 : k === 'def' ? { visionRadius: 300 } : undefined),
+    };
+
+    const { system, scene, screenRT } = makeFogHarness({
+      units: [null, protoUnit, nanUnit],
+      buildings: [undefined, nanBuilding],
+      inForest: inForestSpy,
+    });
+    screenRT.clear.mockClear();
+
+    // Non-finite camera scroll must bail out without corrupting screenRT
+    scene.cameras.main.scrollX = Number.NaN;
+    system.update();
+    scene.cameras.main.scrollX = 0;
+    scene.cameras.main.scrollY = Number.POSITIVE_INFINITY;
+    system.update();
+    expect(screenRT.clear).not.toHaveBeenCalled();
+
+    // Restore valid scroll: protoUnit falls back cleanly to finite default vision (150),
+    // while null/NaN entities are skipped before terrainSystem.isForestAt() is queried
+    scene.cameras.main.scrollY = 0;
+    system.update();
+    expect(screenRT.clear).toHaveBeenCalledTimes(1);
+    expect(inForestSpy).toHaveBeenCalledTimes(1);
+    expect(inForestSpy).toHaveBeenCalledWith(100, 100);
+    expect(system.getProfileSnapshot().eraseCalls).toBe(1);
+  });
 });

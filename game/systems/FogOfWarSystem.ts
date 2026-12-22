@@ -27,6 +27,22 @@ const EMPTY_ARRAY: readonly never[] = [];
 const VISION_DEDUP_CELL_SIZE = 24;
 const VISION_CELL_OFFSET = 0x100000;
 const VISION_CELL_STRIDE = 0x200000;
+const DEFAULT_UNIT_VISION = 150;
+const DEFAULT_BUILDING_VISION = 200;
+
+function resolveUnitVision(unitType: unknown): number {
+    if (typeof unitType === 'string' && Object.prototype.hasOwnProperty.call(UNIT_VISION, unitType)) {
+        const range = UNIT_VISION[unitType as UnitType];
+        if (typeof range === 'number' && Number.isFinite(range) && range > 0) {
+            return range;
+        }
+    }
+    return DEFAULT_UNIT_VISION;
+}
+
+function resolvePositiveFinite(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
 
 /** Snapshot of internal FogOfWarSystem profiling for the last update() call. */
 export interface FogProfSnapshot {
@@ -285,6 +301,8 @@ export class FogOfWarSystem {
             !cam
             || !Number.isFinite(cam.zoom)
             || cam.zoom <= 0
+            || !Number.isFinite(cam.scrollX)
+            || !Number.isFinite(cam.scrollY)
             || !Number.isFinite(cam.width)
             || !Number.isFinite(cam.height)
             || cam.width <= 0
@@ -390,24 +408,24 @@ export class FogOfWarSystem {
         this.screenRT.draw(this.fogCloudLayer, 0, 0);
 
         // Local references hoisted outside entity loops for speed
-        const unitVision = UNIT_VISION;
         const terrainSystem = this.context.systems.getTerrainSystem?.();
 
         // 2. Process Units
         const unitsStart = performance.now();
         const units = this.context.entities.getUnits().getChildren();
         for (let i = 0; i < units.length; i++) {
-            const u = units[i] as Phaser.GameObjects.Sprite;
-            if (u.active === false) continue;
+            const u = units[i] as Phaser.GameObjects.Sprite | null | undefined;
+            if (!u || u.active === false) continue;
             const uType = (u as Phaser.GameObjects.Sprite & { unitType?: UnitType }).unitType;
             if (uType === UnitType.ANIMAL) continue; // handled below via AnimalSystem
             if (u.getData('owner') !== 0) continue;
+            if (!Number.isFinite(u.x) || !Number.isFinite(u.y)) continue;
 
             // Inline toIso: isoX = x - y; isoY = (x + y) * 0.5
             const isoX = u.x - u.y;
             const isoY = (u.x + u.y) * 0.5;
 
-            const range = unitVision[uType as UnitType] || 150;
+            const range = resolveUnitVision(uType);
             const inForest = terrainSystem?.isForestAt(u.x, u.y) ?? false;
             const effectiveRange = resolveEffectiveVisionRadius(range, inForest, atmosphere.unitVisionMultiplier);
             // Explored memory is world state, not a view artifact: a unit that
@@ -420,15 +438,15 @@ export class FogOfWarSystem {
         // outside the units group, so they need their own vision pass. Without it
         // the worker economy neither reveals the map nor leaves explored memory.
         const villagers = this.context.systems.getVillagerSystem()?.getAllVillagers?.() ?? EMPTY_ARRAY;
-        const villagerVision = unitVision[UnitType.VILLAGER] || 150;
+        const villagerVision = resolveUnitVision(UnitType.VILLAGER);
         const effectiveVillagerRange = resolveEffectiveVisionRadius(villagerVision, false, atmosphere.unitVisionMultiplier);
         for (let i = 0; i < villagers.length; i++) {
             const v = villagers[i] as {
                 owner?: number;
                 hp?: number;
                 visual?: Phaser.GameObjects.GameObject & { x: number; y: number; active: boolean };
-            };
-            if (v.owner !== 0) continue;
+            } | null | undefined;
+            if (!v || v.owner !== 0) continue;
             if (v.hp !== undefined && v.hp <= 0) continue;
             if (!v.visual || !v.visual.active) continue;
 
@@ -443,9 +461,11 @@ export class FogOfWarSystem {
         const animals = this.context.systems.getAnimalSystem?.()?.getAnimals?.() ?? EMPTY_ARRAY;
         for (let i = 0; i < animals.length; i++) {
             const animal = animals[i];
+            if (!animal) continue;
             if (animal.species !== AnimalSpecies.DEER && animal.species !== AnimalSpecies.RABBIT) continue;
             if (animal.hp <= 0) continue;
             if (!animal.visual || !animal.visual.visible) continue;
+            if (!Number.isFinite(animal.x) || !Number.isFinite(animal.y)) continue;
 
             const aIsoX = animal.x - animal.y;
             const aIsoY = (animal.x + animal.y) * 0.5;
@@ -463,7 +483,8 @@ export class FogOfWarSystem {
         const caravans = this.context.systems.getLogisticsCartSystem?.()?.getActiveCartSnapshots?.() ?? EMPTY_ARRAY;
         for (let i = 0; i < caravans.length; i++) {
             const cart = caravans[i];
-            if (cart.owner !== 0) continue;
+            if (!cart || cart.owner !== 0) continue;
+            if (!Number.isFinite(cart.x) || !Number.isFinite(cart.y)) continue;
 
             const cIsoX = cart.x - cart.y;
             const cIsoY = (cart.x + cart.y) * 0.5;
@@ -478,11 +499,12 @@ export class FogOfWarSystem {
         const buildingsStart = performance.now();
         const buildings = this.context.entities.getBuildings().getChildren();
         for (let i = 0; i < buildings.length; i++) {
-            const b = buildings[i] as Phaser.GameObjects.Image;
-            if (b.active === false) continue;
+            const b = buildings[i] as Phaser.GameObjects.Image | null | undefined;
+            if (!b || b.active === false) continue;
 
             // Fix: Enemy buildings do not reveal fog
             if (b.getData('owner') !== 0) continue;
+            if (!Number.isFinite(b.x) || !Number.isFinite(b.y)) continue;
 
             const bIsoX = b.x - b.y;
             const bIsoY = (b.x + b.y) * 0.5;
@@ -490,7 +512,9 @@ export class FogOfWarSystem {
             let cached = this.buildingVisionCache.get(b);
             if (!cached || cached.x !== b.x || cached.y !== b.y) {
                 const def = b.getData('def');
-                const range = def?.territoryRadius || def?.visionRadius || 200;
+                const range = resolvePositiveFinite(def?.territoryRadius)
+                    ?? resolvePositiveFinite(def?.visionRadius)
+                    ?? DEFAULT_BUILDING_VISION;
                 const buildingInForest = terrainSystem?.isForestAt(b.x, b.y) ?? false;
                 const effectiveRange = resolveEffectiveVisionRadius(range, buildingInForest, 1);
                 cached = { x: b.x, y: b.y, range: effectiveRange };
@@ -657,12 +681,19 @@ export class FogOfWarSystem {
         }
         const cellX = Math.floor(isoX / VISION_DEDUP_CELL_SIZE);
         const cellY = Math.floor(isoY / VISION_DEDUP_CELL_SIZE);
-        const cellKey = (cellX + VISION_CELL_OFFSET) * VISION_CELL_STRIDE + (cellY + VISION_CELL_OFFSET);
-        const prevRadius = this.visionCellMaxRadius.get(cellKey);
-        if (prevRadius !== undefined && prevRadius >= worldRadius) {
-            return false;
+        if (
+            cellX >= -VISION_CELL_OFFSET
+            && cellX < VISION_CELL_OFFSET
+            && cellY >= -VISION_CELL_OFFSET
+            && cellY < VISION_CELL_OFFSET
+        ) {
+            const cellKey = (cellX + VISION_CELL_OFFSET) * VISION_CELL_STRIDE + (cellY + VISION_CELL_OFFSET);
+            const prevRadius = this.visionCellMaxRadius.get(cellKey);
+            if (prevRadius !== undefined && prevRadius >= worldRadius) {
+                return false;
+            }
+            this.visionCellMaxRadius.set(cellKey, worldRadius);
         }
-        this.visionCellMaxRadius.set(cellKey, worldRadius);
         this.stampExplored(isoX, isoY, worldRadius);
 
         if (isoX < viewLeft || isoX > viewRight || isoY < viewTop || isoY > viewBottom) {
