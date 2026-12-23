@@ -3,6 +3,7 @@ import { FactionType, MapMode, MapSize, MapPreset } from '../types';
 import { getSaveMeta, setPendingLoad } from '../game/systems/SaveSystem';
 import { uiClick } from '../game/utils/uiAudio';
 import { MAP_PRESETS } from '../constants';
+import { shouldShowPeaceDuration } from '../utils/newGameSettings';
 import { Shield, Users, Sword, X } from 'lucide-react';
 import gsap from 'gsap';
 
@@ -857,8 +858,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({ onStart }) => {
                 ))}
               </div>
 
-              {/* Treaty Length */}
-              {peacefulMode && (
+              {/* Treaty Length: only an active enemy AI can hold a treaty. */}
+              {shouldShowPeaceDuration(peacefulMode, aiDisabled) && (
                 <div>
                   <h4
                     className="text-xs font-bold uppercase tracking-[0.25em] mb-3"
@@ -875,6 +876,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({ onStart }) => {
                     className="w-full hermes-range"
                     aria-label="Peace duration in minutes"
                   />
+                  <p className="mt-2 text-[10px] uppercase tracking-[0.15em]" style={{ color: TEXT_MUTED, fontFamily: "'Inter', sans-serif" }}>
+                    Enemy AI holds off attacks until the peace ends
+                  </p>
                 </div>
               )}
             </div>
