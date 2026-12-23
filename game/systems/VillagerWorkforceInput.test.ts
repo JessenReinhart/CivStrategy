@@ -191,6 +191,32 @@ describe('VillagerWorkforceInput', () => {
     });
   });
 
+  it('keeps the current selection when pressing 2 with no idle villagers, then resumes cycling', () => {
+    const { scene, v1 } = createSceneDouble();
+    installVillagerWorkforceInput(scene as never);
+    scene.villagerSystem.getIdleVillagers.mockReturnValue([]);
+    scene.inputManager.clearSelection.mockClear();
+    scene.inputManager.deselectBuilding.mockClear();
+    scene.game.events.emit.mockClear();
+
+    scene.input.keyboard.emit('keydown-TWO', {});
+
+    expect(scene.inputManager.clearSelection).not.toHaveBeenCalled();
+    expect(scene.inputManager.deselectBuilding).not.toHaveBeenCalled();
+    expect(scene.inputManager.focusCameraOn).not.toHaveBeenCalled();
+    expect(scene.proceduralSound.playUIClick).not.toHaveBeenCalled();
+    expect(scene.game.events.emit).not.toHaveBeenCalled();
+
+    // Once an idle villager exists again, '2' selects it and focuses the camera.
+    scene.villagerSystem.getIdleVillagers.mockReturnValue([v1]);
+    scene.input.keyboard.emit('keydown-TWO', {});
+    expect(scene.inputManager.focusCameraOn).toHaveBeenCalledWith(100, 100);
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+  });
+
   it('selects villager on left-click, assigns to unoccupied building on right-click, and warns when occupied', () => {
     const { scene, v1, v2, workerBuilding } = createSceneDouble();
     installVillagerWorkforceInput(scene as never);
