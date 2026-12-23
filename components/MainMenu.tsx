@@ -12,6 +12,8 @@ interface MainMenuProps {
 
 type MenuScreen = 'landing' | 'lobby' | 'stress';
 
+import { shouldReturnToMenuLanding } from '../utils/menuBackKey';
+
 // ─── Hermes Design Tokens ───────────────────────────────────────────
 const GOLD = '#cba374';
 const COPPER = '#a86a42';
@@ -189,9 +191,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({ onStart }) => {
     } as gsap.TweenVars);
   }, [selectedFaction]);
 
-  // Space-hold skip landing -> lobby
+  // Menu navigation keys: Escape returns from a sub-screen to the landing
+  // screen; holding Space on the landing screen skips to New Game.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shouldReturnToMenuLanding(e, menuScreen)) {
+        e.preventDefault();
+        handleNavigate('landing');
+        return;
+      }
       if (e.code !== 'Space' || e.repeat) return;
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
       spaceHeldRef.current = true;
