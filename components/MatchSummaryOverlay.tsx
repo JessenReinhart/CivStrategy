@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { GameResult } from '../types';
 import {
     describeMatchOutcome,
     subscribeMatchSummary,
@@ -7,6 +8,7 @@ import {
     type MatchSummary,
 } from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
+import { installResultScreenKeyboardGuard } from '../utils/resultScreenKeyboardGuard';
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
     return (
@@ -132,17 +134,44 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
  */
 export const MatchSummaryOverlay: React.FC = () => {
     const [summary, setSummary] = useState<MatchSummary | null>(null);
+    // True from the first result report until the match session ends, even after
+    // the player dismisses the report card: the victory/defeat banner stays.
+    const [matchOver, setMatchOver] = useState(false);
+    const reportVisibleRef = useRef(false);
 
     useEffect(() => {
-        const unsubscribeSummary = subscribeMatchSummary(setSummary);
-        const unsubscribeCleared = subscribeMatchSummaryCleared(() => setSummary(null));
+        const unsubscribeSummary = subscribeMatchSummary((next) => {
+            if (next?.result === GameResult.WON || next?.result === GameResult.LOST) {
+                reportVisibleRef.current = true;
+                setMatchOver(true);
+            }
+            setSummary(next);
+        });
+        const unsubscribeCleared = subscribeMatchSummaryCleared(() => {
+            reportVisibleRef.current = false;
+            setSummary(null);
+            setMatchOver(false);
+        });
         return () => {
             unsubscribeSummary();
             unsubscribeCleared();
         };
     }, []);
 
-    const dismiss = useCallback(() => setSummary(null), []);
+    const dismiss = useCallback(() => {
+        reportVisibleRef.current = false;
+        setSummary(null);
+    }, []);
+
+    // The finished match stays mounted behind the result screen, so close its
+    // hotkeys for as long as the result is on screen.
+    useEffect(() => {
+        if (!matchOver) return;
+        return installResultScreenKeyboardGuard({
+            isReportVisible: () => reportVisibleRef.current,
+            onDismissReport: dismiss,
+        });
+    }, [matchOver, dismiss]);
 
     if (!summary) return null;
 
