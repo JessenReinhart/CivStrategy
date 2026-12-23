@@ -12,6 +12,8 @@ interface MainMenuProps {
 
 type MenuScreen = 'landing' | 'lobby' | 'stress';
 
+import { shouldReturnToMenuLanding } from '../utils/menuBackKey';
+
 // ─── Hermes Design Tokens ───────────────────────────────────────────
 const GOLD = '#cba374';
 const COPPER = '#a86a42';
@@ -80,7 +82,7 @@ const GAMEPLAY_TIPS = [
   { title: 'Use Formations', text: 'Line formation boosts attack by 20%. Circle boosts defense by 25%. Adapt to your enemy.' },
   { title: 'Scout Ahead', text: 'Cavalry have the fastest movement. Use them to explore and reveal the fog of war.' },
   { title: 'Happy Citizens', text: 'Build Small Parks to boost happiness. Unhappy citizens produce less.' },
-  { title: 'Defensive Stance', text: 'Set units to "Hold" stance to guard chokepoints. They won\'t chase into traps.' },
+  { title: 'Defensive Stance', text: 'Set units to \"Hold\" stance to guard chokepoints. They won\'t chase into traps.' },
   { title: 'Barracks Waypoints', text: 'Set a rally point from your Barracks to send fresh troops straight to the frontline.' },
   { title: 'Infinite Realm', text: 'In Infinite mode, the map generates as you explore. No border can contain you.' },
 ];
@@ -189,9 +191,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({ onStart }) => {
     } as gsap.TweenVars);
   }, [selectedFaction]);
 
-  // Space-hold skip landing -> lobby
+  // Menu navigation keys: Escape returns from a sub-screen to the landing
+  // screen; holding Space on the landing screen skips to New Game.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shouldReturnToMenuLanding(e, menuScreen)) {
+        e.preventDefault();
+        handleNavigate('landing');
+        return;
+      }
       if (e.code !== 'Space' || e.repeat) return;
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
       spaceHeldRef.current = true;

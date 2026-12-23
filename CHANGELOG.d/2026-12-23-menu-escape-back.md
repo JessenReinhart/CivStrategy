@@ -1,0 +1,1 @@
+- Main menu: pressing Escape in the New Game lobby or on the Diagnostics screen now returns to the landing screen, the same as the Cancel / Back / Close buttons. Escape on the landing screen itself is unchanged (#983).
