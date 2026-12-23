@@ -376,7 +376,13 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
   let lastIdleSelectedId: string | null = null;
   const selectNextIdleVillager = () => {
     const idleVillager = pickNextIdleVillager(scene.villagerSystem.getIdleVillagers(0), lastIdleSelectedId);
-    lastIdleSelectedId = idleVillager?.id ?? null;
+    // No idle villager to pick: keep the current army/building/worker selection
+    // instead of clearing it. InputManager already reports the zero count.
+    if (!idleVillager) {
+      lastIdleSelectedId = null;
+      return;
+    }
+    lastIdleSelectedId = idleVillager.id;
     selectWorkforceVillager(idleVillager);
     const visual = idleVillager?.visual;
     if (visual?.active && Number.isFinite(visual.x) && Number.isFinite(visual.y)) {

@@ -1,0 +1,1 @@
+- HUD: pressing `2` to find an idle villager when none are idle no longer clears the currently selected units or building. The selection stays, and `2` selects the next idle villager again as soon as one is available (#985).
