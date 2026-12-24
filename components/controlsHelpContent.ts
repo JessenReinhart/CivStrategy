@@ -19,7 +19,7 @@ export const CONTROL_SECTIONS: ControlSection[] = [
     title: 'Selection',
     entries: [
       { keys: 'Left-click / drag', action: 'Pick a unit or building, or box-select units' },
-      { keys: 'Double-click a unit', action: 'Select every unit of that type you own' },
+      { keys: 'Double-click a unit', action: 'Select every unit of that type on screen' },
       { keys: 'Shift + click / drag', action: 'Add units to the selection, or remove an already selected unit' },
       { keys: 'F1', action: 'Select all your soldiers on screen' },
       { keys: 'F2', action: 'Select your whole army (press again to jump the camera to it)' },
