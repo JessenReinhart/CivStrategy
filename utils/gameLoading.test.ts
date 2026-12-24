@@ -4,7 +4,25 @@ import {
   createGameLoadFailureDetail,
   normalizeGameLoadProgress,
   resolveLoadingTimeout,
+  shouldArmLoadingWatchdog,
 } from './gameLoading';
+
+describe('shouldArmLoadingWatchdog', () => {
+  it('stays off on the main menu even though isGameLoading is still true there', () => {
+    expect(shouldArmLoadingWatchdog('menu', true)).toBe(false);
+    expect(shouldArmLoadingWatchdog('menu', false)).toBe(false);
+  });
+
+  it('arms while a playing or stress-test match is loading', () => {
+    expect(shouldArmLoadingWatchdog('playing', true)).toBe(true);
+    expect(shouldArmLoadingWatchdog('stress-test', true)).toBe(true);
+  });
+
+  it('disarms once the match load has finished', () => {
+    expect(shouldArmLoadingWatchdog('playing', false)).toBe(false);
+    expect(shouldArmLoadingWatchdog('stress-test', false)).toBe(false);
+  });
+});
 
 describe('resolveLoadingTimeout', () => {
   it('marks a running load as failed and fills the progress bar', () => {
