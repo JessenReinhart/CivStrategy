@@ -25,6 +25,7 @@ import {
   LOADING_WATCHDOG_TIMEOUT_MS,
   normalizeGameLoadProgress,
   resolveLoadingTimeout,
+  shouldArmLoadingWatchdog,
 } from './utils/gameLoading';
 import Phaser from 'phaser';
 
@@ -195,7 +196,7 @@ const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!isGameLoading) return;
+    if (!shouldArmLoadingWatchdog(gameState, isGameLoading)) return;
     const watchdog = window.setTimeout(() => {
       // Keep the loading screen mounted so the failed status can show its
       // recovery panel; hiding the loader here would expose the game HUD over
@@ -203,7 +204,9 @@ const App: React.FC = () => {
       setLoadStatus(resolveLoadingTimeout);
     }, LOADING_WATCHDOG_TIMEOUT_MS);
     return () => window.clearTimeout(watchdog);
-  }, [isGameLoading]);
+    // `phaserSession` starts a fresh world load (for example Load Game while a
+    // previous load is still running), so the timeout restarts with that world.
+  }, [gameState, isGameLoading, phaserSession]);
 
   useEffect(() => {
     if (!gameInstance) return;
