@@ -1,0 +1,1 @@
+- Controls sheet (F4): the double-click entry now says it selects every unit of that type on screen, which matches what double-click actually selects. Before, it promised every unit you own, so distant garrisons looked selected when they were not (#987).

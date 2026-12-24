@@ -52,6 +52,15 @@ describe('ControlsHelp', () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
+  it('tells the player that double-click selects the same type only on screen', () => {
+    const entry = CONTROL_SECTIONS
+      .flatMap((section) => section.entries)
+      .find((candidate) => candidate.keys === 'Double-click a unit');
+
+    expect(entry).toBeDefined();
+    expect(entry!.action).toBe('Select every unit of that type on screen');
+  });
+
   it('includes a dedicated Living City & Realm section with workforce and district hotkeys', () => {
     const livingCitySection = CONTROL_SECTIONS.find((section) => section.title === 'Living City & Realm');
     expect(livingCitySection).toBeDefined();
