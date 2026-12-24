@@ -1,0 +1,1 @@
+- Graphics quality menu: Arrow keys and Home/End now move the selection between Auto, High and Low with the focus following it, and the selector is a single Tab stop, so keyboard players can change graphics quality without leaving the menu.
