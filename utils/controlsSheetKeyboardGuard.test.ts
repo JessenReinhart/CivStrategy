@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+    getDialogFocusableControls,
     installControlsSheetKeyboardGuard,
     isDialogControlTarget,
     resolveControlsSheetKey,
+    resolveDialogInitialFocus,
+    resolveDialogTabTarget,
     type ControlsSheetKeyEvent,
 } from './controlsSheetKeyboardGuard';
 
@@ -16,6 +19,28 @@ const keyEvent = (key: string, target?: unknown, extra: Partial<ControlsSheetKey
     target,
     ...extra,
 });
+
+const focusableTarget = () => {
+    const listeners: Array<{ type: string; handler: EventListenerOrEventListenerObject; capture?: boolean }> = [];
+    return {
+        listeners,
+        addEventListener: vi.fn((type: string, handler: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+            listeners.push({ type, handler, capture: typeof options === 'boolean' ? options : options?.capture });
+        }),
+        removeEventListener: vi.fn(),
+    };
+};
+
+const focusableDialog = () => {
+    const first = { focus: vi.fn(), click: vi.fn() };
+    const second = { focus: vi.fn(), click: vi.fn() };
+    const controls = [first, second];
+    const element = {
+        contains: (node: unknown) => controls.includes(node as never),
+        querySelectorAll: vi.fn((selector: string) => (selector.includes('button') ? controls : [])),
+    };
+    return { element, controls, first, second };
+};
 
 describe('resolveControlsSheetKey', () => {
     it('closes the sheet on Escape and F4 only', () => {
@@ -58,20 +83,42 @@ describe('resolveControlsSheetKey', () => {
     });
 });
 
+describe('dialog focus trap helpers', () => {
+    it('lists the dialog controls in DOM order and focuses the first one on open', () => {
+        const { element, controls } = focusableDialog();
+        expect(getDialogFocusableControls(element)).toEqual(controls);
+        expect(resolveDialogInitialFocus(element)).toBe(controls[0]);
+        expect(resolveDialogInitialFocus(null)).toBeNull();
+        expect(resolveDialogInitialFocus(dialog)).toBeNull();
+        expect(getDialogFocusableControls({ contains: () => false })).toEqual([]);
+    });
+
+    it('cycles Tab and Shift+Tab through the dialog controls with wrap-around', () => {
+        const { element, controls } = focusableDialog();
+        expect(resolveDialogTabTarget(element, controls[0], false)).toBe(controls[1]);
+        expect(resolveDialogTabTarget(element, controls[1], false)).toBe(controls[0]);
+        expect(resolveDialogTabTarget(element, controls[0], true)).toBe(controls[1]);
+        expect(resolveDialogTabTarget(element, controls[1], true)).toBe(controls[0]);
+    });
+
+    it('lands on the first control for Tab and the last for Shift+Tab when focus starts outside the dialog', () => {
+        const { element, controls } = focusableDialog();
+        expect(resolveDialogTabTarget(element, outsideButton, false)).toBe(controls[0]);
+        expect(resolveDialogTabTarget(element, outsideButton, true)).toBe(controls[1]);
+        expect(resolveDialogTabTarget(element, null, false)).toBe(controls[0]);
+        expect(resolveDialogTabTarget(dialog, closeButton, false)).toBeNull();
+        expect(resolveDialogTabTarget(null, closeButton, false)).toBeNull();
+    });
+});
+
 describe('installControlsSheetKeyboardGuard', () => {
     it('listens on window in the capture phase, consumes non-pass keys, and removes itself on cleanup', () => {
-        const listeners: Array<{ type: string; handler: EventListenerOrEventListenerObject; capture?: boolean }> = [];
-        const target = {
-            addEventListener: vi.fn((type: string, handler: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
-                listeners.push({ type, handler, capture: typeof options === 'boolean' ? options : options?.capture });
-            }),
-            removeEventListener: vi.fn(),
-        };
+        const target = focusableTarget();
         const onClose = vi.fn();
         const cleanup = installControlsSheetKeyboardGuard({ getDialog: () => dialog, onClose, target });
 
         expect(target.addEventListener).toHaveBeenCalledWith('keydown', expect.any(Function), true);
-        const handler = listeners[0].handler as (event: KeyboardEvent) => void;
+        const handler = target.listeners[0].handler as (event: KeyboardEvent) => void;
 
         const blocked = { key: 'Delete', preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
         handler(blocked as unknown as KeyboardEvent);
@@ -101,6 +148,72 @@ describe('installControlsSheetKeyboardGuard', () => {
 
         cleanup();
         expect(target.removeEventListener).toHaveBeenCalledWith('keydown', handler, true);
+    });
+
+    it('focuses the first dialog control on open, traps Tab inside the dialog, and restores focus on close', () => {
+        const target = focusableTarget();
+        const { element, controls, first, second } = focusableDialog();
+        const trigger = { focus: vi.fn() };
+        let active: unknown = trigger;
+        const cleanup = installControlsSheetKeyboardGuard({
+            getDialog: () => element,
+            onClose: vi.fn(),
+            target,
+            getActiveElement: () => active,
+        });
+
+        expect(first.focus).toHaveBeenCalledOnce();
+        const handler = target.listeners[0].handler as (event: KeyboardEvent) => void;
+
+        // The browser now reports the focused control as the active element.
+        active = controls[0];
+        const tab = { key: 'Tab', shiftKey: false, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
+        handler(tab as unknown as KeyboardEvent);
+        expect(tab.preventDefault).toHaveBeenCalledOnce();
+        expect(tab.stopImmediatePropagation).toHaveBeenCalledOnce();
+        expect(second.focus).toHaveBeenCalledOnce();
+
+        active = controls[1];
+        const shiftTab = { key: 'Tab', shiftKey: true, preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() };
+        handler(shiftTab as unknown as KeyboardEvent);
+        expect(shiftTab.preventDefault).toHaveBeenCalledOnce();
+        expect(first.focus).toHaveBeenCalledTimes(2);
+
+        active = controls[0];
+        cleanup();
+        expect(trigger.focus).toHaveBeenCalledOnce();
+    });
+
+    it('does not steal focus back on close when focus moved outside the dialog', () => {
+        const target = focusableTarget();
+        const { element } = focusableDialog();
+        const trigger = { focus: vi.fn() };
+        let active: unknown = trigger;
+        const cleanup = installControlsSheetKeyboardGuard({
+            getDialog: () => element,
+            onClose: vi.fn(),
+            target,
+            getActiveElement: () => active,
+        });
+
+        active = outsideButton;
+        cleanup();
+        expect(trigger.focus).not.toHaveBeenCalled();
+    });
+
+    it('can leave focus management to the host when asked', () => {
+        const target = focusableTarget();
+        const { element, first } = focusableDialog();
+        const cleanup = installControlsSheetKeyboardGuard({
+            getDialog: () => element,
+            onClose: vi.fn(),
+            target,
+            manageFocus: false,
+        });
+
+        expect(first.focus).not.toHaveBeenCalled();
+        cleanup();
+        expect(first.focus).not.toHaveBeenCalled();
     });
 
     it('is a no-op when no window is available', () => {
