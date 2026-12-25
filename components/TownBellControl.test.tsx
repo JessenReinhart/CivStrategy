@@ -1,26 +1,30 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type Phaser from 'phaser';
 
+import { BuildingType } from '../types';
 import { TownBellBadgeView, TownBellControl } from './TownBellControl';
 
+const fakeGame = {} as unknown as Phaser.Game;
+
 describe('TownBellControl (Living City #667)', () => {
-  it('renders nothing when calm, no villagers are sheltering, and player Town Center is not selected', () => {
+  it('renders nothing when calm, no villagers are sheltering, and no player stronghold is selected', () => {
     const html = renderToStaticMarkup(
       <TownBellBadgeView
         snapshot={{ active: false, shelteredCount: 0, hasStronghold: true }}
-        isPlayerTownCenterSelected={false}
+        isPlayerStrongholdSelected={false}
         onToggle={() => undefined}
       />,
     );
     expect(html).toBe('');
   });
 
-  it('renders Ring Town Bell button when player Town Center is selected', () => {
+  it('renders Ring Town Bell button when a player stronghold is selected', () => {
     const html = renderToStaticMarkup(
       <TownBellBadgeView
         snapshot={{ active: false, shelteredCount: 0, hasStronghold: true }}
-        isPlayerTownCenterSelected={true}
+        isPlayerStrongholdSelected={true}
         onToggle={() => undefined}
       />,
     );
@@ -29,11 +33,11 @@ describe('TownBellControl (Living City #667)', () => {
     expect(html).toContain('Ring Town Bell: recall villagers to nearby Town Centers, Castles, or Houses');
   });
 
-  it('stays visible with All Clear and sheltered count while alarm is active even without Town Center selected', () => {
+  it('stays visible with All Clear and sheltered count while alarm is active even without a stronghold selected', () => {
     const html = renderToStaticMarkup(
       <TownBellBadgeView
         snapshot={{ active: true, shelteredCount: 5, hasStronghold: true }}
-        isPlayerTownCenterSelected={false}
+        isPlayerStrongholdSelected={false}
         onToggle={() => undefined}
       />,
     );
@@ -46,12 +50,45 @@ describe('TownBellControl (Living City #667)', () => {
     const html = renderToStaticMarkup(
       <TownBellBadgeView
         snapshot={{ active: false, shelteredCount: 2, hasStronghold: true }}
-        isPlayerTownCenterSelected={false}
+        isPlayerStrongholdSelected={false}
         onToggle={() => undefined}
       />,
     );
     expect(html).toContain('Town Bell');
     expect(html).toContain('2 Sheltered');
+  });
+
+  it('shows the Town Bell when the player selects their Town Center or their Castle', () => {
+    for (const type of [BuildingType.TOWN_CENTER, BuildingType.CASTLE]) {
+      const html = renderToStaticMarkup(
+        <TownBellControl
+          gameInstance={fakeGame}
+          selectedBuildingType={type}
+          selectedBuildingOwner={0}
+        />,
+      );
+      expect(html).toContain('data-testid="town-bell-control"');
+      expect(html).toContain('Town Bell');
+    }
+  });
+
+  it('hides the Town Bell for an enemy stronghold, a House, or no selection', () => {
+    const cases: Array<{ type: BuildingType | null; owner?: number | null }> = [
+      { type: BuildingType.TOWN_CENTER, owner: 1 },
+      { type: BuildingType.CASTLE, owner: 1 },
+      { type: BuildingType.HOUSE, owner: 0 },
+      { type: null, owner: null },
+    ];
+    for (const { type, owner } of cases) {
+      const html = renderToStaticMarkup(
+        <TownBellControl
+          gameInstance={fakeGame}
+          selectedBuildingType={type}
+          selectedBuildingOwner={owner}
+        />,
+      );
+      expect(html).toBe('');
+    }
   });
 
   it('exports memoized TownBellControl and TownBellBadgeView with stable displayNames', () => {

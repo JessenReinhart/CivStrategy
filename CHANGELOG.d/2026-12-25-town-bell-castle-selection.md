@@ -1,0 +1,1 @@
+- fix(hud): show the Town Bell alarm control when the player selects their Castle, not only their Town Center, so raids can still be answered when the Town Center is gone.
