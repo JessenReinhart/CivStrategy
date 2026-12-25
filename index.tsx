@@ -5,9 +5,12 @@ import App from './App';
 import { MatchSummaryOverlay } from './components/MatchSummaryOverlay';
 import { PauseControl } from './components/PauseControl';
 import { installTextEntryKeyboardGuard } from './utils/textEntryKeyboardGuard';
+import { installRangeInputArrowKeyGuard } from './utils/rangeInputArrowKeyGuard';
 
 // Keep typing in HUD text fields away from Phaser's window-level keyboard manager.
 installTextEntryKeyboardGuard();
+// Keep arrow keys on a focused HUD slider from also panning the match camera.
+installRangeInputArrowKeyGuard();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

@@ -1,0 +1,1 @@
+- fix(hud): pressing an arrow key on a focused HUD slider (Audio volume, Tax Rate) now changes only the slider; the same press no longer pans the match camera.
