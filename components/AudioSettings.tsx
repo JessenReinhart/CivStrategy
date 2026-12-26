@@ -14,6 +14,10 @@ import {
   shouldCloseAudioPopoverOnKeyDown,
   shouldCloseAudioPopoverOnPointerDown,
 } from '../utils/audioSettingsPopover';
+import {
+  resolveAudioPopoverInitialFocus,
+  shouldRestoreAudioPopoverFocus,
+} from '../utils/audioSettingsFocus';
 
 type SceneWithAudio = Phaser.Scene & { proceduralSound?: SoundSystemLike };
 
@@ -52,7 +56,8 @@ export const AudioSettingsPanel: React.FC<{
       role="dialog"
       aria-label="Audio settings"
       data-testid="audio-settings-panel"
-      className="hud-surface absolute right-0 top-9 z-50 w-60 rounded-lg border border-white/10 bg-stone-900/95 p-3 shadow-2xl backdrop-blur-xl"
+      tabIndex={-1}
+      className="hud-surface absolute right-0 top-9 z-50 w-60 rounded-lg border border-white/10 bg-stone-900/95 p-3 shadow-2xl backdrop-blur-xl focus:outline-none"
     >
       <div className="mb-2 flex items-center justify-between">
         <span className="hud-kicker">Audio</span>
@@ -128,6 +133,8 @@ export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = Rea
   const [settings, setSettings] = useState<AudioSettingsValue>(() => currentAudioSettings());
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const settingsRef = useRef<AudioSettingsValue>(settings);
 
   useEffect(() => subscribeAudioSettings(setSettings), []);
@@ -152,13 +159,33 @@ export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = Rea
     return () => window.clearInterval(timer);
   }, [gameInstance]);
 
+  // Keyboard or Close-button dismiss returns focus to the speaker chip; outside click does not steal it.
+  const closeAndRestoreFocus = useCallback(() => {
+    const shouldRestore = shouldRestoreAudioPopoverFocus(
+      document.activeElement,
+      panelRef.current,
+      document.body,
+    );
+    setOpen(false);
+    if (shouldRestore) {
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+
+  // Move focus into the open panel so the next Tab reaches the mute switch and slider.
+  useEffect(() => {
+    if (!open) return;
+    const target = resolveAudioPopoverInitialFocus(panelRef.current);
+    target?.focus?.({ preventScroll: true });
+  }, [open]);
+
   // Dismiss the open popover on Escape or clicking outside; attach listeners only while open.
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (shouldCloseAudioPopoverOnKeyDown(event, true)) {
         event.preventDefault();
-        setOpen(false);
+        closeAndRestoreFocus();
       }
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -172,19 +199,20 @@ export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = Rea
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [open]);
+  }, [open, closeAndRestoreFocus]);
 
   const handleToggleOpen = useCallback(() => {
     setOpen((previous) => !previous);
   }, []);
 
   const handleClose = useCallback(() => {
-    setOpen(false);
-  }, []);
+    closeAndRestoreFocus();
+  }, [closeAndRestoreFocus]);
 
   return (
     <div ref={containerRef} className="fixed right-2.5 top-[46px] z-40">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="audio-settings-button"
         aria-label="Audio settings"
@@ -198,7 +226,7 @@ export const AudioSettings: React.FC<{ gameInstance: Phaser.Game | null }> = Rea
       </button>
 
       {open && (
-        <div className="relative">
+        <div ref={panelRef} className="relative">
           <AudioSettingsPanel
             settings={settings}
             onChange={handleAudioSettingsChange}
