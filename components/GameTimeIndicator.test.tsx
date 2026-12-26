@@ -10,6 +10,9 @@ describe('GameTimeIndicator', () => {
     const html = renderToStaticMarkup(<GameTimeIndicator gameInstance={null} />);
 
     expect(html).toContain('data-testid="game-time-indicator"');
+    expect(html).toContain('role="group"');
+    expect(html).toContain('aria-label="Year 1, Summer, 08:00, Morning"');
+    expect(html).toContain('aria-valuetext="Summer 0%, Autumn in 8m 00s"');
     expect(html).toContain('08:00');
     expect(html).toContain('Morning');
     expect(html).toContain('Y1 · Summer');
@@ -37,6 +40,7 @@ describe('GameTimeIndicator', () => {
     expect(html).toContain('Y2 · Spring');
     expect(html).toContain('Farms +25%');
     expect(html).toContain('aria-valuenow="25"');
+    expect(html).toContain('aria-valuetext="Spring 25%, Summer in 6m 00s"');
     expect(html).toContain('width:25%');
     expect(html).toContain('Sum 6m 00s');
   });
