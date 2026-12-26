@@ -40,9 +40,9 @@ describe('armySelection', () => {
   });
 
   it('formats the HUD Army button label with the count and a safe fallback', () => {
-    expect(formatArmyButtonLabel(3)).toBe('Select the whole army (3 military units)');
-    expect(formatArmyButtonLabel(1)).toBe('Select the whole army (1 military unit)');
-    expect(formatArmyButtonLabel(2.9)).toBe('Select the whole army (2 military units)');
+    expect(formatArmyButtonLabel(3)).toBe('Select the whole army (3 units)');
+    expect(formatArmyButtonLabel(1)).toBe('Select the whole army (1 unit)');
+    expect(formatArmyButtonLabel(2.9)).toBe('Select the whole army (2 units)');
     expect(formatArmyButtonLabel(0)).toBe('Select the whole army');
     expect(formatArmyButtonLabel(-4)).toBe('Select the whole army');
     expect(formatArmyButtonLabel(Number.NaN)).toBe('Select the whole army');

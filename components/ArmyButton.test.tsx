@@ -19,7 +19,7 @@ describe('ArmyButton', () => {
     const html = renderToStaticMarkup(<ArmyButton />);
 
     expect(html).toContain('data-testid="army-button"');
-    expect(html).toContain('aria-label="Select the whole army (3 military units)"');
+    expect(html).toContain('aria-label="Select the whole army (3 units)"');
     expect(html).toContain('aria-keyshortcuts="F2"');
     expect(html).toContain('title="3 military units · click or press F2 to select the whole army, again to jump to it"');
     expect(html).toContain('focus-visible:ring-2');
@@ -29,7 +29,7 @@ describe('ArmyButton', () => {
     publishArmyCount(1);
     const html = renderToStaticMarkup(<ArmyButton />);
 
-    expect(html).toContain('aria-label="Select the whole army (1 military unit)"');
+    expect(html).toContain('aria-label="Select the whole army (1 unit)"');
     expect(html).toContain('title="1 military unit ·');
   });
 });
