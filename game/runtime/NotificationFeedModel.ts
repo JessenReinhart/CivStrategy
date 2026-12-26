@@ -172,3 +172,41 @@ export function buildNotificationJumpLabel(notification: Pick<NotificationLike, 
   const cleanText = notification.text.trim();
   return cleanText.length > 0 ? `Jump camera to event: ${cleanText}` : 'Jump camera to event location';
 }
+
+/**
+ * Spoken text for a new HUD notification: severity word, category, and event text.
+ */
+export function buildNotificationAnnouncement(notification: NotificationLike): string {
+  const classified = classifyNotificationCategory(notification);
+  const cleanText = notification.text.trim();
+  const body = cleanText.length > 0 ? cleanText : 'New event';
+  const prefix = notification.severity === 'danger' ? 'Critical' : 'New';
+  return `${prefix} ${classified.label}: ${body}`;
+}
+
+/**
+ * Machine-readable timestamp for the `<time>` element, or undefined for invalid values.
+ */
+export function formatNotificationTimestamp(timestamp: number): string | undefined {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return undefined;
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/**
+ * Picks the oldest notification that has not been announced yet, or null.
+ * Notification ids increase over time, so an id above `lastAnnouncedId` is new.
+ * A null baseline (feed mounted empty) announces the first event that arrives.
+ * Dismissing newer cards never makes an older notification look new again.
+ */
+export function pickNotificationToAnnounce<T extends NotificationLike>(
+  notifications: readonly T[],
+  lastAnnouncedId: number | null,
+): T | null {
+  for (let i = 0; i < notifications.length; i++) {
+    const id = notifications[i].id;
+    if (typeof id !== 'number') continue;
+    if (lastAnnouncedId === null || id > lastAnnouncedId) return notifications[i];
+  }
+  return null;
+}

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildNotificationAnnouncement,
   buildNotificationJumpLabel,
   classifyNotificationCategory,
+  formatNotificationTimestamp,
   hasNotificationLocation,
   normalizeNotificationLocation,
+  pickNotificationToAnnounce,
 } from './NotificationFeedModel';
 
 describe('NotificationFeedModel', () => {
@@ -107,5 +110,37 @@ describe('NotificationFeedModel', () => {
       'Jump camera to event: Supply route to River Outpost raided!',
     );
     expect(buildNotificationJumpLabel({ text: '   ' })).toBe('Jump camera to event location');
+  });
+
+  it('builds spoken announcements with severity, category and text', () => {
+    expect(buildNotificationAnnouncement({ text: 'River Outpost is under attack!', severity: 'danger' })).toBe(
+      'Critical Military: River Outpost is under attack!',
+    );
+    expect(buildNotificationAnnouncement({ text: 'Research complete: Iron Working', severity: 'success' })).toBe(
+      'New Research: Research complete: Iron Working',
+    );
+    expect(buildNotificationAnnouncement({ text: '   ', severity: 'info' })).toBe('New Event: New event');
+  });
+
+  it('announces each new notification once, oldest first, and never re-announces after dismissal', () => {
+    const first = { id: 4, text: 'First' };
+    const second = { id: 5, text: 'Second' };
+    const third = { id: 6, text: 'Third' };
+
+    // Feed mounted empty: the first arrival announces with no baseline.
+    expect(pickNotificationToAnnounce([first, second, third], null)).toBe(first);
+    expect(pickNotificationToAnnounce([first, second, third], 4)).toBe(second);
+    expect(pickNotificationToAnnounce([first, second, third], 6)).toBeNull();
+    // Dismissing the newest card must not make an older one look new.
+    expect(pickNotificationToAnnounce([first, second], 6)).toBeNull();
+    expect(pickNotificationToAnnounce([], 6)).toBeNull();
+    // Notifications without numeric ids are skipped.
+    expect(pickNotificationToAnnounce([{ text: 'No id' }, second], 4)).toBe(second);
+  });
+
+  it('formats ISO timestamps for the time element and rejects invalid values', () => {
+    expect(formatNotificationTimestamp(Date.UTC(2026, 11, 25, 12, 0, 0))).toBe('2026-12-25T12:00:00.000Z');
+    expect(formatNotificationTimestamp(Number.NaN)).toBeUndefined();
+    expect(formatNotificationTimestamp(Number.POSITIVE_INFINITY)).toBeUndefined();
   });
 });
