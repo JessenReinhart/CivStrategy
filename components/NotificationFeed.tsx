@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Circle,
@@ -16,10 +16,13 @@ import {
 } from 'lucide-react';
 import type { GameStats } from '../types';
 import {
+  buildNotificationAnnouncement,
   buildNotificationJumpLabel,
   classifyNotificationCategory,
   dismissAllNotifications,
+  formatNotificationTimestamp,
   hasNotificationLocation,
+  pickNotificationToAnnounce,
   type NotificationCategoryId,
 } from '../game/runtime/NotificationFeedModel';
 
@@ -64,9 +67,31 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = ({
   onClearAll,
   onFocus,
 }) => {
-  if (!notifications || notifications.length === 0) return null;
+  const list = notifications ?? [];
+  const newestNotification = list.length > 0 ? list[list.length - 1] : undefined;
+  const newestId = typeof newestNotification?.id === 'number' ? newestNotification.id : null;
+  const [announcement, setAnnouncement] = useState('');
+  const baselineSetRef = useRef(false);
+  const lastAnnouncedIdRef = useRef<number | null>(null);
 
-  const visibleNotifications = notifications.slice(-5).reverse();
+  // Announce arrivals to screen readers. The first render only records what is already on
+  // screen, so loaded saves and remounts do not read old events as new. Age ticks do not
+  // change `newestId`, so only new notifications re-run this effect.
+  useEffect(() => {
+    if (!baselineSetRef.current) {
+      baselineSetRef.current = true;
+      lastAnnouncedIdRef.current = newestId;
+      return;
+    }
+    const next = pickNotificationToAnnounce(notifications ?? [], lastAnnouncedIdRef.current);
+    if (!next || typeof next.id !== 'number') return;
+    lastAnnouncedIdRef.current = Math.max(lastAnnouncedIdRef.current ?? next.id, next.id);
+    setAnnouncement(buildNotificationAnnouncement(next));
+  }, [newestId, notifications]);
+
+  if (list.length === 0) return null;
+
+  const visibleNotifications = list.slice(-5).reverse();
   const canClearAll = visibleNotifications.length >= 2 && Boolean(onClearAll || onDismiss);
   const handleClearAll = () => {
     if (onClearAll) {
@@ -74,14 +99,24 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = ({
       return;
     }
     if (!onDismiss) return;
-    dismissAllNotifications(notifications, onDismiss);
+    dismissAllNotifications(list, onDismiss);
   };
 
   return (
     <div
       className="hud-notification-stack absolute top-16 xl:top-24 right-5 z-20 flex max-h-[calc(100vh-12rem)] w-[min(29rem,calc(100vw-2.5rem))] flex-col gap-2 overflow-y-auto pointer-events-auto"
+      role="region"
       aria-label="Recent events"
     >
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="notification-live-region"
+        className="sr-only"
+      >
+        {announcement}
+      </div>
       <div className="flex items-center justify-between gap-2 px-4 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.24em] text-stone-500">
         <span>Recent events</span>
         {canClearAll && (
@@ -159,7 +194,10 @@ export const NotificationFeed: React.FC<NotificationFeedProps> = ({
             )}
 
             <div className="flex shrink-0 self-start items-center gap-1.5 pt-0.5">
-              <time className="whitespace-nowrap text-[10px] tabular-nums text-stone-500">
+              <time
+                dateTime={formatNotificationTimestamp(notification.timestamp)}
+                className="whitespace-nowrap text-[10px] tabular-nums text-stone-500"
+              >
                 {formatNotificationAge(notification.timestamp)}
               </time>
               <button
