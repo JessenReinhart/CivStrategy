@@ -29,6 +29,13 @@ export function isWholeArmySelected(selected: readonly unknown[], army: readonly
     return army.every((unit) => selectedSet.has(unit));
 }
 
+/** Accessible name for the HUD Army button; the visible text is only the count and "Army". */
+export function formatArmyButtonLabel(count: number): string {
+    const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    if (normalized === 0) return 'Select the whole army';
+    return `Select the whole army (${normalized} military unit${normalized === 1 ? '' : 's'})`;
+}
+
 type CountListener = (count: number) => void;
 let currentCount = 0;
 const listeners = new Set<CountListener>();

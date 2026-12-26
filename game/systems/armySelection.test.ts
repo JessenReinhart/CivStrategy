@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UnitType } from '../../types';
 import {
   currentArmyCount,
+  formatArmyButtonLabel,
   isMilitaryUnitType,
   isWholeArmySelected,
   MILITARY_UNIT_TYPES,
@@ -36,6 +37,15 @@ describe('armySelection', () => {
     expect(isWholeArmySelected([u1], [u1, u2])).toBe(false);
     expect(isWholeArmySelected([u2, u1], [u1, u2])).toBe(true);
     expect(isWholeArmySelected([u1, u2, villager], [u1, u2])).toBe(true);
+  });
+
+  it('formats the HUD Army button label with the count and a safe fallback', () => {
+    expect(formatArmyButtonLabel(3)).toBe('Select the whole army (3 military units)');
+    expect(formatArmyButtonLabel(1)).toBe('Select the whole army (1 military unit)');
+    expect(formatArmyButtonLabel(2.9)).toBe('Select the whole army (2 military units)');
+    expect(formatArmyButtonLabel(0)).toBe('Select the whole army');
+    expect(formatArmyButtonLabel(-4)).toBe('Select the whole army');
+    expect(formatArmyButtonLabel(Number.NaN)).toBe('Select the whole army');
   });
 
   it('deduplicates published army counts and clamps non-finite, negative, or fractional values', () => {
