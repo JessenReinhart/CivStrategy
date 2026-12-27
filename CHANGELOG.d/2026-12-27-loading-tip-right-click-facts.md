@@ -1,0 +1,1 @@
+- Fixed the first loading-screen tip: it told new players to right-click a tree, a berry bush or a building to gather. The game has no berry bushes, and right-click only moves on open ground, runs on a double right-click, attacks enemies and animals, and garrisons into an own Castle. The tip now says exactly those actions.

@@ -56,6 +56,19 @@ describe('LoadingScreen first-run command tips', () => {
         expect(firstTip.body).toContain('Right-click');
     });
 
+    it('describes only the right-click actions the input layer performs', () => {
+        const firstTip = LOADING_TIPS[0];
+        // Right-click moves on open ground, runs on a double click, attacks enemies,
+        // and garrisons into an own Castle. It never gathers from a tree or building,
+        // and the game has no berry bushes.
+        expect(firstTip.id).toBe('move-attack');
+        expect(firstTip.body).toContain('Right-click the ground to move');
+        expect(firstTip.body).toContain('Double right-click the ground to run');
+        expect(firstTip.body).toContain('enemy to attack');
+        expect(firstTip.body).toContain('own Castle to garrison');
+        expect(firstTip.body).not.toMatch(/berry|bush|tree|to work/i);
+    });
+
     it('drops the tips from the failure panel so recovery is the only call to action', () => {
         const status = normalizeGameLoadProgress(createGameLoadFailureDetail(new Error('No memory')));
         const html = renderToStaticMarkup(<LoadingScreen status={status} />);
