@@ -1,0 +1,1 @@
+- Fixed the HUD Gold resource tooltip dropping the Goods supply-chain status: when a raided route disrupts the Goods chain, hovering Gold now says "Goods chain disrupted" (matching the Wood and Food tooltips), and an active chain with no bonus says "Goods chain active".
