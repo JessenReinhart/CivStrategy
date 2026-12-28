@@ -25,6 +25,11 @@ import { createMainSceneWorldBridge } from '../runtime/MainSceneWorldBridge';
 import type { WorldRuntimeHost } from '../runtime/WorldRuntimeHost';
 import { createMainSceneProgressionBridge } from '../runtime/MainSceneProgressionBridge';
 import type { ProgressionRuntimeHost } from '../runtime/ProgressionRuntimeHost';
+import {
+  formatMissingResearchHostMessage,
+  resolveResearchHostType,
+  type ResearchHostBuildingLike,
+} from '../runtime/ResearchHostRules';
 import { spawnStartingResourceNodes } from './StartingResourceBootstrap';
 import { WaterBootstrap } from './WaterBootstrap';
 import { WorldBootstrap } from './WorldBootstrap';
@@ -66,12 +71,26 @@ export interface ResearchEventScene {
   };
   cameras: { main: { scrollX: number; scrollY: number; width: number; height: number } };
   proceduralSound: { playResearchComplete(x: number, y: number): void };
+  buildings?: { getChildren?: () => ReadonlyArray<ResearchHostBuildingLike> };
 }
 
 export function handleStartResearchEvent(scene: ResearchEventScene, techId: TechId): boolean {
   const def = TECH_DEFS[techId];
   if (!def) return false;
-  const result = scene.researchManager.tryStart(0, techId, scene.currentAge, def.hostBuildingTypes[0]);
+  // A tech can only start on a finished building the player actually owns of a host type.
+  const hostType = resolveResearchHostType(
+    def.hostBuildingTypes,
+    scene.buildings?.getChildren?.(),
+  );
+  if (!hostType) {
+    scene.feedbackSystem?.addNotification?.(
+      formatMissingResearchHostMessage(def.name, def.hostBuildingTypes),
+      'warning',
+      3500,
+    );
+    return false;
+  }
+  const result = scene.researchManager.tryStart(0, techId, scene.currentAge, hostType);
   if (result.ok) {
     scene.economySystem.updateStats();
     return true;
