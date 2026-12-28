@@ -61,6 +61,44 @@ describe('MilitiaLevyModel', () => {
     expect(ready.cooldownRemainingMs).toBe(0);
   });
 
+  it('clears the cooldown when the simulation clock moves back before the last levy', () => {
+    const loadedOlderSave = evaluateMilitiaLevyStatus({
+      villagerCount: 6,
+      food: 200,
+      wood: 200,
+      hasStronghold: true,
+      gameTimeMs: 120_000,
+      lastLevyAtMs: 300_000,
+    });
+    expect(loadedOlderSave.available).toBe(true);
+    expect(loadedOlderSave.cooldownRemainingMs).toBe(0);
+
+    const blockedByReserve = evaluateMilitiaLevyStatus({
+      villagerCount: MILITIA_LEVY_MIN_CIVILIAN_RESERVE,
+      food: 200,
+      wood: 200,
+      hasStronghold: true,
+      gameTimeMs: 120_000,
+      lastLevyAtMs: 300_000,
+    });
+    expect(blockedByReserve.available).toBe(false);
+    expect(blockedByReserve.reason).toBe('insufficient_workers');
+  });
+
+  it('keeps the full cooldown at the exact levy timestamp', () => {
+    const sameInstant = evaluateMilitiaLevyStatus({
+      villagerCount: 6,
+      food: 200,
+      wood: 200,
+      hasStronghold: true,
+      gameTimeMs: 300_000,
+      lastLevyAtMs: 300_000,
+    });
+    expect(sameInstant.available).toBe(false);
+    expect(sameInstant.reason).toBe('cooldown');
+    expect(sameInstant.cooldownRemainingMs).toBe(MILITIA_LEVY_COOLDOWN_MS);
+  });
+
   it('blocks when no stronghold exists, worker reserve would drop too low, or resources are short', () => {
     const noStronghold = evaluateMilitiaLevyStatus({
       villagerCount: 5,
