@@ -1,0 +1,1 @@
+- **Fortification research text now matches its effect (#1019):** The City-State Age technology advertised "All buildings +20% HP" while the code applies a ×1.25 (+25%) building HP multiplier to new and standing buildings. The research tree and research panel now state +25% HP, and a guard test keeps every "+N% HP" description in line with its `Building/HP` multiplier.
