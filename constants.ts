@@ -639,7 +639,7 @@ export const TECH_DEFS: Record<TechId, TechDef> = {
     [TechId.FORTIFICATION]: {
         id: TechId.FORTIFICATION,
         name: 'Fortification',
-        description: 'All buildings +20% HP',
+        description: 'All buildings +25% HP',
         requiredAge: Age.CITY_STATE,
         hostBuildingTypes: [BuildingType.BARRACKS, BuildingType.TOWN_CENTER],
         prereqs: [TechId.IRON_WORKING],
