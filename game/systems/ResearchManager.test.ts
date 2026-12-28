@@ -7,7 +7,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { EVENTS, TECH_DEFS } from '../../constants';
-import { Age, TechId } from '../../types';
+import { Age, BuildingType, TechId } from '../../types';
 import {
   handleResearchCompletedEvent,
   handleStartResearchEvent,
@@ -178,7 +178,24 @@ describe('ResearchManager', () => {
 });
 
 describe('PlayerSceneBootstrap research event handlers', () => {
-  function makeBootstrapScene(tryStartResult: { ok: true } | { ok: false; reason: string }): ResearchEventScene {
+  function makeBuilding(type: BuildingType, data: Record<string, unknown> = {}) {
+    const values: Record<string, unknown> = {
+      def: { type },
+      owner: 0,
+      hp: 500,
+      constructionComplete: true,
+      ...data,
+    };
+    return {
+      active: true,
+      getData: (key: string) => values[key],
+    };
+  }
+
+  function makeBootstrapScene(
+    tryStartResult: { ok: true } | { ok: false; reason: string },
+    buildings: Array<ReturnType<typeof makeBuilding>> = [makeBuilding(BuildingType.TOWN_CENTER)],
+  ): ResearchEventScene {
     return {
       currentAge: Age.VILLAGE,
       researchManager: { tryStart: vi.fn(() => tryStartResult) },
@@ -189,6 +206,7 @@ describe('PlayerSceneBootstrap research event handlers', () => {
       },
       cameras: { main: { scrollX: 100, scrollY: 200, width: 800, height: 600 } },
       proceduralSound: { playResearchComplete: vi.fn() },
+      buildings: { getChildren: () => buildings },
     };
   }
 
@@ -202,6 +220,69 @@ describe('PlayerSceneBootstrap research event handlers', () => {
     expect(handleStartResearchEvent(failScene, VILLAGE_TECH.id)).toBe(false);
     expect(failScene.economySystem.updateStats).not.toHaveBeenCalled();
     expect(failScene.feedbackSystem.addNotification).toHaveBeenCalledWith('Need 50 gold more', 'warning', 3500);
+  });
+
+  it('starts research only on a finished host building the player owns', () => {
+    const okScene = makeBootstrapScene({ ok: true }, [makeBuilding(BuildingType.BARRACKS)]);
+    expect(handleStartResearchEvent(okScene, TechId.IRON_WORKING)).toBe(true);
+    expect(okScene.researchManager.tryStart).toHaveBeenCalledWith(
+      0,
+      TechId.IRON_WORKING,
+      Age.VILLAGE,
+      BuildingType.BARRACKS,
+    );
+
+    const townCenterOnly = makeBootstrapScene({ ok: true }, [makeBuilding(BuildingType.TOWN_CENTER)]);
+    expect(handleStartResearchEvent(townCenterOnly, TechId.IRON_WORKING)).toBe(false);
+    expect(townCenterOnly.researchManager.tryStart).not.toHaveBeenCalled();
+    expect(townCenterOnly.feedbackSystem.addNotification).toHaveBeenCalledWith(
+      'Iron Working requires a completed Barracks.',
+      'warning',
+      3500,
+    );
+    expect(townCenterOnly.economySystem.updateStats).not.toHaveBeenCalled();
+  });
+
+  it('rejects research when the host building is enemy-owned, unfinished, or destroyed', () => {
+    const scene = makeBootstrapScene({ ok: true }, [
+      makeBuilding(BuildingType.CATHEDRAL, { owner: 1 }),
+      makeBuilding(BuildingType.CATHEDRAL, { constructionComplete: false }),
+      makeBuilding(BuildingType.CATHEDRAL, { hp: 0 }),
+    ]);
+    expect(handleStartResearchEvent(scene, TechId.CIVIL_SERVICE)).toBe(false);
+    expect(scene.researchManager.tryStart).not.toHaveBeenCalled();
+    expect(scene.feedbackSystem.addNotification).toHaveBeenCalledWith(
+      'Civil Service requires a completed Cathedral.',
+      'warning',
+      3500,
+    );
+
+    const empty = makeBootstrapScene({ ok: true }, []);
+    expect(handleStartResearchEvent(empty, TechId.CIVIL_SERVICE)).toBe(false);
+    expect(empty.feedbackSystem.addNotification).toHaveBeenCalledWith(
+      'Civil Service requires a completed Cathedral.',
+      'warning',
+      3500,
+    );
+  });
+
+  it('accepts any listed host building and names all options in the warning', () => {
+    const fortified = makeBootstrapScene({ ok: true }, [makeBuilding(BuildingType.TOWN_CENTER)]);
+    expect(handleStartResearchEvent(fortified, TechId.FORTIFICATION)).toBe(true);
+    expect(fortified.researchManager.tryStart).toHaveBeenCalledWith(
+      0,
+      TechId.FORTIFICATION,
+      Age.VILLAGE,
+      BuildingType.TOWN_CENTER,
+    );
+
+    const missing = makeBootstrapScene({ ok: true }, [makeBuilding(BuildingType.HOUSE)]);
+    expect(handleStartResearchEvent(missing, TechId.FORTIFICATION)).toBe(false);
+    expect(missing.feedbackSystem.addNotification).toHaveBeenCalledWith(
+      'Fortification requires a completed Barracks or Town Center.',
+      'warning',
+      3500,
+    );
   });
 
   it('notifies and plays research complete chime only for the player (ignores enemy AI completions)', () => {
