@@ -1,0 +1,1 @@
+- Fixed villagers choosing a player House that is still under construction as a raid or Town Bell shelter. An unfinished House has no roof and gives no housing yet, so it is now skipped when villagers look for a building to hide in. If no finished shelter is in reach, a raided villager flees into the open instead.
