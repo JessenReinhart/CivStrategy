@@ -1,0 +1,1 @@
+- Fixed the end-of-match Match Summary counting a House that was still under construction as a finished building. A House under construction is a build site with no roof and no housing yet, so the report now counts only completed player buildings in its Buildings row.
