@@ -102,6 +102,21 @@ describe('match summary', () => {
         expect(summary.livingCity).toBeUndefined();
     });
 
+    it('counts only completed player buildings when an unfinished House is still under construction', () => {
+        const summary = buildMatchSummary(
+            summaryContext({
+                buildings: [
+                    entity({ owner: 0, constructionComplete: true }),
+                    entity({ owner: 0, constructionComplete: false }), // unfinished House
+                    entity({ owner: 0 }), // plain host building without the flag
+                    entity({ owner: 1, constructionComplete: false }),
+                ],
+            }),
+        );
+
+        expect(summary.buildings).toBe(2);
+    });
+
     it('counts player villagers from the authoritative VillagerSystem instead of the military units group', () => {
         const summary = buildMatchSummary(
             summaryContext({
