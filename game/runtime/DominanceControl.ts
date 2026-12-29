@@ -129,6 +129,9 @@ export function checkSpatialDominance(target: DominanceTarget): void {
     const building = rawBuildings[i];
     if (!building || building.active === false) continue;
     if (!Number.isFinite(building.x) || !Number.isFinite(building.y)) continue;
+    // A House under construction gives no population or happiness yet, so it
+    // must not grant territory or satisfy the player expansion gate either.
+    if (building.getData('constructionComplete') === false) continue;
     const owner = building.getData('owner');
     const hp = building.getData('hp');
     if ((owner !== 0 && owner !== 1) || typeof hp !== 'number' || !Number.isFinite(hp) || hp <= 0) {
