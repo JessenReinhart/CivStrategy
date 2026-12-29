@@ -8,6 +8,7 @@ import {
   findNearestHostileThreat,
   isShelterSafeToResume,
   isStrongholdShelter,
+  isUnfinishedShelterBuilding,
   isVillagerShelterBuilding,
   selectBestVillagerShelter,
   selectTownBellShelter,
@@ -163,5 +164,32 @@ describe('VillagerShelterModel', () => {
   it('shouldAutoResumeFromShelter holds villagers indoors while Town Bell is active (#667)', () => {
     expect(shouldAutoResumeFromShelter(true, 100, 100, 0, [], 10_000)).toBe(false);
     expect(shouldAutoResumeFromShelter(false, 100, 100, 0, [], VILLAGER_SHELTER_CALM_MS)).toBe(true);
+  });
+
+  it('skips houses still under construction when choosing a raid or Town Bell shelter', () => {
+    const makeHouse = (constructionComplete: boolean) => ({
+      getData: (key: string) => (key === 'constructionComplete' ? constructionComplete : undefined),
+    });
+    const unfinishedHouse = makeHouse(false);
+    const finishedHouse = makeHouse(true);
+
+    expect(isUnfinishedShelterBuilding(unfinishedHouse)).toBe(true);
+    expect(isUnfinishedShelterBuilding(finishedHouse)).toBe(false);
+    expect(isUnfinishedShelterBuilding('house-id')).toBe(false);
+    expect(isUnfinishedShelterBuilding(null)).toBe(false);
+
+    // The unfinished House is much closer, but only the finished one is a shelter.
+    const candidates = [
+      { building: unfinishedHouse, type: BuildingType.HOUSE, x: 110, y: 100 },
+      { building: finishedHouse, type: BuildingType.HOUSE, x: 160, y: 100 },
+    ];
+    expect(selectBestVillagerShelter(100, 100, 40, 100, candidates)?.building).toBe(finishedHouse);
+    expect(selectTownBellShelter(100, 100, candidates, null)?.building).toBe(finishedHouse);
+
+    // With only an unfinished House nearby, raid shelter returns null so the
+    // villager uses the open-field flee fallback instead of hiding in it.
+    expect(
+      selectBestVillagerShelter(100, 100, 40, 100, [{ building: unfinishedHouse, type: BuildingType.HOUSE, x: 110, y: 100 }]),
+    ).toBeNull();
   });
 });
