@@ -521,7 +521,7 @@ export class UrbanWarfareOverlaySystem {
             const wave = computeTownBellWaveProgress(safeTime, i);
             const waveAlpha = bellStyle.waveMaxAlpha * (1 - wave);
             const waveRx = bellStyle.radiusX + wave * bellStyle.waveExpansion;
-            const waveRy = bellStyle.radiusY + bellStyle.waveExpansion * 0.58;
+            const waveRy = bellStyle.radiusY + wave * bellStyle.waveExpansion * 0.58;
             const anchorAlpha = computeUrbanCuePulseAlpha(bellStyle.baseStrokeAlpha, 0.14, safeTime, i);
 
             if (typeof g.fillStyle === 'function' && typeof g.fillEllipse === 'function') {
