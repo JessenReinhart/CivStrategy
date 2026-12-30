@@ -1,4 +1,4 @@
-import { AGE_CONFIGS } from '../../constants';
+import { AGE_CONFIGS, FARM_TERRAIN_YIELD } from '../../constants';
 import { Age, BuildingDef, BuildingType, Resources } from '../../types';
 
 const BUILD_SEARCH_RADII = [0, 48, 88, 128, 176, 232, 296, 360];
@@ -71,10 +71,23 @@ export function canAffordBuilding(resources: Resources, def: BuildingDef): boole
     && resources.gold >= def.cost.gold;
 }
 
+const FARM_YIELD_BASELINE = 0.9;
+const FARM_YIELD_BONUS_SCALE = 200;
+
+function farmBiomeBonus(biome: string | undefined): number | null {
+  if (typeof biome !== 'string') return null;
+  if (!Object.prototype.hasOwnProperty.call(FARM_TERRAIN_YIELD, biome)) return null;
+  const yieldValue = FARM_TERRAIN_YIELD[biome];
+  if (typeof yieldValue !== 'number' || !Number.isFinite(yieldValue)) return null;
+  return Math.max(0, yieldValue - FARM_YIELD_BASELINE) * FARM_YIELD_BONUS_SCALE;
+}
+
 /**
  * Terrain-aware placement score (lower is better) for AI town expansion.
  * Balances blueprint proximity against tactical and economic terrain suitability:
- * - Farms favor fertile low-elevation valleys.
+ * - Farms favor the biomes the player's farm yield table actually rewards
+ *   (grass > jungle > forest), falling back to low elevation when the biome is
+ *   unknown.
  * - Barracks, Castles, and Walls favor commanding high ground.
  * - Lumber Camps and Hunter's Lodges favor mid-elevation timber/game belts.
  */
@@ -84,6 +97,7 @@ export function scoreBuildSiteTerrain(
   offsetX: number,
   offsetY: number,
   precomputedDistance?: number,
+  biome?: string,
 ): number {
   let distancePenalty: number;
   if (precomputedDistance !== undefined && Number.isFinite(precomputedDistance)) {
@@ -97,7 +111,8 @@ export function scoreBuildSiteTerrain(
   const safeHeight = Number.isFinite(height) ? height : 0.5;
   let terrainBonus = 0;
   if (type === BuildingType.FARM) {
-    terrainBonus = Math.max(0, 0.66 - safeHeight) * 120;
+    const biomeBonus = farmBiomeBonus(biome);
+    terrainBonus = biomeBonus !== null ? biomeBonus : Math.max(0, 0.66 - safeHeight) * 120;
   } else if (
     type === BuildingType.BARRACKS
     || type === BuildingType.CASTLE

@@ -1,0 +1,1 @@
+- The enemy AI now chooses farm sites by the same biome yield table players use: grass, then jungle, then forest, instead of always grabbing the lowest shoreline swamp or sand. (#1037)

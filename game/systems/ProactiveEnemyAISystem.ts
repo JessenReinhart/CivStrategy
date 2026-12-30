@@ -223,7 +223,7 @@ export class ProactiveEnemyAISystem extends EnemyAISystem {
       const slope = terrain.getSlopeAt(x, y)?.slope;
       if (typeof slope !== 'number' || !Number.isFinite(slope) || slope > TERRAIN_CONFIG.MAX_BUILDABLE_SLOPE) continue;
 
-      const score = scoreBuildSiteTerrain(type, height, offset.x, offset.y, distances[i]);
+      const score = scoreBuildSiteTerrain(type, height, offset.x, offset.y, distances[i], biome);
       if (Number.isFinite(score) && score < bestScore) {
         bestScore = score;
         bestX = x;
