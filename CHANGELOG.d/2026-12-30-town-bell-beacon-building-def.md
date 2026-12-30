@@ -1,0 +1,1 @@
+- **Town Bell beacon now draws over your Town Center and Castle (#1033):** The world-space Town Bell alarm beacon read a building data key that spawned buildings never set, so the gold ring and expanding red wave never appeared. The repair overlay also fell back to a default ring size. Both now read the building definition (`def`) that spawned and restored buildings carry.
