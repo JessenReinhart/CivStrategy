@@ -180,6 +180,25 @@ describe('ProactiveEnemyAISystem build rules', () => {
     expect(farmValley).toBeLessThan(farmHill);
   });
 
+  it('places a farm on nearby grass instead of the closer swamp shoreline', () => {
+    const { scene, spawnBuilding } = makeScene();
+    scene.terrainSystem.getHeightAt = vi.fn(() => 0.5);
+    scene.terrainSystem.getBiomeLabel = vi.fn((x: number, y: number) => (x === 300 && y === 300 ? 'swamp' : 'grass'));
+
+    const ai = new ProactiveEnemyAISystem(scene);
+    const internals = getInternals(ai);
+    internals.selectedBlueprint = [{ type: BuildingType.FARM, x: 0, y: 0 }];
+    ai.buildings = [null];
+    ai.baseX = 300;
+    ai.baseY = 300;
+    ai.resources = { wood: 5000, food: 5000, gold: 5000 };
+
+    internals.tickTownBuild();
+    expect(spawnBuilding).toHaveBeenCalledTimes(1);
+    const [, placedX, placedY] = spawnBuilding.mock.calls[0];
+    expect({ x: placedX, y: placedY }).not.toEqual({ x: 300, y: 300 });
+  });
+
   it('prioritizes missing infrastructure before duplicating existing expansion buildings', () => {
     const pool = [BuildingType.FARM, BuildingType.LUMBER_CAMP, BuildingType.HOUSE, BuildingType.MARKET];
     const counts: Partial<Record<BuildingType, number>> = {

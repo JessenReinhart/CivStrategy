@@ -44,6 +44,32 @@ describe('EnemyAIBuildRules', () => {
     expect(scoreBuildSiteTerrain(BuildingType.HOUSE, 0.5, 0, Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
   });
 
+  it('scores farms by the real biome yield table when a biome is known', () => {
+    const distance = 48;
+    const grassFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'grass');
+    const jungleFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'jungle');
+    const forestFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'forest');
+    const swampFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'swamp');
+    const sandFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'sand');
+    const tundraFarm = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'tundra');
+
+    // Grass (1.3x) > jungle (1.1x) > forest (1.0x); low-yield biomes get no farm bonus.
+    expect(grassFarm).toBeLessThan(jungleFarm);
+    expect(jungleFarm).toBeLessThan(forestFarm);
+    expect(forestFarm).toBeLessThan(swampFarm);
+    expect(swampFarm).toBe(sandFarm);
+    expect(sandFarm).toBe(tundraFarm);
+
+    // A grass site slightly farther out beats a swamp site at the spawn point.
+    const nearSwamp = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 0, 0, 0, 'swamp');
+    expect(grassFarm).toBeLessThan(nearSwamp);
+
+    // Unknown or prototype biome keys fall back to the elevation rule instead of NaN.
+    const fallback = scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance);
+    expect(scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'toString')).toBe(fallback);
+    expect(scoreBuildSiteTerrain(BuildingType.FARM, 0.5, 48, 0, distance, 'unknown-biome')).toBe(fallback);
+  });
+
   it('prioritizes underrepresented buildings and guards fractional or non-finite offsets and counts', () => {
     const pool = [
       BuildingType.HOUSE,
