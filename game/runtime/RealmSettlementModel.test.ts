@@ -231,4 +231,47 @@ describe('RealmSettlementModel (Living City Phase 7)', () => {
     expect(projections).toHaveLength(1);
     expect(Number.isFinite(projections[0].radius)).toBe(true);
   });
+
+  it('keeps a satellite settlement id and its custom name when growth changes its role', () => {
+    const capital = [
+      bld(BuildingType.TOWN_CENTER, 500, 500),
+      bld(BuildingType.HOUSE, 560, 520),
+      bld(BuildingType.HOUSE, 620, 500),
+      bld(BuildingType.HOUSE, 500, 560),
+      bld(BuildingType.HOUSE, 440, 520),
+    ];
+    const village = [
+      bld(BuildingType.TOWN_CENTER, 1500, 500),
+      bld(BuildingType.HOUSE, 1560, 510),
+    ];
+
+    const before = detectRealmOverview([...capital, ...village]);
+    const villageBefore = before.settlements.find((s) => s.role !== 'capital');
+    expect(villageBefore?.role).toBe('satellite_village');
+    expect(before.settlements[0].role).toBe('capital');
+
+    const customName = 'New Troy';
+    const named = detectRealmOverview([...capital, ...village], [], {
+      previousSettlements: before.settlements,
+      customSettlementNames: new Map([[villageBefore!.id, customName]]),
+    });
+    const villageNamed = named.settlements.find((s) => s.id === villageBefore!.id);
+    expect(villageNamed?.name).toBe(customName);
+    expect(villageNamed?.isCustomNamed).toBe(true);
+
+    // The player adds a Barracks (military 2.5) and a Castle (military 3.5):
+    // military 6.0 >= residential 4.0, so the satellite becomes a Border Fort.
+    const grew = [...capital, ...village, bld(BuildingType.BARRACKS, 1530, 520), bld(BuildingType.CASTLE, 1530, 480)];
+    const after = detectRealmOverview(grew, [], {
+      previousSettlements: named.settlements,
+      customSettlementNames: new Map([[villageBefore!.id, customName]]),
+    });
+    const villageAfter = after.settlements.find((s) => s.role !== 'capital');
+    expect(villageAfter?.role).toBe('fort');
+    expect(villageAfter?.id).toBe(villageBefore!.id);
+    expect(villageAfter?.name).toBe(customName);
+    expect(villageAfter?.isCustomNamed).toBe(true);
+    expect(villageAfter?.defaultName?.endsWith('Border Fort')).toBe(true);
+    expect(after.settlements[0].id).toBe(before.settlements[0].id);
+  });
 });
