@@ -217,6 +217,47 @@ describe('VillagerWorkforceInput', () => {
     expect(scene.feedbackSystem.showFloatingText).toHaveBeenCalledWith(300, 300, 'Already staffed', '#facc15');
   });
 
+  it('keeps a clicked building selected when a villager stands near it, but a direct villager click still selects the villager', () => {
+    const { scene, v1 } = createSceneDouble();
+    const buildingVisual = { getData: (k: string) => (k === 'building' ? {} : undefined) };
+    installVillagerWorkforceInput(scene as never);
+
+    // Left-click on a building whose hit area overlaps a nearby villager (within the 22px proximity pick).
+    scene.input.hitTestPointer.mockReturnValue([buildingVisual]);
+    scene.input.emit('pointerdown', { button: 0, rightButtonDown: () => false, x: 112, y: 100 });
+    scene.input.emit('pointerup', { button: 0, rightButtonDown: () => false, x: 112, y: 100 });
+    expect(scene.inputManager.clearSelection).not.toHaveBeenCalled();
+    expect(scene.inputManager.deselectBuilding).not.toHaveBeenCalled();
+    expect(scene.game.events.emit).not.toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+
+    // A click directly on the villager's visual center (within 8px) selects the villager even with building overlap.
+    scene.input.emit('pointerdown', { button: 0, rightButtonDown: () => false, x: 104, y: 100 });
+    scene.input.emit('pointerup', { button: 0, rightButtonDown: () => false, x: 104, y: 100 });
+    expect(scene.inputManager.clearSelection).toHaveBeenCalledOnce();
+    expect(scene.inputManager.deselectBuilding).toHaveBeenCalledOnce();
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+
+    // On empty ground the proximity pick still selects a nearby villager.
+    scene.inputManager.clearSelection.mockClear();
+    scene.inputManager.deselectBuilding.mockClear();
+    scene.game.events.emit.mockClear();
+    scene.input.hitTestPointer.mockReturnValue([]);
+    scene.input.emit('pointerdown', { button: 0, rightButtonDown: () => false, x: 114, y: 100 });
+    scene.input.emit('pointerup', { button: 0, rightButtonDown: () => false, x: 114, y: 100 });
+    expect(scene.inputManager.clearSelection).toHaveBeenCalledOnce();
+    expect(scene.game.events.emit).toHaveBeenCalledWith(EVENTS.SELECTION_CHANGED, {
+      count: 1,
+      counts: { [UnitType.VILLAGER]: 1 },
+    });
+    expect(v1.visual.active).toBe(true);
+  });
+
   it('publishes idle count on update interval and cleans up listeners on SHUTDOWN', () => {
     const { scene } = createSceneDouble();
     installVillagerWorkforceInput(scene as never);
