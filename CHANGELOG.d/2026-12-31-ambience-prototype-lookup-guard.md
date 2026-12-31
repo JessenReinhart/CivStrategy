@@ -1,0 +1,1 @@
+- Guard Living City ambience season and building-type lookups against unknown and prototype keys so street soundscape stays finite. (#1039)

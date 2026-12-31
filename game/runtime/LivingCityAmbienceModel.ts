@@ -129,11 +129,33 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 /**
+ * Reads a building-type-keyed table without accepting inherited Object keys
+ * (`constructor`, `toString`, `__proto__`). Save data can carry an unknown
+ * building type, and a prototype function would otherwise be treated as a
+ * murmur weight or workshop kind and poison the soundscape with NaN.
+ */
+function findBuildingEntry<T>(
+  table: Readonly<Partial<Record<BuildingType, T>>>,
+  type: BuildingType | string | undefined,
+): T | undefined {
+  if (typeof type !== 'string' || !Object.prototype.hasOwnProperty.call(table, type)) {
+    return undefined;
+  }
+  return table[type as BuildingType];
+}
+
+/**
  * Seasonal acoustic modulation for outdoor plazas, evening venues, workshops,
- * and street-level hearth warmth. Returns exact `1.0` neutral when omitted.
+ * and street-level hearth warmth. Returns exact `1.0` neutral when omitted or
+ * outside the four seasons.
  */
 export function resolveSeasonalAmbienceProfile(season?: Season): SeasonalAmbienceProfile {
-  if (season && season in SEASONAL_AMBIENCE_PROFILES) {
+  if (
+    season === Season.SPRING
+    || season === Season.SUMMER
+    || season === Season.AUTUMN
+    || season === Season.WINTER
+  ) {
     return SEASONAL_AMBIENCE_PROFILES[season];
   }
   return NEUTRAL_SEASONAL_AMBIENCE_PROFILE;
@@ -287,7 +309,7 @@ export function computeLivingCitySoundscape(
     }
 
     // 2. Market / civic crowd murmur weight
-    const baseMurmur = URBAN_MURMUR_WEIGHT[b.type];
+    const baseMurmur = findBuildingEntry(URBAN_MURMUR_WEIGHT, b.type);
     if (baseMurmur) {
       const eveningVenue = b.type === BuildingType.TAVERN || b.type === BuildingType.BONFIRE;
       const timeFactor = eveningVenue ? daylightEvening : daylightGeneral;
@@ -316,7 +338,7 @@ export function computeLivingCitySoundscape(
     }
 
     // 4b. Diegetic workshop / smithy cadence source (daytime, intact buildings only)
-    const workshopKind = WORKSHOP_KIND_BY_TYPE[b.type];
+    const workshopKind = findBuildingEntry(WORKSHOP_KIND_BY_TYPE, b.type);
     if (hasFiniteWorld && workshopKind && hpRatio >= 0.5 && daylightGeneral > 0.3) {
       const score = proximity * daylightGeneral * (workshopKind === 'smithy' ? 1.15 : 1.0);
       if (score > bestWorkshopScore) {
@@ -329,9 +351,7 @@ export function computeLivingCitySoundscape(
   // Scale murmur smoothly by local civilian presence (capped so massive cities
   // stay rich without clipping), prosperity, raid panic, and Town Bell shelter hush.
   const citizenDensityBoost = 0.55 + 0.45 * clamp(input.ambientCitizenCount / 40, 0, 1);
-  const panicDamping = panic >= RAID_ALARM_PANIC_THRESHOLD
-    ? clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1)
-    : 1 - panic * 0.5;
+  const panicDamping = clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1);
   const bellMurmurDamping = townBellActive ? TOWN_BELL_MURMUR_DAMPING : 1.0;
 
   const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1)
