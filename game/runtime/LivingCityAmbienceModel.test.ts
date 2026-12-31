@@ -552,4 +552,45 @@ describe('LivingCityAmbienceModel', () => {
       }),
     ).toBeNull();
   });
+
+  it('falls back to neutral ambience for unknown or prototype season and building types', () => {
+    expect(resolveSeasonalAmbienceProfile('Monsoon' as Season)).toBe(NEUTRAL_SEASONAL_AMBIENCE_PROFILE);
+    expect(resolveSeasonalAmbienceProfile('constructor' as Season)).toBe(NEUTRAL_SEASONAL_AMBIENCE_PROFILE);
+    expect(resolveSeasonalAmbienceProfile('__proto__' as Season)).toBe(NEUTRAL_SEASONAL_AMBIENCE_PROFILE);
+
+    const baseInput = {
+      cameraIsoX: 0,
+      cameraIsoY: 0,
+      cameraWidth: 900,
+      cameraHeight: 650,
+      cameraZoom: 1.1,
+      ambientCitizenCount: 35,
+      panicRatio: 0,
+      hour: 12,
+    };
+    const realMarket = makeBuilding({ type: BuildingType.MARKET, isoX: 30, isoY: 0, worldX: 15, worldY: 15 });
+    const prototypeTypedBuilding = makeBuilding({
+      type: 'constructor' as BuildingType,
+      isoX: 10,
+      isoY: 0,
+      worldX: 5,
+      worldY: 5,
+    });
+
+    const marketOnly = computeLivingCitySoundscape({ ...baseInput, buildings: [realMarket] });
+    const withPrototypeBuilding = computeLivingCitySoundscape({
+      ...baseInput,
+      buildings: [realMarket, prototypeTypedBuilding],
+    });
+    expect(marketOnly.marketMurmurGain).toBeGreaterThan(0);
+    expect(withPrototypeBuilding.marketMurmurGain).toBeCloseTo(marketOnly.marketMurmurGain, 6);
+    expect(withPrototypeBuilding.marketPan).toBeCloseTo(marketOnly.marketPan, 6);
+    // A prototype-typed building must not become a smithy/timber workshop source.
+    expect(withPrototypeBuilding.workshopSource).toBeNull();
+    expect(withPrototypeBuilding.workshopActivityGain).toBe(0);
+
+    const prototypeSeason = computeLivingCitySoundscape({ ...baseInput, season: 'toString' as Season, buildings: [realMarket] });
+    expect(prototypeSeason.marketMurmurGain).toBeCloseTo(marketOnly.marketMurmurGain, 6);
+    expect(prototypeSeason.workshopCadenceMultiplier).toBeCloseTo(marketOnly.workshopCadenceMultiplier, 6);
+  });
 });
