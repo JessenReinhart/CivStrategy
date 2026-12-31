@@ -132,6 +132,6 @@ describe('match summary dismissal keyboard', () => {
     it('ignores Escape typed inside a text field', () => {
         expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'INPUT' } })).toBe(false);
         expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'TEXTAREA' } })).toBe(false);
-        expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'TAG', isContentEditable: true } })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'DIV', isContentEditable: true } })).toBe(false);
     });
 });
