@@ -351,7 +351,9 @@ export function computeLivingCitySoundscape(
   // Scale murmur smoothly by local civilian presence (capped so massive cities
   // stay rich without clipping), prosperity, raid panic, and Town Bell shelter hush.
   const citizenDensityBoost = 0.55 + 0.45 * clamp(input.ambientCitizenCount / 40, 0, 1);
-  const panicDamping = clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1);
+  const panicDamping = panic >= RAID_ALARM_PANIC_THRESHOLD
+    ? clamp(1 - (panic - RAID_ALARM_PANIC_THRESHOLD) / (1 - RAID_ALARM_PANIC_THRESHOLD), 0.08, 1)
+    : 1 - panic * 0.5;
   const bellMurmurDamping = townBellActive ? TOWN_BELL_MURMUR_DAMPING : 1.0;
 
   const rawMurmur = clamp(urbanWeightSum / 6.5, 0, 1)
