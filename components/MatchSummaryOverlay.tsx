@@ -7,6 +7,9 @@ import {
     type MatchSummary,
 } from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
+import { GameResult } from '../types';
+import { uiMatchOutcome } from '../game/utils/uiAudio';
+import { isMatchSummaryDismissKey } from '../utils/matchSummaryKeyboard';
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
     return (
@@ -64,6 +67,8 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
                     type="button"
                     onClick={onDismiss}
                     aria-label="Dismiss match report"
+                    aria-keyshortcuts="Escape"
+                    title="Dismiss match report (Esc)"
                     className="text-stone-400 hover:text-dust-white transition-colors duration-150 leading-none text-base"
                 >
                     ✕
@@ -143,6 +148,26 @@ export const MatchSummaryOverlay: React.FC = () => {
     }, []);
 
     const dismiss = useCallback(() => setSummary(null), []);
+
+    // The match report is the single carrier of the final result, so it also
+    // plays the match-end cue once. A still-playing summary stays silent.
+    useEffect(() => {
+        if (!summary) return;
+        if (summary.result === GameResult.WON || summary.result === GameResult.LOST) {
+            uiMatchOutcome(summary.result);
+        }
+    }, [summary]);
+
+    useEffect(() => {
+        if (!summary || typeof window === 'undefined') return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (!isMatchSummaryDismissKey(event)) return;
+            event.preventDefault();
+            setSummary(null);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [summary]);
 
     if (!summary) return null;
 
