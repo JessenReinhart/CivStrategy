@@ -13,11 +13,12 @@ import { LoadingScreen } from './components/LoadingScreen';
 import { StressTestOverlay } from './components/StressTestOverlay';
 import { FactionType, GameStats, BuildingType, MapMode, MapSize, MapPreset, UnitType, FormationType, UnitStance, Age, Season, GameResult, VictoryType } from './types';
 import { EVENTS, INITIAL_RESOURCES } from './constants';
-import { loadFromLocalStorage, setPendingLoad } from './game/systems/SaveSystem';
+import { SAVE_KEY, loadFromLocalStorage, setPendingLoad } from './game/systems/SaveSystem';
 import { SET_GRAPHICS_QUALITY_EVENT } from './game/systems/graphicsQuality';
 import { addResearchWindowListener } from './utils/researchWindowListener';
 import { createLoadingCompletionDelay } from './utils/loadingCompletionDelay';
 import { scheduleStressUrlBootstrap } from './utils/stressUrlBootstrap';
+import { describeLoadGameFailure, storedSaveExists } from './utils/loadGameFeedback';
 import type { StressUrlConfig } from './utils/stressUrlBootstrap';
 import {
   GAME_LOADING_EVENTS,
@@ -298,7 +299,19 @@ const App: React.FC = () => {
     };
     const loadGameHandler = () => {
       const save = loadFromLocalStorage();
-      if (!save) return;
+      if (!save) {
+        // The HUD menu stays open after a failed request, so surface the reason
+        // through the notification feed instead of leaving a dead click.
+        const notice = describeLoadGameFailure(
+          storedSaveExists(() => window.localStorage.getItem(SAVE_KEY)),
+        );
+        gameInstance.events.emit(EVENTS.NOTIFICATION, {
+          text: notice.message,
+          severity: notice.severity,
+          duration: notice.durationMs,
+        });
+        return;
+      }
 
       // World-defining settings (seed, preset, map mode/size, factions/rules) are
       // consumed during MainScene.init()/world bootstrap. Rebuild Phaser from
