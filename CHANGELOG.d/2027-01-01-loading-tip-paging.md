@@ -1,0 +1,1 @@
+- Loading screen: the commander's note can now be paged with Previous/Next buttons or the Left/Right arrow keys, shows a "Tip N of M" position, stops auto-rotating after manual paging, and no longer floods assistive tech with progress-bar live updates.
