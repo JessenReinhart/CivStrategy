@@ -1,5 +1,7 @@
 import { EVENTS } from '../constants';
-import { UnitType } from '../types';
+import { BuildingType, UnitType } from '../types';
+import { evaluateAgeAdvance, type AgeAdvanceBuilding } from './runtime/AgeAdvanceRequirementModel';
+import { toIso } from './utils/iso';
 import { createGameLoadFailureDetail, dispatchGameLoadProgress } from '../utils/gameLoading';
 import { bootstrapPlayerScene } from './bootstrap/PlayerSceneBootstrap';
 import { stripDevelopmentHotkeys } from './bootstrap/normalMatchHotkeys';
@@ -26,6 +28,51 @@ export class PlayerMainScene extends MainScene {
 
   override setupCityStress(): void {
     runCityStressScenario(this);
+  }
+
+  private collectAgeAdvanceBuildings(): AgeAdvanceBuilding[] {
+    return this.buildings.getChildren().map((building) => {
+      const def = building.getData('def') as { type?: BuildingType } | undefined;
+      return {
+        owner: building.getData('owner') as number | undefined,
+        type: def?.type,
+        hp: building.getData('hp') as number | undefined,
+        constructionComplete: building.getData('constructionComplete') as boolean | undefined,
+      };
+    });
+  }
+
+  override startAgeAdvancement(): void {
+    if (this.isAdvancing) return;
+    const result = evaluateAgeAdvance(
+      this.currentAge,
+      this.resources,
+      this.collectAgeAdvanceBuildings(),
+    );
+    if (!result.ok) {
+      if (result.reason !== 'no-next-age') {
+        this.feedbackSystem.showFloatingText(
+          this.cameras.main.worldView.centerX,
+          this.cameras.main.worldView.centerY,
+          result.message,
+          '#ff6b6b',
+        );
+      }
+      return;
+    }
+    const { nextAge, config } = result;
+    this.gameState.spendResources({ food: config.cost.food, gold: config.cost.gold });
+    this.isAdvancing = true;
+    this.nextAge = nextAge;
+    this.ageProgress = 0;
+    const tc = this.buildings.getChildren().find(
+      (b) => b.getData('owner') === 0 && b.getData('def')?.type === BuildingType.TOWN_CENTER,
+    ) as unknown as { x: number; y: number } | undefined;
+    if (tc) {
+      this.proceduralSound.playAgeAdvance(tc.x, tc.y);
+      const iso = toIso(tc.x, tc.y);
+      this.feedbackSystem.showFloatingText(iso.x, iso.y - 40, 'Researching ' + config.name + '...', '#facc15');
+    }
   }
 
   public getCityStressTelemetry(): CityStressTelemetrySnapshot {
