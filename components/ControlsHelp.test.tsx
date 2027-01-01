@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ControlsHelp, ControlsHelpPanel } from './ControlsHelp';
+import { resolveVisibleControlSections } from './controlsHelpFilters';
 import { CONTROL_SECTIONS } from './controlsHelpContent';
 
 const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -63,6 +64,22 @@ describe('ControlsHelp', () => {
     expect(html).toContain('Living City &amp; Realm');
     expect(html).toContain('Realm &amp; Districts');
     expect(html).toContain('Workforce management');
+  });
+
+  it('offers category chips that let players isolate one controls section', () => {
+    const html = renderToStaticMarkup(<ControlsHelpPanel onClose={() => {}} />);
+
+    expect(html).toContain('aria-label="Filter controls by category"');
+    expect(html).toContain('data-testid="controls-section-filter-all"');
+    expect(html.match(/data-testid="controls-section-filter"/g)).toHaveLength(CONTROL_SECTIONS.length);
+    for (const section of CONTROL_SECTIONS) {
+      expect(html).toContain(escapeHtml(section.title));
+    }
+    expect(resolveVisibleControlSections(null)).toBe(CONTROL_SECTIONS);
+    expect(resolveVisibleControlSections('Commands')).toEqual(
+      CONTROL_SECTIONS.filter((section) => section.title === 'Commands'),
+    );
+    expect(resolveVisibleControlSections('Unknown category')).toBe(CONTROL_SECTIONS);
   });
 
   it('exports memoized ControlsHelp and ControlsHelpPanel with stable displayNames', () => {
