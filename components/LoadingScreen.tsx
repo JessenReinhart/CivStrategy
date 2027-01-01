@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { Crown } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Crown } from 'lucide-react';
 import { GameLoadProgressDetail } from '../utils/gameLoading';
-import { LOADING_TIP_INTERVAL_MS, pickLoadingTip } from './loadingTips';
+import { LOADING_TIPS, LOADING_TIP_INTERVAL_MS, pickLoadingTip } from './loadingTips';
+import {
+    formatLoadingTipPosition,
+    resolveLoadingTipKeyAction,
+    stepLoadingTipIndex,
+    wrapLoadingTipIndex,
+} from './loadingTipPaging';
 
 interface LoadingScreenProps {
     status: GameLoadProgressDetail;
@@ -15,12 +21,37 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
     // First-run guidance: rotate one command tip per interval while the world generates.
     // Suspended on failure so the recovery panel is the only thing competing for attention.
     const [tipIndex, setTipIndex] = useState(0);
+    // Once the player pages the notes themselves, stop auto-rotating so the tip
+    // they chose stays on screen for as long as the load takes.
+    const [manualPaging, setManualPaging] = useState(false);
+    useEffect(() => {
+        if (failed || manualPaging) return;
+        const timer = window.setInterval(
+            () => setTipIndex((index) => stepLoadingTipIndex(index, 1, LOADING_TIPS.length)),
+            LOADING_TIP_INTERVAL_MS,
+        );
+        return () => window.clearInterval(timer);
+    }, [failed, manualPaging]);
+
+    const stepTip = useCallback((delta: number) => {
+        setTipIndex((index) => stepLoadingTipIndex(index, delta, LOADING_TIPS.length));
+        setManualPaging(true);
+    }, []);
+
     useEffect(() => {
         if (failed) return;
-        const timer = window.setInterval(() => setTipIndex((index) => index + 1), LOADING_TIP_INTERVAL_MS);
-        return () => window.clearInterval(timer);
-    }, [failed]);
-    const tip = pickLoadingTip(tipIndex);
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+            const action = resolveLoadingTipKeyAction(event.key);
+            if (!action) return;
+            event.preventDefault();
+            stepTip(action === 'next' ? 1 : -1);
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [failed, stepTip]);
+
+    const tip = pickLoadingTip(wrapLoadingTipIndex(tipIndex, LOADING_TIPS.length));
 
     return (
         <div className="absolute inset-0 bg-stone-900 flex flex-col items-center justify-center z-[100] transition-opacity duration-500">
@@ -53,14 +84,14 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
                         </div>
                     </div>
 
-                    {/* Progress Bar Container (F10 a11y: progressbar role + live updates) */}
+                    {/* Progress Bar Container (F10 a11y: progressbar role exposes value on demand;
+                        live announcements belong to the tip card so assistive tech is not flooded by percent ticks) */}
                     <div
                         role="progressbar"
                         aria-valuenow={percentage}
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-label={failed ? 'Realm generation failed' : `Loading realm: ${status.phase}`}
-                        aria-live="polite"
                         className="h-2 w-full bg-stone-800 rounded-full overflow-hidden border border-white/5 shadow-inner"
                     >
                         <div
@@ -73,8 +104,39 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ status }) => {
                     </div>
 
                     {!failed && (
-                        <div data-testid="loading-tip" data-tip={tip.id} className="rounded-lg border border-white/5 bg-black/20 px-3 py-2.5">
-                            <p className="text-[10px] text-stone-500 font-bold tracking-widest uppercase">Commander&apos;s note</p>
+                        <div
+                            data-testid="loading-tip"
+                            data-tip={tip.id}
+                            role="group"
+                            aria-label="Commander's note"
+                            aria-live={manualPaging ? 'polite' : 'off'}
+                            aria-atomic="true"
+                            className="rounded-lg border border-white/5 bg-black/20 px-3 py-2.5"
+                        >
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-[10px] text-stone-500 font-bold tracking-widest uppercase">Commander&apos;s note</p>
+                                <div className="flex items-center gap-1">
+                                    <span className="font-mono text-[10px] font-bold tabular-nums tracking-widest uppercase text-stone-500">
+                                        {formatLoadingTipPosition(tipIndex, LOADING_TIPS.length)}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        aria-label="Previous tip"
+                                        onClick={() => stepTip(-1)}
+                                        className="rounded border border-stone-700/70 bg-stone-900/70 p-1 text-stone-300 transition-colors hover:border-amber-500/40 hover:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                                    >
+                                        <ChevronLeft size={12} aria-hidden="true" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-label="Next tip"
+                                        onClick={() => stepTip(1)}
+                                        className="rounded border border-stone-700/70 bg-stone-900/70 p-1 text-stone-300 transition-colors hover:border-amber-500/40 hover:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400/60"
+                                    >
+                                        <ChevronRight size={12} aria-hidden="true" />
+                                    </button>
+                                </div>
+                            </div>
                             <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                                 <p className="text-sm font-bold text-stone-100">{tip.title}</p>
                                 <div className="flex items-center gap-1">
