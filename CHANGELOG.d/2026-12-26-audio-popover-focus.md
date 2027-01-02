@@ -1,0 +1,1 @@
+- **Audio settings popover keeps keyboard focus (#1005):** Opening the popover now moves focus to its first control (Close), and closing it with Escape or the Close button returns focus to the speaker chip. Clicking outside the popover still closes it without pulling focus back to the chip.

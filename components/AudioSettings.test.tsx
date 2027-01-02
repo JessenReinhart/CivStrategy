@@ -40,6 +40,12 @@ describe('AudioSettingsPanel', () => {
     expect(renderPanel()).toContain('aria-label="Close audio settings"');
   });
 
+  it('lets the dialog take programmatic focus when it opens (#1005)', () => {
+    const markup = renderPanel();
+    expect(markup).toContain('role="dialog"');
+    expect(markup).toContain('tabindex="-1"');
+  });
+
   it('exports memoized AudioSettings, AudioSettingsPanel, and GraphicsQualityControl with stable displayNames (#791)', () => {
     expect(AudioSettings.displayName).toBe('AudioSettings');
     expect(AudioSettingsPanel.displayName).toBe('AudioSettingsPanel');
