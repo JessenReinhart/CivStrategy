@@ -68,6 +68,22 @@ export function isStrongholdShelter(type: BuildingType | undefined): boolean {
 }
 
 /**
+ * Returns true when a shelter candidate's building is still under construction
+ * (`constructionComplete === false`, such as a player House that has not
+ * finished its build timer). An unfinished House has no roof and gives no
+ * housing yet, so villagers must not shelter inside it.
+ *
+ * Candidates that are not scene objects with `getData` (plain IDs in tests)
+ * are treated as finished.
+ */
+export function isUnfinishedShelterBuilding(building: unknown): boolean {
+  if (!building || typeof building !== 'object') return false;
+  const getData = (building as { getData?: unknown }).getData;
+  if (typeof getData !== 'function') return false;
+  return getData.call(building, 'constructionComplete') === false;
+}
+
+/**
  * Finds the closest hostile military unit within `radius` of `(vx, vy)`.
  * Uses squared-distance comparisons only (no `Math.sqrt` in the scan loop).
  */
@@ -133,6 +149,7 @@ export function isShelterSafeToResume(
  * 1. Closer shelters within `VILLAGER_MAX_SHELTER_SEARCH_RADIUS`.
  * 2. Fortified strongholds (Town Center / Castle) over Houses (`STRONGHOLD_PREFERENCE_BONUS`).
  * 3. Shelters located away from the approaching raider rather than behind them.
+ * Houses that are still under construction are skipped.
  */
 export function selectBestVillagerShelter<T>(
   vx: number,
@@ -166,6 +183,7 @@ export function selectBestVillagerShelter<T>(
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     if (!candidate || !isVillagerShelterBuilding(candidate.type)) continue;
+    if (isUnfinishedShelterBuilding(candidate.building)) continue;
     if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
 
     const dx = candidate.x - vx;
@@ -271,6 +289,7 @@ export function selectTownBellShelter<T>(
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     if (!candidate || !isVillagerShelterBuilding(candidate.type)) continue;
+    if (isUnfinishedShelterBuilding(candidate.building)) continue;
     if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
 
     const dx = candidate.x - vx;
