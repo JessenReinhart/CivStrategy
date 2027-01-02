@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { GameResult } from '../types';
 import {
     describeMatchOutcome,
     subscribeMatchSummary,
@@ -7,9 +8,8 @@ import {
     type MatchSummary,
 } from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
-import { GameResult } from '../types';
+import { installResultScreenKeyboardGuard } from '../utils/resultScreenKeyboardGuard';
 import { uiMatchOutcome } from '../game/utils/uiAudio';
-import { isMatchSummaryDismissKey } from '../utils/matchSummaryKeyboard';
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
     return (
@@ -137,36 +137,55 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
  */
 export const MatchSummaryOverlay: React.FC = () => {
     const [summary, setSummary] = useState<MatchSummary | null>(null);
+    // True from the first result report until the match session ends, even after
+    // the player dismisses the report card: the victory/defeat banner stays.
+    const [matchOver, setMatchOver] = useState(false);
+    const reportVisibleRef = useRef(false);
+    const playedMatchEndCueRef = useRef(false);
 
     useEffect(() => {
-        const unsubscribeSummary = subscribeMatchSummary(setSummary);
-        const unsubscribeCleared = subscribeMatchSummaryCleared(() => setSummary(null));
+        const unsubscribeSummary = subscribeMatchSummary((next) => {
+            if (next?.result === GameResult.WON || next?.result === GameResult.LOST) {
+                reportVisibleRef.current = true;
+                setMatchOver(true);
+            }
+            setSummary(next);
+        });
+        const unsubscribeCleared = subscribeMatchSummaryCleared(() => {
+            reportVisibleRef.current = false;
+            playedMatchEndCueRef.current = false;
+            setSummary(null);
+            setMatchOver(false);
+        });
         return () => {
             unsubscribeSummary();
             unsubscribeCleared();
         };
     }, []);
 
-    const dismiss = useCallback(() => setSummary(null), []);
+    const dismiss = useCallback(() => {
+        reportVisibleRef.current = false;
+        setSummary(null);
+    }, []);
 
-    // The match report is the single carrier of the final result, so it also
-    // plays the match-end cue once. A still-playing summary stays silent.
+    // The finished match stays mounted behind the result screen, so close its
+    // hotkeys for as long as the result is on screen.
     useEffect(() => {
-        if (!summary) return;
+        if (!matchOver) return;
+        return installResultScreenKeyboardGuard({
+            isReportVisible: () => reportVisibleRef.current,
+            onDismissReport: dismiss,
+        });
+    }, [matchOver, dismiss]);
+
+    // Play the match-end cue once per match; the result guard above continues
+    // to own Escape handling and keeps the rest of the finished HUD inactive.
+    useEffect(() => {
+        if (!summary || playedMatchEndCueRef.current) return;
         if (summary.result === GameResult.WON || summary.result === GameResult.LOST) {
+            playedMatchEndCueRef.current = true;
             uiMatchOutcome(summary.result);
         }
-    }, [summary]);
-
-    useEffect(() => {
-        if (!summary || typeof window === 'undefined') return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (!isMatchSummaryDismissKey(event)) return;
-            event.preventDefault();
-            setSummary(null);
-        };
-        window.addEventListener('keydown', onKeyDown);
-        return () => window.removeEventListener('keydown', onKeyDown);
     }, [summary]);
 
     if (!summary) return null;
