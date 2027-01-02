@@ -21,6 +21,13 @@ function getTechDef(techId: unknown): TechDef | undefined {
     : undefined;
 }
 
+/** Minimal view of a building entity needed to retrofit a max-HP research bonus. */
+interface HpUpgradableBuilding {
+  active?: boolean;
+  getData?(key: string): unknown;
+  setData?(key: string, value: unknown): unknown;
+}
+
 /**
  * Sole mutator for per-player tech state.
  * Ages stay on MainScene; this owns research timers, escrow, and snapshots.
@@ -155,10 +162,48 @@ export class ResearchManager {
   private complete(playerId: number): void {
     const active = this.active.get(playerId);
     if (!active) return;
+    const previousSnapshot = this.snapshots.get(playerId);
     this.completedOf(playerId).add(active.techId);
     this.active.delete(playerId);
     this.rebuildSnapshot(playerId);
+    if (previousSnapshot) {
+      const nextHpMult = this.snapshots.get(playerId)?.buildingHpMult ?? 1;
+      this.applyBuildingHpUpgrade(playerId, previousSnapshot.buildingHpMult, nextHpMult);
+    }
     this.scene.events.emit(EVENTS.RESEARCH_COMPLETED, { playerId, techId: active.techId });
+  }
+
+  /**
+   * `EntityFactory` reads `buildingHpMult` only when a building spawns, so a
+   * research such as Fortification used to boost new construction alone. When
+   * the completed research raises the multiplier, scale every standing building
+   * of that player by the same ratio (max HP and current HP alike, so full
+   * buildings stay full and damaged ones keep their damage fraction).
+   */
+  private applyBuildingHpUpgrade(playerId: number, previousMult: number, nextMult: number): void {
+    if (!Number.isFinite(previousMult) || !Number.isFinite(nextMult) || previousMult <= 0) return;
+    if (nextMult <= previousMult) return;
+    const ratio = nextMult / previousMult;
+    const group = (this.scene as unknown as {
+      buildings?: { getChildren?: () => unknown[] };
+    }).buildings;
+    const buildings = typeof group?.getChildren === 'function' ? group.getChildren() : null;
+    if (!Array.isArray(buildings)) return;
+    for (let i = 0; i < buildings.length; i++) {
+      const building = buildings[i] as HpUpgradableBuilding | null | undefined;
+      if (!building || building.active === false) continue;
+      if (building.getData?.('owner') !== playerId) continue;
+      const maxHp = Number(building.getData?.('maxHp'));
+      const hp = Number(building.getData?.('hp'));
+      if (!Number.isFinite(maxHp) || maxHp <= 0) continue;
+      const upgradedMaxHp = Math.round(maxHp * ratio);
+      if (upgradedMaxHp <= maxHp) continue;
+      const upgradedHp = Number.isFinite(hp) && hp > 0
+        ? Math.min(upgradedMaxHp, Math.round(hp * ratio))
+        : hp;
+      building.setData?.('maxHp', upgradedMaxHp);
+      building.setData?.('hp', upgradedHp);
+    }
   }
 
   private canStart(

@@ -1,0 +1,1 @@
+- Made the Fortification building-HP research apply to buildings that already exist when it completes: `ResearchManager` now scales the player's standing buildings' max and current HP by the same multiplier ratio that `EntityFactory` uses for newly spawned buildings.
