@@ -7,7 +7,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { Season, UnitState, type GameUnit } from '../../types';
+import { GameResult, Season, UnitState, type GameUnit } from '../../types';
 import { DynamicMusicSystem, hasActiveBattle } from './DynamicMusicSystem';
 import { publishAudioSettings } from './audioSettings';
 
@@ -491,5 +491,79 @@ describe('DynamicMusicSystem Living City urban soundtrack integration', () => {
     expect(internals.battleTrack.pause).toHaveBeenCalledTimes(1);
 
     publishAudioSettings({ volume: 1, muted: false });
+  });
+});
+
+describe('DynamicMusicSystem match-end presentation', () => {
+  beforeEach(() => {
+    publishAudioSettings({ volume: 1, muted: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fades both tracks to silence and stops polling when the match is won', () => {
+    let result: GameResult = GameResult.PLAYING;
+    let endTween: { onUpdate?: (tween: { getValue: () => number }) => void; onComplete?: () => void } | undefined;
+    const addCounter = vi.fn((config: { duration?: number; onUpdate?: (tween: { getValue: () => number }) => void; onComplete?: () => void }) => {
+      endTween = config;
+      return { stop: vi.fn() };
+    });
+    const addEvent = vi.fn(() => ({ remove: vi.fn() }));
+    const { internals } = createSystem([], {
+      time: { now: 0, addEvent },
+      gameState: { getSnapshot: () => ({ gameResult: result }) },
+      tweens: { addCounter },
+    });
+    const pollEvent = addEvent.mock.results[0].value as { remove: ReturnType<typeof vi.fn> };
+
+    internals.updateMusicState();
+    expect(addCounter).not.toHaveBeenCalled();
+
+    result = GameResult.WON;
+    internals.updateMusicState();
+    expect(addCounter).toHaveBeenCalledWith(expect.objectContaining({ duration: 900 }));
+
+    endTween?.onUpdate?.({ getValue: () => 0.5 });
+    expect(internals.idleTrack.volume).toBeCloseTo(IDLE_VOLUME * 0.5);
+    expect(internals.battleTrack.volume).toBe(0);
+
+    endTween?.onComplete?.();
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.battleTrack.volume).toBe(0);
+    expect(internals.idleTrack.pause).toHaveBeenCalled();
+    expect(internals.battleTrack.pause).toHaveBeenCalled();
+    expect(pollEvent.remove).toHaveBeenCalledWith(false);
+
+    const callsAfterEnd = addCounter.mock.calls.length;
+    internals.updateMusicState();
+    expect(addCounter).toHaveBeenCalledTimes(callsAfterEnd);
+  });
+
+  it('keeps the result screen silent for a defeat when master volume changes or the player clicks', () => {
+    const addCounter = vi.fn((config: { onUpdate?: (tween: { getValue: () => number }) => void; onComplete?: () => void }) => {
+      config.onUpdate?.({ getValue: () => 1 });
+      config.onComplete?.();
+      return { stop: vi.fn() };
+    });
+    const { internals } = createSystem([], {
+      gameResult: GameResult.LOST,
+      tweens: { addCounter },
+    });
+    const playCallsBefore = internals.idleTrack.play.mock.calls.length;
+
+    internals.updateMusicState();
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.battleTrack.volume).toBe(0);
+
+    internals.unlockAudio();
+    internals.resume();
+    internals.switchMode('battle', true);
+    publishAudioSettings({ volume: 0.4, muted: false });
+    expect(internals.currentMode).toBe('idle');
+    expect(internals.idleTrack.volume).toBe(0);
+    expect(internals.battleTrack.volume).toBe(0);
+    expect(internals.idleTrack.play).toHaveBeenCalledTimes(playCallsBefore);
   });
 });

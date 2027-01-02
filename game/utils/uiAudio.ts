@@ -1,3 +1,4 @@
+import { GameResult } from '../../types';
 import { currentAudioSettings, subscribeAudioSettings, uiMasterGain } from '../systems/audioSettings';
 
 /**
@@ -91,14 +92,15 @@ function tone(
     attackSec: number,
     decaySec: number,
     volume: number,
-    ctx: AudioContext
+    ctx: AudioContext,
+    startOffsetSec: number = 0
 ): GainNode {
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.value = frequency;
 
     const gain = ctx.createGain();
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + startOffsetSec;
     gain.gain.setValueAtTime(0.001, now);
     gain.gain.exponentialRampToValueAtTime(volume, now + attackSec);
     gain.gain.exponentialRampToValueAtTime(0.001, now + attackSec + decaySec);
@@ -171,4 +173,38 @@ export function uiError(): void {
     const volume = 0.12;
     const errorGain = tone('sine', 130, 0.005, 0.09, volume, ctx);
     applyPan(0, errorGain);
+}
+
+/**
+ * Match-end cue: a rising four-note fanfare for victory or a falling three-note
+ * dirge for defeat. The result overlay plays it once when the match report
+ * arrives, and it follows the same master mute/volume channel as HUD clicks.
+ */
+export function uiMatchOutcome(result: GameResult): void {
+    if (result !== GameResult.WON && result !== GameResult.LOST) return;
+    const ctx = ensureAudioContext();
+    if (!ctx || !masterGain) return;
+    if (masterGain.gain.value === 0) return;
+
+    if (result === GameResult.WON) {
+        const fanfare: ReadonlyArray<readonly [number, number, number, number]> = [
+            [523.25, 0, 0.09, 0.11],
+            [659.25, 0.12, 0.09, 0.11],
+            [783.99, 0.24, 0.1, 0.11],
+            [1046.5, 0.38, 0.36, 0.14],
+        ];
+        for (const [frequency, delaySec, decaySec, volume] of fanfare) {
+            applyPan(0, tone('triangle', frequency, 0.008, decaySec, volume, ctx, delaySec));
+        }
+        return;
+    }
+
+    const dirge: ReadonlyArray<readonly [number, number, number, number]> = [
+        [392, 0, 0.16, 0.12],
+        [311.13, 0.18, 0.18, 0.12],
+        [261.63, 0.38, 0.42, 0.13],
+    ];
+    for (const [frequency, delaySec, decaySec, volume] of dirge) {
+        applyPan(0, tone('sine', frequency, 0.01, decaySec, volume, ctx, delaySec));
+    }
 }

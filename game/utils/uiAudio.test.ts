@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { GameResult } from '../../types';
 
 type NodeType =
     | 'gain'
@@ -309,5 +310,40 @@ describe('uiAudio — audio node graph (P0)', () => {
         expect(sources.length).toBe(2);
         const types = sources.map((s) => s.__type).sort();
         expect(types).toEqual(['bufferSource', 'oscillator']);
+    });
+
+    it('uiMatchOutcome: victory plays a four-note phrase through the master gain', async () => {
+        const { uiMatchOutcome } = await installMockAudioContext(BaseMockAudioContext);
+        uiMatchOutcome(GameResult.WON);
+        assertSingleOutputPath('uiMatchOutcome');
+        const oscillators = recorder.createdThisCall.filter((node) => node.__type === 'oscillator');
+        expect(oscillators.length).toBe(4);
+        expect(recorder.createdThisCall.some((node) => node.__type === 'bufferSource')).toBe(false);
+    });
+
+    it('uiMatchOutcome: defeat plays a three-note phrase through the master gain', async () => {
+        const { uiMatchOutcome } = await installMockAudioContext(BaseMockAudioContext);
+        uiMatchOutcome(GameResult.LOST);
+        assertSingleOutputPath('uiMatchOutcome');
+        const oscillators = recorder.createdThisCall.filter((node) => node.__type === 'oscillator');
+        expect(oscillators.length).toBe(3);
+    });
+
+    it('uiMatchOutcome: does not create the AudioContext while the match is still playing', async () => {
+        const { uiMatchOutcome } = await installMockAudioContext(CountingAudioContext);
+        uiMatchOutcome(GameResult.PLAYING);
+        expect(CountingAudioContext.instances).toBe(0);
+        expect(recorder.createdThisCall).toHaveLength(0);
+    });
+
+    it('uiMatchOutcome: stays silent while the master is muted', async () => {
+        const { uiMatchOutcome } = await installMockAudioContext(BaseMockAudioContext);
+        const { publishAudioSettings } = await import('../systems/audioSettings');
+        publishAudioSettings({ volume: 1, muted: true });
+        uiMatchOutcome(GameResult.WON);
+        const soundSources = recorder.createdThisCall.filter(
+            (node) => node.__type === 'oscillator' || node.__type === 'bufferSource'
+        );
+        expect(soundSources).toHaveLength(0);
     });
 });

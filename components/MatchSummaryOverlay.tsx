@@ -9,6 +9,7 @@ import {
 } from '../game/runtime/matchSummary';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
 import { installResultScreenKeyboardGuard } from '../utils/resultScreenKeyboardGuard';
+import { uiMatchOutcome } from '../game/utils/uiAudio';
 
 function SummaryRow({ label, value }: { label: string; value: string }) {
     return (
@@ -66,6 +67,8 @@ export const MatchSummaryCard: React.FC<{ summary: MatchSummary; onDismiss?: () 
                     type="button"
                     onClick={onDismiss}
                     aria-label="Dismiss match report"
+                    aria-keyshortcuts="Escape"
+                    title="Dismiss match report (Esc)"
                     className="text-stone-400 hover:text-dust-white transition-colors duration-150 leading-none text-base"
                 >
                     ✕
@@ -138,6 +141,7 @@ export const MatchSummaryOverlay: React.FC = () => {
     // the player dismisses the report card: the victory/defeat banner stays.
     const [matchOver, setMatchOver] = useState(false);
     const reportVisibleRef = useRef(false);
+    const playedMatchEndCueRef = useRef(false);
 
     useEffect(() => {
         const unsubscribeSummary = subscribeMatchSummary((next) => {
@@ -149,6 +153,7 @@ export const MatchSummaryOverlay: React.FC = () => {
         });
         const unsubscribeCleared = subscribeMatchSummaryCleared(() => {
             reportVisibleRef.current = false;
+            playedMatchEndCueRef.current = false;
             setSummary(null);
             setMatchOver(false);
         });
@@ -172,6 +177,16 @@ export const MatchSummaryOverlay: React.FC = () => {
             onDismissReport: dismiss,
         });
     }, [matchOver, dismiss]);
+
+    // Play the match-end cue once per match; the result guard above continues
+    // to own Escape handling and keeps the rest of the finished HUD inactive.
+    useEffect(() => {
+        if (!summary || playedMatchEndCueRef.current) return;
+        if (summary.result === GameResult.WON || summary.result === GameResult.LOST) {
+            playedMatchEndCueRef.current = true;
+            uiMatchOutcome(summary.result);
+        }
+    }, [summary]);
 
     if (!summary) return null;
 
