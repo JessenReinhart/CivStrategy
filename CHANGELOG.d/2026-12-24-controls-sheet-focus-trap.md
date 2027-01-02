@@ -1,0 +1,1 @@
+- Fixed keyboard focus in the F4 Controls sheet: opening the sheet now moves focus to its Close button, Tab and Shift+Tab cycle inside the sheet instead of wandering to HUD controls hidden behind the modal, and closing the sheet returns focus to the control that opened it.
