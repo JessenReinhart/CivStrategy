@@ -102,6 +102,24 @@ describe('NotificationFeed', () => {
     expect(NotificationFeed.displayName).toBe('NotificationFeed');
   });
 
+  it('exposes a polite live region for new alerts and machine-readable event times', () => {
+    const timestamp = Date.UTC(2026, 11, 25, 12, 0, 0);
+    const html = renderToStaticMarkup(
+      <NotificationFeed
+        notifications={[
+          { id: 1, text: 'River Outpost is under attack!', severity: 'danger', timestamp, duration: 4000 },
+        ]}
+      />,
+    );
+
+    expect(html).toContain('role="region"');
+    expect(html).toContain('data-testid="notification-live-region"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('aria-atomic="true"');
+    expect(html).toContain('dateTime="2026-12-25T12:00:00.000Z"');
+  });
+
   it('dismisses every notification even when each dismiss mutates the shared feed array', () => {
     const liveNotifications = [1, 2, 3, 4].map((id) => ({
       id,
