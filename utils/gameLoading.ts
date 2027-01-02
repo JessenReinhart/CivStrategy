@@ -76,6 +76,19 @@ export const LOADING_TIMEOUT_DETAIL =
   'World generation timed out after 20 seconds. Return to the main menu and try again.';
 
 /**
+ * The watchdog covers a match load that is actually on screen. On the main menu
+ * `isGameLoading` stays true between matches, so arming it there would fire on
+ * the menu and leave the next match with no timeout, or expire a fresh load
+ * early with the time spent on the menu.
+ */
+export function shouldArmLoadingWatchdog(
+  gameState: 'menu' | 'playing' | 'stress-test',
+  isGameLoading: boolean,
+): boolean {
+  return isGameLoading && gameState !== 'menu';
+}
+
+/**
  * Marks a still-running load as failed when the watchdog expires. The failure
  * panel renders inside the loading screen, so the caller must keep the loading
  * flag set: clearing it unmounts the only recovery path and reveals the HUD

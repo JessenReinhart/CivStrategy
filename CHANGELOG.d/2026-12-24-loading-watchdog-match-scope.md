@@ -1,0 +1,1 @@
+- Loading screen: the 20-second world-generation timeout now starts when a match load starts and never runs on the main menu. Before, the timer started at app launch and again on quit, so a new match could report a timeout early and a stuck load after returning to the menu never showed the recovery panel.
