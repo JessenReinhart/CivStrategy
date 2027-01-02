@@ -23,12 +23,22 @@ function sanitizeStockpile(value: number | undefined): number {
 }
 
 /**
+ * Own-property lookup only: unknown/legacy type names and prototype keys
+ * (`constructor`, `toString`, `__proto__`) never resolve to a storage profile.
+ */
+function resolveStorageProfile(type: BuildingType | undefined): StorageContribution | null {
+  if (typeof type !== 'string') return null;
+  if (!Object.prototype.hasOwnProperty.call(BUILDING_STORAGE_PROFILES, type)) return null;
+  const profile = BUILDING_STORAGE_PROFILES[type as BuildingType];
+  return profile ?? null;
+}
+
+/**
  * Returns the storage capacity and dropsite metadata contributed by a building type,
  * or null if the building does not act as a storage structure.
  */
 export function getBuildingStorageContribution(type: BuildingType | undefined): StorageContribution | null {
-  if (!type) return null;
-  const profile = BUILDING_STORAGE_PROFILES[type];
+  const profile = resolveStorageProfile(type);
   return profile ? { ...profile } : null;
 }
 
@@ -37,8 +47,7 @@ export function getBuildingStorageContribution(type: BuildingType | undefined): 
  * where resource gatherers (such as gold miners) can deposit carried cargo.
  */
 export function isStorageDropsite(type: BuildingType | undefined): boolean {
-  if (!type) return false;
-  return BUILDING_STORAGE_PROFILES[type]?.isDropsite === true;
+  return resolveStorageProfile(type)?.isDropsite === true;
 }
 
 /**
@@ -62,7 +71,7 @@ export function calculateSettlementStorage(
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i];
       if (!b || b.active === false) continue;
-      const profile = BUILDING_STORAGE_PROFILES[b.type];
+      const profile = resolveStorageProfile(b.type);
       if (!profile) continue;
       woodCap += profile.wood;
       foodCap += profile.food;

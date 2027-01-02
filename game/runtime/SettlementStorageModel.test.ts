@@ -70,4 +70,31 @@ describe('SettlementStorageModel (Living City Phase 5 #456)', () => {
     });
     expect(getBuildingStorageContribution(BuildingType.HOUSE)).toBeNull();
   });
+
+  it('ignores unknown and prototype-key building types instead of producing NaN storage stats', () => {
+    const bogusTypes = ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'Unknown Keep'];
+    for (const type of bogusTypes) {
+      expect(getBuildingStorageContribution(type as BuildingType)).toBeNull();
+      expect(isStorageDropsite(type as BuildingType)).toBe(false);
+    }
+
+    const stats = calculateSettlementStorage(
+      [
+        { type: 'constructor' as BuildingType, owner: 0, active: true },
+        { type: 'Unknown Keep' as BuildingType, owner: 0, active: true },
+        { type: BuildingType.MARKET, owner: 0, active: true },
+      ],
+      { wood: 100, food: 100, gold: 100 },
+    );
+    expect(stats.capacity).toEqual({
+      wood: BASE_STORAGE_CAPACITY + 400,
+      food: BASE_STORAGE_CAPACITY + 400,
+      gold: BASE_STORAGE_CAPACITY + 400,
+    });
+    expect(stats.hubCount).toBe(1);
+    expect(stats.storageBonusMult).toBe(1.05);
+    expect(Number.isFinite(stats.utilization.wood)).toBe(true);
+    expect(Number.isFinite(stats.utilization.food)).toBe(true);
+    expect(Number.isFinite(stats.utilization.gold)).toBe(true);
+  });
 });
