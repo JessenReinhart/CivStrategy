@@ -19,10 +19,10 @@ export const LOADING_TIP_INTERVAL_MS = 4_000;
 
 export const LOADING_TIPS: readonly LoadingTip[] = [
   {
-    id: 'gather',
+    id: 'move-attack',
     keys: ['Right-click'],
-    title: 'Gather and fight',
-    body: 'Right-click a tree, a berry bush, a building or an enemy to order your selection to work or attack it.',
+    title: 'Move, run and fight',
+    body: 'Right-click the ground to move your selection, or an enemy to attack it. Double right-click the ground to run. Right-click your own Castle to garrison troops inside.',
   },
   {
     id: 'attack-move',
