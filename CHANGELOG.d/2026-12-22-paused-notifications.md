@@ -1,0 +1,1 @@
+- Notifications and attack alerts no longer expire while the match is paused. Their lifetime and "Xs ago" age freeze with the simulation and resume when the player unpauses.
