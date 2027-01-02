@@ -123,6 +123,26 @@ describe('installHudKeyboardBridge', () => {
         expect(applyGameSpeed).not.toHaveBeenCalled();
     });
 
+    it('keeps speed and save hotkeys working while a focused HUD slider still has focus', () => {
+        const { win, fire } = makeWin();
+        const applyGameSpeed = vi.fn();
+        installHudKeyboardBridge({ getGameSpeed: () => 1, applyGameSpeed, window: win, document: makeDoc() });
+        const sliderTarget = { tagName: 'INPUT', type: 'range' };
+        const speedEvent = makeEvent('+', { target: sliderTarget });
+        fire('keydown', speedEvent);
+        expect(applyGameSpeed).toHaveBeenCalledWith(1.5);
+        expect(speedEvent.preventDefault).toHaveBeenCalledOnce();
+        const saveEvent = makeEvent('s', { ctrlKey: true, target: sliderTarget });
+        fire('keydown', saveEvent);
+        expect(saveEvent.preventDefault).toHaveBeenCalledOnce();
+        expect(win.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'save-game' }));
+
+        const textEvent = makeEvent('+', { target: { tagName: 'INPUT', type: 'text' } });
+        fire('keydown', textEvent);
+        expect(applyGameSpeed).toHaveBeenCalledTimes(1);
+        expect(textEvent.preventDefault).not.toHaveBeenCalled();
+    });
+
     it('steps the shared speed ladder from keyboard and HUD speed buttons', () => {
         const { win, fire } = makeWin();
         const applyGameSpeed = vi.fn();

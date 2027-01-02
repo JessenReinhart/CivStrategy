@@ -68,6 +68,17 @@ describe('resolveGameUiKeyAction', () => {
         expect(resolveGameUiKeyAction({ key: '+', target: { isContentEditable: true } }, closedOverlays)).toBeNull();
     });
 
+    it('keeps speed and save hotkeys working while a HUD slider or checkbox holds focus', () => {
+        const slider = { tagName: 'INPUT', type: 'range' };
+        const checkbox = { tagName: 'INPUT', type: 'checkbox' };
+        expect(resolveGameUiKeyAction({ key: '=', target: slider }, closedOverlays)).toBe('speed-up');
+        expect(resolveGameUiKeyAction({ key: '-', target: slider }, closedOverlays)).toBe('speed-down');
+        expect(resolveGameUiKeyAction({ key: 's', ctrlKey: true, target: slider }, closedOverlays)).toBe('save');
+        expect(resolveGameUiKeyAction({ key: '+', target: checkbox }, closedOverlays)).toBe('speed-up');
+        expect(resolveGameUiKeyAction({ key: 's', metaKey: true, target: { tagName: 'BUTTON' } }, closedOverlays)).toBe('save');
+        expect(resolveGameUiKeyAction({ key: '=', target: { tagName: 'INPUT', type: 'text' } }, closedOverlays)).toBeNull();
+    });
+
     it('maps case-insensitive Ctrl/Cmd+S to save without taking Ctrl+Shift+S', () => {
         expect(resolveGameUiKeyAction({ key: 's', ctrlKey: true }, closedOverlays)).toBe('save');
         expect(resolveGameUiKeyAction({ key: 'S', ctrlKey: true }, closedOverlays)).toBe('save');

@@ -16,6 +16,23 @@ const NON_TEXT_INPUT_TYPES = new Set([
     'submit',
 ]);
 
+/**
+ * DOM-independent version of `isTextEntryTarget` for HUD hotkey guards that run
+ * outside a browser or receive plain target-like objects. Non-text inputs such
+ * as range sliders, checkboxes and buttons are controls, so HUD shortcuts keep
+ * working while one of them holds keyboard focus.
+ */
+export function isTextEntryLike(target: unknown): boolean {
+    if (!target || typeof target !== 'object') return false;
+    const element = target as { tagName?: unknown; type?: unknown; isContentEditable?: unknown };
+    if (element.isContentEditable === true) return true;
+    const tag = typeof element.tagName === 'string' ? element.tagName.toUpperCase() : '';
+    if (tag === 'TEXTAREA') return true;
+    if (tag !== 'INPUT') return false;
+    if (typeof element.type !== 'string' || element.type.trim() === '') return true;
+    return !NON_TEXT_INPUT_TYPES.has(element.type.trim().toLowerCase());
+}
+
 export function isTextEntryTarget(target: EventTarget | null | undefined): boolean {
     if (!target || typeof HTMLElement === 'undefined') return false;
     if (!(target instanceof HTMLElement)) return false;

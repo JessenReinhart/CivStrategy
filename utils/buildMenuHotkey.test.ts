@@ -100,6 +100,29 @@ describe('build menu hotkey', () => {
     expect(economy.click).not.toHaveBeenCalled();
   });
 
+  it('still opens the dock while a focused slider, checkbox or button holds focus', () => {
+    const targets = [
+      { tagName: 'INPUT', type: 'range' },
+      { tagName: 'INPUT', type: 'checkbox' },
+      { tagName: 'BUTTON' },
+    ];
+    for (const activeElement of targets) {
+      const economy = dockButton('Economy', { onClick: vi.fn() });
+      const listeners = new Map<string, EventListener>();
+      const win = {
+        addEventListener: vi.fn((type: string, listener: EventListener) => { listeners.set(type, listener); }),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(() => true),
+        requestAnimationFrame: vi.fn(() => 0),
+      };
+
+      installBuildMenuHotkey(win, fakeRoot([economy], activeElement));
+      listeners.get(BUILD_MENU_TOGGLE_EVENT)?.(new Event(BUILD_MENU_TOGGLE_EVENT));
+
+      expect(economy.click).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('drops the selection first when the dock is not mounted, then opens it', () => {
     const economy = dockButton('Economy', { onClick: vi.fn() });
     const clearSelection = vi.fn();

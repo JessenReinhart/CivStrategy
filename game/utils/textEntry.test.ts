@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isTextEntryTarget } from './textEntry';
+import { isTextEntryLike, isTextEntryTarget } from './textEntry';
 
 class FakeHTMLElement {
     isContentEditable = false;
@@ -54,5 +54,32 @@ describe('isTextEntryTarget', () => {
     it('returns false when no DOM is available', () => {
         vi.unstubAllGlobals();
         expect(isTextEntryTarget(makeInput('text'))).toBe(false);
+    });
+});
+
+describe('isTextEntryLike', () => {
+    it('treats text fields and contenteditable elements as text entry', () => {
+        expect(isTextEntryLike({ tagName: 'INPUT' })).toBe(true);
+        expect(isTextEntryLike({ tagName: 'input', type: 'text' })).toBe(true);
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'search' })).toBe(true);
+        expect(isTextEntryLike({ tagName: 'TEXTAREA' })).toBe(true);
+        expect(isTextEntryLike({ isContentEditable: true })).toBe(true);
+    });
+
+    it('treats sliders, checkboxes and buttons as controls, not text entry', () => {
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'range' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'RANGE' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'checkbox' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'radio' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'INPUT', type: 'button' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'BUTTON' })).toBe(false);
+        expect(isTextEntryLike({ tagName: 'DIV' })).toBe(false);
+    });
+
+    it('accepts nullish and non-object targets', () => {
+        expect(isTextEntryLike(null)).toBe(false);
+        expect(isTextEntryLike(undefined)).toBe(false);
+        expect(isTextEntryLike({})).toBe(false);
+        expect(isTextEntryLike('input')).toBe(false);
     });
 });
