@@ -175,8 +175,15 @@ function buildGoldTooltip(stats: GameStats): string {
     );
   }
   const goodsBonus = nonNegativeFinite(stats.logistics?.productionChains?.goldBonusPerTick);
-  if (goodsBonus > 0) {
-    parts.push(`Crafted Goods +${Math.round(goodsBonus)}/tick`);
+  const craftedGoods = findChain(stats.logistics, 'crafted_goods');
+  if (craftedGoods && craftedGoods.status !== 'inactive') {
+    if (craftedGoods.status === 'disrupted') {
+      parts.push('Goods chain disrupted');
+    } else if (goodsBonus > 0) {
+      parts.push(`Crafted Goods +${Math.round(goodsBonus)}/tick`);
+    } else {
+      parts.push('Goods chain active');
+    }
   }
   const commerce = stats.workforce?.commerceEfficiency;
   if (typeof commerce === 'number' && Number.isFinite(commerce) && commerce < 0.995) {

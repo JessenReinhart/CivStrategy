@@ -421,4 +421,78 @@ describe('LivingCityHudModel', () => {
       expect(text).not.toContain('Infinity');
     }
   });
+
+  it('reports a disrupted Goods chain in the Gold tooltip even when a stale bonus is present', () => {
+    const telemetry = buildLivingCityHudTelemetry(makeStats({
+      logistics: {
+        activeRoutes: 2,
+        activeCarts: 1,
+        disruptedRoutes: 1,
+        totalDeliveries: 4,
+        totalRaids: 1,
+        productionChains: {
+          chains: [
+            { id: 'provisions', label: 'Provisions', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+            { id: 'crafted_goods', label: 'Goods', status: 'disrupted', activeLinks: 0, disruptedLinks: 2 },
+            { id: 'armaments', label: 'Armaments', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+          ],
+          foodBonusPerTick: 0,
+          goldBonusPerTick: 6,
+          happinessBonus: 0,
+          trainingSpeedMultiplier: 1,
+        },
+      },
+    }));
+
+    expect(telemetry.goldTooltip).toContain('Gold: 250 (+9/tick)');
+    expect(telemetry.goldTooltip).toContain('Goods chain disrupted');
+    expect(telemetry.goldTooltip).not.toContain('Crafted Goods');
+  });
+
+  it('reports an active Goods chain with no bonus and stays quiet when the chain is inactive', () => {
+    const activeZero = buildLivingCityHudTelemetry(makeStats({
+      logistics: {
+        activeRoutes: 1,
+        activeCarts: 1,
+        disruptedRoutes: 0,
+        totalDeliveries: 2,
+        totalRaids: 0,
+        productionChains: {
+          chains: [
+            { id: 'provisions', label: 'Provisions', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+            { id: 'crafted_goods', label: 'Goods', status: 'active', activeLinks: 1, disruptedLinks: 0 },
+            { id: 'armaments', label: 'Armaments', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+          ],
+          foodBonusPerTick: 0,
+          goldBonusPerTick: 0,
+          happinessBonus: 0,
+          trainingSpeedMultiplier: 1,
+        },
+      },
+    }));
+    expect(activeZero.goldTooltip).toContain('Goods chain active');
+    expect(activeZero.goldTooltip).not.toContain('Crafted Goods');
+
+    const inactive = buildLivingCityHudTelemetry(makeStats({
+      logistics: {
+        activeRoutes: 1,
+        activeCarts: 1,
+        disruptedRoutes: 0,
+        totalDeliveries: 2,
+        totalRaids: 0,
+        productionChains: {
+          chains: [
+            { id: 'provisions', label: 'Provisions', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+            { id: 'crafted_goods', label: 'Goods', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+            { id: 'armaments', label: 'Armaments', status: 'inactive', activeLinks: 0, disruptedLinks: 0 },
+          ],
+          foodBonusPerTick: 0,
+          goldBonusPerTick: 0,
+          happinessBonus: 0,
+          trainingSpeedMultiplier: 1,
+        },
+      },
+    }));
+    expect(inactive.goldTooltip).toBe('Gold: 250 (+9/tick)');
+  });
 });
