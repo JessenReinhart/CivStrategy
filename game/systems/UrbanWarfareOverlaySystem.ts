@@ -477,7 +477,17 @@ export class UrbanWarfareOverlaySystem {
           continue;
         }
 
-        const buildingType = b.getData('type') as BuildingType | undefined;
+        // Spawned and restored buildings carry their definition under `def`
+        // (`def.type`, `def.width`, `def.height`); lightweight hosts may store
+        // the bare type directly.
+        const def = b.getData('def') as
+          | { type?: BuildingType; width?: number; height?: number }
+          | undefined;
+        const rawType = def?.type ?? b.getData('type');
+        const buildingType =
+          typeof rawType === 'string' && Object.prototype.hasOwnProperty.call(BUILDINGS, rawType)
+            ? (rawType as BuildingType)
+            : undefined;
         const bellStyle = resolveTownBellBeaconStyle(0, buildingType, townBellActive);
         const isRepairing = b.getData('repairing') === true;
         if (!bellStyle && !isRepairing) {
@@ -580,10 +590,6 @@ export class UrbanWarfareOverlaySystem {
             const reconStyle = resolveReconstructionOverlayStyle(0, true, rawHp, rawMaxHp, pace);
 
             if (reconStyle) {
-              const def =
-                typeof buildingType === 'string' && Object.prototype.hasOwnProperty.call(BUILDINGS, buildingType)
-                  ? BUILDINGS[buildingType as BuildingType]
-                  : undefined;
               const rx = Math.max(26, (def?.width ?? 64) * 0.48);
               const ry = Math.max(15, (def?.height ?? 64) * 0.28);
               const pulseAlpha = computeUrbanCuePulseAlpha(
