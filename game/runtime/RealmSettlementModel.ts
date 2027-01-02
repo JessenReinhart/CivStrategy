@@ -419,7 +419,13 @@ export function detectRealmOverview(
     };
   });
 
-  // Preserve stable settlement IDs across recomputes so custom names stick as settlements grow.
+  // Preserve stable settlement IDs across recomputes so custom names, alert
+  // history and "settlement founded" announcements stick as settlements grow.
+  // A settlement's role can change when new buildings are added (for example
+  // a Barracks + Castle turns a satellite village into a Border Fort), so
+  // role is intentionally not part of the match: the nearest previous
+  // settlement of the same capital/satellite kind keeps its id across a role
+  // change. Capital status itself must still match.
   const previousSettlements = options.previousSettlements ?? [];
   const claimedPrevIds = new Set<string>();
   const stabilizedSummaries = rawSummaries.map((item) => {
@@ -431,7 +437,6 @@ export function detectRealmOverview(
       if (!Number.isFinite(prev.centroid.x) || !Number.isFinite(prev.centroid.y)) continue;
       const prevIsCapital = prev.role === 'capital';
       if (item.isCapital !== prevIsCapital) continue;
-      if (!item.isCapital && prev.role !== item.role) continue;
       const dx = prev.centroid.x - item.cx;
       const dy = prev.centroid.y - item.cy;
       const dSq = dx * dx + dy * dy;
