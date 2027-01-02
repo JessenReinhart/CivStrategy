@@ -126,6 +126,21 @@ describe('villager carried-resource command policy', () => {
     expect(noMarket?.id).toBe('tc-only');
   });
 
+  it('ignores unknown and prototype building types instead of throwing', () => {
+    for (const badType of ['Unknown Shed', 'constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      expect(canBuildingAcceptResource(badType, 'wood')).toBe(false);
+    }
+
+    const candidates: DropsiteCandidate[] = [
+      { id: 'proto', type: 'constructor', x: 101, y: 101, hp: 400 },
+      { id: 'unknown', type: 'Unknown Shed', x: 102, y: 102, hp: 400 },
+      { id: 'tc', type: 'Town Center', x: 300, y: 300, hp: 1200 },
+    ];
+
+    const best = findOptimalDropsite(100, 100, 'wood', candidates);
+    expect(best?.id).toBe('tc');
+  });
+
   it('formats carried resource badges cleanly and returns null when empty or malformed', () => {
     expect(formatVillagerCarryBadge('wood', 10)).toBe('+10 WOOD');
     expect(formatVillagerCarryBadge('gold', 0)).toBeNull();

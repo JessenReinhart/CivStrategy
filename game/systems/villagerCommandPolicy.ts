@@ -46,13 +46,24 @@ const DROPSITE_RESOURCE_MAP: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
+ * Resolves the resource list a building type accepts. Only own keys of the
+ * dropsite table count, so malformed or prototype-key types accept nothing.
+ */
+function findDropsiteResources(buildingType: string): readonly string[] | undefined {
+  if (typeof buildingType !== 'string') return undefined;
+  if (!Object.prototype.hasOwnProperty.call(DROPSITE_RESOURCE_MAP, buildingType)) return undefined;
+  const accepted = DROPSITE_RESOURCE_MAP[buildingType];
+  return Array.isArray(accepted) ? accepted : undefined;
+}
+
+/**
  * Checks whether a building type acts as a valid resource drop-off point
  * for the specified resource type.
  */
 export function canBuildingAcceptResource(buildingType: string, resourceType: string): boolean {
   const normalizedResource = resourceType.trim().toLowerCase();
   if (!normalizedResource) return false;
-  const accepted = DROPSITE_RESOURCE_MAP[buildingType];
+  const accepted = findDropsiteResources(buildingType);
   return accepted ? accepted.includes(normalizedResource) : false;
 }
 
@@ -76,7 +87,7 @@ export function findOptimalDropsite(
   for (const candidate of candidates) {
     if (candidate.hp !== undefined && (!Number.isFinite(candidate.hp) || candidate.hp <= 0)) continue;
     if (!Number.isFinite(candidate.x) || !Number.isFinite(candidate.y)) continue;
-    const accepted = DROPSITE_RESOURCE_MAP[candidate.type];
+    const accepted = findDropsiteResources(candidate.type);
     if (!accepted || !accepted.includes(normalizedResource)) continue;
     const dx = candidate.x - villagerX;
     const dy = candidate.y - villagerY;

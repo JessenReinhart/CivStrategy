@@ -1,0 +1,1 @@
+- Fixed villager dropsite resource checks so unknown or prototype building types accept no resources and are skipped instead of throwing during dropsite search (#1041).
