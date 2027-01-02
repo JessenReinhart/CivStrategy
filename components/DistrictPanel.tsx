@@ -32,7 +32,7 @@ import {
 } from '../game/runtime/RealmPanelSummaryModel';
 import { DISTRICT_EVENTS, type DistrictSnapshot } from '../game/systems/EmergentDistrictSystem';
 import { handleRenameInputKeyDown, hasDistrictChipChanged } from '../utils/districtPanelHelpers';
-import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
+import { installHudDrawerKeyboardGuard } from '../utils/hudDrawerHotkeys';
 
 interface DistrictPanelProps {
   gameInstance: Phaser.Game;
@@ -661,20 +661,17 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
     gameInstance.events.on(DISTRICT_EVENTS.SNAPSHOT, handleSnapshot);
     gameInstance.events.emit(DISTRICT_EVENTS.REQUEST_SNAPSHOT);
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const action = resolveHudDrawerKeyAction(event, 'n', openRef.current, editingRef.current);
-      if (action === 'toggle') {
-        setOpen((prev) => !prev);
-      } else if (action === 'close') {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
+    const removeDrawerKeyGuard = installHudDrawerKeyboardGuard({
+      toggleKey: 'n',
+      getOpen: () => openRef.current,
+      isEditing: () => editingRef.current,
+      onToggle: () => setOpen((prev) => !prev),
+      onClose: () => setOpen(false),
+    });
 
     return () => {
       gameInstance.events.off(DISTRICT_EVENTS.SNAPSHOT, handleSnapshot);
-      window.removeEventListener('keydown', handleKeyDown);
+      removeDrawerKeyGuard();
     };
   }, [gameInstance]);
 
@@ -785,7 +782,7 @@ export const DistrictPanel: React.FC<DistrictPanelProps> = React.memo(({ gameIns
 
       {open && (
         <section className="pointer-events-auto w-[330px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-md border border-stone-500/40 bg-[#171512]/95 shadow-2xl backdrop-blur-xl">
-          <header className="flex items-center gap-2.5 border-b border-stone-700/70 bg-stone-950/70 px-3.5 py-2.5">
+          <header className="flex items-center gap-2.5 border-b border-stone-700/60 bg-stone-950/70 px-3.5 py-2.5">
             <MapPin size={16} className="text-amber-300" />
             <div className="min-w-0 flex-1">
               <h2 className="text-xs font-bold uppercase tracking-[0.14em] text-stone-100">Realm & Districts</h2>

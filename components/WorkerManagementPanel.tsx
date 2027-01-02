@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 import { BriefcaseBusiness, ChevronDown, ChevronUp, Home, MapPin, Minus, Plus, Shield, Swords, Users, X } from 'lucide-react';
 
 import { EVENTS } from '../constants';
-import { resolveHudDrawerKeyAction } from '../utils/hudDrawerHotkeys';
+import { installHudDrawerKeyboardGuard } from '../utils/hudDrawerHotkeys';
 import { countRaidPausedWorkplaces, hasWorkforceChipChanged } from '../utils/workerPanelHelpers';
 import { TOGGLE_WORKFORCE_PANEL_EVENT } from '../game/runtime/LivingCityHudModel';
 import { Occupation, type GameStats, type LogisticsSummary, type ProductionChainState, type StorageStats, type WorkforceStats } from '../types';
@@ -560,25 +560,21 @@ export const WorkerManagementPanel: React.FC<WorkerManagementPanelProps> = React
     gameInstance.events.on(EVENTS.UPDATE_STATS, updateStats);
     gameInstance.events.emit(WORKFORCE_EVENTS.REQUEST_SNAPSHOT);
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const action = resolveHudDrawerKeyAction(event, 'v', openRef.current);
-      if (action === 'toggle') {
-        setOpen((prev) => !prev);
-      } else if (action === 'close') {
-        event.preventDefault();
-        setOpen(false);
-      }
-    };
+    const removeDrawerKeyGuard = installHudDrawerKeyboardGuard({
+      toggleKey: 'v',
+      getOpen: () => openRef.current,
+      onToggle: () => setOpen((prev) => !prev),
+      onClose: () => setOpen(false),
+    });
     const handleTogglePanel = () => {
       setOpen((prev) => !prev);
     };
-    window.addEventListener('keydown', handleKeyDown);
     window.addEventListener(TOGGLE_WORKFORCE_PANEL_EVENT, handleTogglePanel);
 
     return () => {
       gameInstance.events.off(WORKFORCE_EVENTS.SNAPSHOT, update);
       gameInstance.events.off(EVENTS.UPDATE_STATS, updateStats);
-      window.removeEventListener('keydown', handleKeyDown);
+      removeDrawerKeyGuard();
       window.removeEventListener(TOGGLE_WORKFORCE_PANEL_EVENT, handleTogglePanel);
     };
   }, [gameInstance]);

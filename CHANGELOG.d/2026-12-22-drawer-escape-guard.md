@@ -1,0 +1,1 @@
+- **Closing the Workforce or Realm drawer with Esc no longer clears your selection:** The open Workforce (`V`) and Realm & Districts (`N`) drawers now consume their own close and toggle keys in the capture phase, so Esc closes only the drawer instead of also deselecting units or cancelling the current mode behind it.
