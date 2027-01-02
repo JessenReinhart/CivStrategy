@@ -1,0 +1,1 @@
+- New Game: the Peace Duration slider (1 to 60 min) now appears for a normal match against the enemy AI, where the peace treaty is a real match state (the HUD shows `TREATY: Xs` until it ends). It is hidden in Peaceful Mode and with Disable Enemy AI, where the enemy never attacks and the slider had no effect (#981).
