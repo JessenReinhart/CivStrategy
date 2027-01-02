@@ -29,6 +29,7 @@ export interface MatchSummary {
   age: Age;
   population: number;
   maxPopulation: number;
+  /** Completed player buildings standing when the match ended. */
   buildings: number;
   army: number;
   villagers: number;
@@ -90,6 +91,15 @@ function activeEntities(collect: () => unknown): EntityView[] {
 
 function ownerOf(entity: EntityView): unknown {
   return entity.getData?.('owner');
+}
+
+/**
+ * A player House is a build site while `constructionComplete === false`: it
+ * has no roof, gives no housing and does not count as territory yet. The
+ * end-of-match report must not list it as a finished building.
+ */
+function isUnfinishedBuilding(entity: EntityView): boolean {
+  return entity.getData?.('constructionComplete') === false;
 }
 
 function safeNonNegativeInt(value: unknown): number {
@@ -229,7 +239,10 @@ export function buildMatchSummary(context: GameContext): MatchSummary {
   const villagers = systemVillagers ?? unitVillagers;
 
   const buildings = activeEntities(() => context.entities.getBuildings()).filter(
-    (entity) => entity.active !== false && ownerOf(entity) === 0,
+    (entity) =>
+      entity.active !== false
+      && ownerOf(entity) === 0
+      && !isUnfinishedBuilding(entity),
   ).length;
 
   const livingCity = collectLivingCityMatchSummary(context);
