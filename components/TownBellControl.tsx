@@ -2,8 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Phaser from 'phaser';
 import { Bell, BellRing } from 'lucide-react';
 
-import { BuildingType } from '../types';
-import { TOWN_BELL_EVENTS, type TownBellSnapshot } from '../game/runtime/VillagerShelterModel';
+import type { BuildingType } from '../types';
+import {
+  isStrongholdShelter,
+  TOWN_BELL_EVENTS,
+  type TownBellSnapshot,
+} from '../game/runtime/VillagerShelterModel';
 
 interface TownBellControlProps {
   gameInstance: Phaser.Game;
@@ -19,22 +23,22 @@ const DEFAULT_SNAPSHOT: TownBellSnapshot = {
 
 export interface TownBellBadgeViewProps {
   snapshot: TownBellSnapshot;
-  isPlayerTownCenterSelected: boolean;
+  isPlayerStrongholdSelected: boolean;
   onToggle: () => void;
 }
 
 /**
  * Pure presentation view for the Living City Town Bell civic alarm control.
- * Visible whenever the player selects their Town Center, while the alarm is
- * actively ringing, or while villagers are actively sheltering from a raid.
+ * Visible whenever the player selects a stronghold (Town Center or Castle),
+ * while the alarm is actively ringing, or while villagers are sheltering.
  */
 export const TownBellBadgeView: React.FC<TownBellBadgeViewProps> = React.memo(({
   snapshot,
-  isPlayerTownCenterSelected,
+  isPlayerStrongholdSelected,
   onToggle,
 }) => {
   const shouldRender =
-    isPlayerTownCenterSelected || snapshot.active || snapshot.shelteredCount > 0;
+    isPlayerStrongholdSelected || snapshot.active || snapshot.shelteredCount > 0;
   if (!shouldRender) return null;
 
   const isActive = snapshot.active;
@@ -113,8 +117,8 @@ export const TownBellControl: React.FC<TownBellControlProps> = React.memo(({
     };
   }, [gameInstance]);
 
-  const isPlayerTownCenterSelected =
-    selectedBuildingType === BuildingType.TOWN_CENTER && selectedBuildingOwner === 0;
+  const isPlayerStrongholdSelected =
+    selectedBuildingOwner === 0 && isStrongholdShelter(selectedBuildingType ?? undefined);
 
   const handleToggle = useCallback(() => {
     gameInstance.events.emit(TOWN_BELL_EVENTS.TOGGLE, { owner: 0 });
@@ -123,7 +127,7 @@ export const TownBellControl: React.FC<TownBellControlProps> = React.memo(({
   return (
     <TownBellBadgeView
       snapshot={snapshot}
-      isPlayerTownCenterSelected={isPlayerTownCenterSelected}
+      isPlayerStrongholdSelected={isPlayerStrongholdSelected}
       onToggle={handleToggle}
     />
   );
