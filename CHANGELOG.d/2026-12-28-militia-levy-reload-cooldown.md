@@ -1,0 +1,1 @@
+- Fixed the Militia Levy staying on cooldown after loading an older save: the levy cooldown now clears when the simulation clock is earlier than the recorded levy, so "Muster ready in 45s" no longer stays stuck for minutes after a load.

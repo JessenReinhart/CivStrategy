@@ -66,8 +66,13 @@ export function evaluateMilitiaLevyStatus(
   input: MilitiaLevyEvaluationInput,
 ): MilitiaLevyStatus {
   const gameTimeMs = Number.isFinite(input.gameTimeMs) ? Math.max(0, input.gameTimeMs) : 0;
+  // A simulation clock that sits before the last levy means the clock went
+  // backwards, for example after loading an older save in the same scene. The
+  // levy never happened on that timeline, so it must not stay on cooldown.
   const elapsedSinceLast = Number.isFinite(input.lastLevyAtMs)
-    ? gameTimeMs - input.lastLevyAtMs
+    ? (gameTimeMs < input.lastLevyAtMs
+        ? Number.POSITIVE_INFINITY
+        : gameTimeMs - input.lastLevyAtMs)
     : Number.POSITIVE_INFINITY;
   const cooldownRemainingMs = elapsedSinceLast < MILITIA_LEVY_COOLDOWN_MS
     ? Math.max(0, Math.ceil(MILITIA_LEVY_COOLDOWN_MS - Math.max(0, elapsedSinceLast)))
