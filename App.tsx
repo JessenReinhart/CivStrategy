@@ -5,6 +5,7 @@ import { GameUI } from './components/GameUI';
 import { ControlsHelp } from './components/ControlsHelp';
 import { NotificationFeed } from './components/NotificationFeed';
 import { GameTimeIndicator } from './components/GameTimeIndicator';
+import { AgeAdvancementIndicator } from './components/AgeAdvancementIndicator';
 import { AudioSettings } from './components/AudioSettings';
 import { WorkerManagementPanel } from './components/WorkerManagementPanel';
 import { DistrictPanel } from './components/DistrictPanel';
@@ -494,6 +495,12 @@ const App: React.FC = () => {
                 />
               )}
               <GameTimeIndicator gameInstance={gameInstance} />
+              <AgeAdvancementIndicator
+                nextAge={stats.nextAge}
+                ageProgress={stats.ageProgress}
+                gameSpeed={stats.gameSpeed}
+                gameResult={stats.gameResult}
+              />
               <AudioSettings gameInstance={gameInstance} />
               <ControlsHelp />
             </>
