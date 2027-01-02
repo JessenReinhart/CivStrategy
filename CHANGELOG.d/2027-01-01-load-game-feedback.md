@@ -1,0 +1,1 @@
+- Clicking **Load game** in the HUD menu now shows a warning notification when there is no save, or when the stored save cannot be read, instead of silently doing nothing.
