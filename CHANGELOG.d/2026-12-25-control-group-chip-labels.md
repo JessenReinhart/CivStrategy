@@ -1,0 +1,1 @@
+- Control group chips: each chip now shows a readable unit label (for example Archer and Ram instead of Arche and Batte), the tooltip reads "Group 2 · 3 × Archer · press 2 to select, twice to jump" so irregular unit names no longer get a wrong plural, and each chip has a screen-reader name with its group number, size, and actions.
