@@ -12,7 +12,9 @@ import { isTextEntryLike } from '../game/utils/textEntry';
 import { isControlsSheetOpen } from '../utils/controlsHelpHotkey';
 import { clearMatchSummary } from '../game/runtime/matchSummary';
 import { installBuildMenuHotkey } from '../utils/buildMenuHotkey';
+import { installHudClickAudio } from '../utils/hudClickAudio';
 import { installHudKeyboardBridge } from '../utils/hudKeyboardBridge';
+import { uiClick } from '../game/utils/uiAudio';
 
 interface PhaserGameProps {
   faction: FactionType;
@@ -143,6 +145,10 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
       },
     });
 
+    // React HUD controls sit above the canvas and bypass Phaser's input sounds.
+    // Give them the same click the menu uses, scoped to this match's lifetime.
+    const removeHudClickAudio = installHudClickAudio(uiClick);
+
     // Seed the explicit React stress config before MainScene.init() runs. The
     // scene's legacy development URL fallback only executes when this is null.
     const mainScene = new PlayerMainScene();
@@ -172,6 +178,7 @@ export const PhaserGame: React.FC<PhaserGameProps> = ({ faction, mapMode, mapSiz
     return () => {
       clearMatchSummary();
       removeBuildMenuHotkey();
+      removeHudClickAudio();
       removeHudKeyboardBridge();
       window.removeEventListener('keydown', handleSpeedKeyDown, true);
       removeReadyHandler();

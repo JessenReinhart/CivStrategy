@@ -1,0 +1,1 @@
+- Made in-match HUD controls play the same subtle click as the main menu, so build, train, speed, pause, drawer and settings actions get immediate audio feedback (#1043).
