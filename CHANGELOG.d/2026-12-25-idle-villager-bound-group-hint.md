@@ -1,0 +1,1 @@
+- Idle villager HUD button: the tooltip now drops the "press 2" hint once the player binds control group 2, because slot 2 then recalls that group instead of finding an idle villager. The button also carries a screen-reader label with the idle count.
