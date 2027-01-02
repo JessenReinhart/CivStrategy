@@ -255,10 +255,12 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
 
     const targets = scene.input.hitTestPointer(pointer);
     let hitsMilitaryUnit = false;
+    let hitsBuilding = false;
     for (let i = 0; i < targets.length; i++) {
       if (targets[i].getData?.('unit')) {
         hitsMilitaryUnit = true;
-        break;
+      } else if (targets[i].getData?.('building')) {
+        hitsBuilding = true;
       }
     }
     const world = getPointerWorld(pointer);
@@ -267,11 +269,11 @@ export function installVillagerWorkforceInput(scene: MainScene): void {
     const directVillagerHit = Boolean(candidate?.visual && distSq <= VILLAGER_DIRECT_PICK_RADIUS_SQ);
 
     // Civilians use a proximity pick rather than Phaser's interactive unit hit
-    // target. A military hit normally wins an ambiguous overlap, but a click on
-    // the villager's actual visual center must still select that villager. This
-    // keeps workers controllable in dense post-load formations without making a
-    // loose proximity pick steal intentional military clicks.
-    const villager = hitsMilitaryUnit && !directVillagerHit ? null : candidate;
+    // target. A unit or building hit normally wins an ambiguous overlap, but a
+    // click on the villager's actual visual center must still select that
+    // villager. This keeps workers controllable in dense post-load formations
+    // and lets a worker walking past a building never steal the building click.
+    const villager = (hitsMilitaryUnit || hitsBuilding) && !directVillagerHit ? null : candidate;
     if (!villager) {
       clearWorkforceAndEmit();
       return;
