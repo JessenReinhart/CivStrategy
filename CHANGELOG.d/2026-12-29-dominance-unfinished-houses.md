@@ -1,0 +1,1 @@
+- **Dominance ignores Houses still under construction (#1023):** A player-placed House that has not finished its build timer no longer grants territory control or counts toward the expansion gate for a Dominance victory. Only completed buildings now count, matching the rule that an unfinished House gives no population or happiness.

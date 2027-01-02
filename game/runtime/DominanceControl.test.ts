@@ -22,11 +22,13 @@ function createBuilding(
   x: number,
   y: number,
   territoryRadius?: number,
+  constructionComplete?: boolean,
 ): TestBuilding {
   const data: Record<string, unknown> = {
     owner,
     hp: 100,
     def: { type, territoryRadius },
+    ...(constructionComplete === undefined ? {} : { constructionComplete }),
   };
   return {
     x,
@@ -110,6 +112,30 @@ describe('DominanceControl player expansion gate', () => {
     expect(scene.dominanceProgress).toBe(1000);
     expect(scene.gameResult).toBe(GameResult.PLAYING);
     expect(scene.victoryType).toBeNull();
+  });
+
+  it('does not count houses still under construction toward territory or the expansion gate', () => {
+    const playerTownCenter = createBuilding(0, BuildingType.TOWN_CENTER, 128, 128, 600);
+    const unfinishedHouses = Array.from(
+      { length: DOMINANCE_MIN_BUILDINGS },
+      (_, index) => createBuilding(0, BuildingType.HOUSE, 96 + index * 8, 96, undefined, false),
+    );
+    const unfinishedScene = createScene([playerTownCenter, ...unfinishedHouses]);
+
+    checkSpatialDominance(unfinishedScene);
+
+    expect(unfinishedScene.playerTerritoryPercent).toBe(0);
+    expect(unfinishedScene.dominanceProgress).toBe(0);
+
+    const finishedScene = createScene([
+      playerTownCenter,
+      ...unfinishedHouses.map((_, index) =>
+        createBuilding(0, BuildingType.HOUSE, 96 + index * 8, 96, undefined, true)),
+    ]);
+    checkSpatialDominance(finishedScene);
+
+    expect(finishedScene.playerTerritoryPercent).toBeGreaterThan(0);
+    expect(finishedScene.dominanceProgress).toBe(1000);
   });
 
   it('lets active military units claim frontier land and lets enemy armies contest undefended territory', () => {
