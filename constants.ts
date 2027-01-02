@@ -628,7 +628,7 @@ export const TECH_DEFS: Record<TechId, TechDef> = {
     [TechId.CARRIAGE]: {
         id: TechId.CARRIAGE,
         name: 'Cartography',
-        description: 'Villager carry capacity +30%',
+        description: 'All military units +10% movement speed',
         requiredAge: Age.TOWN,
         hostBuildingTypes: [BuildingType.TOWN_CENTER],
         prereqs: [TechId.FORAGING_I],
@@ -650,7 +650,7 @@ export const TECH_DEFS: Record<TechId, TechDef> = {
     [TechId.LOGISTICS]: {
         id: TechId.LOGISTICS,
         name: 'Logistics Corps',
-        description: 'Dropsite radius +50px, Watchtower range +100',
+        description: 'All resource gathering +15%',
         requiredAge: Age.CITY_STATE,
         hostBuildingTypes: [BuildingType.TOWN_CENTER],
         prereqs: [TechId.CARRIAGE],
