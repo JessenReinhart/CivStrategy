@@ -4,6 +4,7 @@ import { CONTROLS_HELP_EVENT } from '../utils/controlsHelpEvent';
 import { CONTROLS_SHEET_TEST_ID, resolveControlsHelpKeyAction } from '../utils/controlsHelpHotkey';
 import { installControlsSheetKeyboardGuard } from '../utils/controlsSheetKeyboardGuard';
 import { CONTROL_SECTIONS } from './controlsHelpContent';
+import { resolveVisibleControlSections } from './controlsHelpFilters';
 
 const dispatchControlsHelpToggle = () => {
   window.dispatchEvent(new CustomEvent(CONTROLS_HELP_EVENT));
@@ -11,6 +12,8 @@ const dispatchControlsHelpToggle = () => {
 
 export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = React.memo(({ onClose }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [activeSection, setActiveSection] = useState<string | null>(null);
+  const visibleSections = resolveVisibleControlSections(activeSection);
 
   // The sheet sits over a live match whose keyboard listeners live on window.
   // Consume keys in the capture phase while the sheet is open so the match
@@ -56,8 +59,47 @@ export const ControlsHelpPanel: React.FC<{ onClose: () => void }> = React.memo((
         </button>
       </div>
 
-      <div className="grid gap-5 sm:grid-cols-2">
-        {CONTROL_SECTIONS.map((section) => (
+      <div
+        role="group"
+        aria-label="Filter controls by category"
+        className="mb-4 flex flex-wrap items-center gap-1.5"
+      >
+        <button
+          type="button"
+          data-testid="controls-section-filter-all"
+          aria-pressed={activeSection === null}
+          onClick={() => setActiveSection(null)}
+          className={`rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide transition-colors ${
+            activeSection === null
+              ? 'border-amber-400/50 bg-amber-400/20 text-amber-200'
+              : 'border-white/10 bg-white/5 text-stone-400 hover:border-white/20 hover:text-stone-200'
+          }`}
+        >
+          All
+        </button>
+        {CONTROL_SECTIONS.map((section) => {
+          const active = activeSection === section.title;
+          return (
+            <button
+              key={section.title}
+              type="button"
+              data-testid="controls-section-filter"
+              aria-pressed={active}
+              onClick={() => setActiveSection(active ? null : section.title)}
+              className={`rounded-full border px-2.5 py-1 text-[10px] uppercase tracking-wide transition-colors ${
+                active
+                  ? 'border-amber-400/50 bg-amber-400/20 text-amber-200'
+                  : 'border-white/10 bg-white/5 text-stone-400 hover:border-white/20 hover:text-stone-200'
+              }`}
+            >
+              {section.title}
+            </button>
+          );
+        })}
+      </div>
+
+      <div className={activeSection ? 'grid gap-5' : 'grid gap-5 sm:grid-cols-2'}>
+        {visibleSections.map((section) => (
           <section key={section.title} className="min-w-0">
             <h3 className="hud-kicker mb-2 text-stone-400">{section.title}</h3>
             <dl className="flex flex-col gap-1.5">

@@ -1,0 +1,1 @@
+- Added category filter chips to the F4 controls field manual so players can isolate one control section or show all sections without scrolling (#1047).
