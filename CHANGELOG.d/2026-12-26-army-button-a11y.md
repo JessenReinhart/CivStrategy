@@ -1,0 +1,1 @@
+- **HUD Army button reads as an action (#1007):** The Army button now gives screen readers the name "Select the whole army (N units)" instead of "N Army", exposes the F2 key with `aria-keyshortcuts`, and shows a visible focus ring when reached with the keyboard.
