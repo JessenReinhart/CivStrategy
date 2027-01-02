@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Age, GameResult, VictoryType } from '../types';
 import { MatchSummaryCard, MatchSummaryOverlay } from './MatchSummaryOverlay';
 import { formatMatchDuration } from '../utils/matchTimeFormat';
+import { isMatchSummaryDismissKey } from '../utils/matchSummaryKeyboard';
 
 const summary = {
     matchTimeSeconds: 754,
@@ -103,5 +104,34 @@ describe('MatchSummaryCard', () => {
 
     it('renders nothing until a match summary arrives', () => {
         expect(renderToStaticMarkup(<MatchSummaryOverlay />)).toBe('');
+    });
+
+    it('tells the player the report can be dismissed with the mouse or Escape', () => {
+        const markup = renderToStaticMarkup(<MatchSummaryCard summary={summary} onDismiss={vi.fn()} />);
+        expect(markup).toContain('title="Dismiss match report (Esc)"');
+        expect(markup).toContain('aria-keyshortcuts="Escape"');
+    });
+});
+
+describe('match summary dismissal keyboard', () => {
+    const escape = { key: 'Escape', target: { tagName: 'BODY' } };
+
+    it('accepts a plain Escape press', () => {
+        expect(isMatchSummaryDismissKey(escape)).toBe(true);
+    });
+
+    it('ignores other keys, repeats, modified presses and handled events', () => {
+        expect(isMatchSummaryDismissKey({ ...escape, key: 'Enter' })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, repeat: true })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, ctrlKey: true })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, metaKey: true })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, altKey: true })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, defaultPrevented: true })).toBe(false);
+    });
+
+    it('ignores Escape typed inside a text field', () => {
+        expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'INPUT' } })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'TEXTAREA' } })).toBe(false);
+        expect(isMatchSummaryDismissKey({ ...escape, target: { tagName: 'DIV', isContentEditable: true } })).toBe(false);
     });
 });

@@ -1,0 +1,1 @@
+- Added a victory fanfare and a defeat dirge at match end, faded the soundtrack out under the result screen, and let Escape dismiss the match report (#1045).

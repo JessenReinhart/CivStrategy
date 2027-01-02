@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-import { Season, UnitState, type GameUnit } from '../../types';
+import { GameResult, Season, UnitState, type GameUnit } from '../../types';
 import type { MainScene } from '../MainScene';
 import {
   currentAudioSettings,
@@ -28,6 +28,7 @@ const MUSIC_POLL_INTERVAL_MS = 250;
 const IDLE_VOLUME = 0.34;
 const BATTLE_VOLUME = 0.4;
 const LIVE_VOLUME_SLEW_STEP = 0.015;
+const MATCH_END_FADE_MS = 900;
 
 const SCENE_SHUTDOWN_EVENT = Phaser.Scenes?.Events?.SHUTDOWN ?? 'shutdown';
 const SCENE_PAUSE_EVENT = Phaser.Scenes?.Events?.PAUSE ?? 'pause';
@@ -76,8 +77,9 @@ type LivingCityMusicScene = MainScene & {
       getData?: (key: string) => unknown;
     }>;
   };
+  gameResult?: string;
   gameState?: {
-    getSnapshot?: () => { currentSeason?: Season };
+    getSnapshot?: () => { currentSeason?: Season; gameResult?: string };
   };
 };
 
@@ -129,6 +131,8 @@ export class DynamicMusicSystem {
   private pollEvent: Phaser.Time.TimerEvent | null = null;
   private fadeTween: Phaser.Tweens.Tween | null = null;
   private destroyed = false;
+  /** True after a won/lost result: the soundtrack fades out once and stays out. */
+  private matchEnded = false;
   /** Master audio level (0-1) shared with the other sound engines. */
   private masterVolume = effectiveMasterVolume(currentAudioSettings());
   /** Idle track level for current diurnal/prosperity atmosphere, before master scale. */
@@ -138,7 +142,7 @@ export class DynamicMusicSystem {
   private unsubscribeAudioSettings: (() => void) | null = null;
 
   private readonly unlockAudio = (): void => {
-    if (this.destroyed) return;
+    if (this.destroyed || this.matchEnded) return;
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     if (!activeTrack) return;
 
@@ -294,7 +298,11 @@ export class DynamicMusicSystem {
   }
 
   private readonly updateMusicState = (): void => {
-    if (this.destroyed) return;
+    if (this.destroyed || this.matchEnded) return;
+    if (this.isMatchOver()) {
+      this.finishMatch();
+      return;
+    }
 
     const units = (this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[];
     const urbanSignals = this.sampleUrbanSignals();
@@ -341,7 +349,7 @@ export class DynamicMusicSystem {
     urbanSignals?: UrbanMusicSignals,
     units?: GameUnit[],
   ): void {
-    if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
+    if (this.destroyed || this.matchEnded || !this.idleTrack || !this.battleTrack || this.currentMode === mode) return;
 
     const resolvedSignals = urbanSignals ?? this.sampleUrbanSignals();
     const resolvedUnits = units ?? ((this.scene.units?.getChildren?.() ?? []) as unknown as GameUnit[]);
@@ -408,7 +416,7 @@ export class DynamicMusicSystem {
    * tween and this method would otherwise both write `volume`.
    */
   private applyMasterVolume(): void {
-    if (this.destroyed || !this.idleTrack || !this.battleTrack || this.currentMode === null) return;
+    if (this.destroyed || this.matchEnded || !this.idleTrack || !this.battleTrack || this.currentMode === null) return;
     this.fadeTween?.stop();
     this.fadeTween = null;
     if (this.currentMode === 'idle') {
@@ -452,9 +460,61 @@ export class DynamicMusicSystem {
   }
 
   private resume(): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.matchEnded) return;
     const activeTrack = this.currentMode === 'battle' ? this.battleTrack : this.idleTrack;
     if (activeTrack) this.tryPlay(activeTrack);
+  }
+
+  /** The result screen ends the soundtrack: no music continues behind the report. */
+  private isMatchOver(): boolean {
+    const livingScene = this.scene as LivingCityMusicScene;
+    const result = livingScene.gameState?.getSnapshot?.()?.gameResult ?? livingScene.gameResult;
+    return result === GameResult.WON || result === GameResult.LOST;
+  }
+
+  /** Fades both tracks to silence once, then stops the poll and gesture unlocks. */
+  private finishMatch(): void {
+    if (this.matchEnded) return;
+    this.matchEnded = true;
+    this.pollEvent?.remove(false);
+    this.pollEvent = null;
+    this.fadeTween?.stop();
+    this.fadeTween = null;
+
+    const idleTrack = this.idleTrack;
+    const battleTrack = this.battleTrack;
+    if (!idleTrack && !battleTrack) return;
+    const idleStart = clampAudioVolume(idleTrack?.volume ?? 0);
+    const battleStart = clampAudioVolume(battleTrack?.volume ?? 0);
+    const complete = (): void => {
+      if (this.destroyed) return;
+      if (idleTrack) {
+        idleTrack.volume = 0;
+        idleTrack.pause();
+      }
+      if (battleTrack) {
+        battleTrack.volume = 0;
+        battleTrack.pause();
+      }
+      this.fadeTween = null;
+    };
+    if (!this.scene.tweens?.addCounter) {
+      complete();
+      return;
+    }
+    this.fadeTween = this.scene.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: MATCH_END_FADE_MS,
+      ease: 'Sine.easeOut',
+      onUpdate: (tween) => {
+        if (this.destroyed) return;
+        const progress = clampAudioVolume(tween.getValue() ?? 0);
+        if (idleTrack) idleTrack.volume = clampAudioVolume(idleStart * (1 - progress));
+        if (battleTrack) battleTrack.volume = clampAudioVolume(battleStart * (1 - progress));
+      },
+      onComplete: complete,
+    });
   }
 
   private destroy(): void {
