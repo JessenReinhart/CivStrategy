@@ -19,4 +19,35 @@ describe('research description accuracy', () => {
       expect(Math.round(((hpMod?.multiply ?? 1) - 1) * 100), tech.name).toBe(Number(match[1]));
     }
   });
+
+  // Cartography moves military units (UnitSystem reads Movement/Speed); villagers
+  // walk at a fixed VILLAGER_SPEED and carry capacity is not a research modifier.
+  it('states the Cartography speed bonus that the research applies (+10%, not carry capacity)', () => {
+    const cartography = TECH_DEFS[TechId.CARRIAGE];
+    const speedMod = cartography.modifications.find((mod) => mod.path === 'Movement/Speed');
+    expect(speedMod?.multiply).toBe(1.1);
+    expect(cartography.description).toBe('All military units +10% movement speed');
+  });
+
+  // Logistics Corps applies Gather/All; no dropsite radius or watchtower range
+  // modifier exists in the research snapshot.
+  it('states the Logistics Corps gathering bonus that the research applies (+15%, not dropsite or watchtower range)', () => {
+    const logistics = TECH_DEFS[TechId.LOGISTICS];
+    const gatherMod = logistics.modifications.find((mod) => mod.path === 'Gather/All');
+    expect(gatherMod?.multiply).toBe(1.15);
+    expect(logistics.description).toBe('All resource gathering +15%');
+  });
+
+  it('states the exact percentage of every multiplicative research modifier', () => {
+    for (const tech of Object.values(TECH_DEFS)) {
+      for (const mod of tech.modifications) {
+        if (mod.multiply === undefined) continue;
+        const percent = Math.round((mod.multiply - 1) * 100);
+        expect(
+          tech.description,
+          `${tech.name} applies ${mod.path} x${mod.multiply} but does not advertise +${percent}%`,
+        ).toContain(`+${percent}%`);
+      }
+    }
+  });
 });
