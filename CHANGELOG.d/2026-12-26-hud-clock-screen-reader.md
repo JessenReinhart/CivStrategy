@@ -1,0 +1,1 @@
+- **HUD clock speaks to screen readers (#1009):** The clock is now a labelled group, so the summary "Year 1, Summer, 08:00, Morning" reaches assistive tech. The season bar also gives its spoken value, for example "Spring 25%, Summer in 6m 00s".

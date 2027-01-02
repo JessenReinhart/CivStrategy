@@ -33,6 +33,7 @@ export interface SeasonalClockViewModel {
   readonly seasonProgress: number;
   readonly remainingSeasonSeconds: number;
   readonly formattedSeasonRemaining: string;
+  readonly seasonProgressValueText: string;
   readonly winterApproaching: boolean;
   readonly seasonCue: string;
   readonly palette: SeasonalPalette;
@@ -171,6 +172,7 @@ export function buildSeasonalClockViewModel(snapshot: SeasonalClockSnapshot): Se
   const palette = winterApproaching ? WINTER_WARNING_PALETTE : SEASON_PALETTES[season];
 
   const ariaLabel = `Year ${year}, ${seasonLabel}, ${formattedTime}, ${daypart}`;
+  const seasonProgressValueText = `${seasonLabel} ${Math.round(seasonProgress * 100)}%, ${nextSeasonLabel} in ${formattedSeasonRemaining}`;
   const tooltipTitle = `${daypart} (${formattedTime}) • Year ${year} ${seasonLabel} (${seasonCue}) • ${nextSeasonLabel} in ${formattedSeasonRemaining} • Solar elevation ${elevationPercent}%`;
 
   return {
@@ -188,6 +190,7 @@ export function buildSeasonalClockViewModel(snapshot: SeasonalClockSnapshot): Se
     seasonProgress,
     remainingSeasonSeconds,
     formattedSeasonRemaining,
+    seasonProgressValueText,
     winterApproaching,
     seasonCue,
     palette,

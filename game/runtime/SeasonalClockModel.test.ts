@@ -53,6 +53,7 @@ describe('SeasonalClockModel', () => {
     expect(vm.seasonProgress).toBeCloseTo(0.5, 5);
     expect(vm.remainingSeasonSeconds).toBe(Math.ceil((SEASON_DURATION_MS * 0.5) / 1000));
     expect(vm.formattedSeasonRemaining).toBe('4m 00s');
+    expect(vm.seasonProgressValueText).toBe('Spring 50%, Summer in 4m 00s');
     expect(vm.winterApproaching).toBe(false);
     expect(vm.seasonCue).toBe('Farms +25%');
   });
@@ -88,6 +89,7 @@ describe('SeasonalClockModel', () => {
     expect(lateAutumn.winterApproaching).toBe(true);
     expect(lateAutumn.seasonCue).toContain('Winter soon');
     expect(lateAutumn.nextSeason).toBe(Season.WINTER);
+    expect(lateAutumn.seasonProgressValueText).toBe('Autumn 75%, Winter in 2m 00s');
   });
 
   it('clamps out-of-range and non-finite inputs safely', () => {
@@ -105,6 +107,7 @@ describe('SeasonalClockModel', () => {
     expect(vm.seasonProgress).toBe(1);
     expect(vm.remainingSeasonSeconds).toBe(0);
     expect(vm.formattedSeasonRemaining).toBe('0s');
+    expect(vm.seasonProgressValueText).toBe('Summer 100%, Autumn in 0s');
     expect(vm.elevationPercent).toBe(100);
     expect(vm.sunPercent).toBe(0);
     expect(formatSeasonCountdown(45)).toBe('45s');

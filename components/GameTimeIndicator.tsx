@@ -26,6 +26,7 @@ export const GameTimeIndicatorView: React.FC<{ snapshot: SeasonalClockSnapshot }
   return (
     <div
       data-testid="game-time-indicator"
+      role="group"
       data-season={vm.season}
       data-winter-approaching={vm.winterApproaching ? 'true' : 'false'}
       className="hud-clock absolute top-6 left-6 z-30 pointer-events-none select-none flex flex-col justify-center w-[156px]"
@@ -74,6 +75,7 @@ export const GameTimeIndicatorView: React.FC<{ snapshot: SeasonalClockSnapshot }
           role="progressbar"
           aria-label={`${vm.seasonLabel} progress`}
           aria-valuenow={seasonPct}
+          aria-valuetext={vm.seasonProgressValueText}
           aria-valuemin={0}
           aria-valuemax={100}
         >
